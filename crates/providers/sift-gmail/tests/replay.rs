@@ -703,6 +703,39 @@ fn a_rejected_token_is_reported_rather_than_confused_with_a_denied_grant() {
 }
 
 #[test]
+fn the_mailbox_address_is_the_profiles_and_costs_one_request_it_already_makes() {
+    // D-89: read once at sign-in, from the document D-82's cursor comes from — so the
+    // endpoint list gains nothing and the answer is the provider's, not the user's label.
+    let g = gmail(account());
+    assert_eq!(
+        g.mailbox_address(),
+        Ok(Some("someone@example.test".to_owned()))
+    );
+    let performed: Vec<String> = replay_of(&g)
+        .performed
+        .iter()
+        .map(|e: &Exchange| e.target.clone())
+        .collect();
+    assert_eq!(performed, [wire::profile_target()]);
+}
+
+#[test]
+fn a_rejected_token_leaves_the_mailbox_address_a_failure_the_caller_can_read_as_unknown() {
+    let mut r = Replay::new();
+    r.respond(
+        "GET",
+        &wire::profile_target(),
+        Response {
+            status: 401,
+            headers: vec![],
+            body: br#"{"error":{"code":401,"message":"Invalid Credentials"}}"#.to_vec(),
+        },
+    );
+    let g = gmail(r);
+    assert_eq!(g.mailbox_address(), Err(GmailError::TokenRejected));
+}
+
+#[test]
 fn a_replaced_token_is_the_one_the_next_request_carries() {
     let g = gmail(account());
     let _ = g.enumerate_folders().unwrap();

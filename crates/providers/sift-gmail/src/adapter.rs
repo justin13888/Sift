@@ -518,6 +518,14 @@ impl<T: Transport> Adapter for Gmail<T> {
         self.set_access_token(secret);
     }
 
+    /// The profile's `emailAddress` — the same document the cursor is taken from, so it is
+    /// one request the endpoint list already admits rather than a new one.
+    fn mailbox_address(&self) -> Result<Option<String>, Self::Error> {
+        Ok(wire::parse_email_address(
+            &self.get(&wire::profile_target())?,
+        )?)
+    }
+
     fn wire_bytes(&self) -> (u64, u64) {
         self.transport.borrow().wire_bytes()
     }

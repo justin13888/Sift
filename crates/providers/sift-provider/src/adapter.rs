@@ -159,6 +159,26 @@ pub trait Adapter {
     /// bearer, and an error would make it find out by trying.
     fn present_credential(&self, _secret: &str) {}
 
+    /// The address of the mailbox the presented credential reaches, as the provider states it
+    /// — D-89's duplicate warning.
+    ///
+    /// **Not an eighth responsibility, and not an identity.** It is read once, at sign-in, so
+    /// the layer above can say *this mailbox appears to be already configured*, and so FR-4's
+    /// revocation can tell a second mailbox of one provider from the same one. D-44 makes
+    /// address comparison corroboration rather than proof, and D-89 refuses to key an account
+    /// on it; nothing may treat the answer as either.
+    ///
+    /// `None` where the provider has no way to say, or this adapter has not been taught to
+    /// ask. That is the conservative answer everywhere it is read: no warning is raised on it,
+    /// and no grant is revoked on the strength of it.
+    ///
+    /// # Errors
+    /// The provider could not be reached or refused. A caller at sign-in treats that as
+    /// `None` rather than failing a sign-in that has already succeeded.
+    fn mailbox_address(&self) -> Result<Option<String>, Self::Error> {
+        Ok(None)
+    }
+
     /// Bytes on the wire since this adapter was built — FR-36.
     ///
     /// Zero for an adapter that does not touch a socket. The replay harness is not on
