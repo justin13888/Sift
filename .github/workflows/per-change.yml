@@ -21,9 +21,9 @@
 #
 # Every step below runs a `mise run <task>` defined in mise.toml. That is deliberate: a gate's
 # flags are written once, and what a contributor runs locally is the same command a runner
-# runs rather than a transcription of it. mise also owns the toolchain here (the pinned rust
-# in mise.toml, matching rust-toolchain.toml), which is why no job installs one itself —
-# except `toolchain-floor`, whose whole purpose is to use a different one.
+# runs rather than a transcription of it. mise also installs the toolchain here (`rust =
+# "stable"` in mise.toml, the channel rust-toolchain.toml names), which is why no job installs
+# one itself — except `toolchain-floor`, whose whole purpose is to use a different one.
 
 name: per-change
 

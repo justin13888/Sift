@@ -38,7 +38,7 @@ Platform scope is **macOS first, Linux second**. Windows is out of scope.
 
 Commands are [`mise`](https://mise.jdx.org) tasks, defined once in
 [`mise.toml`](mise.toml) and run by CI and the git hooks as well as by hand. `mise install`
-fetches the pinned toolchain and tools and installs the hooks; `mise tasks` lists everything.
+fetches the stable Rust toolchain and the pinned tools and installs the hooks; `mise tasks` lists everything.
 
 ```
 mise run test      # the whole core

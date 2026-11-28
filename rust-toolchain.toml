@@ -3,13 +3,15 @@
 # things: a build failing on the floor is a defect rather than an invitation to raise it.
 # `mise run check-floor` is what holds the floor; this file has nothing to do with it.
 #
-# **This channel and mise.toml's pinned `rust` must stay equal.** rustup reads this file at
-# every cargo invocation and it wins, so the two disagreeing means the mise pin is decorative.
-# An exact version rather than `stable` so that rustc, rustfmt and clippy resolve identically
-# here and on a runner — a floating channel makes a lint that appears on a new stable release
-# indistinguishable from one a change introduced. Bump both together, deliberately.
+# **The latest stable, floating, and mise.toml's `rust` names the same channel.** rustup
+# reads this file outside mise; under mise, mise.toml's entry selects the toolchain, and it is
+# the same `stable`, so the two cannot disagree. Nothing here needs a bump: Rust 1.x is
+# forward-compatible, and holding an old release back costs new syntax, std APIs, lints and
+# compiler performance. A lint a new stable introduces is fixed in-repo when it lands — a
+# runner and a laptop on different stables can disagree for the days between a release and
+# `rustup update`, and the fix is to update, not to pin.
 [toolchain]
-channel = "1.96.0"
+channel = "stable"
 components = ["rustfmt", "clippy"]
 # D-46 requires a universal macOS binary, so both architectures are built rather than
 # one being inferred from the other.

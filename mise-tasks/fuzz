@@ -38,9 +38,11 @@ root="${MISE_PROJECT_ROOT:-$(git rev-parse --show-toplevel)}"
 cd "$root"
 
 # libFuzzer's coverage instrumentation and the address sanitizer are nightly-only, so the fuzz
-# workspaces build on a dated nightly while the root workspace stays on the stable pin in
-# rust-toolchain.toml (D-120). Dated, for the reason that pin is exact: a toolchain that moves
-# under the harness makes a new finding indistinguishable from a new compiler. Bump deliberately.
+# workspaces build on a dated nightly while the root workspace floats on the stable channel in
+# rust-toolchain.toml (D-120). Dated because the per-change leg is a fixed-seed regression gate
+# that blocks a merge: a compiler that moves under the harness changes the instrumented binary
+# and so the inputs a fixed seed reaches, making a new finding indistinguishable from a new
+# compiler, and a broken nightly would block unrelated changes. Bump deliberately.
 toolchain="nightly-2026-06-10"
 
 continuous=false
