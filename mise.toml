@@ -9,10 +9,10 @@
 # under `mise-tasks/`.
 
 [tools]
-# Pinned to an exact release rather than floating `stable`, so rustc, rustfmt and clippy
-# resolve identically here and on a runner. **This must stay equal to `rust-toolchain.toml`'s
-# channel**: rustup reads that file at every cargo invocation and wins, so a pin here alone
-# would be decorative. Bump both together, deliberately.
+# The latest stable, the same channel `rust-toolchain.toml` names. Under mise this entry is what
+# selects the toolchain (mise exports `RUSTUP_TOOLCHAIN` for it, which beats the file); outside
+# mise rustup reads the file. Both name `stable`, so they cannot disagree and there is nothing
+# to bump. A lint a new stable introduces is fixed when it lands.
 #
 # This is the *development* toolchain and has nothing to do with the floor. The floor is
 # `rust-version` in Cargo.toml, and `mise run check-floor` is what holds it.
@@ -23,7 +23,7 @@
 # toolchain before any `cargo:` tool below builds. Left to rustup's on-demand install, every
 # `cargo:` tool mise builds in parallel downloads the same missing target into one shared
 # path, and the installs race and fail.
-rust = { version = "1.96.0", profile = "default", targets = "aarch64-apple-darwin,x86_64-apple-darwin" }
+rust = { version = "stable", profile = "default", targets = "aarch64-apple-darwin,x86_64-apple-darwin" }
 
 # Gates 1 and 2 of the dependency policy (`mise run deny`), configured in deny.toml. The
 # aqua backend ships prebuilt binaries, so no source build. Pinned so a new advisory-schema
@@ -45,7 +45,7 @@ hk = "1.57.0"
 
 # NFR-40 method 4's driver (`mise run fuzz`), built from source like convco. It is the cargo
 # subcommand only: the fuzz targets themselves build on the dated nightly `mise-tasks/fuzz`
-# installs (D-120), never on the stable pin above.
+# installs (D-120), never on the stable toolchain above.
 "cargo:cargo-fuzz" = "0.13.2"
 
 # D-61 gives the macOS bundle to the platform's own toolchain, and `shells/macos/project.yml`
