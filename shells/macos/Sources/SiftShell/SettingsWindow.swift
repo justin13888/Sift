@@ -103,6 +103,13 @@ final class SettingsWindow: NSWindowController {
         removals.removeAll()
         let all = (0..<rows.len).map { ptr[$0] }
 
+        // D-58's tier, as the layer is planning against it. Shown rather than offered: it is
+        // resolved from what the platform reports, and a person who disagrees with the
+        // platform marks the network Low Data Mode in System Settings.
+        stack.addArrangedSubview(heading("Network"))
+        stack.addArrangedSubview(networkLine)
+        refreshNetwork()
+
         stack.addArrangedSubview(heading("This installation"))
         stack.addArrangedSubview(note("These stay when you remove an account."))
         for row in all where row.account_scoped == 0 {
@@ -131,6 +138,19 @@ final class SettingsWindow: NSWindowController {
             removals[ObjectIdentifier(remove)] = account.id
             stack.addArrangedSubview(remove)
         }
+    }
+
+    /// The one line that follows the network rather than the settings table.
+    private let networkLine = NSTextField(wrappingLabelWithString: "")
+
+    /// Redraw the tier line alone — the path monitor calls this on every change.
+    func refreshNetwork() {
+        var tier = UInt32.max
+        guard sift_network_tier(UnsafeMutablePointer(app), &tier) == Ok else {
+            networkLine.stringValue = "Unavailable."
+            return
+        }
+        networkLine.stringValue = NetworkReport.words(forTier: tier)
     }
 
     /// Which account each removal button names. By identity, which is what removal takes.

@@ -40,9 +40,13 @@ final class MessageListViewController: NSViewController {
             clearSearch()
             return
         }
+        self.app = app
+        // A local search supersedes any server half still out; the layer will not deliver it.
+        pendingServer = nil
         var found = SiftSearch()
         let ok = SiftText.withBytes(query) { ptr, len in
-            sift_search(UnsafeMutablePointer(app), ptr, len, account, 200, &found) == Ok
+            sift_search(UnsafeMutablePointer(app), ptr, len, account, Self.searchLimit, &found)
+                == Ok
         }
         guard ok else { return }
 
@@ -51,25 +55,112 @@ final class MessageListViewController: NSViewController {
         // further delivery for it can arrive on any thread.
         cancel()
         searching = true
-        rows = []
-        if let ptr = found.rows.ptr {
-            for index in 0..<found.rows.len {
-                rows.append(MessageRow(ptr[index]))
-            }
-        }
+        rows = Self.copy(found)
         table.reloadData()
-        onSearchReport?(
-            SiftText.string(found.interpretation), SiftText.string(found.caveats), rows.count)
+        let interpretation = SiftText.string(found.interpretation)
+        let caveats = SiftText.string(found.caveats)
+        let asking = found.delegable_accounts
+        onSearchReport?(interpretation, caveats, rows.count, asking)
         onSelect?(nil)
+
+        // FR-21's second half, once the first is on screen: only where some account's server
+        // can say what the local index cannot. It runs on the layer's worker and answers on
+        // this loop, so this call returns at once; but the worker holds the session for the
+        // round trip, so the next keystroke's local search waits for a slow server (#182).
+        // The layer drops the answer if another search is made first, so a slow server never
+        // replaces fresher rows.
+        guard asking > 0 else { return }
+        var generation: UInt64 = 0
+        let context = Unmanaged.passUnretained(self).toOpaque()
+        let asked = SiftText.withBytes(query) { ptr, len in
+            sift_search_server(
+                UnsafeMutablePointer(app), ptr, len, account, Self.searchLimit,
+                { context, generation, status, result in
+                    guard let context else { return }
+                    let me = Unmanaged<MessageListViewController>
+                        .fromOpaque(context).takeUnretainedValue()
+                    // **Receive, record, return** — D-48. Copied here, because everything the
+                    // result borrows is valid for this call only.
+                    me.serverAnswered(
+                        generation: generation,
+                        rows: status == Ok ? MessageListViewController.copy(result) : nil,
+                        interpretation: SiftText.string(result.interpretation),
+                        caveats: SiftText.string(result.caveats))
+                },
+                context, &generation) == Ok
+        }
+        if asked {
+            pendingServer = generation
+        } else {
+            // Not asked after all: the local rows stand, and the report says why there is no
+            // second half rather than leaving "asking" on screen forever.
+            onSearchReport?(
+                interpretation,
+                [caveats, "The server search could not be started."].filter { !$0.isEmpty }
+                    .joined(separator: "\n"),
+                rows.count, 0)
+        }
     }
 
-    /// Where the interpretation and the caveats go. The list draws rows; the window draws
-    /// sentences about them.
-    var onSearchReport: ((String, String, Int) -> Void)?
+    /// How many results either half shows.
+    private static let searchLimit: UInt32 = 200
+
+    /// The server half this list is waiting for, if any.
+    private var pendingServer: UInt64?
+
+    /// The rows of one search result, each with its source, copied out of the borrow.
+    private static func copy(_ found: SiftSearch) -> [MessageRow] {
+        guard let ptr = found.rows.ptr else { return [] }
+        let sources = found.sources
+        return (0..<found.rows.len).map { index in
+            let source =
+                index < sources.len ? (sources.ptr?[index] ?? UInt32(SIFT_SOURCE_LOCAL))
+                : UInt32(SIFT_SOURCE_LOCAL)
+            return MessageRow(ptr[index], source: source)
+        }
+    }
+
+    /// The server half arrived. It is the whole result — the local rows merged with what the
+    /// providers found — so it replaces the list rather than adding to it.
+    private func serverAnswered(
+        generation: UInt64, rows answered: [MessageRow]?, interpretation: String,
+        caveats: String
+    ) {
+        guard searching, pendingServer == generation else { return }
+        pendingServer = nil
+        guard let answered else {
+            // The store refused. The local rows are still right; say the rest is missing.
+            onSearchReport?(
+                interpretation,
+                "The server search did not complete, so only the mail Sift holds was searched.",
+                rows.count, 0)
+            return
+        }
+        let previous = selection
+        rows = answered
+        table.reloadData()
+        if let previous, let index = rows.firstIndex(where: { $0 == previous }) {
+            table.selectRowIndexes([index], byExtendingSelection: false)
+        }
+        onSearchReport?(interpretation, caveats, rows.count, 0)
+    }
+
+    /// Where the interpretation and the caveats go, with how many servers are still being
+    /// asked. The list draws rows; the window draws sentences about them.
+    var onSearchReport: ((String, String, Int, UInt32) -> Void)?
     var onSearchCleared: (() -> Void)?
+
+    /// Stop waiting for a server half. Synchronous: once this returns, no answer arrives, so
+    /// the context handed with the request is never reached again.
+    private func cancelServerSearch() {
+        guard let app, pendingServer != nil else { return }
+        _ = sift_cancel_search(UnsafeMutablePointer(app))
+        pendingServer = nil
+    }
 
     func clearSearch() {
         guard searching else { return }
+        cancelServerSearch()
         searching = false
         rows = []
         table.reloadData()
@@ -148,7 +239,11 @@ final class MessageListViewController: NSViewController {
         observation = SiftObservation(SiftObservation_NONE)
     }
 
-    deinit { cancel() }
+    deinit {
+        cancel()
+        // The server half holds this controller as its context, unretained.
+        cancelServerSearch()
+    }
 
     /// A delivery arrived.
     ///

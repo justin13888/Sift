@@ -1521,3 +1521,26 @@ fn a_search_says_that_nothing_was_asked_of_a_provider() {
     assert!(out.contains("nothing was asked of a provider"), "{out}");
     assert!(out.contains("though 1 could search its server"), "{out}");
 }
+
+/// FR-21's second half, from a transcript: the corpus holds a word only in the body of an
+/// archived message nobody opened, so the local half finds nothing and the provider finds it,
+/// labelled as the provider's.
+#[test]
+fn the_server_half_finds_what_only_an_unopened_body_holds() {
+    let mut cmds = hostile();
+    cmds.extend(["search quokka", "search --server quokka"]);
+    let out = session(&cmds);
+    let (local, server) = out
+        .split_once("found only by a provider's own search")
+        .expect("the server half ran");
+    assert!(local.contains("0 result(s)"), "{out}");
+    assert!(!local.contains("[server]"), "{out}");
+    assert!(server.contains("[server]"), "{out}");
+    // Every provider searched the text, so the unopened-bodies caveat no longer applies.
+    assert!(
+        !local
+            .rsplit_once("read as:")
+            .is_some_and(|(_, last)| last.contains("Message bodies are searched only")),
+        "{out}"
+    );
+}
