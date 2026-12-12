@@ -748,7 +748,7 @@ mod tests {
                  kind TEXT NOT NULL, display_name TEXT NOT NULL,
                  writes_enabled INTEGER NOT NULL DEFAULT 0
              ) STRICT;
-             INSERT INTO account (id, ordinal, kind, display_name) VALUES (x'01', 0, 'gmail', 'work');",
+             INSERT INTO account (id, ordinal, kind, display_name) VALUES (x'01', 0, 'provider', 'work');",
         )
         .expect("the old schema");
         add_address_column(&conn).expect("migrated");
