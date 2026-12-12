@@ -655,6 +655,17 @@ final class ApplicationShell: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 (windows.first(where: \.isKey) ?? windows.first)?.showPlainText()
             }
             return
+        case "read.allow-remote-content-for-sender":
+            // FR-8's durable allowance, through the same `sift_allow_remote_content(durable: 1)`
+            // the bar's button makes, in the reader the keyboard is in (#198). The register
+            // offers it only where the open sender is attested. Not an intent: it changes what
+            // Sift may fetch, not anything in a mailbox.
+            if let reader = standaloneReaders.first(where: { $0.window?.isKeyWindow == true }) {
+                reader.allowRemoteContentForSender()
+            } else {
+                (windows.first(where: \.isKey) ?? windows.first)?.allowRemoteContentForSender()
+            }
+            return
         case "search.narrow-to-account":
             windows.first?.narrowSearchToAccount()
             return
