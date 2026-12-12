@@ -121,6 +121,10 @@ pub struct Document {
     /// Whether the account this document belongs to is paused. The broker knows no accounts,
     /// so the application sets it through [`Broker::hold`] before every decision.
     held: bool,
+    /// The account this document belongs to, as an opaque key the application assigns
+    /// through [`Broker::scope`]. A durable allowance is matched only against documents in
+    /// the scope it was granted in — the data model's account-policy scope.
+    scope: String,
 }
 
 /// A request as the engine hands it over.
@@ -247,7 +251,10 @@ pub struct Broker {
     /// Senders the user has explicitly allowed — FR-8. Keyed on the **attested synthetic
     /// origin**, never on a displayed sender: this is security state, and write access to it
     /// is write access to Sift's egress policy.
-    allowed_origins: Vec<String>,
+    ///
+    /// Each entry is `(scope, key)`: an allowance belongs to the account it was granted in,
+    /// and applies only to documents [`Broker::scope`] placed in that account.
+    allowed_origins: Vec<(String, String)>,
 }
 
 impl Broker {
@@ -273,9 +280,25 @@ impl Broker {
                 slots: Arc::default(),
                 allowed_once: false,
                 held: false,
+                scope: String::new(),
             },
         );
         token
+    }
+
+    /// Place a live document in the account `scope` names, so the durable allowances granted
+    /// in that account — and only those — apply to it. The broker knows no accounts; the key
+    /// is opaque to it, exactly as [`Broker::hold`]'s pause is.
+    ///
+    /// Returns false where the token names no live document.
+    pub fn scope(&mut self, token: &str, scope: &str) -> bool {
+        match self.documents.get_mut(token) {
+            Some(document) => {
+                scope.clone_into(&mut document.scope);
+                true
+            }
+            None => false,
+        }
     }
 
     /// Hold or release a live document's fetches because its account is paused — D-95.
@@ -322,24 +345,65 @@ impl Broker {
         })
     }
 
-    /// Allow a sender's remote content durably — FR-8.
+    /// Allow a sender's remote content durably — FR-8 — in the account `scope` names.
     ///
     /// Refuses for a null origin, because there is nothing to key on. That is not an error
     /// to report to the user: the interface must not have offered the control at all.
-    pub fn allow_origin(&mut self, origin: &Origin) -> bool {
-        let Some(domain) = origin.domain() else {
+    ///
+    /// **Scoped to the account it was granted in.** The data model files the per-sender
+    /// allowlist under account policy, so allowing a sender while reading one account does
+    /// not load that sender's images in another.
+    pub fn allow_origin(&mut self, scope: &str, origin: &Origin) -> bool {
+        let Some(key) = Self::durable_key(origin) else {
             return false;
         };
-        if !origin.can_carry_a_durable_allowance() {
-            return false;
+        self.record_allowance(scope.to_owned(), key);
+        true
+    }
+
+    /// The key a durable allowance for `origin` is recorded under, or `None` where it cannot
+    /// carry one — the same refusal [`Broker::allow_origin`] makes.
+    ///
+    /// **One derivation for the live list and the stored one.** The application writes this
+    /// key to the account's `sender_allowlist` before granting, so a row read back at the next
+    /// launch matches exactly what the gate compares against.
+    #[must_use]
+    pub fn durable_key(origin: &Origin) -> Option<String> {
+        let domain = origin.domain()?;
+        origin
+            .can_carry_a_durable_allowance()
+            .then(|| domain.to_ascii_lowercase())
+    }
+
+    /// Replace every durable allowance with the `(scope, key)` pairs stored ones were
+    /// recorded under — FR-8's allowance read back at launch, and re-read when an account's
+    /// are erased.
+    ///
+    /// The keys come from [`Broker::durable_key`] by way of storage; they are normalised again
+    /// rather than trusted, so a row in another case still matches the gate's comparison.
+    pub fn replace_allowances<I: IntoIterator<Item = (String, String)>>(&mut self, entries: I) {
+        self.allowed_origins.clear();
+        for (scope, key) in entries {
+            let key = key.trim().to_ascii_lowercase();
+            if !key.is_empty() {
+                self.record_allowance(scope, key);
+            }
         }
-        let domain = domain.to_ascii_lowercase();
+    }
+
+    /// Every durable allowance held now, as `(scope, key)`, in the order they were granted.
+    #[must_use]
+    pub fn allowances(&self) -> &[(String, String)] {
+        &self.allowed_origins
+    }
+
+    fn record_allowance(&mut self, scope: String, key: String) {
         // Deduplicated: the control can be pressed twice, and a list that grows per click is
         // a linear scan on every resource request that never shrinks.
-        if !self.allowed_origins.contains(&domain) {
-            self.allowed_origins.push(domain);
+        let entry = (scope, key);
+        if !self.allowed_origins.contains(&entry) {
+            self.allowed_origins.push(entry);
         }
-        true
     }
 
     /// FR-8's *load once* — let this open document fetch, and nothing after it.
@@ -556,7 +620,7 @@ impl Broker {
 /// The broker-wide state checks 3 to 5 read.
 struct Gate<'a> {
     tier_permits_fetch: bool,
-    allowed_origins: &'a [String],
+    allowed_origins: &'a [(String, String)],
     authority: &'a Authority,
     infrastructure: &'a Infrastructure,
 }
@@ -596,9 +660,10 @@ fn refusal(
     let allowed = document.allowed_once
         || (document.origin.can_carry_a_durable_allowance()
             && document.origin.domain().is_some_and(|d| {
+                let d = d.to_ascii_lowercase();
                 gate.allowed_origins
                     .iter()
-                    .any(|a| a == &d.to_ascii_lowercase())
+                    .any(|(scope, key)| scope == &document.scope && key == &d)
             }));
     let first_party = gate
         .infrastructure
@@ -881,7 +946,7 @@ mod tests {
             origin.clone(),
             vec![position("https://cdn.other.test/x.png")],
         );
-        assert!(b.allow_origin(&origin));
+        assert!(b.allow_origin("", &origin));
 
         let next = b.open_document(origin, vec![position("https://cdn.other.test/x.png")]);
         let answer = b.answer(
@@ -909,7 +974,7 @@ mod tests {
     fn an_unauthenticated_origin_does_not_match_a_durable_allowance() {
         let attested_origin = attested("bank.test");
         let mut b = Broker::new();
-        assert!(b.allow_origin(&attested_origin));
+        assert!(b.allow_origin("", &attested_origin));
 
         // A `From:` header and nothing behind it — no signature, no envelope check. Same
         // domain string, no authentication.
@@ -943,13 +1008,90 @@ mod tests {
         let origin = attested("sender.test");
         let mut b = Broker::new();
         for _ in 0..5 {
-            assert!(b.allow_origin(&origin));
+            assert!(b.allow_origin("", &origin));
         }
         assert_eq!(
             b.allowed_origins.len(),
             1,
             "each click added an entry, so every resource request scans a list that only grows"
         );
+    }
+
+    /// #219: a stored allowance read back at launch is matched exactly as a granted one is,
+    /// and a replacement drops what it does not name.
+    #[test]
+    fn a_restored_allowance_is_the_key_a_grant_records() {
+        let origin = attested("Sender.TEST");
+        assert_eq!(Broker::durable_key(&origin).as_deref(), Some("sender.test"));
+        assert_eq!(Broker::durable_key(&Origin::Null), None);
+
+        let (mut b, _) = broker_with(
+            origin.clone(),
+            vec![position("https://cdn.other.test/x.png")],
+        );
+        b.replace_allowances([
+            (String::new(), "SENDER.test ".to_owned()),
+            (String::new(), "sender.test".to_owned()),
+        ]);
+        assert_eq!(b.allowances(), [(String::new(), "sender.test".to_owned())]);
+        let next = b.open_document(origin, vec![position("https://cdn.other.test/x.png")]);
+        let ask = |b: &mut Broker| {
+            b.answer(
+                &Request {
+                    url: Address {
+                        token: next.clone(),
+                        position: 0,
+                    }
+                    .to_url(),
+                    transferred_length: None,
+                },
+                &authority(),
+                &Infrastructure::default(),
+            )
+        };
+        assert_ne!(
+            ask(&mut b),
+            Answer::Blocked(Reason::NotAllowedBySender),
+            "a restored allowance did not apply"
+        );
+
+        b.replace_allowances(std::iter::empty());
+        assert!(b.allowances().is_empty());
+        assert_eq!(ask(&mut b), Answer::Blocked(Reason::NotAllowedBySender));
+    }
+
+    /// The data model files the allowlist under account policy: a sender allowed while
+    /// reading one account loads there, and nowhere else.
+    #[test]
+    fn a_durable_allowance_applies_only_in_the_account_it_was_granted_in() {
+        let origin = attested("sender.test");
+        let mut b = Broker::new();
+        assert!(b.allow_origin("first", &origin));
+        let ask = |b: &mut Broker, scope: &str| {
+            let token = b.open_document(
+                origin.clone(),
+                vec![position("https://cdn.other.test/x.png")],
+            );
+            assert!(b.scope(token.as_str(), scope));
+            b.answer(
+                &Request {
+                    url: Address { token, position: 0 }.to_url(),
+                    transferred_length: None,
+                },
+                &authority(),
+                &Infrastructure::default(),
+            )
+        };
+        assert_ne!(
+            ask(&mut b, "first"),
+            Answer::Blocked(Reason::NotAllowedBySender)
+        );
+        assert_eq!(
+            ask(&mut b, "second"),
+            Answer::Blocked(Reason::NotAllowedBySender),
+            "an allowance granted in one account applied in another"
+        );
+        assert!(!b.scope("no-such-token", "first"));
     }
 
     #[test]
@@ -959,7 +1101,7 @@ mod tests {
             origin.clone(),
             vec![position("https://cdn.other.test/x.png")],
         );
-        assert!(b.allow_origin(&origin));
+        assert!(b.allow_origin("", &origin));
         let url = Address {
             token: t,
             position: 0,
@@ -982,7 +1124,7 @@ mod tests {
         // and the interface must not have offered the control — so this refuses rather than
         // inventing a key.
         let mut b = Broker::new();
-        assert!(!b.allow_origin(&Origin::Null));
+        assert!(!b.allow_origin("", &Origin::Null));
     }
 
     #[test]
@@ -1072,7 +1214,7 @@ mod tests {
         oversized.declared_pixels = Some(L11_DECODE_PIXELS + 1);
         let origin = attested("sender.test");
         let (mut b, t) = broker_with(origin.clone(), vec![oversized]);
-        b.allow_origin(&origin);
+        b.allow_origin("", &origin);
         let url = Address {
             token: t,
             position: 0,
@@ -1095,7 +1237,7 @@ mod tests {
         // around a declared-length check, so L-10 is enforced against what actually arrives.
         let origin = attested("sender.test");
         let (mut b, t) = broker_with(origin.clone(), vec![position("https://a.test/x.png")]);
-        b.allow_origin(&origin);
+        b.allow_origin("", &origin);
         let url = Address {
             token: t,
             position: 0,
@@ -1119,7 +1261,7 @@ mod tests {
         // does not exist.
         let origin = attested("sender.test");
         let (mut b, t) = broker_with(origin.clone(), vec![position("https://a.test/x.png")]);
-        b.allow_origin(&origin);
+        b.allow_origin("", &origin);
         let url = Address {
             token: t,
             position: 0,
@@ -1142,7 +1284,7 @@ mod tests {
         // does not depend on the message, so it is asked before the message is consulted.
         let origin = attested("sender.test");
         let (mut b, t) = broker_with(origin.clone(), vec![position("https://a.test/x.png")]);
-        b.allow_origin(&origin);
+        b.allow_origin("", &origin);
         b.tier_permits_fetch = false;
         let url = Address {
             token: t,
@@ -1166,7 +1308,7 @@ mod tests {
         // D-95: the account's pause stops fetching even where the tier would permit it.
         let origin = attested("sender.test");
         let (mut b, t) = broker_with(origin.clone(), vec![position("https://a.test/x.png")]);
-        b.allow_origin(&origin);
+        b.allow_origin("", &origin);
         let request = Request {
             url: Address {
                 token: t.clone(),
@@ -1221,7 +1363,7 @@ mod tests {
 
         let origin = attested("sender.test");
         let (mut b, t) = broker_with(origin.clone(), vec![pixel]);
-        b.allow_origin(&origin);
+        b.allow_origin("", &origin);
         let url = Address {
             token: t,
             position: 0,
@@ -1253,7 +1395,7 @@ mod tests {
     fn a_listed_tracker_is_blocked_by_the_authority() {
         let origin = attested("sender.test");
         let (mut b, t) = broker_with(origin.clone(), vec![position("https://tracker.test/p.png")]);
-        b.allow_origin(&origin);
+        b.allow_origin("", &origin);
         let url = Address {
             token: t,
             position: 0,
