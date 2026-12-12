@@ -367,6 +367,14 @@ final class ReaderViewController: NSViewController {
     /// FR-9's raw source view, per message like the plain-text view.
     private var raw = false
 
+    /// The message whose source the text view holds now, `nil` whenever it holds anything
+    /// else or nothing. A `show` of that same message with `raw` still on — a list delivery
+    /// that moved its row, a change of display options — keeps the text already drawn rather
+    /// than fetching it again: D-126 fetches a source only when the person asks for it, and a
+    /// re-selection nobody made is not asking. Cleared by every path that empties or replaces
+    /// the text, so the next request a person makes fetches afresh.
+    private var sourceShown: SiftId?
+
     /// `read.show-raw-source` — show the open message's whole source, or back as rendered.
     ///
     /// The source is fetched by message each time it is asked for (D-126) and kept nowhere but
@@ -395,6 +403,7 @@ final class ReaderViewController: NSViewController {
 
     /// The text view in place of the body, holding `text` and named for what it holds.
     private func showText(_ text: String, label: String) {
+        sourceShown = nil
         body.isHidden = true
         plainText.string = text
         plainText.setAccessibilityLabel(label)
@@ -414,6 +423,7 @@ final class ReaderViewController: NSViewController {
 
     /// Put the rendered view back, emptying the text so nothing of a message outlives it.
     private func hidePlainText() {
+        sourceShown = nil
         plainScroll.isHidden = true
         plainText.string = ""
     }
@@ -581,13 +591,23 @@ final class ReaderViewController: NSViewController {
         // drawn as text, so the sender's markup and script are shown and never run or loaded.
         // Ahead of the sealed state, because a message Sift cannot read still has a source.
         // The body view gets an empty document under this token, as for the plain-text view.
-        if raw, let source = ReaderViewController.messageSource(app: app, message: row.id) {
+        // The same message already showing its source keeps the text on screen (see
+        // `sourceShown`): only a request the person made fetches it.
+        let held = raw && sourceShown?.same(as: row.id) == true
+        let source = raw && !held
+            ? ReaderViewController.messageSource(app: app, message: row.id) : nil
+        if held || source != nil {
             sealedNotice.isHidden = true
             links = []
             blockedBar.isHidden = true
             unsubscribe.isHidden = true
             unsubscribeDestination = nil
-            showText(source, label: "Message source")
+            if let source {
+                showText(source, label: "Message source")
+                sourceShown = row.id
+            } else {
+                body.isHidden = true
+            }
             attachments.show(app: app, message: row.id)
             body.show(html: "", token: token, app: app)
             return
