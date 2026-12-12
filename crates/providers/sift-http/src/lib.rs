@@ -25,7 +25,9 @@
 //! And one from the resource broker: **a connection is only ever made to a public address.**
 //! A host name is resolved once, every address it names on the reader's own machine or
 //! network is dropped, and only a survivor is dialled — see [`resolve`] for why the check is
-//! on the address rather than the name.
+//! on the address rather than the name. The one exception is a server the person typed in
+//! themselves, built with [`Https::to_named_server`]; see [`resolve::Reach`] for why that is
+//! not a host a sender can choose.
 
 pub mod resolve;
 pub mod wire;
@@ -133,6 +135,8 @@ pub struct Https {
     cap: u64,
     /// Turns the host into the addresses [`resolve::admissible`] filters.
     resolver: Arc<dyn resolve::Resolve>,
+    /// Who chose the host — see [`resolve::Reach`]. Fixed when the transport is built.
+    reach: resolve::Reach,
 }
 
 impl core::fmt::Debug for Https {
@@ -140,6 +144,7 @@ impl core::fmt::Debug for Https {
         f.debug_struct("Https")
             .field("host", &self.host)
             .field("port", &self.port)
+            .field("reach", &self.reach)
             .field("connected", &self.connection.is_some())
             .field("cap", &self.cap)
             .finish()
@@ -170,7 +175,35 @@ impl Https {
             meter: Meter::new(),
             cap: L13_FETCH_BYTES,
             resolver: Arc::new(resolve::System),
+            reach: resolve::Reach::Public,
         })
+    }
+
+    /// Open a transport to a server the person typed in themselves, at the port they gave.
+    ///
+    /// **The only constructor that dials an address on the reader's own machine or network**,
+    /// and it exists for one reason: a self-hosted mail server on a LAN or VPN is where such an
+    /// address is meant to lead. Nothing a message says reaches this constructor — the resource
+    /// broker builds every transport it uses with [`Https::to`] — so the refusal that protects
+    /// against a sender aiming the reader's machine at their printer is untouched. See
+    /// [`resolve::Reach`].
+    ///
+    /// # Errors
+    /// As [`Https::to`].
+    pub fn to_named_server(host: &str, port: u16) -> Result<Self, String> {
+        let mut https = Self::to(host)?;
+        https.port = port;
+        https.reach = resolve::Reach::NamedByTheUser;
+        Ok(https)
+    }
+
+    /// The `Host` header's value: the name, and the port where it is not the default.
+    fn authority(&self) -> String {
+        if self.port == 443 {
+            self.host.clone()
+        } else {
+            format!("{}:{}", self.host, self.port)
+        }
     }
 
     /// Raise the ceiling on one fetch, which NFR-39 permits **only on explicit
@@ -200,7 +233,8 @@ impl Https {
     fn connect(&mut self) -> Result<Tls, TransportError> {
         let name = rustls::pki_types::ServerName::try_from(self.host.clone())
             .map_err(|_| TransportError::Refused(format!("`{}` is not a host name", self.host)))?;
-        let addresses = resolve::admissible(self.resolver.as_ref(), &self.host, self.port)?;
+        let addresses =
+            resolve::admissible_for(self.resolver.as_ref(), &self.host, self.port, self.reach)?;
         let tcp = addresses
             .iter()
             .find_map(|address| TcpStream::connect_timeout(address, IO_TIMEOUT).ok())
@@ -299,7 +333,8 @@ impl Https {
         target: &str,
         headers: &[(String, String)],
     ) -> Result<Streamed, TransportError> {
-        let bytes = wire::serialize_accepting("GET", target, &self.host, headers, b"", "identity");
+        let bytes =
+            wire::serialize_accepting("GET", target, &self.authority(), headers, b"", "identity");
         let mut tls = self.connect()?;
         tls.write_all(&bytes)
             .and_then(|()| tls.flush())
@@ -387,7 +422,7 @@ impl Transport for Https {
         let bytes = wire::serialize(
             &request.exchange.verb,
             &request.exchange.target,
-            &self.host,
+            &self.authority(),
             &request.headers,
             request.body,
         );
@@ -558,6 +593,42 @@ mod tests {
             body: b"",
         });
         assert!(matches!(got, Err(TransportError::Refused(_))), "{got:?}");
+    }
+
+    #[test]
+    fn a_server_the_user_named_is_dialled_where_a_message_named_host_is_not() {
+        // Both halves of the allowance, over the same private address: the transport built for
+        // a server the person typed in gets past the address check (and then fails to connect,
+        // because nothing in a test listens there), while the one every other caller builds is
+        // refused before anything is dialled.
+        let mut named = Https::to_named_server("mail.home.example", 1).unwrap();
+        named.resolver = Arc::new(resolve::Fixed(vec!["127.0.0.1".parse().unwrap()]));
+        let got = named.exchange(&Request::new("GET", "/.well-known/jmap"));
+        assert_eq!(
+            got,
+            Err(TransportError::Transient),
+            "the address was refused"
+        );
+
+        let mut message_named = resolving_to(&["127.0.0.1"]);
+        let got = message_named.exchange(&Request::new("GET", "/.well-known/jmap"));
+        assert!(matches!(got, Err(TransportError::Refused(_))), "{got:?}");
+    }
+
+    #[test]
+    fn a_port_other_than_the_default_is_named_in_the_host_header() {
+        assert_eq!(
+            Https::to_named_server("mail.home.example", 8443)
+                .unwrap()
+                .authority(),
+            "mail.home.example:8443"
+        );
+        assert_eq!(
+            Https::to_named_server("mail.home.example", 443)
+                .unwrap()
+                .authority(),
+            "mail.home.example"
+        );
     }
 
     #[test]
