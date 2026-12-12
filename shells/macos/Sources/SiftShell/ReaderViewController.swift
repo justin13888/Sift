@@ -16,6 +16,9 @@ final class ReaderViewController: NSViewController {
     private let subject = NSTextField(labelWithString: "")
     private let received = NSTextField(labelWithString: "")
     private let failure = NSTextField(labelWithString: "")
+    /// D-39's state, in place of a body Sift cannot read. The words are this shell's: the
+    /// layer says only which state and which scheme (D-56).
+    private let sealedNotice = NSTextField(wrappingLabelWithString: "")
     private let unsubscribe = NSButton()
     private let blockedBar = BlockedContentBar(frame: .zero)
     private let attachments = AttachmentBar(frame: .zero)
@@ -65,6 +68,10 @@ final class ReaderViewController: NSViewController {
         unsubscribe.isHidden = true
         empty.font = .preferredFont(forTextStyle: .title3)
         empty.textColor = .tertiaryLabelColor
+        sealedNotice.font = .preferredFont(forTextStyle: .body)
+        sealedNotice.textColor = .secondaryLabelColor
+        sealedNotice.translatesAutoresizingMaskIntoConstraints = false
+        sealedNotice.isHidden = true
 
         let header = NSStackView(views: [subject, sender, received, failure, unsubscribe])
         header.orientation = .vertical
@@ -101,7 +108,9 @@ final class ReaderViewController: NSViewController {
         attachments.translatesAutoresizingMaskIntoConstraints = false
         body.translatesAutoresizingMaskIntoConstraints = false
 
-        let column = NSStackView(views: [header, blockedBar, findBar, body, attachments])
+        let column = NSStackView(views: [
+            header, blockedBar, findBar, sealedNotice, body, attachments,
+        ])
         column.orientation = .vertical
         column.alignment = .leading
         column.spacing = 0
@@ -123,6 +132,8 @@ final class ReaderViewController: NSViewController {
             header.widthAnchor.constraint(equalTo: column.widthAnchor),
             blockedBar.widthAnchor.constraint(equalTo: column.widthAnchor),
             findBar.widthAnchor.constraint(equalTo: column.widthAnchor),
+            sealedNotice.leadingAnchor.constraint(equalTo: column.leadingAnchor, constant: 24),
+            sealedNotice.trailingAnchor.constraint(equalTo: column.trailingAnchor, constant: -24),
             attachments.widthAnchor.constraint(equalTo: column.widthAnchor),
             body.widthAnchor.constraint(equalTo: column.widthAnchor),
             empty.centerXAnchor.constraint(equalTo: container.centerXAnchor),
@@ -156,6 +167,7 @@ final class ReaderViewController: NSViewController {
         sender.isHidden = true
         received.isHidden = true
         failure.isHidden = true
+        sealedNotice.isHidden = true
         unsubscribe.isHidden = true
         blockedBar.isHidden = true
         attachments.isHidden = true
@@ -369,6 +381,7 @@ final class ReaderViewController: NSViewController {
 
         guard let app else {
             failure.isHidden = true
+            sealedNotice.isHidden = true
             blockedBar.isHidden = true
             attachments.isHidden = true
             body.clear()
@@ -390,6 +403,7 @@ final class ReaderViewController: NSViewController {
             // to a blank pane, because a blank pane is indistinguishable from a bug.
             failure.isHidden = false
             failure.stringValue = "This message could not be displayed."
+            sealedNotice.isHidden = true
             blockedBar.isHidden = true
             attachments.isHidden = true
             body.clear()
@@ -404,6 +418,24 @@ final class ReaderViewController: NSViewController {
         let html = ReaderViewController.string(document.html)
         let token = ReaderViewController.string(document.token)
         openToken = token
+
+        // D-39: a message Sift cannot read says so, rather than drawing a blank body. The
+        // document is still shown — empty — so its token is revoked at the next navigation like
+        // any other, and the attachment list still lists what is attached.
+        if let notice = ReaderViewController.sealedWords(
+            state: document.sealed, scheme: document.scheme)
+        {
+            sealedNotice.stringValue = notice
+            sealedNotice.isHidden = false
+            links = []
+            blockedBar.isHidden = true
+            unsubscribe.isHidden = true
+            unsubscribeDestination = nil
+            attachments.show(app: app, message: row.id)
+            body.show(html: "", token: token, app: app)
+            return
+        }
+        sealedNotice.isHidden = true
 
         // Native chrome, never markup. Every number here comes from the layer, and a number a
         // sender could write would not be a number.
@@ -424,6 +456,31 @@ final class ReaderViewController: NSViewController {
         attachments.show(app: app, message: row.id)
         showUnsubscribe(app: app, token: token, declared: document.has_unsubscribe != 0)
         body.show(html: html, token: token, app: app)
+    }
+
+    /// D-39's state in this shell's words, or `nil` where the message is readable.
+    ///
+    /// An opaque S/MIME signature is **not** called encryption: the message is merely wrapped
+    /// in a form Sift does not open, and saying it is encrypted would misdescribe it. Nothing
+    /// here claims a signature was checked, because none is.
+    static func sealedWords(state: UInt32, scheme: UInt32) -> String? {
+        let name: String
+        switch scheme {
+        case UInt32(SIFT_SCHEME_SMIME): name = "S/MIME"
+        case UInt32(SIFT_SCHEME_OPENPGP): name = "OpenPGP"
+        default: name = ""
+        }
+        let rest = "You can still view the raw source and save its attachments."
+        switch state {
+        case UInt32(SIFT_SEALED_ENCRYPTED):
+            let with = name.isEmpty ? "" : " with \(name)"
+            return "This message is encrypted\(with), and Sift can't decrypt it. \(rest)"
+        case UInt32(SIFT_SEALED_SIGNED):
+            let kind = name.isEmpty ? "a signature" : "an \(name) signature"
+            return "This message is wrapped in \(kind) that Sift can't open. \(rest)"
+        default:
+            return nil
+        }
     }
 
     /// FR-42. Shown where the message declares one, and **never requested**.
