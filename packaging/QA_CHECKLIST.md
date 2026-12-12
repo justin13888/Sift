@@ -179,7 +179,7 @@ Every intent is undone after it is checked. Do WRITE-1 before anything else in t
 | READ-6 | *Adapt to Dark Mode* (⌃⌘D) on a light message, and open a message that declares its own dark styling | The first is transformed and stays legible. The second uses the sender's own dark styling | FR-31, FR-32, NFR-47 | | |
 | READ-7 | *Show Plain Text* (⌥⌘P) and *Show Raw Source* (⌥⌘U) | Both views show this message | FR-9 | #197 (neither menu item appears) | |
 | READ-8 | *Find in Message…* (⌘F) | Matches in the body are found and highlighted | D-50 | | |
-| READ-9 | *Expand Thread* (⌘→) and *Collapse Thread* (⌘←) | Threads open and close | FR-11 | #199 (neither menu item appears) | |
+| READ-9 | Select a message whose row shows a thread count, then *Expand Thread* (⌘→), arrow through the messages drawn beneath it, and *Collapse Thread* (⌘←). Select a message with no count | The thread's messages appear indented beneath its row, oldest first, and the reader shows whichever is selected. Collapsing folds them back and selects the row. Over a message with no count, neither menu item appears | FR-11, D-54 | | |
 | READ-10 | Save an attachment. Then save one whose name contains `../`, and one with the same name twice | The saved path is shown. The name never becomes a path outside the chosen folder, and nothing is overwritten | FR-10, NFR-53 | | |
 | READ-11 | `xattr -p com.apple.quarantine <saved attachment>` | A quarantine marking is present | NFR-49 | | |
 | READ-12 | *Reply…* (⌘R), *Reply All…* (⇧⌘R), *Forward…* (⇧⌘F) | The default mail app opens with the subject filled in. With no mail app set up, Sift says it does not send mail | FR-41 | | |

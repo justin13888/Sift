@@ -137,8 +137,7 @@ issue number is where the fix is tracked.
 **Reading**
 
 - **Some menu items never appear.** *Show Plain Text* and *Show Raw Source*
-  wait on FR-9's two views (#197). *Expand Thread* and *Collapse Thread* wait on thread rows in
-  the list (#199).
+  wait on FR-9's two views (#197).
 - **Images can be loaded once, but not always for a sender.** No sender is verified yet, so
   neither *Always Load Images From Sender* nor the bar's *Always Load From This Sender* appears
   (#198).
