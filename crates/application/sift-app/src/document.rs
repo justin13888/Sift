@@ -1107,6 +1107,178 @@ mod tests {
         assert!(!app.open_sender_attested());
     }
 
+    /// An adapter that offers FR-28's per-message read, around the recorded one, and counts
+    /// how often it was asked.
+    struct Offering {
+        inner: crate::Live,
+        report: Result<sift_provider::adapter::AuthenticationReport, ()>,
+        asked: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    }
+
+    impl sift_provider::adapter::Adapter for Offering {
+        type Error = sift_provider::erased::ProviderError;
+
+        fn capabilities(&self) -> &sift_provider::capability::Capabilities {
+            self.inner.capabilities()
+        }
+        fn enumerate_folders(
+            &self,
+        ) -> Result<Vec<sift_provider::adapter::RemoteFolder>, Self::Error> {
+            self.inner.enumerate_folders()
+        }
+        fn delta(
+            &self,
+            folder: &sift_provider::adapter::RemoteFolderId,
+            cursor: Option<&sift_provider::adapter::Cursor>,
+        ) -> Result<sift_provider::adapter::Delta, Self::Error> {
+            self.inner.delta(folder, cursor)
+        }
+        fn fetch_envelopes(
+            &self,
+            ids: &[sift_provider::adapter::RemoteMessageId],
+        ) -> Result<Vec<sift_provider::adapter::Envelope>, Self::Error> {
+            self.inner.fetch_envelopes(ids)
+        }
+        fn structure(
+            &self,
+            id: &sift_provider::adapter::RemoteMessageId,
+        ) -> Result<Vec<PartDescriptor>, Self::Error> {
+            self.inner.structure(id)
+        }
+        fn fetch_part(
+            &self,
+            id: &sift_provider::adapter::RemoteMessageId,
+            part: &str,
+        ) -> Result<Vec<u8>, Self::Error> {
+            self.inner.fetch_part(id, part)
+        }
+        fn authentication(
+            &self,
+            _: &sift_provider::adapter::RemoteMessageId,
+        ) -> Result<sift_provider::adapter::AuthenticationReport, Self::Error> {
+            self.asked
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            self.report
+                .clone()
+                .map_err(|()| sift_provider::erased::ProviderError {
+                    failure: sift_provider::adapter::Failure::Transient,
+                    detail: "unreachable".to_owned(),
+                })
+        }
+        fn apply(
+            &self,
+            batch: &[sift_provider::adapter::WireMutation],
+        ) -> Result<Vec<sift_provider::adapter::MutationOutcome>, Self::Error> {
+            self.inner.apply(batch)
+        }
+        fn watch(
+            &self,
+            folders: &[sift_provider::adapter::RemoteFolderId],
+        ) -> Result<(), Self::Error> {
+            self.inner.watch(folders)
+        }
+        fn search(
+            &self,
+            terms: &[sift_provider::adapter::SearchTerm],
+            limit: usize,
+        ) -> Result<Vec<sift_provider::adapter::RemoteMessageId>, Self::Error> {
+            self.inner.search(terms, limit)
+        }
+        fn classify(&self, error: &Self::Error) -> sift_provider::adapter::Failure {
+            error.failure
+        }
+    }
+
+    /// A message that opens, its account's adapter replaced by one offering `report`, and no
+    /// FR-28 row stored for it — so what the open path stores is what the read said.
+    fn offering(
+        report: Result<sift_provider::adapter::AuthenticationReport, ()>,
+    ) -> (App, LocalId, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
+        let mut app = App::new();
+        let id = a_synced_message(&mut app);
+        let asked = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let account = app.account("mail").expect("open");
+        let inner = account.adapter.take().expect("a synced account has one");
+        account.adapter = Some(Box::new(Offering {
+            inner,
+            report,
+            asked: asked.clone(),
+        }));
+        account
+            .store
+            .store
+            .execute("DELETE FROM authentication_result", [])
+            .expect("cleared");
+        (app, id, asked)
+    }
+
+    fn asked(counter: &std::sync::atomic::AtomicUsize) -> usize {
+        counter.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// #225: on an adapter that offers the per-message read, the open path asks it once for a
+    /// message with no stored verdict, stores what it said, and renders under it.
+    #[test]
+    fn the_open_path_reads_the_verdict_once_where_the_adapter_offers_it() {
+        use sift_block::origin::{Confidence, Origin};
+        let (mut app, id, counter) =
+            offering(Ok(sift_provider::adapter::AuthenticationReport::Reported(
+                Some(sift_provider::authres::Verdict {
+                    signing_domain: Some("signer.test".into()),
+                    sender_policy_pass: Some(false),
+                    alignment_pass: Some(false),
+                }),
+            )));
+        let document = app.open_document(id, false, false).expect("opened");
+        assert_eq!(asked(&counter), 1);
+        assert!(
+            document.may_always_allow,
+            "the read verdict was not rendered under"
+        );
+        assert_eq!(
+            app.origin_of_stored(id),
+            Origin::Synthetic {
+                domain: "signer.test".to_owned(),
+                confidence: Confidence::Attested,
+            }
+        );
+        // Held now, so a second open asks nothing.
+        app.open_document(id, false, false).expect("opened again");
+        assert_eq!(asked(&counter), 1);
+    }
+
+    /// A read that found nothing is stored as a row attesting nothing — null, and not asked
+    /// again; one that failed stores nothing, so the open still succeeds and the next one asks.
+    #[test]
+    fn a_read_that_found_nothing_is_held_and_one_that_failed_is_asked_again() {
+        let (mut app, id, counter) = offering(Ok(
+            sift_provider::adapter::AuthenticationReport::Reported(None),
+        ));
+        app.open_document(id, false, false).expect("opened");
+        app.open_document(id, false, false).expect("opened again");
+        assert_eq!(asked(&counter), 1);
+        assert_eq!(app.origin_of_stored(id), sift_block::origin::Origin::Null);
+
+        let (mut app, id, counter) = offering(Err(()));
+        let document = app
+            .open_document(id, false, false)
+            .expect("a failed read withholds nothing");
+        assert!(!document.may_always_allow);
+        app.open_document(id, false, false).expect("opened again");
+        assert_eq!(asked(&counter), 2);
+    }
+
+    /// An adapter that does not offer the read is not asked, and nothing is stored for it.
+    #[test]
+    fn an_adapter_that_does_not_offer_the_read_stores_nothing_at_open() {
+        let (mut app, id, counter) =
+            offering(Ok(sift_provider::adapter::AuthenticationReport::Unasked));
+        app.open_document(id, false, false).expect("opened");
+        let account = app.account("mail").expect("open");
+        assert!(!sift_sync::ingest::holds_authentication(&account.store.store, id).unwrap());
+        assert_eq!(asked(&counter), 1);
+    }
+
     fn described(id: &str, media_type: &str, filename: Option<&str>) -> PartDescriptor {
         PartDescriptor {
             id: id.into(),

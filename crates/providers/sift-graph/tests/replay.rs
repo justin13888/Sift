@@ -907,6 +907,14 @@ fn a_header_block_with_a_second_verdict_attests_nothing_and_a_refusal_is_an_erro
     r.on("GET", &target, message.to_string().as_bytes());
     assert_eq!(graph(r).authentication(&id("AAMk-m1")).unwrap(), None);
 
+    // #225: the trait offers the same read, as a report that asked — the open path's call.
+    let mut r = Replay::new();
+    r.on("GET", &target, message.to_string().as_bytes());
+    assert_eq!(
+        sift_provider::adapter::Adapter::authentication(&graph(r), &id("AAMk-m1")).unwrap(),
+        sift_provider::adapter::AuthenticationReport::Reported(None)
+    );
+
     let mut r = Replay::new();
     r.respond(
         "GET",
