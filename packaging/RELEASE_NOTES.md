@@ -139,10 +139,11 @@ issue number is where the fix is tracked.
 
 **Reading**
 
-- **Images can be loaded once, but not always for a sender.** Both *Always Load Images From
-  Sender* and the bar's *Always Load From This Sender* appear only for a sender Sift has verified,
-  and Sift does not yet record the verification your mail server performed, so neither appears
-  (#218). Once it does, the choice lasts until Sift quits (#219).
+- **Always loading a sender's images needs a verified sender, and lasts until Sift quits.** Both
+  *Always Load Images From Sender* and the bar's *Always Load From This Sender* appear only for a
+  sender your mail server verified when it received the message. Sift reads that verification on
+  Gmail and JMAP accounts; on Microsoft accounts it does not yet, so neither appears there (#222).
+  Where it appears, the choice lasts until Sift quits (#219).
 - **Signed and encrypted mail is not verified or decrypted.** S/MIME and OpenPGP are deferred,
   and no release plans them yet (#28).
 - **Only Sift's own email-tracking list blocks content.** EasyList and EasyPrivacy are not bundled

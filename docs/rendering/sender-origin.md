@@ -28,6 +28,14 @@ FR-28 records the policy and alignment outcomes rather than the envelope sender'
 what establishes that the From domain stands for it; a pass that did not align attests a domain the stored
 results cannot name, and so attests nothing.
 
+**Priority 3 is not taken.** Where the stored results attest nothing, the origin is **null**, not the From
+domain. Priority 3 widens nothing a user can act on — it cannot carry a durable allowance (see
+*Consumption*) and D-37 opens only for an attested origin — so its only effect would be to make a
+forgeable domain first-party to the content blocker's third-party rules, which is the direction D-11 exists
+to refuse. The table keeps the row because the low-confidence origin is still the right input to a future
+consumer that can show it as such; none does yet, and an origin no interface marks low-confidence is one the
+user cannot tell from an attested one.
+
 **Why.** Only the first is cryptographically attested, and only an attested origin can safely widen what a
 message is allowed to load. Deriving the origin from authentication also produces a genuinely good
 property: **authentication results directly harden blocking**. A spoofed sender does not get the sender's
@@ -39,6 +47,24 @@ message is treated as maximally hostile.
 **FR-28.** Message authentication MUST run at ingest, and its results — signing domain, sender-policy and
 alignment outcomes — MUST be stored on the message. See [data model](../storage/data-model.md). They feed
 both this origin and the [debug view](../runtime/observability.md).
+
+**Whose verdict is stored.** Sift verifies no signature itself: the account's own server did, on delivery,
+and wrote its conclusion into the `Authentication-Results` header (RFC 8601). Anybody can write that header,
+so an adapter reports it only where it is the **topmost** one in the message and carries an authserv-id the
+adapter knows as the account's server — the receiving server adds its header above everything the message
+arrived with, so a sender's copy never sits above it. Anything else is no verdict, which is a null origin.
+Which authserv-id each adapter believes:
+
+| Adapter | Believes | Why |
+|---|---|---|
+| [Gmail](../mail/providers/gmail.md) | `mx.google.com` | The identifier Google's receiving servers write |
+| [JMAP](../mail/providers/jmap.md) | The host the account was added at | A self-hosted server writes its own host name; one configured to write another is believed by nothing, which is the strict direction |
+| [Microsoft Graph](../mail/providers/microsoft-graph.md) | Nothing — no verdict is reported | The service writes its verdict **without** an authserv-id, so nothing tells its header from one a sender wrote; and the header block it sits in is the one the envelope fetch leaves behind for cost |
+
+Alignment is strict — the policy-checked envelope domain is the From domain
+itself — except that the server's own DMARC pass for the From domain stands for a relaxed alignment where
+no signature passed, since relaxed alignment needs the public-suffix list the server has and Sift does not
+carry.
 
 ## D-37 — Known mail infrastructure is first-party when the origin is attested
 
