@@ -65,6 +65,22 @@ pub const fn uses_a_bundled_root_store() -> bool {
     false
 }
 
+/// The cryptography every connection is built from: *ring*, named explicitly rather than
+/// left to whichever provider the process happens to have installed.
+///
+/// D-125: classical key exchange only. rustls deprecates *ring*'s provider because it has no
+/// post-quantum hybrid group, and the provider that has one needs a C toolchain and CMake the
+/// vendored Linux build cannot rely on. The deprecation is that note and nothing else — the
+/// provider is not unsound — so it is admitted here, at its single call, and nowhere else.
+/// `expect` rather than `allow`, so the day the note is lifted the lint says to remove this.
+#[expect(
+    deprecated,
+    reason = "D-125 accepts classical key exchange; see deps/NOTES.md"
+)]
+fn crypto_provider() -> rustls::crypto::CryptoProvider {
+    rustls::crypto::ring::default_provider()
+}
+
 /// A byte counter shared between the socket and whoever asks about FR-36.
 #[derive(Debug, Clone, Default)]
 pub struct Meter {
@@ -159,11 +175,12 @@ impl Https {
     /// territory: a security guarantee that is absent **refuses** rather than degrading, so
     /// this returns an error rather than falling back to anything.
     pub fn to(host: &str) -> Result<Self, String> {
-        let verifier = rustls_platform_verifier::Verifier::new(
-            rustls::crypto::ring::default_provider().into(),
-        )
-        .map_err(|e| format!("the platform's trust store could not be consulted: {e}"))?;
-        let config = rustls::ClientConfig::builder()
+        let provider = Arc::new(crypto_provider());
+        let verifier = rustls_platform_verifier::Verifier::new(Arc::clone(&provider))
+            .map_err(|e| format!("the platform's trust store could not be consulted: {e}"))?;
+        let config = rustls::ClientConfig::builder_with_provider(provider)
+            .with_safe_default_protocol_versions()
+            .map_err(|e| format!("the TLS configuration could not be built: {e}"))?
             .dangerous()
             .with_custom_certificate_verifier(Arc::new(verifier))
             .with_no_client_auth();
@@ -472,6 +489,29 @@ mod tests {
         // D-30: a bundled store silently breaks every account behind an inspection proxy,
         // with a certificate error the user cannot act on.
         assert!(!uses_a_bundled_root_store());
+    }
+
+    #[test]
+    fn the_config_is_built_from_the_named_provider() {
+        // #184: the provider is passed in rather than taken from the process default, so
+        // what a connection negotiates cannot change with whatever else installed one.
+        let https = Https::to("example.com").unwrap();
+        let ring = crypto_provider();
+        let ours = https.config.crypto_provider();
+        assert_eq!(
+            ours.cipher_suites
+                .iter()
+                .map(|s| s.suite())
+                .collect::<Vec<_>>(),
+            ring.cipher_suites
+                .iter()
+                .map(|s| s.suite())
+                .collect::<Vec<_>>()
+        );
+        assert_eq!(
+            ours.kx_groups.iter().map(|g| g.name()).collect::<Vec<_>>(),
+            ring.kx_groups.iter().map(|g| g.name()).collect::<Vec<_>>()
+        );
     }
 
     #[test]
