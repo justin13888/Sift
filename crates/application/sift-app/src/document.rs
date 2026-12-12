@@ -15,6 +15,8 @@
 
 use sift_broker::broker::{Answer, Grant, Reason, Unavailable};
 use sift_foundation::identity::LocalId;
+/// D-39's state, as a shell's boundary reads it off a [`Document`].
+pub use sift_mime::select::{Scheme, Sealed, Wrapper};
 
 use crate::App;
 
