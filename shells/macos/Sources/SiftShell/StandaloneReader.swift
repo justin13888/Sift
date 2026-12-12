@@ -39,6 +39,11 @@ final class StandaloneReader: NSWindowController {
         reader.beginFind()
     }
 
+    /// `read.show-plain-text` — FR-9, in this window's own reader.
+    func showPlainText() {
+        reader.togglePlainText(app: app)
+    }
+
     @available(*, unavailable)
     required init?(coder: NSCoder) { nil }
 }

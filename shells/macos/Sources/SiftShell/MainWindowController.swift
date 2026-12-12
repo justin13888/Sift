@@ -333,6 +333,11 @@ final class MainWindowController: NSObject, NSWindowDelegate {
         reader.beginFind()
     }
 
+    /// `read.show-plain-text` — FR-9, in this window's reader.
+    func showPlainText() {
+        reader.togglePlainText(app: app)
+    }
+
     /// Whether this is the window the keyboard is in, so a reader action reaches the reader
     /// the user is looking at.
     var isKey: Bool { window?.isKeyWindow == true }

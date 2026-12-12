@@ -2306,6 +2306,24 @@ SiftStatus sift_document_unsubscribe(SiftApp *app,
                                      SiftLink *out);
 
 /**
+ * FR-9's plain-text view of an open document: the text a reader sees, read back from the
+ * sanitized tree with a line break wherever a block begins or ends.
+ *
+ * **Inert text, never markup.** A shell draws it as text in a native view and never hands it
+ * to the body view, so N-1 and the no-script rule hold by construction rather than by
+ * escaping. It is the same text D-81 indexes, so the view and the search agree on what the
+ * message says. Empty where the message is sealed (D-39), which the shell already knows from
+ * `SiftDocument::sealed`.
+ *
+ * The string borrows from the document and is valid until [`sift_close_document`], the
+ * same lifetime as the HTML it was read from.
+ *
+ * # Safety
+ * `app` and `out` must be valid; `token` must point to `token_len` bytes of UTF-8.
+ */
+SiftStatus sift_document_text(SiftApp *app, const uint8_t *token, size_t token_len, SiftStr *out);
+
+/**
  * FR-10's list. **Nothing is downloaded** — this reads the structure the sync already has.
  *
  * The rows are held per message and replaced on each call, so a shell that lists twice sees

@@ -68,6 +68,8 @@ This is the first release, so everything is new. Sift can:
   the message says what was blocked, and can load a message's images once when you ask (FR-8,
   FR-29, NFR-20).
 - Adapt a light message to dark mode, following the system's *Increase contrast* setting (FR-31).
+- Show a message as plain text with *Show Plain Text* (⌥⌘P), in place of the rendered body
+  (FR-9).
 - Save attachments. A saved file is marked as downloaded, so macOS checks it before it opens
   (FR-10, NFR-49).
 - Say that an encrypted or opaque-signed message (S/MIME or OpenPGP) cannot be read, naming its
@@ -136,8 +138,8 @@ issue number is where the fix is tracked.
 
 **Reading**
 
-- **Some menu items never appear.** *Show Plain Text* and *Show Raw Source*
-  wait on FR-9's two views (#197).
+- **Some menu items never appear.** *Show Raw Source* waits on fetching a message's
+  source on request (#213).
 - **Images can be loaded once, but not always for a sender.** No sender is verified yet, so
   neither *Always Load Images From Sender* nor the bar's *Always Load From This Sender* appears
   (#198).

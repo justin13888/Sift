@@ -645,6 +645,16 @@ final class ApplicationShell: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 (windows.first(where: \.isKey) ?? windows.first)?.findInMessage()
             }
             return
+        case "read.show-plain-text":
+            // FR-9: the open document's text, drawn natively in the reader the keyboard is in.
+            // Nothing is invoked across the boundary but the read of that text — showing a
+            // view mutates nothing, so there is no intent behind it.
+            if let reader = standaloneReaders.first(where: { $0.window?.isKeyWindow == true }) {
+                reader.showPlainText()
+            } else {
+                (windows.first(where: \.isKey) ?? windows.first)?.showPlainText()
+            }
+            return
         case "search.narrow-to-account":
             windows.first?.narrowSearchToAccount()
             return

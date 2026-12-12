@@ -29,6 +29,15 @@ use crate::App;
 pub struct Document {
     /// Post-sanitization HTML. A raw provider payload never reaches a shell.
     pub html: String,
+    /// FR-9's plain-text view: the text a reader sees, read back from the **sanitized** tree
+    /// with a line break wherever a block begins or ends.
+    ///
+    /// The same text D-81 indexes, so the view and the search agree on what the message says.
+    /// For a `text/plain` part it is that part verbatim, because the pipeline escapes plain
+    /// text into one `pre` block rather than parsing it. It is inert: a shell draws it as text
+    /// and never hands it to the body view, so it carries no markup to interpret. Empty where
+    /// the message is sealed.
+    pub text: String,
     /// D-28's per-document capability token. Unguessable, and revoked at navigation.
     pub token: String,
     /// Every position in the document that would fetch something, refused or not.
@@ -335,6 +344,7 @@ impl App {
 
         Ok(Document {
             html: rendered.html,
+            text: rendered.text,
             token: rendered.token.as_str().to_owned(),
             fetching_positions: rendered.positions.len(),
             blocked: withheld.len(),

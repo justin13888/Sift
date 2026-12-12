@@ -182,12 +182,10 @@ pub const ACTIONS: &[Action] = &[
     // through `sift_thread_rows`, and whether a thread is open is the shell's own state.
     act("read.expand-thread", Scope::Thread),
     act("read.collapse-thread", Scope::Thread),
-    // FR-9's two views wait on the boundary carrying either text (#197).
-    not_yet(
-        "read.show-plain-text",
-        Scope::OpenMessage,
-        "the pipeline offers one rendering across this boundary, and it is the sanitized one",
-    ),
+    // FR-9's plain-text view crosses as `sift_document_text`, the sanitized tree's text, and
+    // a shell draws it natively rather than through the body view. The raw source waits on a
+    // whole-message fetch the fetch discipline does not yet permit (#213).
+    act("read.show-plain-text", Scope::OpenMessage),
     not_yet(
         "read.show-raw-source",
         Scope::OpenMessage,
@@ -505,6 +503,28 @@ mod tests {
     }
 
     #[test]
+    fn show_plain_text_is_offered_exactly_when_a_message_is_open() {
+        // FR-9: the plain-text view reads the open document's text through
+        // `sift_document_text`, so it is reachable wherever a message is open and nowhere else.
+        let plain = by_id("read.show-plain-text").expect("in the register");
+        assert_eq!(plain.reach, Reach::Now);
+        assert_eq!(plain.mutates, None, "showing a view mutates nothing");
+        let open = Context {
+            selection_len: 1,
+            selection_is_thread: false,
+            has_open_message: true,
+            has_window: true,
+            capabilities: None,
+        };
+        let closed = Context {
+            has_open_message: false,
+            ..open
+        };
+        assert!(plain.is_available(&open));
+        assert!(!plain.is_available(&closed), "there is no message to show");
+    }
+
+    #[test]
     fn an_action_nothing_can_perform_is_absent_whatever_the_account_declares() {
         // D-98's rule is that an unavailable action is absent rather than greyed, and until
         // `Reach` existed the mechanism could only express scope and capability — so an action
@@ -516,7 +536,10 @@ mod tests {
             has_window: true,
             capabilities: None,
         };
-        for id in ["read.show-raw-source", "read.show-plain-text"] {
+        for id in [
+            "read.show-raw-source",
+            "read.allow-remote-content-for-sender",
+        ] {
             let action = by_id(id).expect("in the register");
             assert!(
                 matches!(action.reach, Reach::NotYet(_)),
@@ -552,8 +575,7 @@ mod tests {
             .map(|a| a.id)
             .collect();
         let expected: BTreeSet<&str> = [
-            // #197 — FR-9's plain-text and raw-source views.
-            "read.show-plain-text",
+            // #213 — FR-9's raw-source view.
             "read.show-raw-source",
             // #198 — no sender is attested.
             "read.allow-remote-content-for-sender",
