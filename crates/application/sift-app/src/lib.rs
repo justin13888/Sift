@@ -797,8 +797,7 @@ impl App {
         }
         let id = account.id;
         if self.container.is_some() {
-            self.broker
-                .store()
+            self.credentials
                 .write(id, sift_credentials::store::Item::Password, password)
                 .map_err(|e| e.to_string())?;
         }
@@ -1419,9 +1418,10 @@ impl App {
                 let server = account.server.clone().ok_or_else(|| {
                     format!("`{name}` has no server recorded, so it cannot be reached")
                 })?;
+                // The store `add_password_account` wrote it to: a password is not a token, so
+                // the broker has no part in it.
                 let password = match self
-                    .broker
-                    .store()
+                    .credentials
                     .read(id, sift_credentials::store::Item::Password)
                 {
                     Ok(password) => password,
@@ -3330,5 +3330,47 @@ mod tests {
                 .len(),
             1
         );
+    }
+
+    #[test]
+    fn a_server_account_with_no_stored_password_needs_authentication() {
+        // #191, FR-2: reconnecting a password account whose password the store does not hold
+        // latches *needs authentication* and asks for the password, rather than leaving an
+        // account that could only be removed. A new password ends it.
+        let scratch = Scratch(
+            std::env::temp_dir().join(format!("sift-app-password-missing-{}", std::process::id())),
+        );
+        let root = &scratch.0;
+        let _ = std::fs::remove_dir_all(root);
+        let keys = std::sync::Arc::new(Keys::default());
+        let mut app = App::new();
+        app.credentials = Credentials(Box::new(RefusesPasswords {
+            keys: keys.clone(),
+            refusing: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        }));
+        app.open_container(root).expect("container");
+        let kind = crate::authorize::password_kinds()
+            .next()
+            .expect("the register has a kind added by password")
+            .kind;
+        let id = app
+            .add_password_account("home", kind, "mail.example.test", "someone", "a-password")
+            .expect("added");
+        keys.delete(id, sift_credentials::store::Item::Password)
+            .expect("forgotten");
+        assert!(!app.account("home").expect("open").needs_authentication);
+
+        let why = app.reconnect("home").expect_err("no password is stored");
+        assert!(why.ends_with("Enter its password again."), "{why}");
+        assert!(
+            app.account("home").expect("open").needs_authentication,
+            "a missing password did not latch needs authentication"
+        );
+
+        app.set_password("home", "a-new-password")
+            .expect("password");
+        assert!(!app.account("home").expect("open").needs_authentication);
+        app.reconnect("home")
+            .expect("reconnected with the new password");
     }
 }
