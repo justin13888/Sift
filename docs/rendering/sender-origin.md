@@ -52,14 +52,16 @@ both this origin and the [debug view](../runtime/observability.md).
 and wrote its conclusion into the `Authentication-Results` header (RFC 8601). Anybody can write that header,
 so an adapter reports it only where it is the **topmost** one in the message and carries an authserv-id the
 adapter knows as the account's server — the receiving server adds its header above everything the message
-arrived with, so a sender's copy never sits above it. Anything else is no verdict, which is a null origin.
-Which authserv-id each adapter believes:
+arrived with, so a sender's copy never sits above it. A server that names nobody is believed only where it
+**renames** every header the message arrived with, and then only for the sole header left bearing the name,
+carrying no authserv-id. Anything else is no verdict, which is a null origin. Which header each adapter
+believes:
 
 | Adapter | Believes | Why |
 |---|---|---|
 | [Gmail](../mail/providers/gmail.md) | `mx.google.com` | The identifier Google's receiving servers write |
 | [JMAP](../mail/providers/jmap.md) | The host the account was added at | A self-hosted server writes its own host name; one configured to write another is believed by nothing, which is the strict direction |
-| [Microsoft Graph](../mail/providers/microsoft-graph.md) | Nothing — no verdict is reported | The service writes its verdict **without** an authserv-id, so nothing tells its header from one a sender wrote; and the header block it sits in is the one the envelope fetch leaves behind for cost |
+| [Microsoft Graph](../mail/providers/microsoft-graph.md) | The sole `Authentication-Results`, with no authserv-id — read one message at a time, and not yet asked for by the open path, so no verdict is stored yet | The service writes its verdict without an authserv-id and renames every earlier header to `Authentication-Results-Original`, so the one left is its own; two left means the rename did not happen. The header block it sits in costs several envelopes, so the envelope fetch leaves it behind |
 
 Alignment is strict — the policy-checked envelope domain is the From domain
 itself — except that the server's own DMARC pass for the From domain stands for a relaxed alignment where

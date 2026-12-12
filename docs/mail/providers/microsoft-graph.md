@@ -63,6 +63,34 @@ supported for production use. So the declared value is **folder move only**, and
 report that is secretly one. If the report call reaches the stable API, this row returns to *native
 report* by amendment.
 
+## Authentication verdict
+
+FR-28's verdict is the service's own `Authentication-Results`, which it writes **without an
+authserv-id** — so RFC 8601's rule of believing the header that names the account's server cannot be
+applied here, and [sender origin](../../rendering/sender-origin.md) takes a different one. Exchange Online
+**renames** every `Authentication-Results` a message arrives with to `Authentication-Results-Original`
+before it writes its own, so the one header left bearing the name is the service's. The adapter believes
+it only where it is the **only** one and carries **no** authserv-id; a second header bearing the name, or
+one naming a server, is no verdict.
+
+**How this was established.** The header blocks of an Exchange Online (Microsoft 365) university mailbox
+were read, about 3,500 messages, about 3,050 of them delivered from outside the organisation. Every inbound
+message carried exactly one `Authentication-Results`, always without an authserv-id; none carried two. About
+2,100 carried one to five `Authentication-Results-Original` headers, from the organisation's own filtering
+gateway, from senders' servers, and about a hundred with no identifier at all — so the rename reaches every
+header the message arrived with, whoever wrote it, not only those claiming the service's name. Most mail
+sent from inside the organisation carries the service's header too. An `ARC-Authentication-Results` naming
+`mx.microsoft.com` appeared on about 150 messages only, so it is not a general marker. **A personal Outlook.com mailbox has not been read**; it runs on the same
+service, and the rule fails closed if it differs, since two headers bearing the name are no verdict. The
+direction it cannot catch — a personal mailbox that neither renames nor stamps, delivering a sender's
+lone header — is the one QA on a personal account checks.
+
+**What it costs.** The header block cannot be narrowed to one header, and on this service it is about ten
+kilobytes before compression — several times the rest of the envelope. So the envelope fetch does not ask
+for it, and the adapter reads the verdict **one message at a time**, as a separate request for the block
+and the sender. Until the open path asks for it, a Microsoft account stores no verdict and its senders'
+origins stay null.
+
 ## Authorization
 
 A public client with PKCE and no secret, per [D-88](../../security/credentials.md), returning through
