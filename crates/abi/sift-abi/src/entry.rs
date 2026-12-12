@@ -3400,15 +3400,12 @@ pub unsafe extern "C" fn sift_allow_remote_content(
                 app.allow_remote_content_once(message);
                 return app.resources.allow_once(name).then_some(()).ok_or(());
             }
-            let broker = &mut app.resources;
-            let origin = broker.origin_of(name).ok_or(())?;
             // **Refusing is refusing.** `allow_once` used to run either way, so a call the
             // boundary answered `Failed` still left the open document fetch-permitted — a
-            // refusal that granted the thing it refused.
-            if !broker.allow_origin(&origin) {
-                return Err(());
-            }
-            Ok(())
+            // refusal that granted the thing it refused. The allowance is written to the
+            // account's store before it is granted, so one that cannot outlive the process
+            // is refused rather than granted for this run only (#219).
+            app.allow_sender_durably(message, name).map_err(|_| ())
         })
     }
 }

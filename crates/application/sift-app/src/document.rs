@@ -212,6 +212,51 @@ impl App {
             })
     }
 
+    /// FR-8's *always allow* — the sender of the live document `token` names, recorded in the
+    /// account that holds `message` and then granted.
+    ///
+    /// **Written through before it is granted.** The row in `sender_allowlist` is what the
+    /// next launch reads back ([`App::restore_sender_allowances`]); granting first and failing
+    /// to write would be an allowance that silently ends at the next restart, which is the
+    /// defect #219 records. A refused write therefore grants nothing.
+    ///
+    /// Keyed on the origin the document rendered under, never a displayed sender, through the
+    /// broker's own key derivation — so the stored key is the one the gate compares against.
+    ///
+    /// # Errors
+    /// The token names no live document, its origin cannot carry a durable allowance, no
+    /// account holds the message, or the store refused the write.
+    pub fn allow_sender_durably(&mut self, message: LocalId, token: &str) -> Result<(), String> {
+        let origin = self
+            .resources
+            .origin_of(token)
+            .ok_or("the document is no longer open")?;
+        let key = sift_broker::broker::Broker::durable_key(&origin)
+            .ok_or("this sender is not attested, so there is nothing to allow")?;
+        let owner = self
+            .owner_of_stored(message)
+            .ok_or("no account holds this message")?;
+        let account = self
+            .accounts
+            .get(&owner)
+            .ok_or("no account holds this message")?;
+        let now = i64::try_from(self.clock.wall_millis()).unwrap_or(i64::MAX);
+        account
+            .store
+            .store
+            .execute(
+                "INSERT INTO sender_allowlist (attested_origin, allowed_at_millis)
+                 VALUES (?1, ?2) ON CONFLICT(attested_origin) DO NOTHING",
+                rusqlite::params![key, now],
+            )
+            .map_err(|e| e.to_string())?;
+        if self.resources.allow_origin(&origin) {
+            Ok(())
+        } else {
+            Err("this sender is not attested, so there is nothing to allow".to_owned())
+        }
+    }
+
     /// Whether the open message's sender can carry FR-8's durable allowance.
     ///
     /// The action register's context bit for `read.allow-remote-content-for-sender`, asked of
