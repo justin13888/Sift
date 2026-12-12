@@ -2,7 +2,7 @@
 
 The abstraction every provider is reached through.
 
-**Owns:** D-12, D-13, D-30, D-87, FR-5, FR-37.
+**Owns:** D-12, D-13, D-30, D-87, D-125, FR-5, FR-37.
 
 ## The rule
 
@@ -258,6 +258,30 @@ about once.
 **Contestable because:** the platform stack would make trust behaviour exactly right by construction, and
 would match what the user's other mail clients do on the same machine. That is a real argument for
 consistency; it is outweighed here by keeping a parser of remote input in Rust.
+
+## D-125 — Classical key exchange, from a provider that needs no C toolchain
+
+**Chosen:** classical key exchange with forward secrecy, from a cryptography provider that builds with
+no C toolchain, named explicitly where a connection is configured.
+**Rejected:** a post-quantum hybrid key exchange from a provider that needs a C toolchain and a
+build-system generator at build time; inheriting whichever provider the process happens to have
+installed.
+
+**Why.** D-33's Linux channel builds from vendored sources with no network, and the provider offering
+the hybrid group cannot be relied on to build there. The gap is confidentiality against an adversary who
+records traffic now and can break classical key exchange later; it is not an impersonation or downgrade
+anyone can mount today, because certificate and handshake signatures are verified exactly as D-30
+requires. A present, certain cost to the build is traded for a speculative one.
+
+The provider is named at the one place a connection is configured and handed to both the trust-store
+verifier and the connection, so what a connection negotiates cannot change because some other part of
+the process installed a different default.
+
+**Contestable because:** mail recorded in transit today is exposed to that future adversary for as long
+as the mail is worth reading, and the major mail providers already offer a hybrid group Sift will not
+negotiate. The build constraint belongs to the Linux channel alone, so macOS pays for it without needing
+it. **Revisit** when the chosen provider gains a hybrid group, or when the vendored build can compile the
+other one.
 
 ## FR-5 — Special-use folders resolve semantically
 
