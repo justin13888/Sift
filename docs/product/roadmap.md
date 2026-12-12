@@ -2,7 +2,7 @@
 
 Phasing, and what each phase is allowed to leave unproven.
 
-**Owns:** D-105.
+**Owns:** D-105, D-124.
 
 The ordering principle: **prove the risks that can kill the design before building on top of them.** A
 client that becomes fast later never does, so performance and resource targets are gates on every phase
@@ -112,6 +112,59 @@ subsystem, not an adapter method. See [mutations](../mail/mutations.md).
 
 Unified inbox, memory-pressure shed tiers L1 through L3, accessibility, and the visual-regression corpus.
 Auto-update is absent from this list because [D-33](platforms-and-distribution.md) removed it.
+
+## Alpha — the maintainer's own mailboxes
+
+**Chosen (D-124):** a build may be offered for installation before any phase is complete, and
+such a build is an **alpha**. It is a stage of release, not a phase: it has no row in the coverage
+table, it ships whatever is built at its revision, and **it declares no phase complete** — P0
+included. The first is 0.1.0.
+
+- **macOS only** — the universal, Developer ID signed and notarized build through the Cask
+  channel ([D-33](platforms-and-distribution.md), [D-46](platform-baseline.md)). The Linux shell is
+  deferred, and so is every Linux half of a P0 spike below.
+- **For the maintainer.** Its one tester is the person who maintains it, testing their own
+  mailboxes against the release QA checklist kept with the packaging. It is not offered to
+  anyone else, and it makes no claim a stranger could rely on.
+- **Google accounts on the test-user list only.** The Google client is unverified, so only the
+  accounts listed on it can sign in, and each signs in again every seven days — see
+  [R-1](../open-questions.md), answered as deferred to general availability.
+- **Whatever providers the build has clients for**, plus every kind added by server address and
+  password, which needs none. A provider with no client is absent from the build rather than
+  offered and broken, and the release task names it.
+
+**It is held to the Standing gates and to nothing else.** The Standing row is true of every commit,
+so it is true of an alpha; the phase gates are not, because no phase is being declared complete.
+The requirements an alpha happens to meet are not thereby met for any phase: a phase is still
+complete only when its gates are measured against the [reference environment](reference-environment.md),
+and a maintainer's QA run on their own machine is an observation, not that measurement.
+
+**P0 items that remain open** at the first alpha. Each still gates every phase after P0, and an
+alpha shipping while it is open is the exception D-124 makes, not a waiver of it:
+
+| Spike | What remains open |
+|---|---|
+| Hardened body webview | The WebKitGTK half, deferred with the Linux shell |
+| Memory soak harness with allocation attribution | The 72-hour unattended run, and NFR-44's figure of record; a shipped build also does not yet attribute its allocations, so it reports no per-subsystem figure |
+| Toolkit residue, and a warm body view alongside it | All of it on Linux; the Intel figures and the reference-rig measurement on macOS; and the re-derivation of NFR-8, NFR-9 and the reading peak together ([Q-12](../open-questions.md)) |
+| Sandboxed login-item residency on macOS | One login cycle actually starting the sandboxed build, and it syncing and notifying with no window |
+| Non-script content sizing and find-in-message | The WebKitGTK half, deferred with the Linux shell |
+| The accessibility tree crossing the body view | The Linux half, deferred with the Linux shell |
+
+The Google verification spike is the only one passed in full. P0's gates — NFR-8 and NFR-9 as
+derivation, NFR-12, NFR-44 and NFR-45 as conformance — are none of them met.
+
+**Rejected:** declaring P0 complete on its macOS halves so that a release could follow it, which
+would make the derivation gate D-105 defines satisfiable by half a measurement; withholding every
+installable build until P1's gates are met, which leaves the only person able to test the hostile
+and real-mailbox paths on real mail without a signed, sandboxed build to test them on; and giving
+the alpha a phase of its own, which would put a row in the coverage table that ships nothing and
+gates nothing.
+
+**Contestable because:** a release no phase gate holds can regress any requirement outside the
+Standing row without a gate noticing, and the one check left — a QA run by its own maintainer — is
+the self-certification D-105 refuses for phases. What bounds it is the audience: one person, who
+knows what is unproven because this section lists it.
 
 ## Coverage
 
