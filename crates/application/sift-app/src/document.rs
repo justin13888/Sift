@@ -53,10 +53,10 @@ pub struct Document {
     pub withheld: Vec<Withheld>,
     /// Whether "always load from this sender" has anything to key a durable allowance on.
     ///
-    /// False where the synthetic origin is null — which is every unauthenticated message, and
-    /// therefore most of them until D-11's authentication inputs are wired. The control is
-    /// **absent** rather than disabled in that case, because an allowance keyed on nothing
-    /// would apply to everyone.
+    /// True exactly where FR-28's stored results attest the sender (D-11's first or second
+    /// priority). False otherwise — a null origin has nothing to key on, and an unauthenticated
+    /// `From` domain has something forgeable. The control is **absent** rather than disabled in
+    /// that case, because an allowance keyed on nothing would apply to everyone.
     pub may_always_allow: bool,
     /// Links, as the confirmation sheet must show them.
     pub links: Vec<Link>,
@@ -200,6 +200,30 @@ pub struct Withheld {
 }
 
 impl App {
+    /// D-11's synthetic origin for a stored message, from FR-28's stored results.
+    ///
+    /// Null where no account holds the message or nothing was stored for it.
+    #[must_use]
+    pub fn origin_of_stored(&self, id: LocalId) -> sift_block::origin::Origin {
+        self.owner_of_stored(id)
+            .and_then(|owner| self.accounts.get(&owner))
+            .map_or(sift_block::origin::Origin::Null, |account| {
+                stored_origin(account, id)
+            })
+    }
+
+    /// Whether the open message's sender can carry FR-8's durable allowance.
+    ///
+    /// The action register's context bit for `read.allow-remote-content-for-sender`, asked of
+    /// the same origin [`App::open_document`] renders under and the same predicate that sets
+    /// [`Document::may_always_allow`] — so D-98's absent-not-disabled holds for the menu item
+    /// exactly where it holds for the bar's button.
+    #[must_use]
+    pub fn open_sender_attested(&self) -> bool {
+        self.open_message
+            .is_some_and(|m| self.origin_of_stored(m).can_carry_a_durable_allowance())
+    }
+
     /// Fetch a message's chosen part and run it through the seven stages.
     ///
     /// **Structure first, and then one part.** The structure costs a few kilobytes; a forty
@@ -254,11 +278,13 @@ impl App {
 
         // Bound before the context borrows it, because whether an allowance has anything to
         // key on is a property of the origin rather than of the render.
-        let context_origin = sift_block::origin::Origin::Null;
+        //
+        // **D-11's origin, from FR-28's stored results** — the same function the action
+        // register asks through [`App::open_sender_attested`], so the menu item and the bar's
+        // button cannot disagree about whether a sender is attested. Where nothing was stored
+        // the origin is null and every resource is third-party under the strictest rules.
+        let context_origin = stored_origin(account, id);
         let mut context = sift_pipeline::Context {
-            // Nothing has authenticated this message yet, so the origin is null and every
-            // resource is third-party under the strictest rules. D-11's fourth priority is
-            // exactly this case, and it is the correct answer rather than a placeholder.
             origin: context_origin.clone(),
             blocker: Some(&self.filter),
             dark,
@@ -278,7 +304,7 @@ impl App {
             let _ = index_body(account, id, &rendered.text, &names);
         }
 
-        // Nothing keys a durable allowance while the origin is null, so the control that
+        // Nothing keys a durable allowance unless the origin is attested, so the control that
         // would set one is absent rather than present and ineffective.
         // **Asked of the origin, not re-derived here.** This used to spell the predicate out
         // as "not null", and when the boundary tightened to "attested" the two disagreed —
@@ -599,6 +625,55 @@ fn remote_target(url: &str) -> Option<(String, String)> {
 ///
 /// # Errors
 /// The store refused.
+/// D-11's priority order over one message's stored FR-28 row.
+///
+/// - **Priority 1:** a passing signature's domain, as stored.
+/// - **Priority 2:** the sender-policy check passed **and** aligned with the `From` domain.
+///   The envelope sender's domain is not stored, and alignment is what says the `From`
+///   domain stands for it; a pass that did not align attests a domain this row cannot name,
+///   so it attests nothing here.
+/// - **Priority 3 is not taken.** An unauthenticated `From` domain cannot carry FR-8's
+///   allowance, and making it the blocking origin for every message with no stored row would
+///   change what the content blocker treats as first-party for most mail at once. Absent a
+///   row, the origin stays null — the strictest answer.
+///
+/// No row, an unreadable one, or a domain that is blank is null.
+fn stored_origin(account: &crate::OpenAccount, id: LocalId) -> sift_block::origin::Origin {
+    use sift_block::origin::{Authentication, Origin};
+    let row = account.store.store.query_row(
+        "SELECT a.signing_domain, a.sender_policy_pass, a.alignment_pass, m.sender
+         FROM authentication_result a JOIN message m ON m.id = a.message_id
+         WHERE a.message_id = ?1",
+        rusqlite::params![id.to_bytes().to_vec()],
+        |r| {
+            Ok((
+                r.get::<_, Option<String>>(0)?,
+                r.get::<_, Option<i64>>(1)?,
+                r.get::<_, Option<i64>>(2)?,
+                r.get::<_, String>(3)?,
+            ))
+        },
+    );
+    let Ok((signing, policy, aligned, sender)) = row else {
+        return Origin::Null;
+    };
+    let domain = |d: &str| {
+        let d = d.trim().trim_end_matches('.').to_ascii_lowercase();
+        (!d.is_empty()).then_some(d)
+    };
+    let aligned_policy = policy == Some(1) && aligned == Some(1);
+    let envelope_domain = aligned_policy
+        .then(|| sift_provider::rfc5322::address_of(&sender))
+        .flatten()
+        .and_then(|address| address.split_once('@').and_then(|(_, d)| domain(d)));
+    Origin::derive(&Authentication {
+        signing_domain: signing.as_deref().and_then(domain),
+        sender_policy_passed: envelope_domain.is_some(),
+        envelope_domain,
+        from_domain: None,
+    })
+}
+
 pub(crate) fn index_body(
     account: &crate::OpenAccount,
     id: LocalId,
@@ -780,6 +855,82 @@ mod tests {
         app.resources.shed();
         app.resources_under_tier();
         assert!(app.document_owners.is_empty(), "a shed's tokens were kept");
+    }
+
+    /// #198: the origin a document renders under is derived from FR-28's stored row, and
+    /// only an attested one offers FR-8's durable control — on the document and on the
+    /// action register's context bit alike.
+    #[test]
+    fn a_stored_authentication_result_attests_the_sender() {
+        use sift_block::origin::{Confidence, Origin};
+        let mut app = App::new();
+        app.add_replayed_account("mail").expect("added");
+        app.sync("mail", 5).expect("sync");
+        let listed = crate::list_messages(app.account("mail").expect("open")).expect("list");
+        let id = listed
+            .iter()
+            .map(|(m, _)| *m)
+            .find(|m| app.open_document(*m, false, false).is_ok())
+            .expect("the corpus has a message that opens");
+        let record = |app: &mut App, signing: Option<&str>, policy: i64, aligned: i64| {
+            app.account("mail")
+                .expect("open")
+                .store
+                .store
+                .execute(
+                    "INSERT OR REPLACE INTO authentication_result
+                         (message_id, signing_domain, sender_policy_pass, alignment_pass)
+                     VALUES (?1, ?2, ?3, ?4)",
+                    rusqlite::params![id.to_bytes().to_vec(), signing, policy, aligned],
+                )
+                .expect("recorded");
+        };
+        app.open_message = Some(id);
+
+        // Nothing stored: null, and neither control is offered.
+        assert_eq!(app.origin_of_stored(id), Origin::Null);
+        assert!(
+            !app.open_document(id, false, false)
+                .unwrap()
+                .may_always_allow
+        );
+        assert!(!app.open_sender_attested());
+
+        // A sender-policy pass that did not align names no domain this row can hold.
+        record(&mut app, None, 1, 0);
+        assert_eq!(app.origin_of_stored(id), Origin::Null);
+        assert!(!app.open_sender_attested());
+
+        // An aligned pass attests the `From` domain, by policy.
+        record(&mut app, None, 1, 1);
+        assert!(matches!(
+            app.origin_of_stored(id),
+            Origin::Synthetic {
+                confidence: Confidence::AttestedByPolicy,
+                ..
+            }
+        ));
+        assert!(app.open_sender_attested());
+
+        // A passing signature attests its own domain, and the control is offered.
+        record(&mut app, Some(" Signer.TEST. "), 0, 0);
+        assert_eq!(
+            app.origin_of_stored(id),
+            Origin::Synthetic {
+                domain: "signer.test".to_owned(),
+                confidence: Confidence::Attested,
+            }
+        );
+        let document = app.open_document(id, false, false).expect("opened");
+        assert!(document.may_always_allow);
+        assert!(app.open_sender_attested());
+        // The broker keys the durable allowance on the same origin the document rendered under.
+        let origin = app.resources.origin_of(&document.token).expect("live");
+        assert!(app.resources.allow_origin(&origin));
+
+        // Closing the message closes the menu item with it.
+        app.open_message = None;
+        assert!(!app.open_sender_attested());
     }
 
     fn described(id: &str, media_type: &str, filename: Option<&str>) -> PartDescriptor {
