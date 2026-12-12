@@ -1,5 +1,6 @@
 import AppKit
 import CSift
+import Network
 import ServiceManagement
 
 /// The shell that is resident for the life of the process.
@@ -150,6 +151,10 @@ final class ApplicationShell: NSObject, NSApplicationDelegate, NSMenuDelegate {
         app = OpaquePointer(handle)
         installRegisterMenu()
 
+        // D-14: the network reaches the layer from here, and only once there is a layer to
+        // tell — the monitor's first answer arrives as soon as it starts.
+        installPathMonitor()
+
         addFixtureAccountIfAsked()
 
         // An ordinary launch opens a window; what differs is what the window is *for*. The
@@ -224,6 +229,8 @@ final class ApplicationShell: NSObject, NSApplicationDelegate, NSMenuDelegate {
         // a pressure event already queued on the main loop would call into a freed layer.
         pressureSource?.cancel()
         pressureSource = nil
+        pathMonitor?.cancel()
+        pathMonitor = nil
         if let app { _ = sift_shutdown(UnsafeMutablePointer(app)) }
         // Cleared, so anything that still holds this shell cannot reach a freed pointer.
         app = nil
@@ -278,6 +285,28 @@ final class ApplicationShell: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         source.resume()
         pressureSource = source
+    }
+
+    /// D-14's macOS backend: the platform's path monitor, **subscribed to rather than polled**,
+    /// for the reason the pressure source is.
+    ///
+    /// Held for the life of the process and cancelled before the layer goes, like the
+    /// pressure source. It reports facts; the layer resolves the tier from them, so the six
+    /// rows of D-58's table are decided in one place for both shells.
+    private var pathMonitor: NWPathMonitor?
+
+    private func installPathMonitor() {
+        let monitor = NWPathMonitor()
+        monitor.pathUpdateHandler = { [weak self] path in
+            guard let self, let app = self.app else { return }
+            _ = sift_set_network_conditions(
+                UnsafeMutablePointer(app), NetworkReport.conditions(of: path))
+            // The settings window shows the tier, and it has just changed under it. Only that
+            // line is redrawn: rebuilding the window would take a half-typed value with it.
+            self.settingsWindow?.refreshNetwork()
+        }
+        monitor.start(queue: .main)
+        pathMonitor = monitor
     }
 
     // MARK: - The always-on surface
@@ -1541,3 +1570,67 @@ enum LoginItem {
     }
 }
 
+
+/// D-14's reading of one `NWPath` — facts only, for the layer to resolve a tier from.
+enum NetworkReport {
+    static func conditions(of path: NWPath) -> SiftNetworkConditions {
+        let reachability: UInt32
+        switch path.status {
+        case .satisfied: reachability = UInt32(SIFT_REACH_ONLINE)
+        // A path that exists once something brings it up — an on-demand VPN, say.
+        case .requiresConnection: reachability = UInt32(SIFT_REACH_LIMITED)
+        default: reachability = UInt32(SIFT_REACH_OFFLINE)
+        }
+
+        let link: UInt32
+        if path.usesInterfaceType(.wiredEthernet) {
+            link = UInt32(SIFT_LINK_WIRED)
+        } else if path.usesInterfaceType(.wifi) {
+            link = UInt32(SIFT_LINK_WIFI)
+        } else if path.usesInterfaceType(.cellular) {
+            link = UInt32(SIFT_LINK_CELLULAR)
+        } else {
+            link = UInt32(SIFT_LINK_UNKNOWN)
+        }
+
+        // **The platform's answer, never a guess of ours.** `isExpensive` is how the system
+        // marks cellular and personal-hotspot paths, so it is metered where it says so. Where
+        // it does not, *not metered* is believed only for a wired or wifi link — the
+        // platform's resolution for a link it can classify — and every other link stays
+        // unknown, which D-14 and NFR-30 turn into Conservative. A wifi network the platform
+        // misjudges is corrected by marking it Low Data Mode, which arrives as constrained.
+        let metered: UInt32
+        if path.isExpensive {
+            metered = UInt32(SIFT_METERED_YES)
+        } else if link == UInt32(SIFT_LINK_WIRED) || link == UInt32(SIFT_LINK_WIFI) {
+            metered = UInt32(SIFT_METERED_NO)
+        } else {
+            metered = UInt32(SIFT_METERED_UNKNOWN)
+        }
+
+        // No network identity: the path monitor offers none, and the one macOS has — the
+        // wifi network's name — needs location permission a mail client should not ask for.
+        // FR-35's per-network override waits on one.
+        return SiftNetworkConditions(
+            reachability: reachability,
+            link: link,
+            metered: metered,
+            constrained: path.isConstrained ? 1 : 0,
+            network_identity: SiftStr(ptr: nil, len: 0))
+    }
+
+    /// D-58's tier, in the words a person reads.
+    static func words(forTier tier: UInt32) -> String {
+        switch tier {
+        case UInt32(SIFT_TIER_UNRESTRICTED): return "Unrestricted — unmetered network"
+        case UInt32(SIFT_TIER_CONSERVATIVE):
+            return "Conservative — metered or unknown network; bodies are fetched when opened"
+        case UInt32(SIFT_TIER_MINIMAL): return "Minimal — metered or Low Data Mode"
+        case UInt32(SIFT_TIER_OFFLINE_PORTAL):
+            return "Offline — the network is asking you to sign in to it"
+        case UInt32(SIFT_TIER_OFFLINE_NO_PATH): return "Offline — no network connection"
+        case UInt32(SIFT_TIER_PAUSED): return "Paused"
+        default: return "Unknown"
+        }
+    }
+}

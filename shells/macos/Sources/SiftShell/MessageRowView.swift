@@ -89,12 +89,16 @@ final class MessageRowView: NSTableCellView {
         if row.threadCount > 1 { trailing.append("\(row.threadCount)") }
         // D-4: a message in two accounts is **marked, not joined**.
         if row.duplicateAcrossAccounts { trailing.append("⧉") }
+        // FR-21: a result only the provider's search found says so, in words, because merging
+        // two sources without saying which is which is the mistake the requirement is about.
+        if row.fromServer { trailing.append("On server") }
         marks.stringValue = trailing.joined(separator: "  ")
 
         // NFR-27. The row is one thing to a screen reader, and it announces what a sighted
         // reader sees in the order they see it.
         setAccessibilityLabel(
             "\(row.unread ? "Unread. " : "")\(row.sender). \(row.subject). \(row.snippet)"
+                + (row.fromServer ? " Found by the server's search." : "")
         )
         setAccessibilityRole(.row)
     }
