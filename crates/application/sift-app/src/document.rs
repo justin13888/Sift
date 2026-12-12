@@ -615,27 +615,17 @@ fn remote_target(url: &str) -> Option<(String, String)> {
     Some((host, target))
 }
 
-/// Write a message's body text and attachment filenames into its index entry — D-81's
-/// first-fetch half.
-///
-/// Into the entry the message row already has: envelope fields arrived with the row at ingest,
-/// and this adds what only a fetch can supply. Written in the index's normalization form, the
-/// same one NFR-54 applies, so the text the index holds is the text it tokenized. Nothing is
-/// written where the entry already holds exactly this, so reopening a message costs no write.
-///
-/// # Errors
-/// The store refused.
 /// D-11's priority order over one message's stored FR-28 row.
 ///
 /// - **Priority 1:** a passing signature's domain, as stored.
 /// - **Priority 2:** the sender-policy check passed **and** aligned with the `From` domain.
-///   The envelope sender's domain is not stored, and alignment is what says the `From`
-///   domain stands for it; a pass that did not align attests a domain this row cannot name,
-///   so it attests nothing here.
-/// - **Priority 3 is not taken.** An unauthenticated `From` domain cannot carry FR-8's
-///   allowance, and making it the blocking origin for every message with no stored row would
-///   change what the content blocker treats as first-party for most mail at once. Absent a
-///   row, the origin stays null — the strictest answer.
+///   FR-28 stores the policy and alignment outcomes but not the envelope sender's domain, and
+///   alignment is what says the `From` domain stands for it; a pass that did not align
+///   attests a domain this row cannot name, so it attests nothing here.
+/// - **Priority 3 is not taken yet** (#218). Nothing stores a row today, so taking the `From`
+///   domain wherever no row exists would change what the content blocker treats as
+///   first-party for every message at once — and an unauthenticated domain cannot carry FR-8's
+///   allowance either way. Absent a row the origin stays null, the strictest answer.
 ///
 /// No row, an unreadable one, or a domain that is blank is null.
 fn stored_origin(account: &crate::OpenAccount, id: LocalId) -> sift_block::origin::Origin {
@@ -674,6 +664,16 @@ fn stored_origin(account: &crate::OpenAccount, id: LocalId) -> sift_block::origi
     })
 }
 
+/// Write a message's body text and attachment filenames into its index entry — D-81's
+/// first-fetch half.
+///
+/// Into the entry the message row already has: envelope fields arrived with the row at ingest,
+/// and this adds what only a fetch can supply. Written in the index's normalization form, the
+/// same one NFR-54 applies, so the text the index holds is the text it tokenized. Nothing is
+/// written where the entry already holds exactly this, so reopening a message costs no write.
+///
+/// # Errors
+/// The store refused.
 pub(crate) fn index_body(
     account: &crate::OpenAccount,
     id: LocalId,

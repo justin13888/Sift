@@ -338,6 +338,11 @@ final class MainWindowController: NSObject, NSWindowDelegate {
         reader.togglePlainText(app: app)
     }
 
+    /// `read.allow-remote-content-for-sender` — FR-8, in this window's reader (#198).
+    func allowRemoteContentForSender() {
+        reader.allowRemoteContentForSender(app: app)
+    }
+
     /// Whether this is the window the keyboard is in, so a reader action reaches the reader
     /// the user is looking at.
     var isKey: Bool { window?.isKeyWindow == true }

@@ -424,6 +424,19 @@ final class ReaderViewController: NSViewController {
         show(showing, app: app)
     }
 
+    /// `read.allow-remote-content-for-sender` — the bar's *Always Load From This Sender*,
+    /// from the menu and the palette (#198). The same call, so the two cannot disagree; the
+    /// layer offers the action only where the open sender is attested, and refuses it anyway
+    /// where it is not.
+    func allowRemoteContentForSender(app: OpaquePointer?) {
+        _ = view
+        guard openToken != nil else {
+            NSSound.beep()
+            return
+        }
+        allowRemoteContent(durable: true, app: app)
+    }
+
     /// The token of the document on screen, for the consent calls above.
     private var openToken: String?
 

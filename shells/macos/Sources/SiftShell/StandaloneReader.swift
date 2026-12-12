@@ -44,6 +44,11 @@ final class StandaloneReader: NSWindowController {
         reader.togglePlainText(app: app)
     }
 
+    /// `read.allow-remote-content-for-sender` — FR-8, in this window's own reader (#198).
+    func allowRemoteContentForSender() {
+        reader.allowRemoteContentForSender(app: app)
+    }
+
     @available(*, unavailable)
     required init?(coder: NSCoder) { nil }
 }

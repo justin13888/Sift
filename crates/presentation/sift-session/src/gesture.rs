@@ -148,6 +148,7 @@ impl Session {
             selection_len: self.app().selection.len(),
             selection_is_thread: self.app().selection_is_thread(),
             has_open_message: self.app().open_message.is_some(),
+            open_sender_attested: self.app().open_sender_attested(),
             has_window: self.app().has_window,
             capabilities: capabilities.as_ref(),
         }

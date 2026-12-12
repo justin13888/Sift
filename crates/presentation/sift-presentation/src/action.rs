@@ -37,6 +37,9 @@ pub enum Scope {
     Selection,
     /// Requires an open message.
     OpenMessage,
+    /// Requires an open message whose sender D-11 attests — FR-8's durable allowance keys on
+    /// that origin, and an unattested one has nothing trustworthy to key on (#198).
+    AttestedSender,
     /// Requires a selection of exactly one message whose thread holds more than it — D-54's
     /// native rows (#199). A message that is its own thread has nothing to expand.
     Thread,
@@ -192,12 +195,12 @@ pub const ACTIONS: &[Action] = &[
         "a raw payload never crosses this boundary; FR-33's debug view is what shows the stages",
     ),
     act("read.toggle-dark-transform", Scope::OpenMessage),
-    // Every document opens with a null origin, so nothing is attested yet and the bar's own
-    // durable control is absent for the same reason (#198).
-    not_yet(
+    // FR-8's durable allowance, offered exactly where the blocked-content bar offers its own
+    // button: an open message whose stored authentication results attest the sender (#198).
+    // Absent otherwise, per D-98, because there is no sender to record the choice against.
+    act(
         "read.allow-remote-content-for-sender",
-        Scope::OpenMessage,
-        "the sender's origin is not attested, so there is no sender to record the choice against",
+        Scope::AttestedSender,
     ),
     // D-116: the engine's own find, driven from a native field in the reader. It needs no
     // script, which D-50 forbids in the body view, and no intent — nothing is mutated.
@@ -251,6 +254,9 @@ pub struct Context<'a> {
     /// Whether the selection is exactly one message whose thread holds more than it.
     pub selection_is_thread: bool,
     pub has_open_message: bool,
+    /// Whether the open message's sender is attested, so FR-8's durable allowance has an
+    /// origin to key on. False wherever no message is open.
+    pub open_sender_attested: bool,
     pub has_window: bool,
     /// The **intersection** of the capabilities of every account in the selection.
     ///
@@ -278,6 +284,7 @@ impl Action {
             Scope::Window => ctx.has_window,
             Scope::Selection => ctx.selection_len > 0,
             Scope::OpenMessage => ctx.has_open_message,
+            Scope::AttestedSender => ctx.has_open_message && ctx.open_sender_attested,
             Scope::Thread => ctx.selection_is_thread,
         };
         if !scope_ok {
@@ -337,6 +344,7 @@ mod tests {
             selection_len: 1,
             selection_is_thread: true,
             has_open_message: true,
+            open_sender_attested: true,
             has_window: true,
             capabilities: Some(c),
         }
@@ -423,6 +431,7 @@ mod tests {
             selection_len: 0,
             selection_is_thread: false,
             has_open_message: false,
+            open_sender_attested: false,
             has_window: true,
             capabilities: Some(&c),
         };
@@ -442,6 +451,7 @@ mod tests {
             selection_len: 0,
             selection_is_thread: false,
             has_open_message: false,
+            open_sender_attested: false,
             has_window: false,
             capabilities: None,
         };
@@ -468,6 +478,7 @@ mod tests {
             selection_len: 1,
             selection_is_thread: true,
             has_open_message: true,
+            open_sender_attested: true,
             has_window: true,
             capabilities: None,
         };
@@ -491,11 +502,13 @@ mod tests {
             selection_len: 1,
             selection_is_thread: true,
             has_open_message: true,
+            open_sender_attested: true,
             has_window: true,
             capabilities: None,
         };
         let closed = Context {
             has_open_message: false,
+            open_sender_attested: false,
             ..open
         };
         assert!(find.is_available(&open));
@@ -513,15 +526,52 @@ mod tests {
             selection_len: 1,
             selection_is_thread: false,
             has_open_message: true,
+            open_sender_attested: true,
             has_window: true,
             capabilities: None,
         };
         let closed = Context {
             has_open_message: false,
+            open_sender_attested: false,
             ..open
         };
         assert!(plain.is_available(&open));
         assert!(!plain.is_available(&closed), "there is no message to show");
+    }
+
+    #[test]
+    fn always_allow_from_sender_is_offered_exactly_when_the_open_sender_is_attested() {
+        // #198, FR-8: the durable allowance keys on an attested origin, so the menu item is
+        // absent — not greyed, D-98 — wherever the bar's own button is absent.
+        let allow = by_id("read.allow-remote-content-for-sender").expect("in the register");
+        assert_eq!(allow.reach, Reach::Now);
+        assert_eq!(
+            allow.mutates, None,
+            "an allowance is not a mailbox mutation"
+        );
+        let attested = Context {
+            selection_len: 1,
+            selection_is_thread: false,
+            has_open_message: true,
+            open_sender_attested: true,
+            has_window: true,
+            capabilities: None,
+        };
+        let unattested = Context {
+            open_sender_attested: false,
+            ..attested
+        };
+        // A stale bit with no message open still offers nothing.
+        let closed = Context {
+            has_open_message: false,
+            ..attested
+        };
+        assert!(allow.is_available(&attested));
+        assert!(
+            !allow.is_available(&unattested),
+            "nothing to key the allowance on"
+        );
+        assert!(!allow.is_available(&closed), "there is no open message");
     }
 
     #[test]
@@ -533,13 +583,12 @@ mod tests {
             selection_len: 1,
             selection_is_thread: true,
             has_open_message: true,
+            open_sender_attested: true,
             has_window: true,
             capabilities: None,
         };
-        for id in [
-            "read.show-raw-source",
-            "read.allow-remote-content-for-sender",
-        ] {
+        {
+            let id = "read.show-raw-source";
             let action = by_id(id).expect("in the register");
             assert!(
                 matches!(action.reach, Reach::NotYet(_)),
@@ -577,8 +626,6 @@ mod tests {
         let expected: BTreeSet<&str> = [
             // #213 — FR-9's raw-source view.
             "read.show-raw-source",
-            // #198 — no sender is attested.
-            "read.allow-remote-content-for-sender",
         ]
         .into_iter()
         .collect();
@@ -593,6 +640,7 @@ mod tests {
             selection_len: 1,
             selection_is_thread: true,
             has_open_message: false,
+            open_sender_attested: false,
             has_window: true,
             capabilities: None,
         };
