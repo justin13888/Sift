@@ -14,11 +14,24 @@ refused by providers outright.
 
 ### Password and hybrid authentication
 
-**A generic IMAP account authenticates with a password, and Sift MUST NOT try to know what kind it is.**
-An application-specific password, a device password and an ordinary one are indistinguishable at the
-protocol, and a client that guesses gets it wrong for some provider. It is a secret the user supplied, it
-goes in the credential store under NFR-23 like every other, and the provider's own guidance is what tells
-the user which to generate.
+**A generic IMAP account and a JMAP account authenticate with a password, and Sift MUST NOT try to know
+what kind it is.** An application-specific password, a device password and an ordinary one are
+indistinguishable at the protocol, and a client that guesses gets it wrong for some provider. It is a
+secret the user supplied, it goes in the credential store under NFR-23 like every other, and the
+provider's own guidance is what tells the user which to generate.
+
+**Such an account is added by a server address, a user name and a password, and needs no OAuth client.**
+A self-hosted server has no fixed host and usually no client registration to offer, so the address is the
+person's to type, and it is recorded per account so a restart reconnects to it. The address and the user
+name are not secrets and live in the account registry; the password is an item in the credential store and
+nowhere else, and FR-4's erasure destroys it by the same enumeration as every other item. The address is
+HTTPS only, verified through the OS trust store (D-30): a plain `http` address is refused rather than
+upgraded. It is also the one host a connection may be made to on the person's own machine or network,
+because the person typed it rather than a sender choosing it ([D-123](../mail/providers/jmap.md)).
+
+**Adding such an account touches no network.** What was typed is recorded and the account starts
+read-only like every other (D-110); the first sync, off the main thread, is what reaches the server and
+presents the password.
 
 **Where a provider offers OAuth over IMAP, Sift uses it rather than a password.**
 [D-7](../mail/providers/gmail.md)'s Gmail design needs exactly this — it holds an IMAP connection as a
@@ -32,6 +45,11 @@ account enters *needs authentication* only on an explicit server-side rejection 
 never on a transport failure or an unparseable response, for the captive-portal reason that decision
 gives. A password changed on the server is therefore indistinguishable from a password revoked, which is
 correct — both need the user, and Sift does not need to know which.
+
+**A refused password stops the account asking.** A password is refused again on every attempt, and a
+server that counts failed sign-ins locks the account out for them, so once the server has refused it
+nothing more is sent until the person enters a new one. The new password replaces the stored item and the
+account is repaired in place: unlike a grant, there is nothing to replace, so no new account is added.
 
 ### Credential items
 
