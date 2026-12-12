@@ -3538,6 +3538,40 @@ pub unsafe extern "C" fn sift_document_unsubscribe(
     }
 }
 
+/// FR-9's plain-text view of an open document: the text a reader sees, read back from the
+/// sanitized tree with a line break wherever a block begins or ends.
+///
+/// **Inert text, never markup.** A shell draws it as text in a native view and never hands it
+/// to the body view, so N-1 and the no-script rule hold by construction rather than by
+/// escaping. It is the same text D-81 indexes, so the view and the search agree on what the
+/// message says. Empty where the message is sealed (D-39), which the shell already knows from
+/// `SiftDocument::sealed`.
+///
+/// The string borrows from the document and is valid until [`sift_close_document`], the
+/// same lifetime as the HTML it was read from.
+///
+/// # Safety
+/// `app` and `out` must be valid; `token` must point to `token_len` bytes of UTF-8.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sift_document_text(
+    app: *mut SiftApp,
+    token: *const u8,
+    token_len: usize,
+    out: *mut SiftStr<'static>,
+) -> SiftStatus {
+    unsafe {
+        guard_out(out, || {
+            let layer = layer(app).ok_or(())?;
+            let name = borrowed(token, token_len)?;
+            let open = layer.documents.lock().map_err(|_| ())?;
+            let held = open.get(name).ok_or(())?;
+            // SAFETY: the text lives in `held.document`, which only `sift_close_document`
+            // removes — the call that also tells the shell to stop reading it.
+            Ok(SiftStr::new(extend(&held.document.text)))
+        })
+    }
+}
+
 /// FR-10's list. **Nothing is downloaded** — this reads the structure the sync already has.
 ///
 /// The rows are held per message and replaced on each call, so a shell that lists twice sees
@@ -5764,6 +5798,40 @@ mod tests {
         let listed = unsafe { rows.as_slice() };
         assert_eq!(listed.len(), sift_subsystem::Subsystem::ALL.len() + 1);
         assert_eq!(text(listed[listed.len() - 1].name), "attributed");
+        let _ = unsafe { sift_shutdown(app) };
+    }
+
+    /// FR-9: the plain-text view crosses as the sanitized tree's text — the words a reader
+    /// sees, and none of the markup, script or addresses the sender wrote around them — and
+    /// goes with the document when it closes.
+    #[test]
+    fn the_plain_text_view_crosses_as_the_sanitized_text_of_an_open_document() {
+        let app = start(run_inline, ignored_root());
+        let message = hostile_message(app);
+        let token = text(open(app, message).token);
+
+        let mut plain = SiftStr::null();
+        assert_eq!(
+            unsafe { sift_document_text(app, token.as_ptr(), token.len(), &raw mut plain) },
+            SiftStatus::Ok
+        );
+        let read = text(plain);
+        assert!(!read.trim().is_empty(), "the view is empty: {read:?}");
+        assert!(read.contains("Your statement is ready."), "{read:?}");
+        // Inert: the markup is gone, not escaped, so there is nothing for a view to parse.
+        for markup in ["<", "href", "http", "script"] {
+            assert!(!read.contains(markup), "`{markup}` survived into {read:?}");
+        }
+
+        assert_eq!(
+            unsafe { sift_close_document(app, token.as_ptr(), token.len()) },
+            SiftStatus::Ok
+        );
+        assert_ne!(
+            unsafe { sift_document_text(app, token.as_ptr(), token.len(), &raw mut plain) },
+            SiftStatus::Ok,
+            "a closed document's text must not be readable"
+        );
         let _ = unsafe { sift_shutdown(app) };
     }
 
