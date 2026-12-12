@@ -216,6 +216,17 @@ pub(crate) struct Layer {
     /// The last search. Held for the same reason every other table here is: the rows are
     /// borrowed, and something has to own them past the call that returns them.
     pub(crate) search: Mutex<SearchResult>,
+    /// Which search is current — FR-21's supersession.
+    ///
+    /// Every local search, every server request and every cancellation takes the next value,
+    /// and a server answer is delivered only while its own value is still the current one. So
+    /// a slow provider's answer to an older query never replaces the rows of a fresher local
+    /// one, which is what typing produces: each keystroke's local half lands at once, and the
+    /// server half it outran arrives afterwards and is discarded.
+    pub(crate) search_generation: std::sync::atomic::AtomicU64,
+    /// The server half of a search: what was asked, and what came back, between the call on
+    /// the shell's loop, the worker that runs it, and the hop that delivers it.
+    pub(crate) server_search: Mutex<ServerSearch>,
     /// D-19's blocking pool, where a sync and a wheel fire's work run — #49.
     ///
     /// Set once, immediately after the layer is shared, because the thread holds a weak
@@ -348,6 +359,53 @@ pub(crate) enum Job {
     /// so it runs here and not on the loop that asked for the removal. Its `Debug` names the
     /// kind and not the token it carries.
     Revoke(sift_app::Revocation),
+    /// FR-21's server half of a search. **Carries nothing**: the request is read from
+    /// [`ServerSearch::request`] when the job runs, so every queued search is equal to every
+    /// other and the worker coalesces them into one — the queue holds at most one search
+    /// however fast a person types, and the one that runs asks the newest question. It also
+    /// keeps the query out of the job's `Debug`, because a query is not retained.
+    Search,
+}
+
+/// FR-21's server half, between the call that asks for it and the delivery that answers it.
+#[derive(Debug, Default)]
+pub(crate) struct ServerSearch {
+    /// The newest request not yet taken by the worker.
+    pub(crate) request: Option<SearchRequest>,
+    /// Where the answer to the current request goes. Replaced by the next request, and cleared
+    /// by a cancellation, so a delivery finds nothing to call once its asker has moved on.
+    pub(crate) sink: Option<SearchSink>,
+    /// The answer computed on the worker, waiting for the main-loop hop. `None` inside is a
+    /// search the store refused.
+    pub(crate) done: Option<(u64, Option<sift_app::search::Report>)>,
+}
+
+/// One server-half request, as the worker reads it.
+pub(crate) struct SearchRequest {
+    pub(crate) generation: u64,
+    pub(crate) query: String,
+    /// Zero is every account — the same anchor [`crate::entry::sift_search`] takes.
+    pub(crate) account: u128,
+    pub(crate) limit: u32,
+}
+
+impl core::fmt::Debug for SearchRequest {
+    /// Without the query: privacy's *queries are not retained*, and a `Debug` is how one would
+    /// end up in a log.
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("SearchRequest")
+            .field("generation", &self.generation)
+            .field("limit", &self.limit)
+            .finish_non_exhaustive()
+    }
+}
+
+/// The shell's callback for one server-half request, and the context it is handed back.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct SearchSink {
+    pub(crate) generation: u64,
+    pub(crate) callback: crate::entry::SiftSearchCallback,
+    pub(crate) context: usize,
 }
 
 /// One search's results, and the text they borrow.
@@ -362,6 +420,7 @@ pub(crate) struct SearchResult {
     pub(crate) sources: Vec<u32>,
     pub(crate) interpretation: String,
     pub(crate) caveats: String,
+    pub(crate) delegable: u32,
 }
 
 /// One authorization in progress. Empty means none.
@@ -435,7 +494,7 @@ const _: fn() = || {
 
 /// The scheduled work a ticket names.
 ///
-/// One variant today. It is an enum rather than a boxed closure because a closure would put
+/// It is an enum rather than a boxed closure because a closure would put
 /// the shell's callback pointers behind a trait object whose lifetime is harder to reason
 /// about than the thing it saves.
 pub(crate) enum Task {
@@ -443,6 +502,8 @@ pub(crate) enum Task {
     Deliver { layer: usize },
     /// A wheel fire came due. Hand its work to the worker, which re-arms when it is done.
     Tick { layer: usize },
+    /// A server-half search finished on the worker. Deliver it, if it is still wanted.
+    Searched { layer: usize },
 }
 
 struct Slab {
@@ -574,7 +635,9 @@ pub(crate) fn abandon_all(layer: &Layer) {
 fn abandon_for(this: usize) {
     if let Ok(mut slab) = slab().lock() {
         slab.tasks.retain(|_, task| match task {
-            Task::Deliver { layer } | Task::Tick { layer } => *layer != this,
+            Task::Deliver { layer } | Task::Tick { layer } | Task::Searched { layer } => {
+                *layer != this
+            }
         });
     }
 }

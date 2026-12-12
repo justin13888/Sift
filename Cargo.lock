@@ -1688,6 +1688,7 @@ dependencies = [
  "sift-broker",
  "sift-foundation",
  "sift-governor",
+ "sift-net",
  "sift-presentation",
  "sift-runtime",
  "sift-session",

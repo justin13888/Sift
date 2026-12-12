@@ -200,6 +200,8 @@ pub unsafe extern "C" fn sift_initialize(
                 new_mail: std::sync::Mutex::new(std::collections::BTreeMap::new()),
                 looked_up: std::sync::Mutex::new(None),
                 search: std::sync::Mutex::new(crate::layer::SearchResult::default()),
+                search_generation: std::sync::atomic::AtomicU64::new(0),
+                server_search: std::sync::Mutex::new(crate::layer::ServerSearch::default()),
                 worker: std::sync::OnceLock::new(),
                 live: std::sync::Mutex::new(true),
             });
@@ -1064,37 +1066,180 @@ pub unsafe extern "C" fn sift_search(
                     .map_err(|_| ())?
             };
 
+            // A fresher local half supersedes any server half still in flight: its answer was
+            // to an older query, and delivering it would replace these rows with that one's.
+            layer
+                .search_generation
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+
             let mut held = layer.search.lock().map_err(|_| ())?;
-            held.interpretation = report.interpretation.join("; ");
-            held.caveats = report.caveats.join("\n");
-            held.sources = report
-                .hits
-                .iter()
-                .map(|h| match h.source {
-                    sift_app::search::Source::Local => SIFT_SOURCE_LOCAL,
-                    sift_app::search::Source::Server => SIFT_SOURCE_SERVER,
-                })
-                .collect();
-            held.owned = report.hits.into_iter().map(|h| h.row).collect();
-            // SAFETY: the rows borrow from `held.owned`, which the layer owns and replaces
-            // only on the next search — the call that also tells the shell to stop reading
-            // the previous one.
-            held.rows = held.owned.iter().map(|r| extend_row(row_of(r))).collect();
-            Ok(SiftSearch {
-                rows: SiftRows::new(extend_rows(&held.rows)),
-                interpretation: SiftStr::new(extend(&held.interpretation)),
-                caveats: SiftStr::new(extend(&held.caveats)),
-                delegable_accounts: u32::try_from(report.delegable_accounts).unwrap_or(u32::MAX),
-            })
+            held.fill(report);
+            // SAFETY: the rows borrow from `held`, which the layer owns and replaces only on
+            // the next search — the call that also tells the shell to stop reading the
+            // previous one.
+            Ok(extend_search(held.view()))
         })
     }
 }
 
+/// FR-21 — the server half of a search, run on the layer's worker (#49, D-19).
+///
+/// Takes what [`sift_search`] took and **returns at once**: the provider is asked on the
+/// worker, never on the shell's loop, so a slow or unreachable server delays only its own
+/// half. A shell calls this after drawing the local half, when that half's
+/// `delegable_accounts` is non-zero. The answer — the local and server results merged under
+/// D-79, each row labelled by `sources` — arrives through `callback` on the shell's main loop
+/// by D-48's hop, with the `generation` written to `out_generation` here.
+///
+/// **A newer search supersedes this one's delivery.** The next [`sift_search`], the next call
+/// here, and [`sift_cancel_search`] each make this answer stale, and a stale answer is never
+/// delivered — so a provider that answers an older query after a person typed another never
+/// replaces the fresher local rows. The work itself is not interrupted once begun; a request
+/// superseded before the worker reached it is never sent at all.
+///
+/// The callback's status is [`SiftStatus::Ok`] with the merged result, or an error with an
+/// empty one where the store refused — the local rows the shell already shows stand. A
+/// provider that fails or is held back by the tier is not an error: the result says so in its
+/// caveats. Everything it borrows is valid for the callback only (D-66).
+///
+/// # Safety
+/// `app` and `out_generation` must be valid; the query must point to its length in UTF-8.
+/// `context` must stay valid until the delivery arrives or [`sift_cancel_search`] returns.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sift_search_server(
+    app: *mut SiftApp,
+    query: *const u8,
+    query_len: usize,
+    account: SiftId,
+    limit: u32,
+    callback: SiftSearchCallback,
+    context: *mut c_void,
+    out_generation: *mut u64,
+) -> SiftStatus {
+    unsafe {
+        guard_out(out_generation, || {
+            let query = borrowed(query, query_len)?;
+            let layer = layer(app).ok_or(())?;
+            let generation = layer
+                .search_generation
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+                + 1;
+            {
+                let mut pending = layer.server_search.lock().map_err(|_| ())?;
+                pending.request = Some(crate::layer::SearchRequest {
+                    generation,
+                    query: query.to_owned(),
+                    account: account.to_u128(),
+                    limit,
+                });
+                pending.sink = Some(crate::layer::SearchSink {
+                    generation,
+                    callback,
+                    context: context as usize,
+                });
+            }
+            if layer.dispatch(crate::layer::Job::Search) {
+                Ok(generation)
+            } else {
+                Err(())
+            }
+        })
+    }
+}
+
+/// Stop waiting for the server half — FR-21.
+///
+/// After this returns, no answer to any request made before it is delivered, so a shell may
+/// free the context it handed [`sift_search_server`]. Called when a search is cleared and when
+/// the view that asked goes away. Synchronous for the reason [`sift_cancel_observation`] is:
+/// a delivery computed before the cancel finds nothing to call.
+///
+/// # Safety
+/// `app` must be valid.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sift_cancel_search(app: *mut SiftApp) -> SiftStatus {
+    guard(|| {
+        // SAFETY: the caller's obligation.
+        let layer = (unsafe { layer(app) }).ok_or(())?;
+        layer
+            .search_generation
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let mut pending = layer.server_search.lock().map_err(|_| ())?;
+        pending.request = None;
+        pending.sink = None;
+        pending.done = None;
+        Ok(())
+    })
+}
+
+/// The server half's answer, delivered on the shell's main loop.
+///
+/// `generation` is the one [`sift_search_server`] handed back; a shell that asked again since
+/// will not receive this one, but it may compare anyway. `status` is [`SiftStatus::Ok`] with
+/// the merged result, or an error with an empty one. D-48's rule holds inside: receive,
+/// record, return.
+pub type SiftSearchCallback = extern "C" fn(
+    context: *mut c_void,
+    generation: u64,
+    status: SiftStatus,
+    result: SiftSearch<'_>,
+);
+
 /// Sift's own store.
 pub const SIFT_SOURCE_LOCAL: u32 = 0;
-/// The provider answered. Not reachable yet; the label exists because a merge that does not
-/// distinguish the two is the mistake FR-21 is about.
+/// The provider's search found it and Sift's own index did not — usually a word in a body
+/// nobody has opened. Only [`sift_search_server`]'s answer carries it; the label exists
+/// because a merge that does not distinguish the two is the mistake FR-21 is about.
 pub const SIFT_SOURCE_SERVER: u32 = 1;
+
+impl crate::layer::SearchResult {
+    /// Take one report, replacing whatever was held — both halves of a search are held in this
+    /// one shape, so a shell draws either with one code path.
+    fn fill(&mut self, report: sift_app::search::Report) {
+        self.interpretation = report.interpretation.join("; ");
+        self.caveats = report.caveats.join("\n");
+        self.delegable = u32::try_from(report.delegable_accounts).unwrap_or(u32::MAX);
+        self.sources = report
+            .hits
+            .iter()
+            .map(|h| match h.source {
+                sift_app::search::Source::Local => SIFT_SOURCE_LOCAL,
+                sift_app::search::Source::Server => SIFT_SOURCE_SERVER,
+            })
+            .collect();
+        // The records point into the rows, so the old records go before the rows they borrow.
+        self.rows.clear();
+        self.owned = report.hits.into_iter().map(|h| h.row).collect();
+        // SAFETY: the records borrow from `self.owned`, which is replaced only by the next
+        // `fill` — and that clears these first.
+        self.rows = self
+            .owned
+            .iter()
+            .map(|r| unsafe { extend_row(row_of(r)) })
+            .collect();
+    }
+
+    /// What is held, as the boundary carries it.
+    fn view(&self) -> SiftSearch<'_> {
+        SiftSearch {
+            rows: SiftRows::new(&self.rows),
+            interpretation: SiftStr::new(&self.interpretation),
+            caveats: SiftStr::new(&self.caveats),
+            delegable_accounts: self.delegable,
+            sources: SiftRows::new(&self.sources),
+        }
+    }
+}
+
+/// A held search, handed out with the layer's lifetime.
+///
+/// # Safety
+/// The view must borrow from storage the layer replaces only on a call that tells the shell
+/// to stop reading it.
+const unsafe fn extend_search(s: SiftSearch<'_>) -> SiftSearch<'static> {
+    // SAFETY: the caller's obligation. The lifetime is the only thing that changes.
+    unsafe { core::mem::transmute::<SiftSearch<'_>, SiftSearch<'static>>(s) }
+}
 
 /// What a search found, and what it understood.
 #[derive(Debug)]
@@ -1108,8 +1253,160 @@ pub struct SiftSearch<'a> {
     /// What this build could not answer about this query, one per line. Empty is the good
     /// case and means exactly that.
     pub caveats: SiftStr<'a>,
-    /// How many accounts could have been asked to search server-side, and were not.
+    /// How many accounts could have been asked to search server-side, and were not. Non-zero
+    /// is the shell's cue to call [`sift_search_server`]; always zero in that call's answer.
     pub delegable_accounts: u32,
+    /// Where each row came from — [`SIFT_SOURCE_LOCAL`] or [`SIFT_SOURCE_SERVER`] — in step
+    /// with `rows`. Beside them rather than in them, so a result row stays byte-identical to a
+    /// list row and a shell draws both with one code path.
+    pub sources: SiftRows<'a, u32>,
+}
+
+/// D-14's report: what the platform's path monitor observed, as the shell read it.
+///
+/// **Facts, not a tier.** The shell reports what its monitor says and the layer resolves the
+/// tier, so the six rows of D-58's table are decided once for both shells rather than twice.
+/// An ordinal the layer does not know is refused, never read as a permissive default.
+#[derive(Debug, Clone, Copy)]
+#[repr(C)]
+pub struct SiftNetworkConditions<'a> {
+    /// One of the `SIFT_REACH_*` values.
+    pub reachability: u32,
+    /// One of the `SIFT_LINK_*` values.
+    pub link: u32,
+    /// One of the `SIFT_METERED_*` values. Unknown is the answer wherever the platform did not
+    /// resolve one — D-14 forbids guessing *not metered*.
+    pub metered: u32,
+    /// The platform's own low-data or constrained mode.
+    pub constrained: u8,
+    /// A stable identity for this network, for FR-35's override; empty where the platform
+    /// offers none.
+    pub network_identity: SiftStr<'a>,
+}
+
+/// A usable path.
+pub const SIFT_REACH_ONLINE: u32 = 0;
+/// A path that carries packets but not to the provider — D-96.
+pub const SIFT_REACH_PORTAL: u32 = 1;
+/// A path that is up but restricted — one that needs a connection brought up first, say.
+pub const SIFT_REACH_LIMITED: u32 = 2;
+/// No path at all.
+pub const SIFT_REACH_OFFLINE: u32 = 3;
+
+pub const SIFT_LINK_WIRED: u32 = 0;
+pub const SIFT_LINK_WIFI: u32 = 1;
+pub const SIFT_LINK_CELLULAR: u32 = 2;
+pub const SIFT_LINK_TETHERED: u32 = 3;
+pub const SIFT_LINK_VPN: u32 = 4;
+/// A report, not a failure: D-14's *when nothing resolves, report unknown*.
+pub const SIFT_LINK_UNKNOWN: u32 = 5;
+
+pub const SIFT_METERED_YES: u32 = 0;
+pub const SIFT_METERED_NO: u32 = 1;
+pub const SIFT_METERED_UNKNOWN: u32 = 2;
+
+/// D-58's tiers, as [`sift_network_tier`] reports them.
+pub const SIFT_TIER_UNRESTRICTED: u32 = 0;
+pub const SIFT_TIER_CONSERVATIVE: u32 = 1;
+pub const SIFT_TIER_MINIMAL: u32 = 2;
+pub const SIFT_TIER_OFFLINE_PORTAL: u32 = 3;
+pub const SIFT_TIER_OFFLINE_NO_PATH: u32 = 4;
+pub const SIFT_TIER_PAUSED: u32 = 5;
+
+impl SiftNetworkConditions<'_> {
+    /// The application's reading of the report, or nothing where an ordinal is unknown.
+    ///
+    /// # Safety
+    /// The identity must point to its length in UTF-8.
+    unsafe fn conditions(&self) -> Option<sift_net::condition::Conditions> {
+        use sift_net::condition::{LinkClass, Metered, Reachability};
+        // SAFETY: the caller's obligation.
+        let identity = unsafe { self.network_identity.as_str() };
+        Some(sift_net::condition::Conditions {
+            reachability: match self.reachability {
+                SIFT_REACH_ONLINE => Reachability::Online,
+                SIFT_REACH_PORTAL => Reachability::CaptivePortal,
+                SIFT_REACH_LIMITED => Reachability::Limited,
+                SIFT_REACH_OFFLINE => Reachability::Offline,
+                _ => return None,
+            },
+            link: match self.link {
+                SIFT_LINK_WIRED => LinkClass::Wired,
+                SIFT_LINK_WIFI => LinkClass::Wifi,
+                SIFT_LINK_CELLULAR => LinkClass::Cellular,
+                SIFT_LINK_TETHERED => LinkClass::Tethered,
+                SIFT_LINK_VPN => LinkClass::Vpn,
+                SIFT_LINK_UNKNOWN => LinkClass::Unknown,
+                _ => return None,
+            },
+            metered: match self.metered {
+                SIFT_METERED_YES => Metered::Yes,
+                SIFT_METERED_NO => Metered::No,
+                SIFT_METERED_UNKNOWN => Metered::Unknown,
+                _ => return None,
+            },
+            constrained: self.constrained != 0,
+            network_identity: identity.filter(|id| !id.is_empty()).map(str::to_owned),
+        })
+    }
+}
+
+const fn network_tier_ordinal(tier: sift_net::tier::Tier) -> u32 {
+    use sift_net::tier::Tier;
+    match tier {
+        Tier::Unrestricted => SIFT_TIER_UNRESTRICTED,
+        Tier::Conservative => SIFT_TIER_CONSERVATIVE,
+        Tier::Minimal => SIFT_TIER_MINIMAL,
+        Tier::OfflinePortal => SIFT_TIER_OFFLINE_PORTAL,
+        Tier::OfflineNoPath => SIFT_TIER_OFFLINE_NO_PATH,
+        Tier::Paused => SIFT_TIER_PAUSED,
+    }
+}
+
+/// Record what the platform's path monitor observed — D-14, NFR-30.
+///
+/// **The only way the network reaches the application.** Until a shell calls this the layer
+/// plans against Conservative, NFR-30's rule for an unknown metered state; after it, against
+/// the tier D-58's table resolves from the report. A shell calls it once at launch with the
+/// monitor's first answer and again on every change. Pause is not read from here: D-95 makes
+/// it per account, and each account's own pause is consulted where it applies.
+///
+/// What changes with it: FR-21's server half is skipped, with a caveat, wherever the tier
+/// forbids it — with no path, behind a portal — instead of being attempted and failing; and
+/// the resource broker follows the same tier.
+///
+/// # Safety
+/// `app` must be valid; the identity must point to its length in UTF-8.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sift_set_network_conditions(
+    app: *mut SiftApp,
+    conditions: SiftNetworkConditions<'_>,
+) -> SiftStatus {
+    guard(|| {
+        // SAFETY: the caller's obligation.
+        let observed = (unsafe { conditions.conditions() }).ok_or(())?;
+        let tier = sift_net::tier::Tier::resolve(&observed, false, false);
+        // SAFETY: the caller's obligation.
+        let layer = (unsafe { layer(app) }).ok_or(())?;
+        let mut session = layer.session.lock().map_err(|_| ())?;
+        session.app_mut().set_network_tier(tier);
+        Ok(())
+    })
+}
+
+/// The tier the application is planning against — one of the `SIFT_TIER_*` values.
+///
+/// # Safety
+/// `app` and `out` must be valid.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sift_network_tier(app: *mut SiftApp, out: *mut u32) -> SiftStatus {
+    unsafe {
+        guard_out(out, || {
+            let layer = layer(app).ok_or(())?;
+            let session = layer.session.lock().map_err(|_| ())?;
+            Ok(network_tier_ordinal(session.app().network_tier()))
+        })
+    }
 }
 
 /// D-101's settings: every one, with its scope, its default and what it currently holds.
@@ -1776,8 +2073,107 @@ pub extern "C" fn sift_run_scheduled(ticket: u64) {
                 run_tick(layer);
                 Ok(())
             }
+            crate::layer::Task::Searched { layer } => {
+                if layer == 0 {
+                    return Ok(());
+                }
+                // SAFETY: as above.
+                let layer = unsafe { &*(layer as *const Layer) };
+                deliver_search(layer);
+                Ok(())
+            }
         }
     });
+}
+
+/// FR-21's server half, on the worker: ask, then hop the answer to the shell's loop.
+///
+/// **Under the session, settled.** [`sift_app::App::search_with_server`] takes the whole
+/// application for its walk, so it waits — with the session released — for any account's
+/// adapter that another job has out, and then holds the session across the provider round
+/// trips. The cost is D-122's: a gesture on the shell's loop made during a server search
+/// waits for that search, bounded by L-32 and the HTTP client's own deadlines.
+///
+/// A request superseded before this reached it is not sent: nothing leaves the process for a
+/// query nobody is looking at any more.
+fn search_now(layer: &Layer) {
+    use std::sync::atomic::Ordering;
+    let Some(request) = layer
+        .server_search
+        .lock()
+        .ok()
+        .and_then(|mut pending| pending.request.take())
+    else {
+        return;
+    };
+    if layer.search_generation.load(Ordering::SeqCst) != request.generation {
+        return;
+    }
+    let report = layer.session_settled().ok().and_then(|mut session| {
+        let named = if request.account == 0 {
+            None
+        } else {
+            Some(
+                session
+                    .app()
+                    .accounts()
+                    .find(|(_, a)| a.id.as_u128() == request.account)
+                    .map(|(name, _)| name.clone())?,
+            )
+        };
+        session
+            .app_mut()
+            .search_with_server(&request.query, named.as_deref(), request.limit)
+            .ok()
+    });
+    // A step may have handed an adapter back; a waiter re-checks for itself.
+    layer.returned.notify_all();
+    if let Ok(mut pending) = layer.server_search.lock() {
+        pending.done = Some((request.generation, report));
+    }
+    layer.while_live(|| {
+        crate::layer::post(
+            layer,
+            Task::Searched {
+                layer: core::ptr::from_ref(layer) as usize,
+            },
+        );
+    });
+}
+
+/// Hand the server half's answer to the shell that asked, if it is still the current search.
+///
+/// Taken whole and every lock released before the callback, for the reason [`deliver`] gives:
+/// a shell may call back into the layer on the next turn of its loop, and a search callback
+/// that redraws the list can reach [`sift_search`] synchronously.
+fn deliver_search(layer: &Layer) {
+    use std::sync::atomic::Ordering;
+    let (generation, report, sink) = {
+        let Ok(mut pending) = layer.server_search.lock() else {
+            return;
+        };
+        let Some((generation, report)) = pending.done.take() else {
+            return;
+        };
+        let Some(sink) = pending.sink.filter(|s| s.generation == generation) else {
+            return;
+        };
+        (generation, report, sink)
+    };
+    // Superseded between the worker's answer and this turn of the loop.
+    if layer.search_generation.load(Ordering::SeqCst) != generation {
+        return;
+    }
+    // Owned here and lent for the callback only — D-66. The layer holds nothing of it after.
+    let mut held = crate::layer::SearchResult::default();
+    let status = match report {
+        Some(report) => {
+            held.fill(report);
+            SiftStatus::Ok
+        }
+        None => SiftStatus::Failed,
+    };
+    (sink.callback)(sink.context as *mut c_void, generation, status, held.view());
 }
 
 /// Re-arm the wheel after the set of accounts changed, and make sure a timer exists.
@@ -1822,6 +2218,11 @@ fn run_job(layer: &Layer, job: crate::layer::Job) {
         crate::layer::Job::Fire => sift_alloc::tagged(Subsystem::Scheduler, || fire(layer)),
         crate::layer::Job::Sync(name) => {
             sift_alloc::tagged(Subsystem::Sync, || sync_now(layer, &name));
+        }
+        // D-24 names the full-text index *and its query machinery* as one subsystem, and the
+        // server half is that machinery reaching further.
+        crate::layer::Job::Search => {
+            sift_alloc::tagged(Subsystem::Index, || search_now(layer));
         }
         // **Not under the session, and not reported.** It touches nothing the session holds —
         // the account is already gone — so taking the lock would only make a gesture wait on
@@ -4760,6 +5161,7 @@ mod tests {
             interpretation: SiftStr::null(),
             caveats: SiftStr::null(),
             delegable_accounts: 0,
+            sources: SiftRows::empty(),
         };
         assert_eq!(
             unsafe {
@@ -4801,6 +5203,7 @@ mod tests {
             interpretation: SiftStr::null(),
             caveats: SiftStr::null(),
             delegable_accounts: 0,
+            sources: SiftRows::empty(),
         };
         let _ = unsafe {
             sift_search(
@@ -4830,6 +5233,7 @@ mod tests {
             interpretation: SiftStr::null(),
             caveats: SiftStr::null(),
             delegable_accounts: 0,
+            sources: SiftRows::empty(),
         };
         let _ = unsafe {
             sift_search(
@@ -4846,6 +5250,219 @@ mod tests {
             "the replayed account's provider searches text, and was not counted"
         );
         assert!(!found.rows.is_empty(), "the local search found nothing");
+        let _ = unsafe { sift_shutdown(app) };
+    }
+
+    /// One server-half delivery, copied out of the callback the way a shell copies it.
+    #[derive(Debug)]
+    struct Answered {
+        generation: u64,
+        status: SiftStatus,
+        sources: Vec<u32>,
+        rows: usize,
+        caveats: String,
+        delegable: u32,
+    }
+
+    type Answers = std::sync::Mutex<Vec<Answered>>;
+
+    extern "C" fn record_answer(
+        context: *mut c_void,
+        generation: u64,
+        status: SiftStatus,
+        result: SiftSearch<'_>,
+    ) {
+        // SAFETY: every test hands a leaked `Answers` as the context.
+        let answers = unsafe { &*(context as *const Answers) };
+        answers.lock().expect("answers").push(Answered {
+            generation,
+            status,
+            // SAFETY: valid for the callback, which is where it is read.
+            sources: unsafe { result.sources.as_slice() }.to_vec(),
+            rows: result.rows.len(),
+            caveats: text(result.caveats),
+            delegable: result.delegable_accounts,
+        });
+    }
+
+    fn ask_server(app: *mut SiftApp, query: &str, answers: &'static Answers) -> u64 {
+        let mut generation = 0;
+        assert_eq!(
+            unsafe {
+                sift_search_server(
+                    app,
+                    query.as_ptr(),
+                    query.len(),
+                    SiftId::from_u128(0),
+                    20,
+                    record_answer,
+                    core::ptr::from_ref(answers).cast_mut().cast(),
+                    &raw mut generation,
+                )
+            },
+            SiftStatus::Ok
+        );
+        generation
+    }
+
+    /// FR-21 through the boundary: a word only in a body nobody opened is found by the
+    /// provider, on the worker, and the row says so.
+    #[test]
+    fn the_server_half_runs_on_the_worker_and_labels_what_only_the_provider_found() {
+        let app = start(run_inline, ignored_root());
+        let _ = hostile_message(app);
+        let answers: &'static Answers = Box::leak(Box::default());
+
+        let generation = ask_server(app, "quokka", answers);
+        settle(app);
+
+        let answers = answers.lock().expect("answers");
+        assert_eq!(answers.len(), 1, "{answers:?}");
+        let answer = &answers[0];
+        assert_eq!(answer.generation, generation);
+        assert_eq!(answer.status, SiftStatus::Ok);
+        assert_eq!(answer.sources.len(), answer.rows, "sources out of step");
+        assert!(
+            answer.sources.contains(&SIFT_SOURCE_SERVER),
+            "nothing was labelled as the server's: {answer:?}"
+        );
+        assert_eq!(answer.delegable, 0, "the second half asked to be run again");
+        let _ = unsafe { sift_shutdown(app) };
+    }
+
+    /// Typing: a newer search makes an older server answer stale, and a stale answer is never
+    /// delivered — it would replace fresher rows with an older query's.
+    #[test]
+    fn a_newer_search_supersedes_an_older_server_answer() {
+        let app = start(run_inline, ignored_root());
+        let _ = hostile_message(app);
+        let answers: &'static Answers = Box::leak(Box::default());
+        let layer = unsafe { layer(app) }.expect("a live layer");
+
+        // The worker cannot finish while the session is held, so both requests are made
+        // before either answer exists, whichever of them the worker has already taken.
+        let held = layer.session.lock().expect("session");
+        let first = ask_server(app, "quokka", answers);
+        let second = ask_server(app, "quokka", answers);
+        drop(held);
+        settle(app);
+
+        let got: Vec<u64> = answers
+            .lock()
+            .expect("answers")
+            .iter()
+            .map(|a| a.generation)
+            .collect();
+        assert!(!got.contains(&first), "a superseded answer was delivered");
+        assert_eq!(got, vec![second]);
+
+        // And a cancellation leaves nothing to deliver at all.
+        answers.lock().expect("answers").clear();
+        let held = layer.session.lock().expect("session");
+        let _ = ask_server(app, "quokka", answers);
+        assert_eq!(unsafe { sift_cancel_search(app) }, SiftStatus::Ok);
+        drop(held);
+        settle(app);
+        assert!(answers.lock().expect("answers").is_empty());
+        let _ = unsafe { sift_shutdown(app) };
+    }
+
+    fn report_network(app: *mut SiftApp, reachability: u32, link: u32, metered: u32) -> SiftStatus {
+        unsafe {
+            sift_set_network_conditions(
+                app,
+                SiftNetworkConditions {
+                    reachability,
+                    link,
+                    metered,
+                    constrained: 0,
+                    network_identity: SiftStr::new(""),
+                },
+            )
+        }
+    }
+
+    fn tier(app: *mut SiftApp) -> u32 {
+        let mut tier = u32::MAX;
+        assert_eq!(
+            unsafe { sift_network_tier(app, &raw mut tier) },
+            SiftStatus::Ok
+        );
+        tier
+    }
+
+    /// D-14 reaches the application: until a shell reports, NFR-30's Conservative; after, the
+    /// tier D-58's table resolves — and with no path the server half is skipped with a caveat
+    /// rather than attempted.
+    #[test]
+    fn the_reported_network_decides_the_tier_and_offline_skips_the_server_half() {
+        let app = start(run_inline, ignored_root());
+        let _ = hostile_message(app);
+        assert_eq!(tier(app), SIFT_TIER_CONSERVATIVE);
+
+        assert_eq!(
+            report_network(app, SIFT_REACH_ONLINE, SIFT_LINK_WIRED, SIFT_METERED_NO),
+            SiftStatus::Ok
+        );
+        assert_eq!(tier(app), SIFT_TIER_UNRESTRICTED);
+        // An ordinal the layer does not know is refused, and the tier stands.
+        assert_eq!(
+            report_network(app, 99, SIFT_LINK_WIRED, SIFT_METERED_NO),
+            SiftStatus::Failed
+        );
+        assert_eq!(tier(app), SIFT_TIER_UNRESTRICTED);
+
+        assert_eq!(
+            report_network(
+                app,
+                SIFT_REACH_OFFLINE,
+                SIFT_LINK_UNKNOWN,
+                SIFT_METERED_UNKNOWN
+            ),
+            SiftStatus::Ok
+        );
+        assert_eq!(tier(app), SIFT_TIER_OFFLINE_NO_PATH);
+
+        let query = "quokka";
+        let mut found = SiftSearch {
+            rows: SiftRows::empty(),
+            interpretation: SiftStr::null(),
+            caveats: SiftStr::null(),
+            delegable_accounts: 0,
+            sources: SiftRows::empty(),
+        };
+        assert_eq!(
+            unsafe {
+                sift_search(
+                    app,
+                    query.as_ptr(),
+                    query.len(),
+                    SiftId::from_u128(0),
+                    20,
+                    &raw mut found,
+                )
+            },
+            SiftStatus::Ok
+        );
+        assert_eq!(
+            found.delegable_accounts, 0,
+            "the shell was sent to ask offline"
+        );
+        let caveats = text(found.caveats);
+        assert!(
+            caveats.contains("was not searched on its server")
+                && caveats.contains("no network connection"),
+            "{caveats}"
+        );
+
+        // Asked anyway, the server half says the same and finds nothing new.
+        let answers: &'static Answers = Box::leak(Box::default());
+        let _ = ask_server(app, query, answers);
+        settle(app);
+        let answers = answers.lock().expect("answers");
+        assert_eq!(answers.len(), 1);
+        assert!(!answers[0].sources.contains(&SIFT_SOURCE_SERVER));
+        assert!(answers[0].caveats.contains("no network connection"));
         let _ = unsafe { sift_shutdown(app) };
     }
 
