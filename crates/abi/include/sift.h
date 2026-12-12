@@ -92,6 +92,18 @@
 #define SIFT_TIER_PAUSED 5
 
 /**
+ * [`sift_network_override`]'s answer where the user has given this network no tier, and
+ * [`sift_set_network_override`]'s argument for handing it back to detection.
+ */
+#define SIFT_OVERRIDE_NONE 100
+
+/**
+ * [`sift_network_override`]'s answer where the network last reported has no identity, so no
+ * answer could be remembered for it — a shell offers no override there.
+ */
+#define SIFT_OVERRIDE_UNAVAILABLE 101
+
+/**
  * A boolean.
  */
 #define SIFT_SETTING_FLAG 0
@@ -1808,7 +1820,9 @@ SiftStatus sift_cancel_search(SiftApp *app);
  *
  * **The only way the network reaches the application.** Until a shell calls this the layer
  * plans against Conservative, NFR-30's rule for an unknown metered state; after it, against
- * the tier D-58's table resolves from the report. A shell calls it once at launch with the
+ * the tier D-58's table resolves from the report — or, where the report carries a network
+ * identity the user gave a tier, against that ([`sift_set_network_override`], FR-35). A shell
+ * calls it once at launch with the
  * monitor's first answer and again on every change. Pause is not read from here: D-95 makes
  * it per account, and each account's own pause is consulted where it applies. Nor is FR-36's
  * cap: it is per account too (`PausedByDataCap` is an account condition), its default is no
@@ -1825,6 +1839,34 @@ SiftStatus sift_cancel_search(SiftApp *app);
  * `app` must be valid; the identity must point to its length in UTF-8.
  */
 SiftStatus sift_set_network_conditions(SiftApp *app, SiftNetworkConditions conditions);
+
+/**
+ * FR-35 — give the network last reported a tier of the user's choosing, which wins over
+ * detection there every time (NFR-35), or hand it back to detection.
+ *
+ * `tier` is [`SIFT_TIER_UNRESTRICTED`], [`SIFT_TIER_CONSERVATIVE`], [`SIFT_TIER_MINIMAL`] or
+ * [`SIFT_OVERRIDE_NONE`]. The override corrects detection's guess about cost, never
+ * reachability: with no path or behind a portal the tier stays offline, and pause is the
+ * account's (D-95). **Persisted by network identity before it is applied**, so it is planned
+ * against at once and again whenever that network returns, across restarts.
+ *
+ * Fails, and changes nothing, for any other ordinal, where the network has no identity, or
+ * where the registry refused the answer.
+ *
+ * # Safety
+ * `app` must be valid.
+ */
+SiftStatus sift_set_network_override(SiftApp *app, uint32_t tier);
+
+/**
+ * FR-35's override for the network last reported: one of the `SIFT_TIER_*` values it can
+ * hold, [`SIFT_OVERRIDE_NONE`] where detection decides, or [`SIFT_OVERRIDE_UNAVAILABLE`]
+ * where the network has no identity to key one on.
+ *
+ * # Safety
+ * `app` and `out` must be valid.
+ */
+SiftStatus sift_network_override(SiftApp *app, uint32_t *out);
 
 /**
  * The tier the application is planning against — one of the `SIFT_TIER_*` values.

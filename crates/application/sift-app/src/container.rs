@@ -176,6 +176,15 @@ impl Container {
                  key            TEXT NOT NULL,
                  value          TEXT NOT NULL,
                  PRIMARY KEY (account, key)
+             ) STRICT;
+             CREATE TABLE IF NOT EXISTS network_override (
+                 -- FR-35, which NFR-35 requires be persisted by network identity. Installation
+                 -- policy rather than an account's: a network is not any one mailbox's, and
+                 -- removing an account must not forget what the user said about their home
+                 -- network. A row exists only where the user overrode detection.
+                 identity       TEXT PRIMARY KEY NOT NULL,
+                 -- `Tier::override_name`, spelled out so a reordered enum reads the same.
+                 tier           TEXT NOT NULL
              ) STRICT;",
         )
         .map_err(|e| format!("the registry schema: {e}"))?;
@@ -450,6 +459,63 @@ impl Container {
                 "INSERT INTO account_setting (account, key, value) VALUES (?1, ?2, ?3)
                  ON CONFLICT(account, key) DO UPDATE SET value = excluded.value",
                 rusqlite::params![id.as_u128().to_be_bytes().to_vec(), key, value],
+            )
+            .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    /// FR-35's overrides, every network the user has given one.
+    ///
+    /// A row naming a tier this build has no override for is skipped rather than refused:
+    /// it can only come from a newer build, and detection deciding on that one network is the
+    /// safe reading of an answer this build cannot understand.
+    ///
+    /// # Errors
+    /// The registry could not be read.
+    pub fn network_overrides(&self) -> Result<sift_net::tier::Overrides, String> {
+        let mut statement = self
+            .registry
+            .prepare("SELECT identity, tier FROM network_override")
+            .map_err(|e| e.to_string())?;
+        let rows = statement
+            .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
+            .map_err(|e| e.to_string())?;
+        let mut overrides = sift_net::tier::Overrides::default();
+        for row in rows {
+            let (identity, name) = row.map_err(|e| e.to_string())?;
+            if let Some(tier) = sift_net::tier::Tier::from_override_name(&name) {
+                let _ = overrides.set(&identity, tier);
+            }
+        }
+        Ok(overrides)
+    }
+
+    /// Record FR-35's override for one network, or forget it where `tier` is `None`.
+    ///
+    /// # Errors
+    /// The registry refused, or the tier is not one an override can choose.
+    pub fn set_network_override(
+        &mut self,
+        identity: &str,
+        tier: Option<sift_net::tier::Tier>,
+    ) -> Result<(), String> {
+        let Some(tier) = tier else {
+            self.registry
+                .execute(
+                    "DELETE FROM network_override WHERE identity = ?1",
+                    [identity],
+                )
+                .map_err(|e| e.to_string())?;
+            return Ok(());
+        };
+        let name = tier
+            .override_name()
+            .ok_or_else(|| format!("{tier:?} is not a tier a network can be given"))?;
+        self.registry
+            .execute(
+                "INSERT INTO network_override (identity, tier) VALUES (?1, ?2)
+                 ON CONFLICT(identity) DO UPDATE SET tier = excluded.tier",
+                rusqlite::params![identity, name],
             )
             .map_err(|e| e.to_string())?;
         Ok(())

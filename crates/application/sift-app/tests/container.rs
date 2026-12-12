@@ -118,6 +118,47 @@ fn a_registry_survives_being_closed_and_reopened() {
     assert_eq!(listed[0].address, None, "no sign-in has said whose it is");
 }
 
+/// NFR-35: FR-35's override is persisted by network identity, so a network the user returns
+/// to after a restart is still the one they gave an answer for — and forgetting it is durable
+/// too.
+#[test]
+fn a_network_override_survives_a_restart_and_so_does_forgetting_it() {
+    use sift_app::container::Container;
+    use sift_net::tier::Tier;
+    let dir = scratch("network-override");
+    let store = InMemory::default();
+    {
+        let mut container = Container::open(&dir, &store).expect("open");
+        container
+            .set_network_override("home", Some(Tier::Minimal))
+            .expect("recorded");
+        container
+            .set_network_override("home", Some(Tier::Unrestricted))
+            .expect("replaced");
+        container
+            .set_network_override("café", Some(Tier::Conservative))
+            .expect("recorded");
+        assert!(
+            container
+                .set_network_override("home", Some(Tier::Paused))
+                .is_err(),
+            "pause is the account's, not a network's"
+        );
+    }
+    let mut container = Container::open(&dir, &store).expect("reopen");
+    let overrides = container.network_overrides().expect("read back");
+    assert_eq!(overrides.get("home"), Some(Tier::Unrestricted));
+    assert_eq!(overrides.get("café"), Some(Tier::Conservative));
+    container
+        .set_network_override("café", None)
+        .expect("forgotten");
+    drop(container);
+    let container = Container::open(&dir, &store).expect("reopen again");
+    let overrides = container.network_overrides().expect("read back");
+    assert_eq!(overrides.get("café"), None);
+    assert_eq!(overrides.get("home"), Some(Tier::Unrestricted));
+}
+
 /// D-89: the address a sign-in read is what a later run warns and revokes by, so it has to
 /// outlive the run that read it.
 #[test]

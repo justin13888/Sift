@@ -463,6 +463,14 @@ pub struct App {
     /// pause, D-95 — is the account's own setting and is read beside this rather than folded
     /// into it. FR-21's server-side search is the first thing that asks.
     network: sift_net::tier::Tier,
+    /// What the shell last reported about the network — D-14's facts, before any tier.
+    ///
+    /// Kept so FR-35's override can be re-applied when the user changes it, without waiting
+    /// for the path to change.
+    observed: Option<sift_net::condition::Conditions>,
+    /// FR-35's per-network overrides, read from the container when it opens and written back
+    /// through it on every change — NFR-35's persistence by network identity.
+    overrides: sift_net::tier::Overrides,
     /// NFR-55's diagnostic log, once [`App::open_diagnostic_log`] has opened it.
     ///
     /// `None` until then, and for as long as it could not be opened: a log Sift cannot write is
@@ -583,6 +591,8 @@ impl App {
             // Absent until a window opens: no window means no body view and so no caller.
             filter: sift_block::engine::Authority::Absent,
             network: sift_net::tier::Tier::Conservative,
+            observed: None,
+            overrides: sift_net::tier::Overrides::default(),
             diagnostics: None,
             scratch: None,
         }
@@ -600,6 +610,82 @@ impl App {
     #[must_use]
     pub const fn network_tier(&self) -> sift_net::tier::Tier {
         self.network
+    }
+
+    /// Record what the platform's path monitor observed, and plan against the tier D-58's
+    /// table resolves from it — or the user's override for this network, which wins (FR-35).
+    pub fn observe_network(&mut self, conditions: sift_net::condition::Conditions) {
+        self.observed = Some(conditions);
+        self.resolve_network();
+    }
+
+    /// Whether the network last reported has an identity FR-35's override can be keyed on.
+    ///
+    /// Where it has none there is nothing to remember an answer against, so a shell offers
+    /// no override rather than one that would be forgotten at the next path change.
+    #[must_use]
+    pub fn network_identified(&self) -> bool {
+        self.network_identity().is_some()
+    }
+
+    /// The user's override for the network last reported, if they gave one.
+    #[must_use]
+    pub fn network_override(&self) -> Option<sift_net::tier::Tier> {
+        self.network_identity()
+            .and_then(|identity| self.overrides.get(identity))
+    }
+
+    /// FR-35 — give the network last reported a tier of the user's choosing, or hand it back
+    /// to detection where `tier` is `None`.
+    ///
+    /// **Persisted before it is applied** (NFR-35): an answer the registry refused is not
+    /// planned against, because one the next launch forgets is an override that silently
+    /// stops winning.
+    ///
+    /// # Errors
+    /// The network has no identity, the tier is not one a network can be given, or the
+    /// registry refused.
+    pub fn set_network_override(
+        &mut self,
+        tier: Option<sift_net::tier::Tier>,
+    ) -> Result<(), String> {
+        let identity = self
+            .network_identity()
+            .ok_or("this network has no identity to remember an answer by")?
+            .to_owned();
+        if let Some(tier) = tier
+            && !tier.is_overridable()
+        {
+            return Err(format!("{tier:?} is not a tier a network can be given"));
+        }
+        if let Some(container) = self.container.as_mut() {
+            container.set_network_override(&identity, tier)?;
+        }
+        match tier {
+            Some(tier) => {
+                let _ = self.overrides.set(&identity, tier);
+            }
+            None => self.overrides.clear(&identity),
+        }
+        self.resolve_network();
+        Ok(())
+    }
+
+    fn network_identity(&self) -> Option<&str> {
+        self.observed
+            .as_ref()
+            .and_then(|c| c.network_identity.as_deref())
+    }
+
+    /// The tier from the last report and the overrides. Pause and FR-36's cap are not read
+    /// here: D-95 makes both the account's, consulted where each applies.
+    fn resolve_network(&mut self) {
+        let Some(observed) = self.observed.as_ref() else {
+            return;
+        };
+        let detected = sift_net::tier::Tier::resolve(observed, false, false);
+        let tier = self.overrides.apply(observed, detected);
+        self.set_network_tier(tier);
     }
 
     /// Open the installation container, and everything the last run left in it.
@@ -622,6 +708,9 @@ impl App {
         let store = &self.credentials;
         let container = container::Container::open(root, store)?;
         let registered = container.accounts()?;
+        // FR-35's answers, read with the accounts so an unreadable table refuses the open
+        // before anything is half-loaded, rather than starting with every override forgotten.
+        let overrides = container.network_overrides()?;
 
         for row in &registered {
             // Before the files open: D-22's retirement counts what is on disk.
@@ -679,9 +768,13 @@ impl App {
         // budget being spent on nothing, and a sweep that ran without saying so would be a
         // deletion nobody asked for.
         let orphans = container.orphans().unwrap_or_default();
+        // A network report that arrived before the container opened is re-resolved under
+        // FR-35's answers.
+        self.overrides = overrides;
         self.root = Some(root.to_path_buf());
         self.container = Some(container);
         let _ = orphans;
+        self.resolve_network();
         Ok(registered.len())
     }
 
@@ -3402,5 +3495,102 @@ mod tests {
         assert!(!app.account("home").expect("open").needs_authentication);
         app.reconnect("home")
             .expect("reconnected with the new password");
+    }
+
+    fn network(identity: Option<&str>) -> sift_net::condition::Conditions {
+        use sift_net::condition::{Conditions, LinkClass, Metered, Reachability};
+        Conditions {
+            reachability: Reachability::Online,
+            link: LinkClass::Wifi,
+            metered: Metered::Unknown,
+            constrained: false,
+            network_identity: identity.map(str::to_owned),
+        }
+    }
+
+    #[test]
+    fn a_networks_override_wins_over_detection_and_outlives_the_run() {
+        // FR-35, NFR-35: the user's answer for a network is planned against in place of
+        // detection, every time that network is reported — including after a restart, and
+        // including when the report reaches the layer before the container is open.
+        use sift_net::tier::Tier;
+        let scratch = Scratch(
+            std::env::temp_dir().join(format!("sift-app-network-override-{}", std::process::id())),
+        );
+        let root = &scratch.0;
+        let _ = std::fs::remove_dir_all(root);
+        let keys = std::sync::Arc::new(Keys::default());
+        let store = || {
+            Credentials(Box::new(RefusesPasswords {
+                keys: keys.clone(),
+                refusing: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            }))
+        };
+
+        let mut app = App::new();
+        app.credentials = store();
+        app.open_container(root).expect("container");
+        app.observe_network(network(Some("home")));
+        assert_eq!(
+            app.network_tier(),
+            Tier::Conservative,
+            "NFR-30's unknown metered"
+        );
+        assert!(app.network_identified());
+        assert_eq!(app.network_override(), None);
+
+        app.set_network_override(Some(Tier::Unrestricted))
+            .expect("overridden");
+        assert_eq!(app.network_tier(), Tier::Unrestricted);
+        assert_eq!(app.network_override(), Some(Tier::Unrestricted));
+        assert!(
+            app.set_network_override(Some(Tier::Paused)).is_err(),
+            "pause is the account's, not a network's"
+        );
+
+        // Another network is detection's again, and coming back is the override's again.
+        app.observe_network(network(Some("café")));
+        assert_eq!(app.network_tier(), Tier::Conservative);
+        app.observe_network(network(Some("home")));
+        assert_eq!(app.network_tier(), Tier::Unrestricted);
+        drop(app);
+
+        let mut app = App::new();
+        app.credentials = store();
+        app.observe_network(network(Some("home")));
+        assert_eq!(
+            app.network_tier(),
+            Tier::Conservative,
+            "no container, no answers yet"
+        );
+        app.open_container(root).expect("reopened");
+        assert_eq!(
+            app.network_tier(),
+            Tier::Unrestricted,
+            "the override was forgotten across the restart"
+        );
+
+        app.set_network_override(None).expect("handed back");
+        assert_eq!(app.network_tier(), Tier::Conservative);
+        drop(app);
+        let mut app = App::new();
+        app.credentials = store();
+        app.open_container(root).expect("reopened");
+        app.observe_network(network(Some("home")));
+        assert_eq!(
+            app.network_tier(),
+            Tier::Conservative,
+            "forgetting the override did not persist"
+        );
+    }
+
+    #[test]
+    fn a_network_with_no_identity_cannot_be_given_an_override() {
+        use sift_net::tier::Tier;
+        let mut app = App::new();
+        app.observe_network(network(None));
+        assert!(!app.network_identified());
+        assert!(app.set_network_override(Some(Tier::Unrestricted)).is_err());
+        assert_eq!(app.network_tier(), Tier::Conservative);
     }
 }

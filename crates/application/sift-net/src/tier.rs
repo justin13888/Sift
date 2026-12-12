@@ -120,6 +120,40 @@ impl Tier {
         )
     }
 
+    /// Whether FR-35's per-network override may choose this tier, and replace it.
+    ///
+    /// The three rows a working path resolves to. The offline rows are facts about the path
+    /// and Paused is the account's (D-95), so neither is the user's to pick per network.
+    #[must_use]
+    pub const fn is_overridable(self) -> bool {
+        matches!(
+            self,
+            Self::Unrestricted | Self::Conservative | Self::Minimal
+        )
+    }
+
+    /// The stable name an override is persisted under — `None` for a tier that cannot be one.
+    ///
+    /// Spelled out rather than an ordinal, so a stored answer reads the same after the enum
+    /// is reordered.
+    #[must_use]
+    pub const fn override_name(self) -> Option<&'static str> {
+        match self {
+            Self::Unrestricted => Some("unrestricted"),
+            Self::Conservative => Some("conservative"),
+            Self::Minimal => Some("minimal"),
+            Self::OfflinePortal | Self::OfflineNoPath | Self::Paused => None,
+        }
+    }
+
+    /// The tier a persisted override names, or `None` for a name no override has.
+    #[must_use]
+    pub fn from_override_name(name: &str) -> Option<Self> {
+        [Self::Unrestricted, Self::Conservative, Self::Minimal]
+            .into_iter()
+            .find(|t| t.override_name() == Some(name))
+    }
+
     /// Whether any connection may be attempted.
     #[must_use]
     pub const fn may_connect(self) -> bool {
@@ -145,25 +179,58 @@ pub const PATH_CHANGE_BUDGET: core::time::Duration = core::time::Duration::from_
 /// hotspot presenting as wifi. D-14 requires this be **designed in from the start rather
 /// than bolted on when detection is found wanting**, because bolting it on means every
 /// decision site has to remember to consult it.
+///
+/// **What it overrides is detection's guess about cost, never reachability.** Only the three
+/// rows a working path resolves to can be chosen, and only those three are replaced: no path
+/// stays no path, because NFR-38's zero attempts is a fact about the network rather than a
+/// judgement about it, and a portal stays a portal under D-96. Pause is not a network row at
+/// all — D-95 makes it the account's.
 #[derive(Debug, Clone, Default)]
 pub struct Overrides {
     entries: Vec<(String, Tier)>,
 }
 
 impl Overrides {
-    pub fn set(&mut self, network_identity: &str, tier: Tier) {
-        self.entries.retain(|(id, _)| id != network_identity);
+    /// Record the user's tier for one network, replacing any it had.
+    ///
+    /// Refused — `false`, and nothing recorded — for a tier that is not
+    /// [`Tier::is_overridable`].
+    #[must_use]
+    pub fn set(&mut self, network_identity: &str, tier: Tier) -> bool {
+        if !tier.is_overridable() {
+            return false;
+        }
+        self.clear(network_identity);
         self.entries.push((network_identity.to_owned(), tier));
+        true
     }
 
-    /// The tier to use: the override where there is one, detection otherwise.
+    /// Forget one network's override, so detection decides there again.
+    pub fn clear(&mut self, network_identity: &str) {
+        self.entries.retain(|(id, _)| id != network_identity);
+    }
+
+    /// The override recorded for one network, if any.
+    #[must_use]
+    pub fn get(&self, network_identity: &str) -> Option<Tier> {
+        self.entries
+            .iter()
+            .find(|(id, _)| id == network_identity)
+            .map(|(_, t)| *t)
+    }
+
+    /// The tier to use: the override where there is one and detection resolved a working
+    /// path, detection otherwise.
     #[must_use]
     pub fn apply(&self, conditions: &Conditions, detected: Tier) -> Tier {
+        if !detected.is_overridable() {
+            return detected;
+        }
         conditions
             .network_identity
-            .as_ref()
-            .and_then(|id| self.entries.iter().find(|(k, _)| k == id))
-            .map_or(detected, |(_, t)| *t)
+            .as_deref()
+            .and_then(|id| self.get(id))
+            .unwrap_or(detected)
     }
 }
 
@@ -352,7 +419,7 @@ mod tests {
         // FR-35. Detection will be wrong sometimes, and the network it is wrong about is one
         // the user returns to — which is why the override is keyed on network identity.
         let mut o = Overrides::default();
-        o.set("net-1", Tier::Unrestricted);
+        assert!(o.set("net-1", Tier::Unrestricted));
         let detected = Tier::Conservative;
         assert_eq!(
             o.apply(&online(LinkClass::Cellular, Metered::Yes), detected),
@@ -363,7 +430,7 @@ mod tests {
     #[test]
     fn an_override_for_another_network_does_not_apply() {
         let mut o = Overrides::default();
-        o.set("net-2", Tier::Unrestricted);
+        assert!(o.set("net-2", Tier::Unrestricted));
         assert_eq!(
             o.apply(
                 &online(LinkClass::Wifi, Metered::Unknown),
@@ -371,6 +438,74 @@ mod tests {
             ),
             Tier::Conservative
         );
+    }
+
+    #[test]
+    fn an_override_never_lifts_a_path_that_is_not_there() {
+        // NFR-38's zero attempts is a fact about the path, not a judgement the user can
+        // correct: an override for a network never turns no path or a portal into a fetch.
+        let mut o = Overrides::default();
+        assert!(o.set("net-1", Tier::Unrestricted));
+        let c = online(LinkClass::Wifi, Metered::No);
+        for detected in [Tier::OfflineNoPath, Tier::OfflinePortal, Tier::Paused] {
+            assert_eq!(o.apply(&c, detected), detected);
+        }
+    }
+
+    #[test]
+    fn only_the_working_path_rows_can_be_chosen() {
+        let mut o = Overrides::default();
+        for refused in [Tier::OfflineNoPath, Tier::OfflinePortal, Tier::Paused] {
+            assert!(!o.set("net-1", refused), "{refused:?} was accepted");
+        }
+        assert_eq!(o.get("net-1"), None);
+        assert!(o.set("net-1", Tier::Minimal));
+        assert!(
+            o.set("net-1", Tier::Unrestricted),
+            "a second answer replaces the first"
+        );
+        assert_eq!(o.get("net-1"), Some(Tier::Unrestricted));
+        o.clear("net-1");
+        assert_eq!(
+            o.apply(
+                &online(LinkClass::Wifi, Metered::Unknown),
+                Tier::Conservative
+            ),
+            Tier::Conservative,
+            "a cleared override still won"
+        );
+    }
+
+    #[test]
+    fn a_network_with_no_identity_takes_no_override() {
+        let mut o = Overrides::default();
+        assert!(o.set("net-1", Tier::Unrestricted));
+        let c = Conditions {
+            network_identity: None,
+            ..online(LinkClass::Wifi, Metered::Unknown)
+        };
+        assert_eq!(o.apply(&c, Tier::Conservative), Tier::Conservative);
+    }
+
+    #[test]
+    fn override_names_round_trip_and_cover_only_the_overridable_rows() {
+        for tier in [
+            Tier::Unrestricted,
+            Tier::Conservative,
+            Tier::Minimal,
+            Tier::OfflinePortal,
+            Tier::OfflineNoPath,
+            Tier::Paused,
+        ] {
+            match tier.override_name() {
+                Some(name) => {
+                    assert!(tier.is_overridable());
+                    assert_eq!(Tier::from_override_name(name), Some(tier));
+                }
+                None => assert!(!tier.is_overridable()),
+            }
+        }
+        assert_eq!(Tier::from_override_name("paused"), None);
     }
 
     #[test]
