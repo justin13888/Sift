@@ -1796,8 +1796,9 @@ enum NetworkReport {
     /// Hand the layer one path: its facts, and its identity where one can be read.
     static func report(_ path: NWPath, to app: OpaquePointer) {
         var conditions = conditions(of: path)
-        var identity = path.status == .satisfied ? identity(of: path) ?? "" : ""
-        identity.withUTF8 { bytes in
+        // Read only for a usable path: with none there is no gateway, and no override applies.
+        var known = path.status == .satisfied ? identity(of: path) ?? "" : ""
+        known.withUTF8 { bytes in
             conditions.network_identity = SiftStr(ptr: bytes.baseAddress, len: bytes.count)
             _ = sift_set_network_conditions(UnsafeMutablePointer(app), conditions)
         }
