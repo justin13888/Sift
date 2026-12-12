@@ -28,9 +28,18 @@ table below. Deciding the six rows in each shell would be two products. On macOS
 metered* is believed only for a wired or wifi link — a link the platform could classify, and so a
 resolution rather than a guess — while any other link stays unknown. A wifi network the platform misjudges
 is corrected by marking it low-data in the system's own settings, which arrives as constrained and resolves
-to Minimal. The macOS monitor offers no network identity — the one the platform has, the wifi network's
-name, sits behind a location permission a mail client should not ask for — so FR-35's override below has
-nothing to be keyed on there yet.
+to Minimal.
+
+**On macOS the network's identity is a digest of the default gateway's link-layer address.** The path
+monitor offers no identity, and the one the platform does have — the wifi network's name — sits behind a
+location permission a mail client should not ask for. The gateway's hardware address is in the system's
+own neighbour table, readable without any permission, and it matches what a person means by *this
+network*: the same router is the same network over wifi or wired, and two networks that both hand out the
+same private gateway address are not confused, which an identity built from addresses alone would do. It
+is digested so the stored value is opaque rather than a hardware address. A path with no IPv4 gateway, or
+whose gateway the neighbour table does not yet hold, reports no identity, and is offered no override until
+it does. **Rejected:** the wifi network's name, for the permission; the gateway's IP address, alone or
+with the interface, for the collisions.
 
 ## FR-35 — The override is what makes this reliable
 
@@ -38,6 +47,20 @@ nothing to be keyed on there yet.
 appearing as wifi. A persisted **per-network user override that always wins** is what converts unreliable
 detection into reliable behaviour, and it MUST be designed in from the start rather than bolted on when
 detection is found wanting.
+
+**What it overrides is detection's judgement of cost, never reachability.** The user chooses among the
+three rows a working path resolves to — Unrestricted, Conservative, Minimal — or hands the network back to
+detection, and the answer replaces only those three. No path stays *Offline — no path*, because NFR-38's
+zero attempts is a fact about the network rather than a judgement about it; a portal stays a portal under
+D-96; and Paused is not a network row at all, since D-95 makes it the account's. An override that could
+lift any of them would be a way to make Sift dial with nowhere to dial to.
+
+**It is installation policy, keyed by network identity**, and persisted before it is applied: a network is
+no one account's, so removing an account does not forget what was said about the user's home network, and
+an answer the store refused is never planned against, because one the next launch would forget is an
+override that silently stops winning. A network that reports no identity is offered no override — there
+is nothing to recognise it by when it returns — and the platform's own low-data marking remains the
+correction there.
 
 ## Policy tiers
 
