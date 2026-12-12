@@ -1,0 +1,156 @@
+{
+  "request": {
+    "methodCalls": [
+      [
+        "Email/get",
+        {
+          "accountId": "d333333",
+          "ids": [
+            "maaaaad",
+            "eaaaaac",
+            "eaaaaab"
+          ],
+          "properties": [
+            "id",
+            "threadId",
+            "mailboxIds",
+            "keywords",
+            "size",
+            "receivedAt",
+            "sentAt",
+            "messageId",
+            "inReplyTo",
+            "references",
+            "subject",
+            "from",
+            "to",
+            "preview"
+          ]
+        },
+        "e"
+      ]
+    ],
+    "using": [
+      "urn:ietf:params:jmap:core",
+      "urn:ietf:params:jmap:mail"
+    ]
+  },
+  "response": {
+    "methodResponses": [
+      [
+        "Email/get",
+        {
+          "accountId": "d333333",
+          "list": [
+            {
+              "from": [
+                {
+                  "email": "news@letters.example.test",
+                  "name": "Newsletter"
+                }
+              ],
+              "id": "maaaaad",
+              "inReplyTo": null,
+              "keywords": {
+                "$hasnoattachment": true,
+                "$seen": true
+              },
+              "mailboxIds": {
+                "a": true
+              },
+              "messageId": [
+                "news-1@letters.example.test"
+              ],
+              "preview": "This week: nothing at all happened.\n",
+              "receivedAt": "2023-11-15T08:00:00Z",
+              "references": null,
+              "sentAt": "2023-11-15T08:00:00Z",
+              "size": 276,
+              "subject": "A newsletter",
+              "threadId": "d",
+              "to": [
+                {
+                  "email": "someone@example.test",
+                  "name": null
+                }
+              ]
+            },
+            {
+              "from": [
+                {
+                  "email": "someone@example.test",
+                  "name": "Someone"
+                }
+              ],
+              "id": "eaaaaac",
+              "inReplyTo": [
+                "receipt-1@shop.example.test"
+              ],
+              "keywords": {
+                "$hasnoattachment": true,
+                "$seen": true
+              },
+              "mailboxIds": {
+                "a": true
+              },
+              "messageId": [
+                "reply-1@example.test"
+              ],
+              "preview": "Could the plush come in grey?\n",
+              "receivedAt": "2023-11-14T23:00:00Z",
+              "references": [
+                "receipt-1@shop.example.test"
+              ],
+              "sentAt": "2023-11-14T23:00:00Z",
+              "size": 365,
+              "subject": "Re: A receipt",
+              "threadId": "b",
+              "to": [
+                {
+                  "email": "receipts@shop.example.test",
+                  "name": "Receipts Desk"
+                }
+              ]
+            },
+            {
+              "from": [
+                {
+                  "email": "receipts@shop.example.test",
+                  "name": "Receipts Desk"
+                }
+              ],
+              "id": "eaaaaab",
+              "inReplyTo": null,
+              "keywords": {
+                "$hasattachment": true
+              },
+              "mailboxIds": {
+                "a": true
+              },
+              "messageId": [
+                "receipt-1@shop.example.test"
+              ],
+              "preview": "Thank you for your order of one quokka plush.",
+              "receivedAt": "2023-11-14T22:13:21Z",
+              "references": null,
+              "sentAt": "2023-11-14T22:13:21Z",
+              "size": 753,
+              "subject": "A receipt",
+              "threadId": "b",
+              "to": [
+                {
+                  "email": "someone@example.test",
+                  "name": "Someone"
+                }
+              ]
+            }
+          ],
+          "notFound": [],
+          "state": "say"
+        },
+        "e"
+      ]
+    ],
+    "sessionState": "12a06551"
+  }
+}

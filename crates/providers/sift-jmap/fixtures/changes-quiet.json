@@ -1,0 +1,90 @@
+{
+  "request": {
+    "methodCalls": [
+      [
+        "Email/changes",
+        {
+          "accountId": "d333333",
+          "maxChanges": 500,
+          "sinceState": "sba"
+        },
+        "c"
+      ],
+      [
+        "Email/get",
+        {
+          "#ids": {
+            "name": "Email/changes",
+            "path": "/created",
+            "resultOf": "c"
+          },
+          "accountId": "d333333",
+          "properties": [
+            "id",
+            "mailboxIds"
+          ]
+        },
+        "cm"
+      ],
+      [
+        "Email/get",
+        {
+          "#ids": {
+            "name": "Email/changes",
+            "path": "/updated",
+            "resultOf": "c"
+          },
+          "accountId": "d333333",
+          "properties": [
+            "id",
+            "mailboxIds"
+          ]
+        },
+        "um"
+      ]
+    ],
+    "using": [
+      "urn:ietf:params:jmap:core",
+      "urn:ietf:params:jmap:mail"
+    ]
+  },
+  "response": {
+    "methodResponses": [
+      [
+        "Email/changes",
+        {
+          "accountId": "d333333",
+          "created": [],
+          "destroyed": [],
+          "hasMoreChanges": false,
+          "newState": "sba",
+          "oldState": "sba",
+          "updated": [],
+          "updatedProperties": null
+        },
+        "c"
+      ],
+      [
+        "Email/get",
+        {
+          "accountId": "d333333",
+          "list": [],
+          "notFound": [],
+          "state": "sba"
+        },
+        "cm"
+      ],
+      [
+        "Email/get",
+        {
+          "accountId": "d333333",
+          "list": [],
+          "notFound": [],
+          "state": "sba"
+        },
+        "um"
+      ]
+    ],
+    "sessionState": "12a06551"
+  }
+}

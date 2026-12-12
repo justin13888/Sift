@@ -1,0 +1,93 @@
+{
+  "request": {
+    "methodCalls": [
+      [
+        "Email/get",
+        {
+          "accountId": "d333333",
+          "bodyProperties": [
+            "partId",
+            "blobId",
+            "type",
+            "name",
+            "size",
+            "subParts"
+          ],
+          "ids": [
+            "eaaaaab"
+          ],
+          "properties": [
+            "id",
+            "bodyStructure"
+          ]
+        },
+        "b"
+      ]
+    ],
+    "using": [
+      "urn:ietf:params:jmap:core",
+      "urn:ietf:params:jmap:mail"
+    ]
+  },
+  "response": {
+    "methodResponses": [
+      [
+        "Email/get",
+        {
+          "accountId": "d333333",
+          "list": [
+            {
+              "bodyStructure": {
+                "blobId": null,
+                "name": null,
+                "partId": null,
+                "size": 495,
+                "subParts": [
+                  {
+                    "blobId": null,
+                    "name": null,
+                    "partId": null,
+                    "size": 220,
+                    "subParts": [
+                      {
+                        "blobId": "ch2daedkcp9edulwckus2yz17qpww0wob0gdry0sx9gniyebwqzip333333q1aab3abc7",
+                        "name": null,
+                        "partId": "2",
+                        "size": 45,
+                        "subParts": null,
+                        "type": "text/plain"
+                      },
+                      {
+                        "blobId": "ch2daedkcp9edulwckus2yz17qpww0wob0gdry0sx9gniyebwqzip333333q1aab9ibtw",
+                        "name": null,
+                        "partId": "3",
+                        "size": 59,
+                        "subParts": null,
+                        "type": "text/html"
+                      }
+                    ],
+                    "type": "multipart/alternative"
+                  },
+                  {
+                    "blobId": "cp2daedkcp9edulwckus2yz17qpww0wob0gdry0sx9gniyebwqzip333333q1aabxqcsq",
+                    "name": "receipt.pdf",
+                    "partId": "4",
+                    "size": 29,
+                    "subParts": null,
+                    "type": "application/pdf"
+                  }
+                ],
+                "type": "multipart/mixed"
+              },
+              "id": "eaaaaab"
+            }
+          ],
+          "notFound": [],
+          "state": "say"
+        },
+        "b"
+      ]
+    ],
+    "sessionState": "12a06551"
+  }
+}
