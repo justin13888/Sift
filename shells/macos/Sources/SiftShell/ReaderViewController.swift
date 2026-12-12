@@ -355,11 +355,61 @@ final class ReaderViewController: NSViewController {
         }
         let wanted = !plain
         plain = wanted
+        // One text view serves both, so asking for one view leaves the other.
+        if wanted { raw = false }
         closeFindBar()
         show(showing, app: app)
         if wanted && !plain {
             NSSound.beep()
         }
+    }
+
+    /// FR-9's raw source view, per message like the plain-text view.
+    private var raw = false
+
+    /// `read.show-raw-source` — show the open message's whole source, or back as rendered.
+    ///
+    /// The source is fetched by message each time it is asked for (D-126) and kept nowhere but
+    /// the text view, so a sealed message has a source like any other. The document is opened
+    /// again either way, as for the plain-text view, so the token on screen is the one the
+    /// view was drawn under and the open message the menu acts on stays open.
+    ///
+    /// Where no source can be shown — the provider has no whole-message form, the source is
+    /// past L-36, the fetch failed, or the body itself failed to open — `show` puts `raw`
+    /// back to false and the request beeps, for the reason the plain-text toggle does.
+    func toggleRawSource(app: OpaquePointer?) {
+        _ = view
+        guard showing != nil else {
+            NSSound.beep()
+            return
+        }
+        let wanted = !raw
+        raw = wanted
+        if wanted { plain = false }
+        closeFindBar()
+        show(showing, app: app)
+        if wanted && !raw {
+            NSSound.beep()
+        }
+    }
+
+    /// The text view in place of the body, holding `text` and named for what it holds.
+    private func showText(_ text: String, label: String) {
+        body.isHidden = true
+        plainText.string = text
+        plainText.setAccessibilityLabel(label)
+        plainScroll.isHidden = false
+        plainText.scrollToBeginningOfDocument(nil)
+    }
+
+    /// A message's whole source, as `sift_message_source` hands it over, copied out of the
+    /// layer's one slot at once. `nil` where the layer refused.
+    private static func messageSource(app: OpaquePointer, message: SiftId) -> String? {
+        var text = SiftStr()
+        guard sift_message_source(UnsafeMutablePointer(app), message, &text) == Ok else {
+            return nil
+        }
+        return ReaderViewController.string(text)
     }
 
     /// Put the rendered view back, emptying the text so nothing of a message outlives it.
@@ -449,6 +499,7 @@ final class ReaderViewController: NSViewController {
             showing = nil
             dark = false
             plain = false
+            raw = false
             openToken = nil
             openApp = nil
             openContrast = nil
@@ -461,6 +512,7 @@ final class ReaderViewController: NSViewController {
         if showing?.id.same(as: row.id) != true {
             dark = false
             plain = false
+            raw = false
             closeFindBar()
         }
         showing = row
@@ -481,6 +533,7 @@ final class ReaderViewController: NSViewController {
             failure.isHidden = true
             sealedNotice.isHidden = true
             plain = false
+            raw = false
             hidePlainText()
             blockedBar.isHidden = true
             attachments.isHidden = true
@@ -504,8 +557,10 @@ final class ReaderViewController: NSViewController {
             failure.isHidden = false
             failure.stringValue = "This message could not be displayed."
             sealedNotice.isHidden = true
-            // No text either: the failure stands in for both views, so the toggle is off.
+            // No text either: the failure stands in for every view, so the toggles are off.
+            // The menu acts on an open message, and a body that failed to open is not one.
             plain = false
+            raw = false
             hidePlainText()
             blockedBar.isHidden = true
             attachments.isHidden = true
@@ -521,6 +576,23 @@ final class ReaderViewController: NSViewController {
         let html = ReaderViewController.string(document.html)
         let token = ReaderViewController.string(document.token)
         openToken = token
+
+        // FR-9's raw view, D-126: the whole source, fetched now because it was asked for and
+        // drawn as text, so the sender's markup and script are shown and never run or loaded.
+        // Ahead of the sealed state, because a message Sift cannot read still has a source.
+        // The body view gets an empty document under this token, as for the plain-text view.
+        if raw, let source = ReaderViewController.messageSource(app: app, message: row.id) {
+            sealedNotice.isHidden = true
+            links = []
+            blockedBar.isHidden = true
+            unsubscribe.isHidden = true
+            unsubscribeDestination = nil
+            showText(source, label: "Message source")
+            attachments.show(app: app, message: row.id)
+            body.show(html: "", token: token, app: app)
+            return
+        }
+        raw = false
 
         // D-39: a message Sift cannot read says so, rather than drawing a blank body. The
         // document is still shown — empty — so its token is revoked at the next navigation like
@@ -551,10 +623,7 @@ final class ReaderViewController: NSViewController {
         if plain, let text = ReaderViewController.documentText(app: app, token: token) {
             links = []
             blockedBar.isHidden = true
-            body.isHidden = true
-            plainText.string = text
-            plainScroll.isHidden = false
-            plainText.scrollToBeginningOfDocument(nil)
+            showText(text, label: "Message as plain text")
             attachments.show(app: app, message: row.id)
             showUnsubscribe(app: app, token: token, declared: document.has_unsubscribe != 0)
             body.show(html: "", token: token, app: app)
@@ -597,7 +666,7 @@ final class ReaderViewController: NSViewController {
         case UInt32(SIFT_SCHEME_OPENPGP): name = "OpenPGP"
         default: name = ""
         }
-        let rest = "You can still save its attachments."
+        let rest = "You can still view its raw source and save its attachments."
         switch state {
         case UInt32(SIFT_SEALED_ENCRYPTED):
             let with = name.isEmpty ? "" : " with \(name)"

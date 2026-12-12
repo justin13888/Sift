@@ -655,6 +655,16 @@ final class ApplicationShell: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 (windows.first(where: \.isKey) ?? windows.first)?.showPlainText()
             }
             return
+        case "read.show-raw-source":
+            // FR-9 and D-126: the open message's whole source, fetched now because it was asked
+            // for and drawn natively in the reader the keyboard is in. Showing a view mutates
+            // nothing, so there is no intent behind it.
+            if let reader = standaloneReaders.first(where: { $0.window?.isKeyWindow == true }) {
+                reader.showRawSource()
+            } else {
+                (windows.first(where: \.isKey) ?? windows.first)?.showRawSource()
+            }
+            return
         case "read.allow-remote-content-for-sender":
             // FR-8's durable allowance, through the same `sift_allow_remote_content(durable: 1)`
             // the bar's button makes, in the reader the keyboard is in (#198). The register
