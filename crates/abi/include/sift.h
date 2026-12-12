@@ -483,6 +483,16 @@ typedef struct {
    * A URI scheme cannot contain a newline, so this needs no escaping.
    */
   SiftStr registered_schemes;
+  /**
+   * D-35 and Q-20 — `1` where the shell lowered the core-dump limit to zero and read it back
+   * as zero, `0` otherwise, including where it did not try.
+   *
+   * **Measured by the shell, recorded by the layer.** The limit has to be lowered before
+   * anything else at launch, which is before the layer exists; the layer's part is writing
+   * the answer into NFR-55's log with the launch, so the readback is kept beside every
+   * later line rather than only on a panel nobody had open.
+   */
+  uint8_t core_dumps_disabled;
 } SiftInit;
 
 /**
@@ -1849,6 +1859,25 @@ SiftStatus sift_queue(SiftApp *app,
  * `app` and `out` must be valid.
  */
 SiftStatus sift_memory(SiftApp *app, SiftRows_SiftSubsystemBytes *out);
+
+/**
+ * D-35's per-subsystem counters, as text, for a fatal-signal handler to copy into its report.
+ *
+ * Writes `name live_bytes` lines into `out` — every subsystem in FR-34's order, then the
+ * attributed total — and returns how many bytes it wrote. A line that does not fit whole is
+ * left out with everything after it. A null `out` writes nothing and returns zero.
+ *
+ * **The one entry point a signal handler may call.** It takes no `SiftApp`, because the
+ * counters are the allocator's and outlive the layer, and a handler cannot know whether the
+ * layer it would name is mid-teardown. It allocates nothing, takes no lock, touches no
+ * thread-local and has no reachable panic, so it is safe to call from a handler on any thread
+ * at any moment — including one that interrupted the allocator itself, where a torn reading
+ * is the worst it can return.
+ *
+ * # Safety
+ * `out` must be null or valid for `capacity` bytes of writes.
+ */
+size_t sift_crash_counters(uint8_t *out, size_t capacity);
 
 /**
  * FR-33's debug view: which stages ran, over a document already open.

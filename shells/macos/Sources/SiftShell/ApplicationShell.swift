@@ -136,7 +136,10 @@ final class ApplicationShell: NSObject, NSApplicationDelegate, NSMenuDelegate {
                             }
                         },
                         oauth_clients: SiftStr(ptr: client.baseAddress, len: client.count),
-                        registered_schemes: SiftStr(ptr: schemes.baseAddress, len: schemes.count)
+                        registered_schemes: SiftStr(ptr: schemes.baseAddress, len: schemes.count),
+                        // D-35 and Q-20: measured in `main` before this object existed, and
+                        // written by the layer into NFR-55's log with the launch.
+                        core_dumps_disabled: Diagnostics.coreDumpsDisabled ? 1 : 0
                     )
                     return sift_initialize(hostCallbacks(), init_, &handle)
                 }

@@ -52,6 +52,12 @@ enum Diagnostics {
 
     private(set) static var coreDumps = CoreDumps.notAttempted
 
+    /// Whether the limit is zero, read back — what the layer records with the launch.
+    static var coreDumpsDisabled: Bool {
+        if case .disabled = coreDumps { return true }
+        return false
+    }
+
     /// The report the previous run left, read before this run could replace it.
     private(set) static var pendingReport: String?
 
