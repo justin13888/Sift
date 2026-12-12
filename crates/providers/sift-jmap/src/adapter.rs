@@ -3,7 +3,7 @@
 use base64::Engine as _;
 use core::cell::{OnceCell, RefCell};
 use serde_json::Value;
-use sift_foundation::limits::{L26_BACKFILL_PAGE, L32_SERVER_SEARCH_HITS};
+use sift_foundation::limits::{L26_BACKFILL_PAGE, L32_SERVER_SEARCH_HITS, L36_RAW_SOURCE_BYTES};
 use sift_provider::adapter::{
     Adapter, Change, Cursor, Delta, Envelope, Failure, MutationOutcome, Operation, PartDescriptor,
     Provenance, RemoteFolder, RemoteFolderId, RemoteMessageId, SearchTerm, WireMutation,
@@ -680,6 +680,34 @@ impl<T: Transport> Adapter for Jmap<T> {
         } else {
             Err(wire::refusal(response.status, &response.body).into())
         }
+    }
+
+    /// D-126: the message's own blob, which is its RFC 5322 source, refused past L-36.
+    ///
+    /// The size the server states is checked **before** the download, so a source past the
+    /// bound costs one small call rather than its own transfer; the downloaded length is
+    /// checked again after, because the sender controls both.
+    fn fetch_source(&self, id: &RemoteMessageId) -> Result<Option<Vec<u8>>, Self::Error> {
+        let too_large = || {
+            JmapError::Transport(TransportError::TooLarge {
+                limit_bytes: L36_RAW_SOURCE_BYTES,
+            })
+        };
+        let session = self.session()?;
+        let answers = self.call(&[wire::source_call(&session.account, id)])?;
+        let (blob, size) = wire::parse_source(answers.of("r", "Email/get")?, id)?;
+        if size > L36_RAW_SOURCE_BYTES {
+            return Err(too_large());
+        }
+        let target = wire::download_target(&session.download, &session.account, &blob);
+        let response = self.send(Request::new("GET", &target))?;
+        if !response.is_success() {
+            return Err(wire::refusal(response.status, &response.body).into());
+        }
+        if u64::try_from(response.body.len()).unwrap_or(u64::MAX) > L36_RAW_SOURCE_BYTES {
+            return Err(too_large());
+        }
+        Ok(Some(response.body))
     }
 
     fn apply(&self, batch: &[WireMutation]) -> Result<Vec<MutationOutcome>, Self::Error> {

@@ -818,6 +818,99 @@ fn a_part_is_one_download_on_the_origin_and_its_bytes_are_the_parts() {
     assert_eq!((last.0.as_str(), last.1.as_str()), ("GET", target.as_str()));
 }
 
+/// The account, with D-126's source call for `id` answered as a blob of `size` bytes.
+fn with_source(id: &RemoteMessageId, blob: &str, size: u64) -> Replay {
+    let mut r = account(&[]);
+    constructed(
+        &mut r,
+        &[wire::source_call(ACCOUNT, id)],
+        json!({
+            "methodResponses": [["Email/get", {
+                "accountId": ACCOUNT,
+                "list": [{ "id": id.0, "blobId": blob, "size": size }],
+                "notFound": [],
+            }, "r"]],
+            "sessionState": "s",
+        }),
+    );
+    r
+}
+
+fn source_download(blob: &str) -> String {
+    wire::download_target(
+        "/jmap/download/{accountId}/{blobId}/{name}?accept={type}",
+        ACCOUNT,
+        blob,
+    )
+}
+
+#[test]
+fn the_raw_source_is_the_messages_own_blob_in_one_download_on_the_origin() {
+    // D-126: the email's own blob is its RFC 5322 source, so the source is the message's blob
+    // downloaded whole — never a source reassembled from its parts.
+    let m = RemoteMessageId("eaaaaab".into());
+    let source = b"From: someone@example.test\r\nSubject: hi\r\n\r\nhi\r\n";
+    let mut r = with_source(&m, "Gsource", u64::try_from(source.len()).unwrap());
+    r.on("GET", &source_download("Gsource"), source);
+    let j = jmap(r);
+    assert_eq!(j.fetch_source(&m).unwrap().as_deref(), Some(&source[..]));
+
+    let asked = asked(&j);
+    let posts: Vec<&Value> = asked
+        .iter()
+        .filter(|(v, _, _)| v == "POST")
+        .map(|(_, _, b)| b)
+        .collect();
+    let source_call = posts.last().unwrap();
+    assert_eq!(methods(source_call), ["Email/get"]);
+    assert_eq!(
+        source_call["methodCalls"][0][1]["properties"],
+        json!(["id", "blobId", "size"]),
+        "the source call asks for the blob and its size, and no body"
+    );
+    let last = asked.last().unwrap();
+    assert_eq!(
+        (last.0.as_str(), last.1.as_str()),
+        ("GET", source_download("Gsource").as_str())
+    );
+}
+
+#[test]
+fn a_raw_source_the_server_states_is_past_l36_is_refused_before_its_download() {
+    let limit = sift_foundation::limits::L36_RAW_SOURCE_BYTES;
+    let m = RemoteMessageId("eaaaaab".into());
+    // No download is answered: one that were asked for would fail with `NoFixture`.
+    let j = jmap(with_source(&m, "Gsource", limit + 1));
+    let error = j.fetch_source(&m).unwrap_err();
+    assert_eq!(
+        error,
+        JmapError::Transport(TransportError::TooLarge { limit_bytes: limit })
+    );
+    assert_eq!(j.classify(&error), Failure::Permanent);
+    assert!(
+        !asked(&j)
+            .iter()
+            .any(|(_, p, _)| p.starts_with("/jmap/download/")),
+        "the blob was downloaded anyway"
+    );
+}
+
+#[test]
+fn a_raw_source_that_understated_its_size_is_refused_after_the_transfer() {
+    // The sender controls both the stated size and the bytes, so the bound holds on each.
+    let limit = usize::try_from(sift_foundation::limits::L36_RAW_SOURCE_BYTES).unwrap();
+    let m = RemoteMessageId("eaaaaab".into());
+    let mut r = with_source(&m, "Gsource", 10);
+    r.on("GET", &source_download("Gsource"), &vec![b'x'; limit + 1]);
+    let j = jmap(r);
+    assert_eq!(
+        j.fetch_source(&m).unwrap_err(),
+        JmapError::Transport(TransportError::TooLarge {
+            limit_bytes: sift_foundation::limits::L36_RAW_SOURCE_BYTES
+        })
+    );
+}
+
 // ---------------------------------------------------------------------------
 // 6. Mutations.
 // ---------------------------------------------------------------------------

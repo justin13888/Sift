@@ -3,6 +3,7 @@
 use core::cell::RefCell;
 use sift_foundation::limits::{
     L1_BODY_PART_BYTES, L2_MIME_PARTS, L26_BACKFILL_PAGE, L32_SERVER_SEARCH_HITS,
+    L36_RAW_SOURCE_BYTES,
 };
 use sift_provider::adapter::{
     Adapter, Cursor, Delta, Envelope, Failure, MutationOutcome, Operation, PartDescriptor,
@@ -598,6 +599,21 @@ impl<T: Transport> Adapter for Graph<T> {
             );
         }
         Err(Refusal::Malformed("the message has no such part").into())
+    }
+
+    /// D-126: the message's MIME content as the provider exports it, refused past L-36.
+    ///
+    /// The provider states no size for a message, so the bound holds against the transferred
+    /// length — after the fact, but before a single byte of it reaches a view.
+    fn fetch_source(&self, id: &RemoteMessageId) -> Result<Option<Vec<u8>>, Self::Error> {
+        let source = self.get(&wire::rooted(&wire::source_target(id)), None)?;
+        if u64::try_from(source.len()).unwrap_or(u64::MAX) > L36_RAW_SOURCE_BYTES {
+            return Err(TransportError::TooLarge {
+                limit_bytes: L36_RAW_SOURCE_BYTES,
+            }
+            .into());
+        }
+        Ok(Some(source))
     }
 
     /// Resolved **per element, never for the batch**. A batch that half-succeeds is the

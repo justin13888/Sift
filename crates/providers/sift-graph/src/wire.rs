@@ -308,6 +308,13 @@ pub fn attachment_value_target(id: &RemoteMessageId, attachment: &str) -> String
     )
 }
 
+/// A message's whole MIME content — D-126's one whole-message fetch, asked for only when the
+/// person wants FR-9's raw view.
+#[must_use]
+pub fn source_target(id: &RemoteMessageId) -> String {
+    format!("/me/messages/{}/$value", encode(&id.0))
+}
+
 /// One message's body — the part stage 2 chose, and nothing beside it.
 #[must_use]
 pub fn body_target(id: &RemoteMessageId) -> String {
