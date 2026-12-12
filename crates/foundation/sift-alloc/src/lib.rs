@@ -282,6 +282,11 @@ fn inner_layout(layout: Layout) -> Option<(Layout, usize)> {
 ///
 /// Wraps another allocator rather than implementing one: D-20 chooses mimalloc for the
 /// purge control NFR-12 needs, and this is orthogonal to that choice.
+///
+/// It is the global allocator of every artifact a user runs — `sift-abi`'s library, which
+/// the macOS shell links, and `sift-gtk`'s binary — and those declare it, not this crate,
+/// because `#[global_allocator]` is per final artifact. One that leaves it out reports
+/// every subsystem at zero rather than failing.
 #[derive(Debug)]
 pub struct Tagging<A>(pub A);
 
