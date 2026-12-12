@@ -115,6 +115,28 @@ fn a_registry_survives_being_closed_and_reopened() {
     assert_eq!(listed.len(), 2);
     assert_eq!(listed[0].id, first[0].id);
     assert_eq!(listed[1].display_name, "personal");
+    assert_eq!(listed[0].address, None, "no sign-in has said whose it is");
+}
+
+/// D-89: the address a sign-in read is what a later run warns and revokes by, so it has to
+/// outlive the run that read it.
+#[test]
+fn a_sign_ins_address_survives_a_restart() {
+    use sift_app::container::Container;
+    let dir = scratch("address");
+    let store = InMemory::default();
+    let id = {
+        let mut container = Container::open(&dir, &store).expect("open");
+        let a = container.register("gmail", "work").expect("register");
+        container
+            .set_address(a.id, Some("someone@example.test"))
+            .expect("recorded");
+        a.id
+    };
+    let container = Container::open(&dir, &store).expect("reopen");
+    let listed = container.accounts().expect("read back");
+    assert_eq!(listed[0].id, id);
+    assert_eq!(listed[0].address.as_deref(), Some("someone@example.test"));
 }
 
 /// D-78: local identity is never reused. Removing an account must not free its ordinal, or the

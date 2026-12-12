@@ -93,6 +93,46 @@ fn embedded_v4(v6: Ipv6Addr) -> Option<Ipv4Addr> {
     compatible.then(|| Ipv4Addr::from((u32::from(s[6]) << 16) | u32::from(s[7])))
 }
 
+/// Who chose the host a connection is made to, which decides where it may lead.
+///
+/// **The refusal of a private address exists because a sender chooses the host.** A message
+/// body names image hosts, and a sender who controls a public name can point it at the reader's
+/// router. A server address the person typed into the add-account flow was not chosen by any
+/// sender: a self-hosted mail server on the reader's own network or VPN is exactly where such
+/// an address is expected to lead, and refusing it would make that server unreachable for a
+/// threat that does not apply to it.
+///
+/// So the allowance is a property of the **transport**, fixed when it is built and never
+/// widened afterwards, rather than a flag a request carries. A transport is built for one
+/// origin; the broker builds every one of its own with [`Reach::Public`], and nothing a message
+/// says can reach the constructor that takes [`Reach::NamedByTheUser`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Reach {
+    /// The host came from somewhere a sender influences, or from a provider's fixed list.
+    /// Only a public address is dialled.
+    #[default]
+    Public,
+    /// The host is a server the person typed in themselves. An address on their own machine or
+    /// network is dialled too; one that names no single host is still refused.
+    NamedByTheUser,
+}
+
+/// Whether an address names one host that a connection could be meant for.
+///
+/// The unspecified, broadcast and multicast addresses name no single host — dialling one is
+/// a misconfiguration or an attack, never a mail server — so even a user-named server is not
+/// connected to at one.
+#[must_use]
+pub fn is_unicast_host(addr: IpAddr) -> bool {
+    match addr {
+        IpAddr::V4(v4) => !(v4.is_unspecified() || v4.is_broadcast() || v4.is_multicast()),
+        IpAddr::V6(v6) => match embedded_v4(v6) {
+            Some(v4) => is_unicast_host(IpAddr::V4(v4)),
+            None => !(v6.is_unspecified() || v6.is_multicast()),
+        },
+    }
+}
+
 /// Resolve `host` once and keep only the addresses [`is_public`] admits, in the resolver's
 /// order.
 ///
@@ -105,19 +145,40 @@ pub fn admissible(
     host: &str,
     port: u16,
 ) -> Result<Vec<SocketAddr>, TransportError> {
+    admissible_for(resolver, host, port, Reach::Public)
+}
+
+/// [`admissible`], for a transport whose host was chosen as `reach` says.
+///
+/// # Errors
+/// As [`admissible`]. Under [`Reach::NamedByTheUser`] the refusal is reserved for a name that
+/// resolved only to addresses naming no single host.
+pub fn admissible_for(
+    resolver: &dyn Resolve,
+    host: &str,
+    port: u16,
+    reach: Reach,
+) -> Result<Vec<SocketAddr>, TransportError> {
     let resolved = resolver
         .resolve(host, port)
         .map_err(|_| TransportError::Transient)?;
     if resolved.is_empty() {
         return Err(TransportError::Transient);
     }
-    let public: Vec<SocketAddr> = resolved.into_iter().filter(|a| is_public(a.ip())).collect();
-    if public.is_empty() {
-        return Err(TransportError::Refused(format!(
-            "`{host}` names only addresses on this machine or its local network"
-        )));
+    let admits = |a: &SocketAddr| match reach {
+        Reach::Public => is_public(a.ip()),
+        Reach::NamedByTheUser => is_unicast_host(a.ip()),
+    };
+    let kept: Vec<SocketAddr> = resolved.into_iter().filter(admits).collect();
+    if kept.is_empty() {
+        return Err(TransportError::Refused(match reach {
+            Reach::Public => {
+                format!("`{host}` names only addresses on this machine or its local network")
+            }
+            Reach::NamedByTheUser => format!("`{host}` names no single host to connect to"),
+        }));
     }
-    Ok(public)
+    Ok(kept)
 }
 
 /// A resolver that answers every name with a fixed list, for tests.
@@ -220,6 +281,69 @@ mod tests {
         )
         .unwrap();
         assert_eq!(got.len(), 1);
+    }
+
+    #[test]
+    fn a_server_the_user_named_is_dialled_on_their_own_network() {
+        // A self-hosted server on the reader's LAN, VPN or own machine: the host was typed in by
+        // the person, not chosen by a sender.
+        for private in [
+            "192.168.1.10",
+            "10.8.0.1",
+            "100.64.1.2",
+            "127.0.0.1",
+            "fd12:3456::1",
+            "::ffff:192.168.1.10",
+        ] {
+            let got = admissible_for(
+                &Fixed(vec![ip(private)]),
+                "mail.home.example",
+                443,
+                Reach::NamedByTheUser,
+            );
+            assert_eq!(
+                got,
+                Ok(vec![SocketAddr::new(ip(private), 443)]),
+                "{private} was refused for a user-named server"
+            );
+        }
+    }
+
+    #[test]
+    fn the_same_private_address_stays_refused_where_the_host_is_not_user_named() {
+        // The other half of the allowance: the default reach is the one every host a message
+        // names is held to, and it has not moved.
+        assert_eq!(Reach::default(), Reach::Public);
+        let got = admissible_for(
+            &Fixed(vec![ip("192.168.1.10")]),
+            "mail.home.example",
+            443,
+            Reach::default(),
+        );
+        assert!(matches!(got, Err(TransportError::Refused(_))), "{got:?}");
+    }
+
+    #[test]
+    fn an_address_that_names_no_single_host_is_refused_even_for_a_user_named_server() {
+        for nowhere in [
+            "0.0.0.0",
+            "255.255.255.255",
+            "224.0.0.251",
+            "::",
+            "ff02::fb",
+            "::ffff:0.0.0.0",
+        ] {
+            let got = admissible_for(
+                &Fixed(vec![ip(nowhere)]),
+                "mail.home.example",
+                443,
+                Reach::NamedByTheUser,
+            );
+            assert!(
+                matches!(got, Err(TransportError::Refused(_))),
+                "{nowhere}: {got:?}"
+            );
+        }
     }
 
     #[test]

@@ -1056,8 +1056,13 @@ final class ApplicationShell: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 // accounts on one mailbox is a configuration Sift cannot tell from a mistake.
                 // Read from the shell rather than captured here: a later "Sign In Again…" may
                 // have retargeted this flow while it was open.
-                if signedIn, let replaced = self?.addAccountReplacing {
+                guard let added = signedIn else { return }
+                if let replaced = self?.addAccountReplacing {
                     DispatchQueue.main.async { self?.offerReplacement(of: replaced) }
+                } else {
+                    // D-89 from `Add Account…`: the same question, asked only where the
+                    // provider's own answer says the mailbox is one Sift already has.
+                    DispatchQueue.main.async { self?.warnIfAlreadyConfigured(added) }
                 }
             },
             onDismissed: { [weak self] in
@@ -1433,6 +1438,38 @@ extension ApplicationShell {
         alert.addButton(withTitle: "Keep Both")
         if alert.runModal() == .alertFirstButtonReturn {
             confirmRemoval(of: account.id)
+        } else {
+            syncActivationPolicy()
+        }
+    }
+
+    /// D-89 — a sign-in from `Add Account…` reached a mailbox another account already reaches.
+    ///
+    /// **Warned, not refused**, and after the account is added rather than before: two
+    /// accounts on one mailbox is a real configuration, and the address match the layer reports
+    /// is corroboration rather than proof (D-44). Keeping both is the default; removing the
+    /// other goes through FR-4's own confirmation, which says what is lost.
+    private func warnIfAlreadyConfigured(_ added: String) {
+        guard let app else { return }
+        var out = SiftStr()
+        let asked = SiftText.withBytes(added) { ptr, len in
+            sift_same_mailbox(UnsafeMutablePointer(app), ptr, len, &out) == Ok
+        }
+        let otherName = asked ? SiftText.string(out) : ""
+        guard !otherName.isEmpty,
+            let other = Account.all(app: app).first(where: { $0.name == otherName })
+        else { return }
+        NSApp.setActivationPolicy(.regular)
+        NSApp.activate(ignoringOtherApps: true)
+        let alert = NSAlert()
+        alert.messageText = "This mailbox appears to be already configured"
+        alert.informativeText =
+            "\u{201C}\(added)\u{201D} reaches the same mailbox as \u{201C}\(other.name)\u{201D}. "
+            + "If you meant to add it twice, keep both; otherwise remove the other one."
+        alert.addButton(withTitle: "Keep Both")
+        alert.addButton(withTitle: "Remove \u{201C}\(other.name)\u{201D}…")
+        if alert.runModal() == .alertSecondButtonReturn {
+            confirmRemoval(of: other.id)
         } else {
             syncActivationPolicy()
         }

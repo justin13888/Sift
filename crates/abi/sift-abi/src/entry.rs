@@ -196,6 +196,7 @@ pub unsafe extern "C" fn sift_initialize(
                 account_names: std::sync::Mutex::new(Vec::new()),
                 provider_rows: std::sync::Mutex::new(Vec::new()),
                 account_setting_value: std::sync::Mutex::new(String::new()),
+                same_mailbox: std::sync::Mutex::new(String::new()),
                 conditions: std::sync::Mutex::new(std::collections::BTreeMap::new()),
                 new_mail: std::sync::Mutex::new(std::collections::BTreeMap::new()),
                 looked_up: std::sync::Mutex::new(None),
@@ -1010,6 +1011,48 @@ pub unsafe extern "C" fn sift_complete_authorization(
             // ever connects would be the one the wheel never learned about.
             rearm_accounts(layer);
             Ok(SiftId::from_u128(id.as_u128()))
+        })
+    }
+}
+
+/// D-89 — the label of another account that appears to be the same mailbox as this one, or
+/// empty where none does.
+///
+/// Asked by a shell at the end of a sign-in, so it can say *this mailbox appears to be already
+/// configured* and let the person keep both or remove the other. **A warning, never a
+/// refusal**: the account has already been added, and an address match is corroboration
+/// rather than proof (D-44). Where several match, the first by label is named — the warning
+/// is that one exists, and removing it raises FR-4's own confirmation.
+///
+/// The text lives in the layer until the next call replaces it.
+///
+/// # Safety
+/// `app` and `out` must be valid; `label` must point to `label_len` bytes of UTF-8.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sift_same_mailbox(
+    app: *mut SiftApp,
+    label: *const u8,
+    label_len: usize,
+    out: *mut SiftStr<'static>,
+) -> SiftStatus {
+    unsafe {
+        guard_out(out, || {
+            let name = borrowed(label, label_len)?;
+            let layer = layer(app).ok_or(())?;
+            let other = {
+                let session = layer.session.lock().map_err(|_| ())?;
+                let app = session.app();
+                if !app.accounts().any(|(n, _)| n == name) {
+                    return Err(());
+                }
+                app.same_mailbox(name)
+                    .into_iter()
+                    .next()
+                    .unwrap_or_default()
+            };
+            let mut held = layer.same_mailbox.lock().map_err(|_| ())?;
+            *held = other;
+            Ok(SiftStr::new(extend(&held)))
         })
     }
 }
@@ -5641,6 +5684,49 @@ mod tests {
         );
         assert_eq!(row.held, 0, "nothing has been queued yet");
 
+        assert_eq!(unsafe { sift_shutdown(app) }, SiftStatus::Ok);
+    }
+
+    #[test]
+    fn a_sign_in_to_a_mailbox_already_configured_names_the_other_account() {
+        let app = start(drop_it, ignored_root());
+        let same = |label: &str| {
+            let mut out = SiftStr::new("");
+            let status =
+                unsafe { sift_same_mailbox(app, label.as_ptr(), label.len(), &raw mut out) };
+            (
+                status,
+                unsafe { out.as_str() }.unwrap_or_default().to_owned(),
+            )
+        };
+        // Two sign-ins over the recorded corpus, whose profile names one mailbox — the path
+        // `sift_complete_authorization` takes once the token exchange is done.
+        {
+            let layer = unsafe { layer(app) }.expect("a layer");
+            let mut session = layer.session.lock().expect("the session");
+            // The kind the corpus is recorded from: the register's first.
+            let kind = sift_app::authorize::offered(|_| true)
+                .next()
+                .expect("a kind")
+                .kind;
+            for name in ["work", "work again"] {
+                session
+                    .app_mut()
+                    .add_provider_account(name, kind, sift_app::authorize::replayed())
+                    .expect("added");
+            }
+        }
+        assert_eq!(same("work again"), (SiftStatus::Ok, "work".to_owned()));
+
+        // The recorded corpus added as itself is not a sign-in, and says nothing.
+        let name = "fixtures";
+        let mut id = SiftId::from_u128(0);
+        assert_eq!(
+            unsafe { sift_add_replayed_account(app, name.as_ptr(), name.len(), &raw mut id) },
+            SiftStatus::Ok
+        );
+        assert_eq!(same("fixtures"), (SiftStatus::Ok, String::new()));
+        assert_ne!(same("nobody").0, SiftStatus::Ok, "no such account");
         assert_eq!(unsafe { sift_shutdown(app) }, SiftStatus::Ok);
     }
 

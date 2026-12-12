@@ -157,9 +157,12 @@ final class AttachmentBar: NSView {
             return
         }
 
+        // Copied out now: the plan's path is borrowed from the layer, and the write below may
+        // replace what it points at before NFR-49's marking needs it.
+        let finalPath = SiftText.string(plan.final_path)
         let alert = NSAlert()
         alert.messageText = "Save this attachment?"
-        var text = "Sift will write:\n\n\(SiftText.string(plan.final_path))"
+        var text = "Sift will write:\n\n\(finalPath)"
         if plan.renamed != 0 {
             // The requirement's own words: a sender-supplied filename never becomes a path.
             // Saying so is what makes the difference visible rather than surprising.
@@ -177,10 +180,23 @@ final class AttachmentBar: NSView {
                     "Sift could not write the file. Nothing was overwritten.", on: window)
                 return
             }
+            // NFR-49: checked and applied on every save, and an absence is said rather than
+            // left for the user to assume they are protected. When the marking fails, FR-10's
+            // warning is the only protection left, so the two are said together, never one
+            // in place of the other.
+            let marked = Provenance.mark(URL(fileURLWithPath: finalPath))
+            var parts: [String] = []
+            if !marked {
+                parts.append(
+                    "Saved, but macOS did not accept the downloaded-from-the-internet marking, "
+                        + "so it will not check this file when you open it.")
+            }
             if outcome.warning != 0 {
-                AttachmentBar.report(
-                    "Saved. \(AttachmentBar.why(outcome.warning)) Sift will not open it for you.",
-                    on: window)
+                if marked { parts.append("Saved.") }
+                parts.append("\(AttachmentBar.why(outcome.warning)) Sift will not open it for you.")
+            }
+            if !parts.isEmpty {
+                AttachmentBar.report(parts.joined(separator: " "), on: window)
             }
         }
     }

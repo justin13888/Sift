@@ -1523,6 +1523,23 @@ SiftStatus sift_complete_authorization(SiftApp *app,
                                        SiftId *out);
 
 /**
+ * D-89 — the label of another account that appears to be the same mailbox as this one, or
+ * empty where none does.
+ *
+ * Asked by a shell at the end of a sign-in, so it can say *this mailbox appears to be already
+ * configured* and let the person keep both or remove the other. **A warning, never a
+ * refusal**: the account has already been added, and an address match is corroboration
+ * rather than proof (D-44). Where several match, the first by label is named — the warning
+ * is that one exists, and removing it raises FR-4's own confirmation.
+ *
+ * The text lives in the layer until the next call replaces it.
+ *
+ * # Safety
+ * `app` and `out` must be valid; `label` must point to `label_len` bytes of UTF-8.
+ */
+SiftStatus sift_same_mailbox(SiftApp *app, const uint8_t *label, size_t label_len, SiftStr *out);
+
+/**
  * FR-19, FR-20 and FR-21 — search, with the interpretation the user is shown.
  *
  * `account` narrows it to one account, and zero is every account — the same anchor

@@ -1,0 +1,49 @@
+{
+  "request": {
+    "methodCalls": [
+      [
+        "Email/query",
+        {
+          "accountId": "d333333",
+          "calculateTotal": false,
+          "filter": {
+            "conditions": [
+              {
+                "text": "numbat"
+              }
+            ],
+            "operator": "AND"
+          },
+          "limit": 50,
+          "sort": [
+            {
+              "isAscending": false,
+              "property": "receivedAt"
+            }
+          ]
+        },
+        "q"
+      ]
+    ],
+    "using": [
+      "urn:ietf:params:jmap:core",
+      "urn:ietf:params:jmap:mail"
+    ]
+  },
+  "response": {
+    "methodResponses": [
+      [
+        "Email/query",
+        {
+          "accountId": "d333333",
+          "canCalculateChanges": true,
+          "ids": [],
+          "position": 0,
+          "queryState": "sba"
+        },
+        "q"
+      ]
+    ],
+    "sessionState": "12a06551"
+  }
+}

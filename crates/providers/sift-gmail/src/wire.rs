@@ -258,6 +258,23 @@ pub fn parse_history_id(body: &[u8]) -> Result<String, Refusal> {
         ))
 }
 
+/// The address of the mailbox the token reaches, from the same profile document — D-89.
+///
+/// `None` where the document does not carry one as text: the address is corroboration, and
+/// an answer that cannot corroborate is "unknown" rather than a failed sign-in.
+///
+/// # Errors
+/// [`Refusal::Malformed`] where the answer is not JSON at all — a captive portal's page, which
+/// says nothing about the mailbox.
+pub fn parse_email_address(body: &[u8]) -> Result<Option<String>, Refusal> {
+    Ok(json(body)?
+        .get("emailAddress")
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .filter(|a| !a.is_empty())
+        .map(str::to_owned))
+}
+
 /// # Errors
 /// [`Refusal::Malformed`] where the answer is not a label list.
 pub fn parse_labels(body: &[u8]) -> Result<Vec<Label>, Refusal> {
@@ -801,6 +818,21 @@ mod tests {
         assert_eq!(
             parse_history_id(br#"{"historyId":12345}"#).unwrap(),
             "12345"
+        );
+    }
+
+    #[test]
+    fn the_profiles_address_is_read_and_its_absence_is_unknown_rather_than_an_error() {
+        assert_eq!(
+            parse_email_address(br#"{"emailAddress":" someone@example.test ","historyId":"1"}"#),
+            Ok(Some("someone@example.test".to_owned()))
+        );
+        assert_eq!(parse_email_address(br#"{"historyId":"1"}"#), Ok(None));
+        assert_eq!(parse_email_address(br#"{"emailAddress":""}"#), Ok(None));
+        assert_eq!(parse_email_address(br#"{"emailAddress":7}"#), Ok(None));
+        assert_eq!(
+            parse_email_address(b"<html>Sign in to continue</html>"),
+            Err(Refusal::Malformed("the answer was not JSON"))
         );
     }
 

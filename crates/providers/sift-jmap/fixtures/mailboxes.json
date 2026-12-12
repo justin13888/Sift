@@ -1,0 +1,82 @@
+{
+  "request": {
+    "methodCalls": [
+      [
+        "Mailbox/get",
+        {
+          "accountId": "d333333",
+          "ids": null,
+          "properties": [
+            "id",
+            "name",
+            "parentId",
+            "role"
+          ]
+        },
+        "m"
+      ]
+    ],
+    "using": [
+      "urn:ietf:params:jmap:core",
+      "urn:ietf:params:jmap:mail"
+    ]
+  },
+  "response": {
+    "methodResponses": [
+      [
+        "Mailbox/get",
+        {
+          "accountId": "d333333",
+          "list": [
+            {
+              "id": "i",
+              "name": "Projects",
+              "parentId": null,
+              "role": null
+            },
+            {
+              "id": "b",
+              "name": "Deleted Items",
+              "parentId": null,
+              "role": "trash"
+            },
+            {
+              "id": "d",
+              "name": "Drafts",
+              "parentId": null,
+              "role": "drafts"
+            },
+            {
+              "id": "c",
+              "name": "Junk Mail",
+              "parentId": null,
+              "role": "junk"
+            },
+            {
+              "id": "a",
+              "name": "Inbox",
+              "parentId": null,
+              "role": "inbox"
+            },
+            {
+              "id": "e",
+              "name": "Sent Items",
+              "parentId": null,
+              "role": "sent"
+            },
+            {
+              "id": "h",
+              "name": "Archive",
+              "parentId": null,
+              "role": "archive"
+            }
+          ],
+          "notFound": [],
+          "state": "say"
+        },
+        "m"
+      ]
+    ],
+    "sessionState": "12a06551"
+  }
+}

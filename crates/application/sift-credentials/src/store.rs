@@ -209,6 +209,11 @@ mod macos {
     /// The group is named explicitly rather than left to the entitlement's default, so an
     /// item cannot land in some other group a later entitlement change puts first.
     ///
+    /// **Access follows the signature, not the path or the bundle identifier.** `mise run
+    /// keychain-access-probe` writes an item from the exported Developer ID bundle, reads it
+    /// back from that bundle, and then asks for it from an ad-hoc re-signed copy of the same
+    /// executable that claims no entitlement: the copy is told the item does not exist.
+    ///
     /// # Everything else: the login keychain, as before
     ///
     /// A process with no access-group entitlement — the development tools, the corpus

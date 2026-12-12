@@ -92,9 +92,6 @@ issue number is where the fix is tracked.
 - **The dark-mode adaptation does not follow *Increase contrast*** in Accessibility settings (#83).
 - **Only Sift's own email-tracking list blocks content.** EasyList and EasyPrivacy are not bundled
   yet (#120).
-- **Saved attachments are not quarantined.** Files saved from a message do not get the macOS
-  "downloaded from the internet" marking, so Gatekeeper does not check them when you open them
-  (#134).
 
 **Search**
 

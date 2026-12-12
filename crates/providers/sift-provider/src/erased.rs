@@ -79,6 +79,9 @@ pub trait ErasedAdapter: Send {
     /// NFR-23's one path by which a secret reaches an adapter. Not fallible, so not erased.
     fn present_credential(&self, secret: &str);
 
+    /// D-89's corroborating address, read once at sign-in.
+    fn mailbox_address(&self) -> Result<Option<String>, ProviderError>;
+
     /// FR-36's bytes on the wire. Not fallible, so not erased.
     fn wire_bytes(&self) -> (u64, u64);
 }
@@ -135,6 +138,10 @@ where
 
     fn present_credential(&self, secret: &str) {
         Adapter::present_credential(self, secret);
+    }
+
+    fn mailbox_address(&self) -> Result<Option<String>, ProviderError> {
+        Adapter::mailbox_address(self).map_err(|e| self.erase(&e))
     }
 
     fn wire_bytes(&self) -> (u64, u64) {
@@ -217,6 +224,10 @@ impl Adapter for dyn ErasedAdapter + '_ {
         ErasedAdapter::present_credential(self, secret);
     }
 
+    fn mailbox_address(&self) -> Result<Option<String>, Self::Error> {
+        ErasedAdapter::mailbox_address(self)
+    }
+
     fn wire_bytes(&self) -> (u64, u64) {
         ErasedAdapter::wire_bytes(self)
     }
@@ -285,6 +296,10 @@ impl<A: Adapter + ?Sized> Adapter for Box<A> {
 
     fn present_credential(&self, secret: &str) {
         (**self).present_credential(secret);
+    }
+
+    fn mailbox_address(&self) -> Result<Option<String>, Self::Error> {
+        (**self).mailbox_address()
     }
 
     fn wire_bytes(&self) -> (u64, u64) {
@@ -460,6 +475,17 @@ mod tests {
         let boxed: Box<dyn ErasedAdapter> = Box::new(Failing::new(Failure::Unknown));
         let e = Adapter::apply(&boxed, &[]).unwrap_err();
         assert_eq!(Adapter::classify(&boxed, &e), Failure::Unknown);
+    }
+
+    #[test]
+    fn an_adapter_that_cannot_say_whose_mailbox_it_is_answers_none_through_the_erasure() {
+        // D-89's warning and FR-4's narrowed revocation both read `None` as "unknown", which
+        // is the conservative answer. An adapter that has not been taught to ask must reach
+        // them as exactly that, boxed or not, and never as a failure.
+        let a = Failing::new(Failure::Permanent);
+        assert_eq!(ErasedAdapter::mailbox_address(&a), Ok(None));
+        let boxed: Box<dyn ErasedAdapter> = Box::new(Failing::new(Failure::Permanent));
+        assert_eq!(Adapter::mailbox_address(&boxed), Ok(None));
     }
 
     #[test]

@@ -28,6 +28,16 @@ if CommandLine.arguments.contains("--probe-login-item") {
     exit(LoginItem.probe())
 }
 
+// #134's two checks on the bundle that ships: that a credential item is bound to this signature
+// rather than to the path or the bundle identifier (NFR-23, D-45), and that a file this process
+// writes carries NFR-49's untrusted-source marking. `mise run keychain-access-probe` drives both.
+if let flag = CommandLine.arguments.firstIndex(of: KeychainProbe.flag) {
+    exit(KeychainProbe.run(arguments: Array(CommandLine.arguments[(flag + 1)...])))
+}
+if CommandLine.arguments.contains("--probe-quarantine") {
+    exit(Provenance.probe())
+}
+
 // D-35: core dumps off and the crash handler in place before the application shell exists, so
 // nothing the layer reads into memory — a credential included — is ever in a dump. After the
 // probes, which run with no container and so have nowhere to put a report.
