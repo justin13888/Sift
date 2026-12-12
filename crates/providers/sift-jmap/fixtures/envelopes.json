@@ -24,7 +24,8 @@
             "subject",
             "from",
             "to",
-            "preview"
+            "preview",
+            "header:Authentication-Results:asText:all"
           ]
         },
         "e"
@@ -49,6 +50,7 @@
                   "name": "Newsletter"
                 }
               ],
+              "header:Authentication-Results:asText:all": [],
               "id": "maaaaad",
               "inReplyTo": null,
               "keywords": {
@@ -82,6 +84,7 @@
                   "name": "Someone"
                 }
               ],
+              "header:Authentication-Results:asText:all": [],
               "id": "eaaaaac",
               "inReplyTo": [
                 "receipt-1@shop.example.test"
@@ -119,6 +122,7 @@
                   "name": "Receipts Desk"
                 }
               ],
+              "header:Authentication-Results:asText:all": [],
               "id": "eaaaaab",
               "inReplyTo": null,
               "keywords": {

@@ -379,6 +379,12 @@ pub struct Envelope {
     /// What the provider says the whole message would cost to fetch. Advisory: the fetch is
     /// still bounded by L-13 against the transferred length, because a sender controls both.
     pub size_estimate: u64,
+    /// FR-28 — what the account's own server established about the sender, where it said.
+    ///
+    /// Read only from a header that server wrote, and never from one the sender could have
+    /// ([`crate::authres`] says how the two are told apart). `None` is "the server reported
+    /// nothing this adapter can believe", which D-11 reads as the strictest origin.
+    pub authentication: Option<crate::authres::Verdict>,
 }
 
 /// A mutation as the adapter will send it. Resolved from a provider-agnostic intent

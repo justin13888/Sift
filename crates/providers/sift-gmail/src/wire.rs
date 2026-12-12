@@ -19,7 +19,7 @@ use base64::Engine as _;
 use sift_provider::adapter::{
     Change, Envelope, Provenance, RemoteFolderId, RemoteMessageId, SearchTerm,
 };
-use sift_provider::rfc5322;
+use sift_provider::{authres, rfc5322};
 
 use crate::label::Label;
 
@@ -29,9 +29,10 @@ pub const USER: &str = "/gmail/v1/users/me";
 
 /// The headers an envelope fetch asks for, and the whole of it.
 ///
-/// Each one is needed by something named: the first four by the list row, and the last three
-/// by D-44 — whose corroborating digest is over the originator address, the origination
-/// date, the normalized subject and the reference chain.
+/// Each one is needed by something named: the first four by the list row, the next three by
+/// D-44 — whose corroborating digest is over the originator address, the origination date,
+/// the normalized subject and the reference chain — and the last by FR-28, which reads the
+/// verdict the account's server wrote at delivery.
 pub const ENVELOPE_HEADERS: &[&str] = &[
     "Subject",
     "From",
@@ -40,7 +41,12 @@ pub const ENVELOPE_HEADERS: &[&str] = &[
     "Message-ID",
     "References",
     "In-Reply-To",
+    "Authentication-Results",
 ];
+
+/// The authserv-id Gmail's receiving servers write on `Authentication-Results`, and the only
+/// one FR-28 believes on this provider.
+pub const AUTHSERV_ID: &str = "mx.google.com";
 
 /// What went wrong that is not a transport failure.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -495,7 +501,25 @@ fn envelope_from(value: &serde_json::Value) -> Result<Envelope, Refusal> {
         references.push(parent.to_owned());
     }
 
+    // Every `Authentication-Results`, in the order the message carries them: FR-28 believes
+    // only the topmost, and only where Gmail wrote it.
+    let verdicts: Vec<&str> = value
+        .get("payload")
+        .and_then(|p| p.get("headers"))
+        .and_then(|h| h.as_array())
+        .into_iter()
+        .flatten()
+        .filter(|h| {
+            h.get("name")
+                .and_then(|n| n.as_str())
+                .is_some_and(|n| n.eq_ignore_ascii_case("Authentication-Results"))
+        })
+        .filter_map(|h| h.get("value").and_then(|v| v.as_str()))
+        .collect();
+    let from = header("From").as_deref().and_then(rfc5322::address_of);
+
     Ok(Envelope {
+        authentication: authres::verdict(&verdicts, &[AUTHSERV_ID], from.as_deref()),
         id: RemoteMessageId(id.to_owned()),
         thread_id: value
             .get("threadId")
@@ -504,7 +528,7 @@ fn envelope_from(value: &serde_json::Value) -> Result<Envelope, Refusal> {
         internet_message_id: header("Message-ID"),
         references,
         subject: header("Subject"),
-        from: header("From").as_deref().and_then(rfc5322::address_of),
+        from,
         to: header("To")
             .as_deref()
             .map(rfc5322::addresses_of)
@@ -1090,6 +1114,28 @@ mod tests {
     #[test]
     fn a_message_with_no_identifier_is_refused() {
         assert!(parse_envelope(br#"{"snippet":"orphan"}"#).is_err());
+    }
+
+    /// FR-28: Gmail's own verdict is read, and a sender's copy beneath it is not.
+    #[test]
+    fn the_verdict_gmail_wrote_is_carried_and_a_senders_is_not() {
+        let body = br#"{"id":"m","payload":{"headers":[
+            {"name":"Authentication-Results","value":"mx.google.com; dkim=pass header.i=@shop.example header.s=s; spf=pass smtp.mailfrom=x@shop.example"},
+            {"name":"From","value":"Shop <x@shop.example>"},
+            {"name":"Authentication-Results","value":"mx.google.com; dkim=pass header.d=bank.example"}
+        ]}}"#;
+        let verdict = parse_envelope(body).unwrap().authentication.expect("read");
+        assert_eq!(verdict.signing_domain.as_deref(), Some("shop.example"));
+        assert_eq!(verdict.sender_policy_pass, Some(true));
+        assert_eq!(verdict.alignment_pass, Some(true));
+
+        // Only a sender's: the topmost header is not Gmail's, so nothing is believed.
+        let forged = br#"{"id":"m","payload":{"headers":[
+            {"name":"Authentication-Results","value":"relay.example; dkim=pass header.d=bank.example"},
+            {"name":"From","value":"a@bank.example"}
+        ]}}"#;
+        assert_eq!(parse_envelope(forged).unwrap().authentication, None);
+        assert_eq!(parse_envelope(MESSAGE).unwrap().authentication, None);
     }
 
     #[test]
