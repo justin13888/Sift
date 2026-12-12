@@ -250,7 +250,7 @@ impl App {
                 rusqlite::params![key, now],
             )
             .map_err(|e| e.to_string())?;
-        if self.resources.allow_origin(&origin) {
+        if self.resources.allow_origin(&owner, &origin) {
             Ok(())
         } else {
             Err("this sender is not attested, so there is nothing to allow".to_owned())
@@ -388,6 +388,9 @@ impl App {
         // A token that names no live document cannot happen here — it was minted a moment
         // ago — but were it to, every position is reported withheld rather than none.
         let infrastructure = sift_block::origin::Infrastructure::default();
+        // FR-8's durable allowances are the account's: place the document in its account so
+        // only the allowances granted there apply to it.
+        self.resources.scope(rendered.token.as_str(), &owner);
         self.document_owners
             .insert(rendered.token.as_str().to_owned(), owner);
         self.resources_under_tier();
@@ -1085,7 +1088,7 @@ mod tests {
         assert!(app.open_sender_attested());
         // The broker keys the durable allowance on the same origin the document rendered under.
         let origin = app.resources.origin_of(&document.token).expect("live");
-        assert!(app.resources.allow_origin(&origin));
+        assert!(app.resources.allow_origin("mail", &origin));
 
         // Closing the message closes the menu item with it.
         app.open_message = None;
