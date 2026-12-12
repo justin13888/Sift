@@ -215,9 +215,9 @@ It is not a threshold this run passes or fails.
 | ID | Check | Pass when | Traces to | Known open | R1 |
 |---|---|---|---|---|---|
 | DIAG-1 | *Help → Show Diagnostics in Finder*, and the Diagnostics section of *Runtime…* | Finder opens Sift's `Diagnostics` folder. The panel reports that core dumps are off | D-35, Q-20 | #63 | |
-| DIAG-2 | `kill -SEGV "$(pgrep -x Sift)"`, then relaunch | Sift shows the crash report it wrote, with *Save a Copy…* and *Dismiss*. The report has the version and the build, a backtrace of the thread that crashed and of each other thread, the per-subsystem live bytes, and the binary images | D-35, D-114 | #63, #138 | |
-| DIAG-3 | Search the Diagnostics folder and the saved crash report for an account address, its domain, and a subject Sift has shown: `grep -rIil -e <address> -e <domain> -e '<subject>' <path>` | Nothing is found | NFR-55, NFR-22 | #138 | |
-| DIAG-5 | After a sync and an archive that was sent, open `diagnostic.log` in the Diagnostics folder | It has a `runtime launch core_dumps=disabled` line for each launch, and `sync` and `flush` lines with an `outcome=` class, naming accounts only by a 32-digit hexadecimal identifier | NFR-55, Q-20 | #138 | |
+| DIAG-2 | `kill -SEGV "$(pgrep -x Sift)"`, then relaunch | Sift shows the crash report it wrote, with *Save a Copy…* and *Dismiss*. The report has the version and the build, a backtrace of the thread that crashed and of each other thread, the per-subsystem live bytes, and the binary images | D-35, D-114 | #63, #193 (the live bytes read zero) | |
+| DIAG-3 | Search the Diagnostics folder and the saved crash report for an account address, its domain, and a subject Sift has shown: `grep -rIil -e <address> -e <domain> -e '<subject>' <path>` | Nothing is found | NFR-55, NFR-22 | | |
+| DIAG-5 | After a sync and an archive that was sent, open `diagnostic.log` in the Diagnostics folder | It has a `runtime launch core_dumps=disabled` line for each launch, and `sync` and `flush` lines with an `outcome=` class, naming accounts only by a 32-digit hexadecimal identifier | NFR-55, Q-20 | | |
 | DIAG-4 | `ls ~/Library/Logs/DiagnosticReports/ \| grep -i sift` after DIAG-2 | Record whether macOS wrote its own report. Whether a sandboxed build can turn the platform's collector off is Q-20's open question, so this is an observation | D-35, Q-20 | #13 | |
 
 ## Uninstall

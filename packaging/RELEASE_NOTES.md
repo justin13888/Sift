@@ -121,6 +121,11 @@ issue number is where the fix is tracked.
 - **Under memory pressure, Sift does not always release the message view's memory** (#98). Memory
   also grows a little with each sync, each message read and each action (#89).
 
+**Diagnostics**
+
+- **Memory by subsystem reads zero.** The per-subsystem byte counts in *Runtime…* and in a crash
+  report are all 0, because the shipped app does not yet count them (#193).
+
 **Installing**
 
 - **The DMG window has no background art or arranged icons.** Drag *Sift* onto *Applications*
