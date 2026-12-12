@@ -1,0 +1,70 @@
+{
+  "request": {
+    "methodCalls": [
+      [
+        "Email/get",
+        {
+          "accountId": "d333333",
+          "ids": [],
+          "properties": [
+            "id"
+          ]
+        },
+        "s"
+      ],
+      [
+        "Email/query",
+        {
+          "accountId": "d333333",
+          "calculateTotal": false,
+          "filter": {
+            "inMailbox": "a"
+          },
+          "limit": 500,
+          "position": 0,
+          "sort": [
+            {
+              "isAscending": false,
+              "property": "receivedAt"
+            }
+          ]
+        },
+        "q"
+      ]
+    ],
+    "using": [
+      "urn:ietf:params:jmap:core",
+      "urn:ietf:params:jmap:mail"
+    ]
+  },
+  "response": {
+    "methodResponses": [
+      [
+        "Email/get",
+        {
+          "accountId": "d333333",
+          "list": [],
+          "notFound": [],
+          "state": "say"
+        },
+        "s"
+      ],
+      [
+        "Email/query",
+        {
+          "accountId": "d333333",
+          "canCalculateChanges": true,
+          "ids": [
+            "maaaaad",
+            "eaaaaac",
+            "eaaaaab"
+          ],
+          "position": 0,
+          "queryState": "say"
+        },
+        "q"
+      ]
+    ],
+    "sessionState": "12a06551"
+  }
+}
