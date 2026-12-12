@@ -11,10 +11,11 @@ is the specification, and an issue number is where a limitation is tracked.
 
 ---
 
-## 0.1.0 — release candidate
+## 0.1.0 — alpha
 
-The first build of Sift offered for installation. It is a **release candidate**: it exists so that
-its maintainer can install and test it on real mailboxes before anyone else does.
+The first build of Sift offered for installation. It is an **alpha**: it exists so that its
+maintainer can install and test it on real mailboxes before anyone else does. It does not complete
+any phase of the [roadmap](../docs/product/roadmap.md#alpha--the-maintainers-own-mailboxes).
 
 ### Where it runs
 
@@ -31,52 +32,99 @@ its maintainer can install and test it on real mailboxes before anyone else does
 
 **Mail providers:**
 
+- **JMAP**, for example a self-hosted Stalwart server. Choose *Connect a JMAP Server…* and type the
+  server's address, your user name and a password. Use an app password if your server issues
+  them. Sift connects over HTTPS only, and the server's certificate must be one macOS trusts. A
+  server on your own network or VPN works. The password is sent only to that address and is kept
+  only in your macOS Keychain (FR-1). If the server refuses it, the account shows **Needs
+  authentication** and Sift asks for a new password in place; nothing more is sent until you give
+  one (FR-2).
 - **Gmail.** Sift's Google client is **unverified** and uses a **test-user list** for this release.
   Only Google accounts on that list can sign in, and Google shows its "Google hasn't verified this
   app" warning first. Choose *Advanced*, then continue to Sift. Google also ends a test user's
   sign-in after seven days, so a Gmail account shows **Needs authentication** once a week, and
   *Sign In Again…* fixes it. The decision on Google's restricted-scope assessment has been deferred
-  to general availability (#16).
+  to general availability (#16). Google describes the one Gmail permission Sift asks for as
+  including sending. Sift has no code that sends mail.
 - **Microsoft Outlook.com and Microsoft 365.** Personal and work or school accounts both use the
-  same sign-in.
-- JMAP and generic IMAP accounts cannot be added in this release.
+  same sign-in. A work or school directory may require an administrator to approve Sift first,
+  and Sift cannot get around that.
+- **A provider is offered only when the build has an OAuth client for it.** `mise run release-rc`
+  names any provider the build leaves out, and this list is corrected before the release is
+  published. JMAP needs no OAuth client.
+- **Generic IMAP accounts cannot be added** in this release (#41).
 
 ### What changed
 
 This is the first release, so everything is new. Sift can:
 
-- Sign in to several Gmail and Microsoft accounts through your browser. Tokens are stored only in
-  your macOS Keychain (FR-1, FR-2).
-- Show a unified inbox across accounts, with threads, a message list and a reader (FR-6, FR-7,
-  FR-11).
-- Render HTML mail with scripts disabled in the engine and remote content blocked. It also shows a
-  message as plain text or as its raw source (FR-8, FR-9, NFR-20).
-- Archive, move, trash, flag, mark read or unread, tag, and report junk or not junk. It can also
-  delete permanently where the provider allows it (Gmail does not). Every action except permanent delete can be undone (FR-13, FR-15).
+- Add JMAP accounts by server address and password, and sign in to Gmail and Microsoft accounts
+  through your browser. Passwords and tokens are stored only in your macOS Keychain, and an
+  account survives a restart (FR-1, FR-2).
+- Show a unified inbox across accounts, with a message list and a reader (FR-6, FR-7).
+- Render HTML mail with scripts disabled in the engine and remote content blocked. A bar outside
+  the message says what was blocked, and can load it once or always for that sender (FR-8,
+  FR-29, NFR-20).
+- Adapt a light message to dark mode, following the system's *Increase contrast* setting (FR-31).
+- Save attachments. A saved file is marked as downloaded, so macOS checks it before it opens
+  (FR-10, NFR-49).
+- Say that an encrypted or opaque-signed message (S/MIME or OpenPGP) cannot be read, naming its
+  scheme, instead of showing a blank body (D-39).
+- Archive, trash, flag, mark read or unread, tag, and report junk or not junk. It can also delete
+  permanently where the provider allows it (Gmail does not). Every action except permanent delete
+  can be undone (FR-13, FR-15).
 - Keep a **new account read-only** until you allow Sift to change that mailbox. Until then, your
   actions show in Sift but are never sent to the server. The *Runtime…* window lists what is
   waiting (D-110).
 - Search local mail as you type, with operators such as `from:`, `to:`, `subject:`,
-  `has:attachment`, `is:unread`, `in:`, `before:` and `after:` (FR-19, FR-20).
-- Keep running in the menu bar after you close its last window. *Quit Sift Entirely* stops it
-  (FR-22, FR-25).
-- Post a notification when new mail arrives (FR-23).
+  `has:attachment`, `is:unread`, `in:`, `before:` and `after:`. Then ask each account's server for
+  what Sift has not downloaded, and label the results that came from it (FR-19, FR-20, FR-21).
+- Warn you when you add a Gmail mailbox that is already in Sift (D-89).
+- Keep running in the menu bar after you close its last window, and start at login if you turn on
+  *Open at Login* in the menu bar menu. *Quit Sift Entirely* stops it (FR-22, FR-25, D-119).
+- Post a notification when new mail arrives, with quiet mode and per-account and per-folder rules
+  in *Settings…*, and one banner for a message that reaches two of your accounts (FR-23).
+- Write a crash report when it crashes, and show it at the next launch to save or dismiss. Core
+  dumps are turned off (D-35).
 - Remove an account and erase what Sift stored for it (FR-4).
-- Let you do every action from the keyboard and the command palette (⌘K) (FR-24).
+- Let you do every available action from the keyboard and the command palette (⌘K) (FR-24).
 
-**Sift does not send mail.** It has no code that sends, and it never will. *Reply…*, *Reply All…*
-and *Forward…* open the message in the Mac's default mail app. If no mail app is set up, Sift
-says so (FR-41).
+**New mail is found by polling.** Every account is checked for new mail every 60 seconds (L-30),
+not pushed.
+
+**Sift does not send mail.** It has no code that sends, and it never will. It never asks a JMAP
+server for permission to send. *Reply…*, *Reply All…* and *Forward…* open the message in the Mac's
+default mail app. If no mail app is set up, Sift says so (FR-41).
+
+**Calendar invitations have no event view and no response.** Sift has no calendar, and it cannot
+accept or decline an invitation, because a response is a message it would have to send. On JMAP
+and Gmail, the invitation's `.ics` file is an attachment you can save and open in Calendar. On
+Microsoft, an invitation may show only its message text, with no `.ics` to save; respond to it in
+Outlook (#175).
 
 ### Security
 
+- **Ten advisories are fixed in the libraries Sift is built on** (#171). This release uses these
+  versions, each of which contains the fix:
+
+  | Library | Advisories | Fixed in this release by |
+  |---|---|---|
+  | rustls | RUSTSEC-2026-0346, RUSTSEC-2026-0347, RUSTSEC-2026-0348, RUSTSEC-2026-0349 | rustls 0.23.47 |
+  | rustls-webpki | RUSTSEC-2026-0382 | rustls-webpki 0.103.17 |
+  | SQLite (libsqlite3-sys) | RUSTSEC-2026-0459 | libsqlite3-sys 0.39.1, through rusqlite 0.41 |
+  | serde_json | RUSTSEC-2026-0649, RUSTSEC-2026-0650, RUSTSEC-2026-0659 | serde_json 1.0.157 |
+  | url | RUSTSEC-2026-0592 | url 2.5.9 |
+
+  Every connection Sift makes uses rustls, and every mailbox Sift stores uses SQLite. Each
+  advisory is described at `https://rustsec.org/advisories/<ID>`. The same change replaced four
+  yanked crates: pin-project-lite 0.2.17, and serde, serde_core and serde_derive 1.0.229. An
+  encrypted mailbox written by the previous SQLite version still opens.
 - **RUSTSEC-2026-0285 (GHSA-2mjx-qc3c-rqvc) in rustls is fixed.** rustls accepted TLS 1.3
   handshake messages sent at the wrong encryption level. As a result, a peer could send in
   plaintext handshake messages that should have been encrypted. The handshake transcript is still
-  authenticated, so an attacker could not change or complete a handshake this way. Every
-  connection Sift makes uses rustls. This release uses rustls 0.23.45, which contains the fix
-  (#54). No earlier Sift release was published. Builds made from source before revision `2c9ea4b`
-  used the affected 0.23.43.
+  authenticated, so an attacker could not change or complete a handshake this way. It was fixed
+  in rustls 0.23.45 (#54), and this release uses 0.23.47.
+- No earlier Sift release was published, so no installed copy carries any of these.
 
 ### Known limitations
 
@@ -85,41 +133,31 @@ issue number is where the fix is tracked.
 
 **Reading**
 
-- **Remote images do not load, even after you allow them.** *Always Load Images From Sender*
-  records your choice, but the image is still reported as unavailable (#119).
-- **Messages that set right-to-left direction or a language only on the whole document** lose it.
-  They show left to right and without a language (#91).
-- **The dark-mode adaptation does not follow *Increase contrast*** in Accessibility settings (#83).
+- **Some menu items are always unavailable:** *Move to Folder…*, *Expand Thread*, *Collapse
+  Thread*, *Show Plain Text*, *Show Raw Source*, *Always Load Images From Sender*, *Next Folder*,
+  *Previous Folder* and *Search This Folder*. Conversations cannot be expanded in the list. To
+  load a sender's images, use *Always Load From This Sender* in the bar above the message (#195).
+- **Signed and encrypted mail is not verified or decrypted.** S/MIME and OpenPGP are deferred,
+  and no release plans them yet (#28).
 - **Only Sift's own email-tracking list blocks content.** EasyList and EasyPrivacy are not bundled
   yet (#120).
 
 **Search**
 
-- **Search does not ask the server.** It covers only the mail Sift has downloaded. It does not show
-  where each result came from, or say that older mail is missing (#129). Related: when a message
-  is found by the server search and later deleted on the server, it stays in Sift's local copy
-  (#130).
+- **A message found only by the server search, and later deleted on the server, stays in Sift's
+  local copy** (#130).
+- **While a server search is running, a click or key press can wait for it** (#182).
 
 **Accounts and sync**
 
-- **The app can briefly stop responding to clicks or keys while an account syncs.** A click waits
-  for the provider's reply (#114).
-- **Adding a mailbox that is already in Sift does not warn you.** You get a second copy of the
-  account (#126).
-- **Moving an Outlook message to another folder** makes it a new message in Sift, and any selection
-  on it is lost (#115).
-- **The "also in another account" marker in the unified inbox can be wrong** (#106).
-- **Google describes the Gmail permission Sift asks for as broader than what Sift uses**, and that
-  description includes sending (#78). Sift has no code that sends mail.
+- **New mail arrives on the next poll, up to a minute later.** JMAP push is not built yet (#176).
+- **Adding a JMAP or Microsoft mailbox that is already in Sift does not warn you.** You get a second
+  copy of the account. Gmail warns (#178).
 
 **Staying in the background**
 
-- **Sift does not start when you log in.** You open it yourself after each login (#35).
-- **Notifications have no settings.** There is no quiet mode and no per-account or per-folder rule.
-  Once you allow notifications, Sift posts one whenever new unread mail arrives in any account
-  (#123).
-- **Under memory pressure, Sift does not always release the message view's memory** (#98). Memory
-  also grows a little with each sync, each message read and each action (#89).
+- **Under memory pressure, Sift does not always release the message view's memory** (#98).
+- **The *Runtime…* window reports every subsystem's memory as zero** (#193).
 
 **Diagnostics**
 
@@ -130,8 +168,6 @@ issue number is where the fix is tracked.
 
 - **The DMG window has no background art or arranged icons.** Drag *Sift* onto *Applications*
   (#132).
-- **`brew uninstall --zap` leaves your accounts' sign-in credentials in the Keychain.** Remove
-  each account in Sift before you uninstall, and they are deleted with it (#141).
 
 ### Before you install
 
@@ -142,5 +178,5 @@ issue number is where the fix is tracked.
   can delete its data at `~/Library/Application Support/net.justinchung.sift`.
 - **Uninstalling keeps your data unless you ask.** `brew uninstall --cask sift` and
   `brew upgrade` remove only the app. `brew uninstall --zap --cask sift` also removes the
-  mailboxes Sift stored, but not the accounts' sign-in credentials in the Keychain (#141). To
-  remove those, use *Remove Account…* on every account before you uninstall.
+  mailboxes Sift stored, but not the accounts' passwords and sign-in credentials in the Keychain
+  (#141). To remove those, use *Remove Account…* on every account before you uninstall.

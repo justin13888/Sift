@@ -2,8 +2,8 @@
 #
 # Where the macOS shell's OAuth clients come from — **one per provider kind**. Sourced, never
 # run: `mise-tasks/macos` bakes what this resolves into the bundle, and `mise-tasks/release-rc`
-# refuses to start unless it resolves a client for every kind the candidate offers. Both read
-# it from here so the precondition and the build can never disagree about where a client lives.
+# warns, naming the provider left out, for every kind it resolves no client for. Both read it
+# from here so the warning and the build can never disagree about where a client lives.
 # Paths are relative to the repository root, where both tasks run.
 #
 # **Configuration, not a secret.** A client identifier for a public client appears in every
