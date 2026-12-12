@@ -8,8 +8,8 @@
 
 use sift_foundation::identity::{AccountId, AccountOrdinal, LocalIdGenerator};
 use sift_provider::adapter::{
-    Adapter, Change, Cursor, Delta, Envelope, Failure, MutationOutcome, Provenance, RemoteFolder,
-    RemoteFolderId, RemoteMessageId, SpecialUse, WireMutation,
+    Adapter, AuthenticationReport, Change, Cursor, Delta, Envelope, Failure, MutationOutcome,
+    Provenance, RemoteFolder, RemoteFolderId, RemoteMessageId, SpecialUse, WireMutation,
 };
 use sift_provider::capability::Capabilities;
 use sift_store::account::{Account, AccountPaths};
@@ -1155,11 +1155,11 @@ fn a_reported_verdict_is_stored_on_the_message_and_follows_the_envelope() {
     };
 
     let mut attested = envelope("m1", "Hello", 100);
-    attested.authentication = Some(Verdict {
+    attested.authentication = AuthenticationReport::Reported(Some(Verdict {
         signing_domain: Some("example.test".into()),
         sender_policy_pass: Some(true),
         alignment_pass: Some(false),
-    });
+    }));
     apply(&mut account, attested, "c1");
     assert_eq!(
         stored(&account),
@@ -1168,17 +1168,127 @@ fn a_reported_verdict_is_stored_on_the_message_and_follows_the_envelope() {
 
     // A later envelope with a different verdict replaces the row rather than adding one.
     let mut unsigned = envelope("m1", "Hello", 100);
-    unsigned.authentication = Some(Verdict {
+    unsigned.authentication = AuthenticationReport::Reported(Some(Verdict {
         signing_domain: None,
         sender_policy_pass: None,
         alignment_pass: None,
-    });
+    }));
     apply(&mut account, unsigned, "c2");
     assert_eq!(stored(&account), Some((None, None, None)));
 
     // And one that reports nothing leaves nothing behind.
     apply(&mut account, envelope("m1", "Hello", 100), "c3");
     assert_eq!(stored(&account), None);
+}
+
+/// FR-28 and #225: an envelope that did not ask for a verdict leaves the one the open path
+/// read where it is — through a delta's refetch and through a search hit alike — while one
+/// that asked and heard nothing still clears it.
+#[test]
+fn an_envelope_that_did_not_ask_keeps_the_verdict_read_at_open() {
+    use sift_provider::authres::Verdict;
+    let s = Scratch::new("authentication-unasked");
+    let mut account = s.open();
+    ingest::reconcile_folders(&account.store, &[inbox()]).unwrap();
+    let folder = ingest::folder_local_id(&account.store, &RemoteFolderId("INBOX".into())).unwrap();
+    let unasked = || {
+        let mut e = envelope("m1", "Hello", 100);
+        e.authentication = AuthenticationReport::Unasked;
+        e
+    };
+    ingest::apply_page(
+        &mut account.store,
+        folder,
+        &page(vec![present("m1", Provenance::Delivered)], "c1", false).unwrap(),
+        &[unasked()],
+        &ids(),
+    )
+    .unwrap();
+    let local: Vec<u8> = account
+        .store
+        .query_row("SELECT id FROM message WHERE remote_id = 'm1'", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    let local = sift_foundation::identity::LocalId::from_bytes(local.try_into().unwrap());
+    assert!(!ingest::holds_authentication(&account.store, local).unwrap());
+
+    // The open path's read, stored.
+    let read = Verdict {
+        signing_domain: Some("news.example".into()),
+        sender_policy_pass: Some(true),
+        alignment_pass: Some(true),
+    };
+    ingest::store_opened_authentication(
+        &account.store,
+        local,
+        &AuthenticationReport::Reported(Some(read.clone())),
+    )
+    .unwrap();
+    let stored = |account: &Account| -> Option<Option<String>> {
+        account
+            .store
+            .query_row(
+                "SELECT signing_domain FROM authentication_result WHERE message_id = ?1",
+                [local.to_bytes().to_vec()],
+                |r| r.get(0),
+            )
+            .ok()
+    };
+    assert_eq!(stored(&account), Some(Some("news.example".into())));
+
+    // A flag change and a presence in the same page refetch the envelope; it did not ask.
+    ingest::apply_page(
+        &mut account.store,
+        folder,
+        &page(
+            vec![
+                present("m1", Provenance::Delivered),
+                Change::FlagsChanged {
+                    id: RemoteMessageId("m1".into()),
+                },
+            ],
+            "c2",
+            false,
+        )
+        .unwrap(),
+        &[unasked()],
+        &ids(),
+    )
+    .unwrap();
+    assert_eq!(stored(&account), Some(Some("news.example".into())));
+
+    // A search hit refreshes the held message from an envelope that did not ask either.
+    ingest::ingest_found(&mut account.store, &[unasked()], &ids()).unwrap();
+    assert_eq!(stored(&account), Some(Some("news.example".into())));
+
+    // Unasked from the open path itself writes nothing.
+    let other = sift_foundation::identity::LocalId::from_u128(9);
+    ingest::store_opened_authentication(&account.store, other, &AuthenticationReport::Unasked)
+        .unwrap();
+    assert!(!ingest::holds_authentication(&account.store, other).unwrap());
+
+    // An envelope that asked and heard nothing is still believed over the stored row.
+    ingest::apply_page(
+        &mut account.store,
+        folder,
+        &page(vec![present("m1", Provenance::Delivered)], "c3", false).unwrap(),
+        &[envelope("m1", "Hello", 100)],
+        &ids(),
+    )
+    .unwrap();
+    assert_eq!(stored(&account), None);
+
+    // An open read that found nothing is stored as a row attesting nothing, so it is held
+    // and not asked again.
+    ingest::store_opened_authentication(
+        &account.store,
+        local,
+        &AuthenticationReport::Reported(None),
+    )
+    .unwrap();
+    assert!(ingest::holds_authentication(&account.store, local).unwrap());
+    assert_eq!(stored(&account), Some(None));
 }
 
 // ---------------------------------------------------------------------------

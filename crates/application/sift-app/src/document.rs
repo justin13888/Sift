@@ -321,6 +321,18 @@ impl App {
                 .map_err(|e| e.to_string())
         })?;
 
+        // FR-28, read here where the envelope fetch did not carry it: **once**, for a message
+        // with no stored row, on an adapter that offers the read. A read that found nothing is
+        // stored as a row attesting nothing, so it is not asked again; a read that failed is
+        // stored as nothing, so the origin is null now and the next open asks again. Neither
+        // withholds the message from the person who asked to read it.
+        let store = &account.store.store;
+        if !sift_sync::ingest::holds_authentication(store, id).unwrap_or(true)
+            && let Ok(report) = adapter.authentication(&remote_id)
+        {
+            let _ = sift_sync::ingest::store_opened_authentication(store, id, &report);
+        }
+
         // Bound before the context borrows it, because whether an allowance has anything to
         // key on is a property of the origin rather than of the render.
         //

@@ -6,8 +6,9 @@ use sift_foundation::limits::{
     L36_RAW_SOURCE_BYTES,
 };
 use sift_provider::adapter::{
-    Adapter, Cursor, Delta, Envelope, Failure, MutationOutcome, Operation, PartDescriptor,
-    RemoteFolder, RemoteFolderId, RemoteMessageId, SearchTerm, SpecialUse, WireMutation,
+    Adapter, AuthenticationReport, Cursor, Delta, Envelope, Failure, MutationOutcome, Operation,
+    PartDescriptor, RemoteFolder, RemoteFolderId, RemoteMessageId, SearchTerm, SpecialUse,
+    WireMutation,
 };
 use sift_provider::capability::Capabilities;
 use sift_provider::transport::{Request, Response, Transport, TransportError};
@@ -634,6 +635,13 @@ impl<T: Transport> Adapter for Graph<T> {
             .into());
         }
         Ok(Some(source))
+    }
+
+    /// FR-28: offered, through [`Graph::authentication`]'s one request, because
+    /// [`wire::ENVELOPE_SELECT`] leaves the header block behind and every envelope this
+    /// adapter returns says it did not ask.
+    fn authentication(&self, id: &RemoteMessageId) -> Result<AuthenticationReport, Self::Error> {
+        Graph::authentication(self, id).map(AuthenticationReport::Reported)
     }
 
     /// Resolved **per element, never for the batch**. A batch that half-succeeds is the
