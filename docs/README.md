@@ -10,9 +10,12 @@ other way round.
 
 **An implementation now exists**, and the distinction still matters. What is built is a macOS application
 that syncs, renders and triages mail through the hardened pipeline; a command-driven harness that drives
-the same application with no window; and one provider adapter, exercised against a recorded corpus. What
-is not built is listed in [the roadmap](product/roadmap.md), and nothing below has been rewritten to
-describe what happens to exist: a requirement that is not yet met is still a requirement.
+the same application with no window; and three provider adapters — Gmail, Microsoft Graph and JMAP —
+each exercised against a recorded corpus. Generic IMAP declares its capabilities
+and does not yet speak its protocol. What is not built is listed in [the roadmap](product/roadmap.md),
+whose alpha stage says what the first build offered for installation leaves open, and nothing below
+has been rewritten to describe what happens to exist: a requirement that is not yet met is still a
+requirement.
 
 ## Reading order
 

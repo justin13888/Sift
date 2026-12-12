@@ -11,6 +11,10 @@ Open-source, snappy email client for reading, searching, and triaging mail acros
 > rather than written to** until you say otherwise: it syncs and shows everything and changes
 > nothing in your mailbox, and the queued changes are visible in the runtime window so that
 > "nothing was sent" is something you can check rather than something you are told.
+>
+> **0.1.0 is an alpha** for the maintainer's own mailboxes — see the
+> [release notes](packaging/RELEASE_NOTES.md) for what it does and does not do, and the
+> [roadmap](docs/product/roadmap.md#alpha--the-maintainers-own-mailboxes) for what it leaves open.
 
 Sift does not send mail. Reading, search, and triage are the product; composition, calendar, and contacts
 are [out of scope by design](docs/product/scope.md), not deferred.
@@ -18,11 +22,11 @@ are [out of scope by design](docs/product/scope.md), not deferred.
 ## What it aims to be
 
 - **Multi-account, multi-provider** — Gmail, Microsoft 365 / Outlook.com, JMAP, and generic IMAP behind
-  one capability-driven abstraction. Gmail speaks its protocol today; the other three declare
-  their capabilities and are waiting on their wire protocols
-  (issues [#39](https://github.com/justin13888/Sift/issues/39),
-  [#40](https://github.com/justin13888/Sift/issues/40),
-  [#41](https://github.com/justin13888/Sift/issues/41))
+  one capability-driven abstraction. Gmail, Microsoft Graph and JMAP speak their protocols today;
+  JMAP polls for new mail until its push channel is built
+  ([#176](https://github.com/justin13888/Sift/issues/176)). Generic IMAP declares its
+  capabilities and is waiting on its wire protocol
+  ([#41](https://github.com/justin13888/Sift/issues/41))
 - **Genuinely light while resident** — it is meant to run all the time, so idle memory, CPU wakeups, and
   network use rank above feature breadth
 - **Safe with hostile mail** — message bodies render with no JavaScript and no network access of their
@@ -85,10 +89,23 @@ admits no listening socket for any purpose. The scope set is one scope, it is pe
 it cannot send — which is the no-send constraint expressed where you can check it against the
 consent screen you are looking at.
 
+## Connecting a JMAP server
+
+A JMAP account needs no OAuth client and nothing configured in the build. In the add-account
+window choose **Connect a JMAP Server…** and type the server's address, your user name and a
+password — an app password, where the server issues them (Stalwart does). Sift connects over
+**HTTPS only**, with a certificate macOS trusts; a server on your own network or VPN works, and
+that allowance applies to the address you typed and to nothing a message names. Session
+discovery follows a redirect only within that origin, so the password is sent to it and nowhere
+else, and it is kept only in the Keychain ([D-123](docs/mail/providers/jmap.md),
+[D-88](docs/security/credentials.md)). A refused password puts the account in *Needs
+authentication*, and Sift asks for a new one in place. New mail is found by polling every 60
+seconds (L-30) until push is built.
+
 ## Connecting a real Gmail account
 
-Sift ships with **no OAuth client**, and a build with none runs against the recorded corpus and
-says so. A client identifier is not a secret — it appears in every authorization URL, which is
+Sift ships with **no OAuth client**. A build with none still offers a JMAP server and the
+recorded corpus, and says why it cannot sign in through a browser. A client identifier is not a secret — it appears in every authorization URL, which is
 why PKCE exists — but quota, verification status and the consent screen all attach to the
 client rather than to the application, so a committed one would make every checkout share all
 three.
@@ -151,7 +168,9 @@ and Sift does not pretend otherwise.
 ## Connecting a Microsoft account
 
 The same, with one client per provider: a build with both configured offers both in the
-add-account window, and a build with neither offers only the recorded mailbox. One client serves
+add-account window, and a build with neither offers a JMAP server and the recorded mailbox.
+`mise run release-rc` warns, rather than refuses, when a client is missing, naming the provider the
+release will not offer. One client serves
 personal Outlook.com accounts and Microsoft 365 work or school accounts alike.
 
 **1. Register the application.** In the [Microsoft Entra admin
