@@ -1616,7 +1616,9 @@ const fn network_tier_ordinal(tier: sift_net::tier::Tier) -> u32 {
 ///
 /// **The only way the network reaches the application.** Until a shell calls this the layer
 /// plans against Conservative, NFR-30's rule for an unknown metered state; after it, against
-/// the tier D-58's table resolves from the report. A shell calls it once at launch with the
+/// the tier D-58's table resolves from the report — or, where the report carries a network
+/// identity the user gave a tier, against that ([`sift_set_network_override`], FR-35). A shell
+/// calls it once at launch with the
 /// monitor's first answer and again on every change. Pause is not read from here: D-95 makes
 /// it per account, and each account's own pause is consulted where it applies. Nor is FR-36's
 /// cap: it is per account too (`PausedByDataCap` is an account condition), its default is no
@@ -1639,13 +1641,74 @@ pub unsafe extern "C" fn sift_set_network_conditions(
     guard(|| {
         // SAFETY: the caller's obligation.
         let observed = (unsafe { conditions.conditions() }).ok_or(())?;
-        let tier = sift_net::tier::Tier::resolve(&observed, false, false);
         // SAFETY: the caller's obligation.
         let layer = (unsafe { layer(app) }).ok_or(())?;
         let mut session = layer.session.lock().map_err(|_| ())?;
-        session.app_mut().set_network_tier(tier);
+        session.app_mut().observe_network(observed);
         Ok(())
     })
+}
+
+/// [`sift_network_override`]'s answer where the user has given this network no tier, and
+/// [`sift_set_network_override`]'s argument for handing it back to detection.
+pub const SIFT_OVERRIDE_NONE: u32 = 100;
+/// [`sift_network_override`]'s answer where the network last reported has no identity, so no
+/// answer could be remembered for it — a shell offers no override there.
+pub const SIFT_OVERRIDE_UNAVAILABLE: u32 = 101;
+
+/// FR-35 — give the network last reported a tier of the user's choosing, which wins over
+/// detection there every time (NFR-35), or hand it back to detection.
+///
+/// `tier` is [`SIFT_TIER_UNRESTRICTED`], [`SIFT_TIER_CONSERVATIVE`], [`SIFT_TIER_MINIMAL`] or
+/// [`SIFT_OVERRIDE_NONE`]. The override corrects detection's guess about cost, never
+/// reachability: with no path or behind a portal the tier stays offline, and pause is the
+/// account's (D-95). **Persisted by network identity before it is applied**, so it is planned
+/// against at once and again whenever that network returns, across restarts.
+///
+/// Fails, and changes nothing, for any other ordinal, where the network has no identity, or
+/// where the registry refused the answer.
+///
+/// # Safety
+/// `app` must be valid.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sift_set_network_override(app: *mut SiftApp, tier: u32) -> SiftStatus {
+    use sift_net::tier::Tier;
+    guard(|| {
+        let tier = match tier {
+            SIFT_TIER_UNRESTRICTED => Some(Tier::Unrestricted),
+            SIFT_TIER_CONSERVATIVE => Some(Tier::Conservative),
+            SIFT_TIER_MINIMAL => Some(Tier::Minimal),
+            SIFT_OVERRIDE_NONE => None,
+            _ => return Err(()),
+        };
+        // SAFETY: the caller's obligation.
+        let layer = (unsafe { layer(app) }).ok_or(())?;
+        let mut session = layer.session.lock().map_err(|_| ())?;
+        session.app_mut().set_network_override(tier).map_err(|_| ())
+    })
+}
+
+/// FR-35's override for the network last reported: one of the `SIFT_TIER_*` values it can
+/// hold, [`SIFT_OVERRIDE_NONE`] where detection decides, or [`SIFT_OVERRIDE_UNAVAILABLE`]
+/// where the network has no identity to key one on.
+///
+/// # Safety
+/// `app` and `out` must be valid.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sift_network_override(app: *mut SiftApp, out: *mut u32) -> SiftStatus {
+    unsafe {
+        guard_out(out, || {
+            let layer = layer(app).ok_or(())?;
+            let session = layer.session.lock().map_err(|_| ())?;
+            let app = session.app();
+            Ok(if !app.network_identified() {
+                SIFT_OVERRIDE_UNAVAILABLE
+            } else {
+                app.network_override()
+                    .map_or(SIFT_OVERRIDE_NONE, network_tier_ordinal)
+            })
+        })
+    }
 }
 
 /// The tier the application is planning against — one of the `SIFT_TIER_*` values.
@@ -6134,6 +6197,101 @@ mod tests {
         assert_eq!(answers.len(), 1);
         assert!(!answers[0].sources.contains(&SIFT_SOURCE_SERVER));
         assert!(answers[0].caveats.contains("no network connection"));
+        let _ = unsafe { sift_shutdown(app) };
+    }
+
+    fn report_identified(app: *mut SiftApp, reachability: u32, identity: &str) -> SiftStatus {
+        unsafe {
+            sift_set_network_conditions(
+                app,
+                SiftNetworkConditions {
+                    reachability,
+                    link: SIFT_LINK_WIFI,
+                    metered: SIFT_METERED_UNKNOWN,
+                    constrained: 0,
+                    network_identity: SiftStr::new(identity),
+                },
+            )
+        }
+    }
+
+    fn held_override(app: *mut SiftApp) -> u32 {
+        let mut held = u32::MAX;
+        assert_eq!(
+            unsafe { sift_network_override(app, &raw mut held) },
+            SiftStatus::Ok
+        );
+        held
+    }
+
+    /// FR-35 across the boundary: an identified network takes the user's tier over
+    /// detection, another network does not, an unidentified one offers none, and no override
+    /// lifts a missing path.
+    #[test]
+    fn a_networks_override_crosses_the_boundary_and_wins_only_where_it_should() {
+        let app = start(run_inline, ignored_root());
+        assert_eq!(
+            held_override(app),
+            SIFT_OVERRIDE_UNAVAILABLE,
+            "nothing reported yet"
+        );
+
+        assert_eq!(
+            report_identified(app, SIFT_REACH_ONLINE, ""),
+            SiftStatus::Ok
+        );
+        assert_eq!(held_override(app), SIFT_OVERRIDE_UNAVAILABLE);
+        assert_eq!(
+            unsafe { sift_set_network_override(app, SIFT_TIER_UNRESTRICTED) },
+            SiftStatus::Failed,
+            "an answer was taken for a network nothing can recognise again"
+        );
+
+        assert_eq!(
+            report_identified(app, SIFT_REACH_ONLINE, "home"),
+            SiftStatus::Ok
+        );
+        assert_eq!(tier(app), SIFT_TIER_CONSERVATIVE);
+        assert_eq!(held_override(app), SIFT_OVERRIDE_NONE);
+        for refused in [SIFT_TIER_PAUSED, SIFT_TIER_OFFLINE_NO_PATH, 99] {
+            assert_eq!(
+                unsafe { sift_set_network_override(app, refused) },
+                SiftStatus::Failed,
+                "{refused}"
+            );
+        }
+        assert_eq!(
+            unsafe { sift_set_network_override(app, SIFT_TIER_UNRESTRICTED) },
+            SiftStatus::Ok
+        );
+        assert_eq!(tier(app), SIFT_TIER_UNRESTRICTED);
+        assert_eq!(held_override(app), SIFT_TIER_UNRESTRICTED);
+
+        assert_eq!(
+            report_identified(app, SIFT_REACH_ONLINE, "café"),
+            SiftStatus::Ok
+        );
+        assert_eq!(tier(app), SIFT_TIER_CONSERVATIVE, "another network took it");
+        assert_eq!(held_override(app), SIFT_OVERRIDE_NONE);
+
+        // NFR-38: the path is gone, whatever was said about the network.
+        assert_eq!(
+            report_identified(app, SIFT_REACH_OFFLINE, "home"),
+            SiftStatus::Ok
+        );
+        assert_eq!(tier(app), SIFT_TIER_OFFLINE_NO_PATH);
+
+        assert_eq!(
+            report_identified(app, SIFT_REACH_ONLINE, "home"),
+            SiftStatus::Ok
+        );
+        assert_eq!(tier(app), SIFT_TIER_UNRESTRICTED);
+        assert_eq!(
+            unsafe { sift_set_network_override(app, SIFT_OVERRIDE_NONE) },
+            SiftStatus::Ok
+        );
+        assert_eq!(tier(app), SIFT_TIER_CONSERVATIVE);
+        assert_eq!(held_override(app), SIFT_OVERRIDE_NONE);
         let _ = unsafe { sift_shutdown(app) };
     }
 
