@@ -46,12 +46,12 @@ any phase of the [roadmap](../docs/product/roadmap.md#alpha--the-maintainers-own
   *Sign In Again…* fixes it. The decision on Google's restricted-scope assessment has been deferred
   to general availability (#16). Google describes the one Gmail permission Sift asks for as
   including sending. Sift has no code that sends mail.
-- **Microsoft Outlook.com and Microsoft 365.** Personal and work or school accounts both use the
-  same sign-in. A work or school directory may require an administrator to approve Sift first,
-  and Sift cannot get around that.
-- **A provider is offered only when the build has an OAuth client for it.** `mise run release-rc`
-  names any provider the build leaves out, and this list is corrected before the release is
-  published. JMAP needs no OAuth client.
+- **Microsoft Outlook.com and Microsoft 365 are not offered by this build.** It was built without
+  a Microsoft OAuth client, so the add-account window does not list Microsoft. A build from source
+  with its own Entra registration offers it. A work or school directory will usually require an
+  administrator to approve that registration first, and Sift cannot get around that.
+- **A provider is offered only when the build has an OAuth client for it.** JMAP needs none.
+  [`CONNECTING.md`](../CONNECTING.md) says what each kind of account needs and where to find it.
 - **Generic IMAP accounts cannot be added** in this release (#41).
 
 ### What changed
@@ -85,7 +85,10 @@ This is the first release, so everything is new. Sift can:
   `has:attachment`, `is:unread`, `in:`, `before:` and `after:`. Then ask each account's server for
   what Sift has not downloaded, and label the results that came from it. *Search This Account*
   and *Search This Folder* narrow a search to what the window shows (FR-19, FR-20, FR-21).
-- Warn you when you add a Gmail mailbox that is already in Sift (D-89).
+- Warn you when you add a mailbox that is already in Sift (D-89).
+- Always load images from a sender your mail server verified when it received the message, on
+  Gmail, JMAP and Microsoft accounts. The choice belongs to that account and survives a restart
+  (FR-8, FR-28).
 - Keep running in the menu bar after you close its last window, and start at login if you turn on
   *Open at Login* in the menu bar menu. *Quit Sift Entirely* stops it (FR-22, FR-25, D-119).
 - Post a notification when new mail arrives, with quiet mode and per-account and per-folder rules
@@ -139,11 +142,10 @@ issue number is where the fix is tracked.
 
 **Reading**
 
-- **Always loading a sender's images needs a verified sender, and lasts until Sift quits.** Both
-  *Always Load Images From Sender* and the bar's *Always Load From This Sender* appear only for a
-  sender your mail server verified when it received the message. Sift reads that verification on
-  Gmail and JMAP accounts; on Microsoft accounts it does not yet, so neither appears there (#222).
-  Where it appears, the choice lasts until Sift quits (#219).
+- **Always loading a sender's images needs a verified sender, and cannot be taken back one sender
+  at a time.** Both *Always Load Images From Sender* and the bar's *Always Load From This Sender*
+  appear only for a sender your mail server verified when it received the message. Removing the
+  account removes every such choice for it.
 - **Signed and encrypted mail is not verified or decrypted.** S/MIME and OpenPGP are deferred,
   and no release plans them yet (#28).
 - **Only Sift's own email-tracking list blocks content.** EasyList and EasyPrivacy are not bundled
@@ -153,23 +155,14 @@ issue number is where the fix is tracked.
 
 - **A message found only by the server search, and later deleted on the server, stays in Sift's
   local copy** (#130).
-- **While a server search is running, a click or key press can wait for it** (#182).
 
 **Accounts and sync**
 
 - **New mail arrives on the next poll, up to a minute later.** JMAP push is not built yet (#176).
-- **Adding a JMAP or Microsoft mailbox that is already in Sift does not warn you.** You get a second
-  copy of the account. Gmail warns (#178).
 
 **Staying in the background**
 
 - **Under memory pressure, Sift does not always release the message view's memory** (#98).
-- **The *Runtime…* window reports every subsystem's memory as zero** (#193).
-
-**Diagnostics**
-
-- **Memory by subsystem reads zero.** The per-subsystem byte counts in *Runtime…* and in a crash
-  report are all 0, because the shipped app does not yet count them (#193).
 
 **Installing**
 
