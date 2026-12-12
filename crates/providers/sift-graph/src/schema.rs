@@ -127,6 +127,7 @@ mod tests {
     /// has no test, and a target built here without a line in the committed list fails below.
     fn every_target() -> Vec<(&'static str, String, Option<&'static str>)> {
         vec![
+            ("GET", wire::me_target(), Some("user")),
             ("GET", wire::folders_target(), Some("mailFolder")),
             ("GET", wire::child_folders_target("f1"), Some("mailFolder")),
             ("GET", wire::well_known_target("inbox"), Some("mailFolder")),
@@ -198,11 +199,11 @@ mod tests {
     fn the_committed_list_parses_and_is_the_size_it_says_it_is() {
         assert_eq!(
             endpoints().len(),
-            11,
+            12,
             "the header's count and the list disagree"
         );
-        assert!(ENDPOINTS.contains("endpoints used here: 11"));
-        assert_eq!(selections().len(), 3);
+        assert!(ENDPOINTS.contains("endpoints used here: 12"));
+        assert_eq!(selections().len(), 4);
     }
 
     #[test]

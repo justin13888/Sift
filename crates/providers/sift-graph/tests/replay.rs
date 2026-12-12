@@ -1585,3 +1585,96 @@ fn the_declared_operators_are_exactly_the_ones_that_translate() {
     assert_eq!(g.classify(&refused), Failure::Permanent);
     assert!(g.transport().performed.is_empty());
 }
+
+// ---------------------------------------------------------------------------
+// D-89: the address of the mailbox the token reaches.
+// ---------------------------------------------------------------------------
+
+fn me(body: &[u8]) -> Graph<Replay> {
+    let mut r = Replay::new();
+    r.respond("GET", &wire::rooted(&wire::me_target()), status(200, body));
+    graph(r)
+}
+
+#[test]
+fn the_mailbox_address_is_the_profiles_mail_and_costs_one_request_for_two_fields() {
+    // A work or school account: `mail` is the mailbox's primary address, and the sign-in
+    // name — which may be another alias — is not what is reported.
+    let g = me(
+        br#"{"mail":"Someone@contoso.example.invalid","userPrincipalName":"s.one@contoso.example.invalid"}"#,
+    );
+    assert_eq!(
+        g.mailbox_address(),
+        Ok(Some("Someone@contoso.example.invalid".to_owned()))
+    );
+    assert_eq!(
+        wire_log(&g),
+        ["GET /v1.0/me?$select=mail,userPrincipalName"]
+    );
+}
+
+#[test]
+fn a_personal_account_with_no_mail_field_reports_its_sign_in_name() {
+    let g = me(br#"{"mail":null,"userPrincipalName":"someone@outlook.example.invalid"}"#);
+    assert_eq!(
+        g.mailbox_address(),
+        Ok(Some("someone@outlook.example.invalid".to_owned()))
+    );
+}
+
+#[test]
+fn a_sign_in_name_that_is_not_an_address_leaves_the_address_unknown() {
+    // A guest's name in a directory it was invited to, and a profile carrying neither field.
+    for body in [
+        &br#"{"mail":null,"userPrincipalName":"someone_example.invalid#EXT#@contoso.example.invalid"}"#[..],
+        br#"{"mail":"","userPrincipalName":"not-an-address"}"#,
+        br#"{}"#,
+    ] {
+        assert_eq!(me(body).mailbox_address(), Ok(None));
+    }
+}
+
+#[test]
+fn a_grant_without_the_profile_scope_is_refused_and_the_caller_reads_it_as_unknown() {
+    // A grant made before D-88's amendment refreshes unchanged and cannot read the profile.
+    // The refusal is the adapter's to report and the sign-in's to ignore; it is not a refused
+    // token, so nothing reads it as one.
+    let mut r = Replay::new();
+    r.respond(
+        "GET",
+        &wire::rooted(&wire::me_target()),
+        status(
+            403,
+            br#"{"error":{"code":"Authorization_RequestDenied","message":"Insufficient privileges to complete the operation."}}"#,
+        ),
+    );
+    let g = graph(r);
+    let refused = g.mailbox_address().unwrap_err();
+    assert!(
+        matches!(refused, sift_graph::GraphError::Refusal(_)),
+        "{refused:?}"
+    );
+    assert_ne!(g.classify(&refused), Failure::CredentialRefused);
+}
+
+#[test]
+fn a_rejected_token_leaves_the_mailbox_address_a_failure_the_caller_can_read_as_unknown() {
+    let mut r = Replay::new();
+    r.respond(
+        "GET",
+        &wire::rooted(&wire::me_target()),
+        status(401, br#"{"error":{"code":"InvalidAuthenticationToken"}}"#),
+    );
+    let g = graph(r);
+    assert_eq!(
+        g.mailbox_address(),
+        Err(sift_graph::GraphError::TokenRejected)
+    );
+}
+
+#[test]
+fn a_captive_portals_page_is_not_read_as_an_address() {
+    let g = me(b"<html>sign in to the hotel network</html>");
+    let refused = g.mailbox_address().unwrap_err();
+    assert_eq!(g.classify(&refused), Failure::Transient);
+}

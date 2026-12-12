@@ -121,7 +121,8 @@ it rather than treating it as an option.
 **The scope set is permanent, and it is smaller than it looks.** A scope string is baked into the
 verified client and into every existing user's grant, so widening it later forces the entire install base
 through re-consent. Each provider document records its own set. Two rules hold across all of them: the
-set is the minimum for read, search and the FR-13 intent set, and **no scope is ever requested for
+set is the minimum for read, search, the FR-13 intent set, and reading the address of the mailbox the
+grant reaches ([D-89](../mail/accounts.md)), and **no scope is ever requested for
 sending or composing, and none wider than that minimum** — so a scope whose addition over the minimum
 is a submission path is refused, however its name reads.
 

@@ -11,12 +11,18 @@
 //!
 //! # D-88's permanent scope set
 //!
-//! Two scopes, and the whole of it:
+//! Three scopes, and the whole of it:
 //!
 //! - **`Mail.ReadWrite`** on the Graph resource — read, search, and every FR-13 intent this
 //!   adapter declares: move, archive, trash, flag, read state, categories, and permanent
 //!   delete. It carries no submission right; the provider puts sending behind a scope of its
 //!   own, which is named in [`SENDING_SCOPES`] so that asking for it fails a test.
+//! - **`User.Read`** on the Graph resource — the signed-in user's own profile, which is the
+//!   only place the provider states the mailbox's address. D-89's duplicate warning and FR-4's
+//!   narrowed revocation read it once, at sign-in, and nothing else of the profile is asked
+//!   for. It carries no mail right and no submission right, and it is the permission a new
+//!   registration is given by default, so it adds no consent a tenant would withhold while
+//!   granting the mail scope.
 //! - **`offline_access`** — FR-2's silent refresh. Without it the platform issues no refresh
 //!   token and the account stops working an hour after it is added.
 //!
@@ -44,6 +50,9 @@ pub const TENANT: &str = "common";
 /// The scope Sift asks for to reach mail.
 pub const MAIL_SCOPE: &str = "https://graph.microsoft.com/Mail.ReadWrite";
 
+/// The scope Sift asks for to read the mailbox's address — D-89.
+pub const PROFILE_SCOPE: &str = "https://graph.microsoft.com/User.Read";
+
 /// The scope that makes the platform issue a refresh token.
 pub const OFFLINE_SCOPE: &str = "offline_access";
 
@@ -70,7 +79,11 @@ pub fn profile() -> OAuthProfile {
         authorize: Endpoint::new(AUTHORITY_HOST, &format!("/{TENANT}/oauth2/v2.0/authorize")),
         token: Endpoint::new(AUTHORITY_HOST, &format!("/{TENANT}/oauth2/v2.0/token")),
         revoke: None,
-        scopes: vec![MAIL_SCOPE.to_owned(), OFFLINE_SCOPE.to_owned()],
+        scopes: vec![
+            MAIL_SCOPE.to_owned(),
+            PROFILE_SCOPE.to_owned(),
+            OFFLINE_SCOPE.to_owned(),
+        ],
         authorize_parameters: vec![
             // The browser session is shared with the system browser, so a person already
             // signed in to one account would otherwise be handed straight back as that
@@ -86,11 +99,15 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_scope_set_is_mail_and_a_refresh_token_and_it_cannot_send() {
+    fn the_scope_set_is_mail_the_users_profile_and_a_refresh_token_and_it_cannot_send() {
         let p = profile();
         assert_eq!(
             p.scopes,
-            vec![MAIL_SCOPE.to_owned(), OFFLINE_SCOPE.to_owned()]
+            vec![
+                MAIL_SCOPE.to_owned(),
+                PROFILE_SCOPE.to_owned(),
+                OFFLINE_SCOPE.to_owned()
+            ]
         );
         assert!(!p.authorizes_sending());
     }
@@ -138,5 +155,6 @@ mod tests {
     #[test]
     fn the_scopes_are_for_the_host_the_adapter_reaches() {
         assert!(MAIL_SCOPE.contains(API_HOST));
+        assert!(PROFILE_SCOPE.contains(API_HOST));
     }
 }

@@ -1,7 +1,8 @@
 //! D-13's drift check: the half that needs the network.
 //!
 //! Fetches the provider's published v1.0 metadata and checks that every endpoint the committed
-//! list names still has the evidence it cites — the navigation property, or the bound action —
+//! list names still has the evidence it cites — the singleton, the navigation property, or the
+//! bound action —
 //! and that every field a `$select` asks for is still a property of its entity type. It needs
 //! the network, so it is an example rather than a test: D-63 puts a gate that cannot run on a
 //! hosted runner in the per-integration tier.
@@ -46,6 +47,7 @@ fn main() -> std::process::ExitCode {
     let mut unchecked = 0usize;
     for endpoint in schema::endpoints() {
         let found = match endpoint.evidence.split_once(':') {
+            Some(("singleton", name)) => metadata.contains(&format!("<Singleton Name=\"{name}\"")),
             Some(("nav", target)) => target.split_once('.').is_some_and(|(entity, nav)| {
                 has_member(&metadata, entity, "NavigationProperty", nav)
             }),

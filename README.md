@@ -183,9 +183,11 @@ center](https://entra.microsoft.com), under *App registrations*, create a **New 
   same NFR-24 reason as above.
 - Under *Authentication*, leave **Allow public client flows** at its default; Sift uses the
   authorization-code flow with PKCE and has no secret. Create no client secret.
-- Under *API permissions*, the delegated Microsoft Graph permission **Mail.ReadWrite** is the
-  only one Sift asks for, with `offline_access` for the refresh token. It reads, searches, moves,
-  flags and deletes; **it cannot send**, and Sift never asks for `Mail.Send` or `.default`.
+- Under *API permissions*, Sift asks for the delegated Microsoft Graph permissions
+  **Mail.ReadWrite** and **User.Read** (the one a new registration already lists), with
+  `offline_access` for the refresh token. Mail.ReadWrite reads, searches, moves, flags and
+  deletes; User.Read reads the mailbox's address, so Sift can warn about a mailbox added twice.
+  **Neither can send**, and Sift never asks for `Mail.Send` or `.default`.
 
 **2. Point the build at it.** The *Application (client) ID* from the registration's overview:
 
