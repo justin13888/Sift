@@ -11,6 +11,7 @@
 
 use sift_foundation::identity::{AccountId, LocalId};
 use sift_mutations::queue::Overlay;
+use sift_provider::capability::ArchiveSemantics;
 
 use crate::OpenAccount;
 
@@ -132,9 +133,11 @@ pub fn message_row(account: &OpenAccount, id: LocalId) -> Result<Option<MessageR
 /// hidden while its change is queued and shown once it settles would contradict itself.
 ///
 /// That holds in the other direction too (#212): a member recorded in Trash or Spam whose last
-/// pending intent takes it **out** — FR-15's undo of a settled delete, a move from the Trash,
-/// or `ReportNotJunk` — is listed at once, marked pending, rather than appearing only once the
-/// provider has moved it.
+/// pending intent takes it **out** — FR-15's undo of a settled delete or a move from the Trash
+/// to a folder outside the bin, an archive where it is a move, or `ReportNotJunk` for a member
+/// in Spam — is listed at once, marked pending, rather than appearing only once the provider
+/// has moved it. An intent that leaves the member in the bin once settled (an archive that only
+/// removes the inbox, or not junk on a Trash member) does not list it.
 ///
 /// # Errors
 /// The store could not be read.
@@ -196,9 +199,12 @@ fn conversation_member(account: &OpenAccount, message: LocalId) -> Result<String
     let mut rescued = Vec::new();
     for key in binned {
         let key = key.map_err(|e| e.to_string())?;
-        let bytes: [u8; 16] = key.try_into().map_err(|_| "identity is not 16 bytes")?;
+        let bytes: [u8; 16] = key
+            .as_slice()
+            .try_into()
+            .map_err(|_| "identity is not 16 bytes")?;
         let pending = overlay.for_message(LocalId::from_bytes(bytes));
-        if last_placement(pending).is_some_and(|last| !leaves_conversation(last, account)) {
+        if last_placement(pending).is_some_and(|last| leaves_the_bin(last, account, &key)) {
             let hex: String = bytes.iter().map(|b| format!("{b:02X}")).collect();
             rescued.push(format!("X'{hex}'"));
         }
@@ -458,6 +464,44 @@ fn leaves_conversation(intent: &sift_mutations::intent::Intent, account: &OpenAc
             .query_row(
                 "SELECT 1 FROM folder WHERE id = ?1 AND special_use IN ('Trash', 'Spam')",
                 [folder],
+                |_| Ok(true),
+            )
+            .unwrap_or(false),
+        _ => false,
+    }
+}
+
+/// Whether one pending intent takes a member recorded in Trash or Spam out of it on **every**
+/// account that declares what this one does — the rescue [`conversation_member`] makes.
+///
+/// Only intents that leave the bin once they settle rescue a member, or it is listed while
+/// queued and hidden once settled: the reverse of the contradiction #212 removed.
+///
+/// - A move to a folder that is not Trash or Spam lands the message there and nowhere in the
+///   bin, on a provider whose locations are labels as on one whose locations are folders.
+/// - An archive leaves the bin only where it is a move, `ArchiveSemantics::MoveToSpecialUse`.
+///   `RemoveFromInbox` takes away the inbox and nothing else, so a binned member stays binned.
+/// - Not junk is certain to take a message out of Spam, and is not a way out of the Trash: a
+///   provider may lift only the junk location, so a member recorded in the Trash is not
+///   rescued by it.
+///
+/// `message` is the member's identity as stored.
+fn leaves_the_bin(
+    intent: &sift_mutations::intent::Intent,
+    account: &OpenAccount,
+    message: &[u8],
+) -> bool {
+    use sift_mutations::intent::Intent;
+    match intent {
+        Intent::MoveTo { .. } => !leaves_conversation(intent, account),
+        Intent::Archive => account.capabilities.archive == ArchiveSemantics::MoveToSpecialUse,
+        Intent::ReportNotJunk => !account
+            .store
+            .store
+            .query_row(
+                "SELECT 1 FROM message_location l JOIN folder f ON f.id = l.folder_id
+                 WHERE l.message_id = ?1 AND f.special_use = 'Trash'",
+                [message],
                 |_| Ok(true),
             )
             .unwrap_or(false),
@@ -741,5 +785,46 @@ mod tests {
                 .collect::<Vec<_>>(),
             [first]
         );
+    }
+
+    #[test]
+    fn an_intent_that_leaves_a_member_in_the_bin_does_not_list_it() {
+        // An archive that only removes the inbox, and not junk on a Trash member, leave the
+        // member in the bin once they settle — so it is not listed while they are queued.
+        use sift_mutations::intent::Intent;
+        for (bin, intent) in [
+            ("Trash", Intent::Archive),
+            ("Spam", Intent::Archive),
+            ("Trash", Intent::ReportNotJunk),
+        ] {
+            let mut app = App::new();
+            let (first, reply) = binned(&mut app, bin);
+            let account = app.account("mail").expect("open");
+            account.queue.enqueue(1, first, intent.clone(), 0);
+            let ids: Vec<LocalId> = thread_rows(account, reply, 50)
+                .expect("rows")
+                .into_iter()
+                .map(|r| r.id)
+                .collect();
+            assert_eq!(ids, [reply], "{intent:?} from {bin}");
+            assert!(!is_thread(account, reply).expect("read"), "{intent:?}");
+        }
+    }
+
+    #[test]
+    fn an_archive_that_is_a_move_takes_a_member_out_of_the_bin() {
+        use sift_mutations::intent::Intent;
+        let mut app = App::new();
+        let (first, reply) = binned(&mut app, "Trash");
+        let account = app.account("mail").expect("open");
+        account.capabilities.archive = ArchiveSemantics::MoveToSpecialUse;
+        account.queue.enqueue(1, first, Intent::Archive, 0);
+        let rows = thread_rows(account, reply, 50).expect("rows");
+        assert_eq!(
+            rows.iter().map(|r| r.id).collect::<Vec<_>>(),
+            [first, reply]
+        );
+        assert_eq!(rows[0].pending, ["archive"]);
+        assert!(is_thread(account, reply).expect("read"));
     }
 }
