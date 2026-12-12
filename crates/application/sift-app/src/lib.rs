@@ -722,6 +722,11 @@ impl App {
     /// password puts the account in *needs authentication* there. A sign-in that waited on the
     /// server here would wait on the shell's main thread.
     ///
+    /// **So the mailbox's address is not read here either.** D-89's warning needs it, and it
+    /// is read on the worker by the first sync that succeeds — see [`Self::sync_held`] — and
+    /// recorded then. Until then it is unknown, which raises no warning; a duplicate found
+    /// that way is reported by [`Self::same_mailbox`] from then on, not announced.
+    ///
     /// The address is normalised by the register into the one form the account records, and a
     /// plain `http` address is refused rather than upgraded. Where a container is open the
     /// server and user name go to the registry and the password to the credential store, and
@@ -1516,6 +1521,9 @@ impl App {
     /// every round trip, so a gesture on the shell's loop waits for a store write rather than
     /// for a provider.
     ///
+    /// **A password account's address is read here** (D-89), after a walk that succeeded and
+    /// while it is still unknown, and recorded as [`App::add_provider_account`] records one.
+    ///
     /// # Errors
     /// As [`App::sync`]; and the account was removed mid-walk, or is already talking to its
     /// provider, or the application could not be reached.
@@ -1528,12 +1536,18 @@ impl App {
         // a flag that produced a condition and nothing else read it, so "Pause Syncing"
         // painted the annunciator and the next gesture that reached this function synced
         // anyway.
-        let Some((id, adapter)) = lock
-            .with(|app| {
+        let Some((id, adapter, address_unknown)) = lock
+            .with(|app| -> Result<Option<(AccountId, Live, bool)>, String> {
                 if app.is_paused(name) {
                     return Ok(None);
                 }
-                app.lend(name).map(Some)
+                let (id, adapter) = app.lend(name)?;
+                // D-89 for a password account: its add made no request, so its first
+                // successful sync is its sign-in, and the address is read there.
+                let unknown = app
+                    .by_id(id)
+                    .is_some_and(|a| a.address.is_none() && takes_password(&a.kind));
+                Ok(Some((id, adapter, unknown)))
             })
             .ok_or(UNREACHABLE)??
         else {
@@ -1579,9 +1593,24 @@ impl App {
             Err(_) => Some(diagnostics::Ended::Local(diagnostics::Local::Panicked)),
         };
         let elapsed = started.elapsed();
+        // Read off the lock, and only after a walk that succeeded: discovery has just answered,
+        // so the adapter states it from what it already holds rather than asking again, and a
+        // walk that failed would make this a second request to a server that just refused or
+        // could not be reached. A failed read leaves it unknown, and the next sync asks again.
+        let address = (address_unknown && matches!(&outcome, Ok(Ok(_))))
+            .then(|| adapter.mailbox_address().ok().flatten())
+            .flatten();
         hold.lock.with(|app| {
             if refused {
                 app.password_refused(id);
+            }
+            if let Some(address) = address
+                && let Some(name) = app
+                    .accounts
+                    .iter()
+                    .find_map(|(name, a)| (a.id == id).then(|| name.clone()))
+            {
+                app.record_address(&name, id, Some(address));
             }
             app.give_back(id, adapter);
             if let Some(ended) = ended {
