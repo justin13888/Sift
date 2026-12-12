@@ -60,6 +60,15 @@ case where the addresses merely *look* the same: [D-44](../storage/data-model.md
 that address comparison is corroboration rather than proof. So Sift says the mailbox appears to be
 already configured and lets the user decide, which is the same posture FR-3 above takes toward discovery.
 
+**What "appears to be" is measured against.** At sign-in each adapter asks its provider which mailbox the
+new credential reaches, and that address is recorded with the account — as corroboration, never as a key.
+The warning comes at the end of the sign-in, after the account is added, and offers to keep both or to
+remove the other through FR-4's own confirmation. A provider that cannot say, a request that fails, and
+an account added before the address was recorded all leave it **unknown**, and an unknown address raises
+no warning: a warning on no evidence is one a person learns to dismiss. The same recorded address is what
+lets removal tell a second mailbox of one provider from the same one — see
+[credentials](../security/credentials.md).
+
 **Re-adding is a new account, and the user MUST be told before removal, not after.** Under
 [D-6](../storage/data-model.md) removal deletes the account's files, so re-adding starts from nothing:
 the backfill runs again, every local identity is new, and the watched set, allowlist and notification
