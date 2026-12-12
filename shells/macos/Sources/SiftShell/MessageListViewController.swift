@@ -65,8 +65,10 @@ final class MessageListViewController: NSViewController {
 
         // FR-21's second half, once the first is on screen: only where some account's server
         // can say what the local index cannot. It runs on the layer's worker and answers on
-        // this loop, so the window never waits for a provider; and the layer drops the answer
-        // if another search is made first, so a slow server never replaces fresher rows.
+        // this loop, so this call returns at once; but the worker holds the session for the
+        // round trip, so the next keystroke's local search waits for a slow server (#182).
+        // The layer drops the answer if another search is made first, so a slow server never
+        // replaces fresher rows.
         guard asking > 0 else { return }
         var generation: UInt64 = 0
         let context = Unmanaged.passUnretained(self).toOpaque()

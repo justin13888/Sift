@@ -1538,6 +1538,9 @@ SiftStatus sift_complete_authorization(SiftApp *app,
  * nothing, and concludes they have no attachments has been misled by a filter that was never
  * evaluated.
  *
+ * **It takes the session**, so while the worker runs a server half ([`sift_search_server`])
+ * this call waits on the shell's loop until that round trip ends.
+ *
  * # Safety
  * `app` and `out` must be valid; the strings must point to their lengths in UTF-8.
  */
@@ -1552,8 +1555,8 @@ SiftStatus sift_search(SiftApp *app,
  * FR-21 — the server half of a search, run on the layer's worker (#49, D-19).
  *
  * Takes what [`sift_search`] took and **returns at once**: the provider is asked on the
- * worker, never on the shell's loop, so a slow or unreachable server delays only its own
- * half. A shell calls this after drawing the local half, when that half's
+ * worker, never on the shell's loop, so this call itself never waits for a server. A shell
+ * calls this after drawing the local half, when that half's
  * `delegable_accounts` is non-zero. The answer — the local and server results merged under
  * D-79, each row labelled by `sources` — arrives through `callback` on the shell's main loop
  * by D-48's hop, with the `generation` written to `out_generation` here.
@@ -1563,6 +1566,13 @@ SiftStatus sift_search(SiftApp *app,
  * delivered — so a provider that answers an older query after a person typed another never
  * replaces the fresher local rows. The work itself is not interrupted once begun; a request
  * superseded before the worker reached it is never sent at all.
+ *
+ * **What the shell's loop still waits for.** The worker holds the session for the whole
+ * server round trip (D-122's cost, bounded by L-32 and the HTTP client's deadlines), so any
+ * call on the shell's loop that takes the session — the next keystroke's [`sift_search`], a
+ * [`sift_set_network_conditions`] report, a gesture — blocks until that round trip ends. A
+ * slow server therefore delays the next local search as well as its own half; #182 is the
+ * change that releases the session across the round trip.
  *
  * The callback's status is [`SiftStatus::Ok`] with the merged result, or an error with an
  * empty one where the store refused — the local rows the shell already shows stand. A
@@ -1602,7 +1612,12 @@ SiftStatus sift_cancel_search(SiftApp *app);
  * plans against Conservative, NFR-30's rule for an unknown metered state; after it, against
  * the tier D-58's table resolves from the report. A shell calls it once at launch with the
  * monitor's first answer and again on every change. Pause is not read from here: D-95 makes
- * it per account, and each account's own pause is consulted where it applies.
+ * it per account, and each account's own pause is consulted where it applies. Nor is FR-36's
+ * cap: it is per account too (`PausedByDataCap` is an account condition), its default is no
+ * cap, and nothing yet evaluates one, so the installation's tier is resolved as never over it.
+ *
+ * **It takes the session**, so a report made while the worker runs a server search
+ * ([`sift_search_server`]) waits on the shell's loop until that round trip ends.
  *
  * What changes with it: FR-21's server half is skipped, with a caveat, wherever the tier
  * forbids it — with no path, behind a portal — instead of being attempted and failing; and
