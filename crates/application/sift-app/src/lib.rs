@@ -1250,6 +1250,41 @@ impl App {
         rows::message_row(account, message)
     }
 
+    /// The messages of the thread `message` belongs to, oldest first — D-54's native rows
+    /// (#199), by identity alone like [`App::message_row`].
+    ///
+    /// # Errors
+    /// The owning store could not be read. A message no account holds lists nothing.
+    pub fn thread_rows(
+        &self,
+        message: LocalId,
+        limit: u32,
+    ) -> Result<Vec<rows::MessageRow>, String> {
+        let Some(account) = self
+            .owner_of_stored(message)
+            .and_then(|owner| self.accounts.get(&owner))
+        else {
+            return Ok(Vec::new());
+        };
+        rows::thread_rows(account, message, limit)
+    }
+
+    /// Whether the selection is one message that stands for a conversation — what scopes
+    /// `read.expand-thread` and `read.collapse-thread`.
+    ///
+    /// **Exactly one.** Expanding is something done to the row the caret is on; a selection of
+    /// several has no one place for a thread's members to appear. A store that cannot be read
+    /// answers no, which hides the two gestures rather than offering one that would fail.
+    #[must_use]
+    pub fn selection_is_thread(&self) -> bool {
+        let [message] = self.selection[..] else {
+            return false;
+        };
+        self.owner_of_stored(message)
+            .and_then(|owner| self.accounts.get(&owner))
+            .is_some_and(|account| rows::is_thread(account, message).unwrap_or(false))
+    }
+
     /// The account a message belongs to, by local identity.
     #[must_use]
     pub fn owner_of(&self, message: LocalId) -> Option<&String> {

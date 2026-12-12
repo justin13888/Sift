@@ -159,7 +159,7 @@ surface; retaining host-initiated evaluation for either, which D-50 already reje
 
 **Content height.** No non-script interface for a document's height is public on WKWebView, and D-50
 removes the script one. The P0 spike's answer is that the height is not needed: D-54 puts native rows
-*above* one body view rather than stacking documents in one scroll, so the body view can take the rest of
+*outside* one body view, in the list, rather than stacking documents in one scroll, so the body view can take the rest of
 the pane and scroll within it. That is the retreat D-50 named, and Q-15's pinned layout width had already
 adopted it for a different reason, so both concerns are served by one mechanism. The pipeline's closing
 step is therefore "the container is sized by the pane", not "the height is reported back".
@@ -331,8 +331,14 @@ Linux shell, as the hardened-view spike's is.
 
 ## D-54 — One body view, and a thread is not one document
 
-**Chosen:** at most one body view is live at a time. A thread renders as native rows in the reader, with
-the body of the selected message shown beneath them in that single view.
+**Chosen:** at most one body view is live at a time. A thread renders as native rows — drawn in the message
+list, beneath the row that stands for the thread, when the user expands it — with the body of the selected
+message shown in that single view.
+
+**Where the rows go.** In the list rather than above the body in the reader. The isolation and memory
+argument below is indifferent to which native surface draws them; the list already draws one native row
+per message with FR-6's fields, so a thread's members are more of the same rows, and the reader keeps all
+of its height for the one body it shows.
 **Rejected:** rendering a whole conversation as one document; one body view per message, stacked.
 
 **Why the alternatives fail on this page's own terms.** Rendering a conversation as one document is what

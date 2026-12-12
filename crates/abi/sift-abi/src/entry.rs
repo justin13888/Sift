@@ -206,6 +206,7 @@ pub unsafe extern "C" fn sift_initialize(
                 conditions: std::sync::Mutex::new(std::collections::BTreeMap::new()),
                 new_mail: std::sync::Mutex::new(std::collections::BTreeMap::new()),
                 looked_up: std::sync::Mutex::new(None),
+                thread: std::sync::Mutex::new(crate::layer::ThreadRows::default()),
                 search: std::sync::Mutex::new(crate::layer::SearchResult::default()),
                 search_generation: std::sync::atomic::AtomicU64::new(0),
                 server_search: std::sync::Mutex::new(crate::layer::ServerSearch::default()),
@@ -3191,6 +3192,46 @@ pub unsafe extern "C" fn sift_message_row(
             // SAFETY: the row borrows from `looked_up`, which only the next call to this
             // function replaces — the lifetime the documentation above gives the shell.
             Ok(extend_row(row_of(row)))
+        })
+    }
+}
+
+/// The thread a message belongs to, oldest first — D-54's native rows (#199).
+///
+/// What a shell draws beneath a row it expands: every message of that row's thread, the row
+/// itself among them, read through D-51's overlay like the list. Each record is a list row,
+/// so a shell draws a member with the code that draws the list. A message that is its own
+/// thread lists itself; one no account holds lists nothing. At most `limit` rows are read.
+///
+/// The rows and their text are held by the layer until the next call replaces them. Whether a
+/// thread is shown open is the shell's own state: nothing here records it.
+///
+/// # Safety
+/// `app` and `out` must be valid.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sift_thread_rows(
+    app: *mut SiftApp,
+    message: SiftId,
+    limit: u32,
+    out: *mut SiftRows<'static, SiftMessageRow<'static>>,
+) -> SiftStatus {
+    unsafe {
+        guard_out(out, || {
+            let layer = layer(app).ok_or(())?;
+            let id = sift_foundation::identity::LocalId::from_u128(message.to_u128());
+            let rows = {
+                let session = layer.session.lock().map_err(|_| ())?;
+                session.app().thread_rows(id, limit).map_err(|_| ())?
+            };
+            let mut held = layer.thread.lock().map_err(|_| ())?;
+            // The records point into the rows, so the old records go before the rows they
+            // borrow.
+            held.rows.clear();
+            held.owned = rows;
+            // SAFETY: the records borrow from `held.owned`, which only the next call to this
+            // function replaces — and that clears these first.
+            held.rows = held.owned.iter().map(|r| extend_row(row_of(r))).collect();
+            Ok(SiftRows::new(extend_rows(&held.rows)))
         })
     }
 }
@@ -7047,6 +7088,73 @@ mod tests {
             SiftStatus::Failed,
             "a message nobody holds was found"
         );
+
+        assert_eq!(unsafe { sift_shutdown(app) }, SiftStatus::Ok);
+    }
+
+    /// D-54's native rows across the boundary (#199): a thread lists oldest first from any
+    /// member, and the two thread gestures appear exactly when the selection is one.
+    #[test]
+    fn a_thread_crosses_as_rows_and_its_gestures_follow_the_selection() {
+        let app = start(run_inline, ignored_root());
+        let ends = synced_ends(app);
+        let (older, newer) = (
+            SiftId::from_u128(ends.oldest),
+            SiftId::from_u128(ends.newest),
+        );
+        let thread = |message: SiftId| -> Vec<u128> {
+            let mut out = SiftRows::empty();
+            assert_eq!(
+                unsafe { sift_thread_rows(app, message, 50, &raw mut out) },
+                SiftStatus::Ok
+            );
+            unsafe { out.as_slice() }
+                .iter()
+                .map(|r| r.id.to_u128())
+                .collect()
+        };
+        let offered = |id: &str| -> u8 {
+            let mut available = 0u8;
+            assert_eq!(
+                unsafe { sift_action_available(app, id.as_ptr(), id.len(), &raw mut available) },
+                SiftStatus::Ok
+            );
+            available
+        };
+
+        // The corpus holds one conversation of two — its oldest message and a reply — and
+        // its newest message alone. The conversation lists oldest first from either member.
+        let members = thread(older);
+        assert_eq!(members.len(), 2, "the corpus's conversation");
+        assert_eq!(members[0], older.to_u128(), "oldest first");
+        assert_eq!(thread(SiftId::from_u128(members[1])), members);
+        assert_eq!(
+            thread(newer),
+            [newer.to_u128()],
+            "a thread of one lists itself"
+        );
+
+        // The two gestures follow the selection: offered over the conversation, absent over a
+        // message that is its own thread.
+        assert_eq!(
+            unsafe { sift_select(app, &raw const older, 1) },
+            SiftStatus::Ok
+        );
+        assert_eq!(offered("read.expand-thread"), 1, "a thread was not offered");
+        assert_eq!(offered("read.collapse-thread"), 1);
+        assert_eq!(
+            unsafe { sift_select(app, &raw const newer, 1) },
+            SiftStatus::Ok
+        );
+        assert_eq!(
+            offered("read.expand-thread"),
+            0,
+            "a thread of one was offered"
+        );
+        assert_eq!(offered("read.collapse-thread"), 0);
+
+        // A message nobody holds lists nothing, and is not an error.
+        assert!(thread(SiftId::from_u128(u128::MAX)).is_empty());
 
         assert_eq!(unsafe { sift_shutdown(app) }, SiftStatus::Ok);
     }

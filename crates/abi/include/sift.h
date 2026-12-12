@@ -2178,6 +2178,25 @@ SiftStatus sift_sync_account(SiftApp *app, const uint8_t *label, size_t label_le
 SiftStatus sift_message_row(SiftApp *app, SiftId message, SiftMessageRow *out);
 
 /**
+ * The thread a message belongs to, oldest first — D-54's native rows (#199).
+ *
+ * What a shell draws beneath a row it expands: every message of that row's thread, the row
+ * itself among them, read through D-51's overlay like the list. Each record is a list row,
+ * so a shell draws a member with the code that draws the list. A message that is its own
+ * thread lists itself; one no account holds lists nothing. At most `limit` rows are read.
+ *
+ * The rows and their text are held by the layer until the next call replaces them. Whether a
+ * thread is shown open is the shell's own state: nothing here records it.
+ *
+ * # Safety
+ * `app` and `out` must be valid.
+ */
+SiftStatus sift_thread_rows(SiftApp *app,
+                            SiftId message,
+                            uint32_t limit,
+                            SiftRows_SiftMessageRow *out);
+
+/**
  * Open a message's body: fetch its chosen part and run the seven stages over it.
  *
  * The document stays open until [`sift_close_document`] revokes its token, because the body

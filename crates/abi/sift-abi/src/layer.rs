@@ -229,6 +229,8 @@ pub(crate) struct Layer {
     pub(crate) new_mail: Mutex<BTreeMap<u128, sift_app::NewMail>>,
     /// The row `sift_message_row` last handed out, and the text it borrows.
     pub(crate) looked_up: Mutex<Option<sift_app::rows::MessageRow>>,
+    /// The thread `sift_thread_rows` last listed (#199), and the text its records borrow.
+    pub(crate) thread: Mutex<ThreadRows>,
     /// The text the setting rows borrow. Held separately because the rows are `repr(C)` and
     /// cannot own a `String`.
     pub(crate) setting_values: Mutex<Vec<String>>,
@@ -427,6 +429,14 @@ pub(crate) struct SearchSink {
     pub(crate) generation: u64,
     pub(crate) callback: crate::entry::SiftSearchCallback,
     pub(crate) context: usize,
+}
+
+/// One thread's rows, and the text they borrow — held for the reason a search's are.
+#[derive(Debug, Default)]
+pub(crate) struct ThreadRows {
+    /// The rows themselves, owned here; `rows` borrows from them.
+    pub(crate) owned: Vec<sift_app::rows::MessageRow>,
+    pub(crate) rows: Vec<crate::entry::SiftMessageRow<'static>>,
 }
 
 /// One search's results, and the text they borrow.

@@ -22,7 +22,9 @@ pub fn run(session: &mut Session, line: &str) -> Output {
     // D-24: the tag is task-scoped and re-established at each boundary, not set once. A
     // command is this shell's equivalent of a stage boundary.
     let subsystem = match verb {
-        "ingest" | "list" | "row" | "folders" | "folder-list" | "watch" => Subsystem::Store,
+        "ingest" | "list" | "row" | "thread" | "folders" | "folder-list" | "watch" => {
+            Subsystem::Store
+        }
         "observe" | "poll" => Subsystem::Presentation,
         "do" | "queue" | "flush" | "restart" => Subsystem::Mutations,
         "actions" | "select" | "open" => Subsystem::Presentation,
@@ -55,6 +57,7 @@ fn dispatch(session: &mut Session, verb: &str, rest: &[&str]) -> Output {
         "ingest" => ingest(app, &rest),
         "list" => list(app, &rest),
         "row" => row(app, &rest),
+        "thread" => thread(app, &rest),
         "select" => select(app, &rest),
         "open" => open(app, &rest),
         "window" => window(app, &rest),
@@ -110,6 +113,7 @@ fn help() -> Vec<String> {
         "observe <account|*> [limit]                      register a D-18 observation; prints its handle",
         "poll                                             deliver what changed since the last poll",
         "row <account>                                    FR-6's fields, as a shell receives them",
+        "thread <id|#n>                                   D-54: the message's thread, oldest first",
         "select <id>...                                   set the selection (D-99, keyed on identity)",
         "open <id|#n>                                     open a message in the reader",
         "window <open|close>                              a window exists, or does not",
@@ -380,6 +384,34 @@ fn row(app: &mut App, args: &[&str]) -> Output {
     }
     if out.is_empty() {
         out.push("(empty)".to_owned());
+    }
+    Ok(out)
+}
+
+/// D-54's native rows (#199): the thread a message belongs to, oldest first, as a shell
+/// expanding that row receives it through `sift_thread_rows`.
+fn thread(app: &mut App, args: &[&str]) -> Output {
+    let [reference] = args else {
+        return Err("thread <id|#n>".to_owned());
+    };
+    let message = resolve(app, reference)?;
+    let rows = app.thread_rows(message, L_LIST)?;
+    let mut out: Vec<String> = rows
+        .iter()
+        .map(|r| {
+            format!(
+                "{}{}  received={} unread={} sender={} subject={}",
+                if r.id == message { "> " } else { "  " },
+                r.id,
+                r.received_millis,
+                r.unread,
+                r.sender,
+                r.subject,
+            )
+        })
+        .collect();
+    if out.is_empty() {
+        out.push("(no account holds this message)".to_owned());
     }
     Ok(out)
 }
