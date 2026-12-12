@@ -268,7 +268,9 @@ release-rc: Sift $version (build $build_number, $short) — nothing has been pub
   $cask                version and sha256 written, not committed
 ${absent:+
   Not offered by this build, for want of an OAuth client: $absent
-  Say so in packaging/RELEASE_NOTES.md before publishing.
+  Say so in the --notes-file text you publish with: the notes are not in the bundle, so
+  this build stands and needs no new revision. Then correct packaging/RELEASE_NOTES.md on
+  the default branch through a pull request.
 }
 To publish, a person runs:
 
