@@ -24,9 +24,10 @@ import CSift
 /// against a real mailbox something a person can watch without anxiety.
 final class AddAccountWindow: NSWindowController {
     private let app: OpaquePointer
-    /// Told when an account was added, and whether it was a **sign-in** rather than the
-    /// recorded corpus — only a sign-in can be the same mailbox as an account it replaces.
-    private let onAdded: (_ signedIn: Bool) -> Void
+    /// Told when an account was added, with its label where it was a **sign-in** rather than
+    /// the recorded corpus — only a sign-in can be the same mailbox as an account it replaces,
+    /// or as one already configured (D-89).
+    private let onAdded: (_ signedIn: String?) -> Void
     /// The label of the account this sign-in is meant to replace, where it began from FR-2's
     /// re-authentication prompt. D-89 makes the new account a new one; this only names it
     /// and says what happens to the old one afterwards.
@@ -96,7 +97,7 @@ final class AddAccountWindow: NSWindowController {
     init(
         app: OpaquePointer,
         replacing: String? = nil,
-        onAdded: @escaping (_ signedIn: Bool) -> Void,
+        onAdded: @escaping (_ signedIn: String?) -> Void,
         onDismissed: @escaping () -> Void
     ) {
         self.app = app
@@ -173,7 +174,7 @@ final class AddAccountWindow: NSWindowController {
     }
 
     /// End the flow, in whichever frame it was presented in.
-    private func finish(added: Bool, signedIn: Bool = false) {
+    private func finish(added: Bool, signedIn: String? = nil) {
         guard !finished else { return }
         finished = true
         // The session is cancelled when it is released, and a flow that has ended holds none.
@@ -438,7 +439,7 @@ final class AddAccountWindow: NSWindowController {
         _ = SiftText.withBytes(name) { ptr, len in
             sift_sync_account(UnsafeMutablePointer(app), ptr, len)
         }
-        finish(added: true, signedIn: true)
+        finish(added: true, signedIn: name)
     }
 
     /// The label to add the account under.
