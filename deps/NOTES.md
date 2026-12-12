@@ -253,10 +253,11 @@ The same upgrade brings `rsqlite-vfs` and `sqlite-wasm-rs` into the resolve. Bot
 dependencies of `libsqlite3-sys` for wasm targets only, and neither is built for any of D-46's
 targets.
 
-`rustls` is held at 0.23.47, which clears all four of its advisories. 0.23.48 deprecates
-`crypto::ring::default_provider` and `ClientConfig::builder`, both of which `sift-http` calls, and
-`clippy -D warnings` would then fail. Moving off them affects the provider choice recorded below,
-so it is tracked in #184 and not done as part of an advisory upgrade.
+`rustls` is no longer held. 0.23.47 cleared all four of its advisories; 0.23.48 deprecates
+`crypto::ring::default_provider` and 0.23.49 deprecates `ClientConfig::builder`, both of which
+`sift-http` called. #184 moved it to 0.23.49: the config is now built with
+`builder_with_provider`, the provider passed in rather than taken from the process default, and
+the one deprecated call left is `ring`'s provider itself, admitted below.
 
 ## The TLS stack, and the trust store D-30 requires
 
@@ -275,6 +276,26 @@ so it is greppable.
 
 **The crypto provider is `ring` rather than `aws-lc-rs`.** The latter needs a C toolchain and
 CMake at build time, which a vendored Flatpak build — no network, per D-33 — cannot rely on.
+
+**And so key exchange is classical — D-125.** From 0.23.48 `rustls` deprecates
+`crypto::ring::default_provider` with the note "no support for post-quantum algorithms": `ring`
+has no ML-KEM, so the hybrid X25519MLKEM768 group `aws-lc-rs` offers is not available. Nothing
+else is wrong with the provider, and `ring` exposes no other public path to it — the signature
+algorithm table and the randomness source behind it are private — so the deprecation cannot be
+avoided while `ring` is kept. It is accepted for these reasons:
+
+- The authentication half is unaffected. Certificate and handshake signatures are verified as
+  before; the post-quantum gap is confidentiality against a *future* quantum adversary that
+  recorded the traffic today, not an impersonation or downgrade anyone can mount now.
+- Every connection still has forward secrecy: X25519 or NIST-curve ECDHE.
+- The alternative costs D-33's offline vendored build, which is a present, certain cost against
+  a speculative one.
+
+`sift-http` names the provider in one function and passes it to both the platform verifier and
+`ClientConfig::builder_with_provider`, so no process-default provider is consulted. The
+deprecation is admitted there with `#[expect(deprecated)]` rather than `allow`, so the lint
+reports it when the note is lifted. **Revisit** when `ring` gains a hybrid group, or when the
+vendored build can compile `aws-lc-rs` — and if either lands, D-125 changes.
 
 **`webpki-root-certs` and `jni` appear in the resolve graph and compile into nothing Sift
 ships.** They are target-conditional dependencies of the platform verifier, for Android and
