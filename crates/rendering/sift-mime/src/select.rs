@@ -171,6 +171,11 @@ fn is_pkcs7_mime(part: &PartDescriptor) -> bool {
 /// **Rough on purpose.** It answers two questions about a body a provider rendered as HTML —
 /// whether it is blank, and whether it opens with an armor line — and never produces text
 /// anything displays.
+///
+/// **Linear in the body.** A closer that is not found once is not found from any later
+/// opener either, since each search runs to the end of the body; so it is never searched for
+/// again, and a hostile body of unclosed openers costs one scan per kind rather than one per
+/// opener (NFR-19).
 fn visible_text(html: &str) -> String {
     const HIDDEN: [(&str, &str); 5] = [
         ("<!--", "-->"),
@@ -181,13 +186,14 @@ fn visible_text(html: &str) -> String {
     ];
     let lower = html.to_ascii_lowercase();
     let mut out = String::with_capacity(html.len());
+    let mut unclosed = [false; HIDDEN.len()];
     let mut at = 0;
     while let Some(offset) = lower[at..].find('<') {
         out.push_str(&html[at..at + offset]);
         let open = at + offset;
         let close = HIDDEN
             .iter()
-            .find(|(start, _)| {
+            .position(|(start, _)| {
                 // `<header>` is not `<head>`: a name ends where the tag's name ends.
                 lower[open..].strip_prefix(start).is_some_and(|rest| {
                     start.starts_with("<!")
@@ -197,7 +203,12 @@ fn visible_text(html: &str) -> String {
                             .is_none_or(|b| b == b'>' || b == b'/' || b.is_ascii_whitespace())
                 })
             })
-            .and_then(|(_, end)| lower[open..].find(end).map(|e| open + e));
+            .filter(|&kind| !unclosed[kind])
+            .and_then(|kind| {
+                let found = lower[open..].find(HIDDEN[kind].1).map(|e| open + e);
+                unclosed[kind] = found.is_none();
+                found
+            });
         // A hidden element is skipped to its closing tag; every tag ends at its `>`.
         let from = close.unwrap_or(open);
         at = lower[from..].find('>').map_or(html.len(), |e| from + e + 1);
@@ -521,6 +532,25 @@ mod descriptor_tests {
         assert!(!is_armored_html(
             "<p>-----BEGIN PGP MESSAGE----- trailing</p>"
         ));
+    }
+
+    #[test]
+    fn a_body_of_unclosed_hidden_elements_is_read_in_linear_time() {
+        // L-1's 8 MiB of openers with no closer. Each opener rescanning the rest of the body
+        // took seconds at 1 MB and minutes at this size; one scan per kind takes milliseconds.
+        for opener in ["<style>", "<!--", "<script>", "<head>", "<title>"] {
+            let body = opener.repeat(8 * 1024 * 1024 / opener.len());
+            let started = std::time::Instant::now();
+            assert!(is_blank(&body, true), "{opener}");
+            assert!(!is_armored_html(&body), "{opener}");
+            assert!(
+                started.elapsed() < std::time::Duration::from_secs(5),
+                "{opener}: {:?}",
+                started.elapsed()
+            );
+        }
+        // Mixed with text: an unclosed opener still hides nothing after it but its own tag.
+        assert!(!is_blank(&"<style>x".repeat(100_000), true));
     }
 
     #[test]
