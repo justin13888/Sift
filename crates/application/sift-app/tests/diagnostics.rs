@@ -116,6 +116,46 @@ fn a_sync_and_a_flush_are_recorded_by_class_and_name_no_mailbox() {
 }
 
 #[test]
+fn a_flush_that_cannot_begin_is_recorded_by_class() {
+    use sift_mutations::intent::Intent;
+
+    // A move to a folder no sync has given a remote identifier fails before anything is sent:
+    // the branch that hands the account back at once must still leave its line.
+    let mut app = opened();
+    let name = "mail";
+    let id = app.add_replayed_account(name).expect("added");
+    app.sync(name, 1).expect("sync");
+    app.set_writes_enabled(name, true).expect("authorized");
+    let message = sift_app::list_messages(app.account(name).expect("open"))
+        .expect("list")
+        .first()
+        .expect("a message")
+        .0;
+    app.account(name).expect("open").queue.enqueue(
+        1,
+        message,
+        Intent::MoveTo { folder: i64::MAX },
+        0,
+    );
+    let before = log_text(&app);
+    let flushed = app.flush(name).expect("the account is handed back");
+    assert_eq!(flushed.report.issued, 0, "{flushed:?}");
+
+    let text = log_text(&app);
+    let added = text
+        .strip_prefix(before.as_str())
+        .expect("the log only grows");
+    let account = format!("account={:032x}", id.as_u128());
+    assert!(
+        added.lines().any(|l| l.contains(" mutations flush ")
+            && l.contains(&account)
+            && l.contains(" outcome=transient ")),
+        "{text}"
+    );
+    assert!(added.lines().all(|l| line_is_permitted(&format!("{l}\n"))));
+}
+
+#[test]
 fn an_empty_queue_on_every_fire_writes_nothing() {
     let mut app = opened();
     app.add_replayed_account("mail").expect("added");
