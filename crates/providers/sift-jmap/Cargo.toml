@@ -14,3 +14,10 @@ workspace = true
 [dependencies]
 sift-foundation.workspace = true
 sift-provider.workspace = true
+
+# The protocol is JSON. Parsed with a real parser rather than a hand-rolled one, because every
+# byte of it is attacker-influenced: a subject, a preview and a display name arrive from
+# whoever sent the mail, and the session resource from whatever answered at the address typed.
+serde_json = "1"
+# Basic authentication carries the user name and password base64-encoded.
+base64 = "0.22"

@@ -20,10 +20,10 @@ rather than being derived from an awkward case and generalized upward.
 | Thread operations | native |
 | Junk reporting | native report — the standard junk and not-junk keywords |
 | Delta mechanism | changes query |
-| Push mechanism | event stream |
+| Push mechanism | **poll only, until the event stream is built** — see below (D-123) |
 | ID stability | stable globally |
 | Server search | filter conditions in the query, negotiated per server |
-| Maximum batch size | **unknown — plans conservatively pending [Q-9](../../open-questions.md)** |
+| Maximum batch size | **read from the session** — the smaller of the per-call get and set limits the server states; unknown, and planned conservatively per [Q-9](../../open-questions.md), only until the session has been read |
 | Snippet source | provider-supplied |
 
 ## Delta and push
@@ -31,6 +31,42 @@ rather than being derived from an awkward case and generalized upward.
 A first-class changes mechanism, plus a changes query for filtered views, resumable from a state
 identifier. Push is a long-polled event stream that needs no publicly reachable endpoint — the only
 provider of the four where push is both good and practical.
+
+**The adapter polls until that stream is built** (D-123). Nothing above the adapters listens for a
+change notification yet, so the declared push mechanism is the one that is built — poll only — rather
+than the one the protocol offers. The stream is a follow-up; when it lands, this row and D-123 change
+together.
+
+The account's state is taken in the same request as, and before, the first page of a folder's walk;
+pages are anchored by position. The delta is the account's changes since that state, with the mailbox
+membership of every created and updated message fetched in the same request by back-reference: a
+created message in the folder was delivered there, an updated one still in it is re-read as discovered,
+and one that left it is removed. A state the server can no longer calculate changes from is D-82's
+cursor invalidation.
+
+## Origin and credential
+
+The account is a server address the person typed in, a user name, and a password. The address is an
+HTTPS origin and it is **the only place the password is sent**. Session discovery starts at the
+well-known address and follows a redirect only within that origin; a session that names its API or
+download address on another origin is refused rather than followed. Because the person typed the
+address, the transport may reach it on their own machine or network — every host a message names is
+still held to public addresses only (D-123).
+
+## No send path
+
+Every request declares the core and mail capabilities and nothing else. The submission capability is
+never declared and no submission or identity method is ever named, and the adapter's tests assert both
+over every request it can build.
+
+## Mutations
+
+Each intent is a patch that sets a property to a value, so applying it twice is applying it once and a
+retry re-issues it. No state precondition is sent: the state is account-wide, and a precondition would
+fail every queued intent whenever any message in the account changed. Archive removes the inbox and adds
+the archive mailbox where the account has one, because a message must remain in at least one mailbox.
+A tag is a keyword, and a tag name the protocol cannot carry as a keyword is refused rather than
+rewritten.
 
 Multiple method calls batch into a single request, which materially reduces round trips and therefore
 wakeups. See [scheduling](../../runtime/scheduling.md).
