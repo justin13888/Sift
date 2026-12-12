@@ -20,6 +20,7 @@
 use sift_provider::adapter::{
     Change, Envelope, Provenance, RemoteFolderId, RemoteMessageId, SearchTerm,
 };
+use sift_provider::authres::{self, Verdict};
 
 use crate::folder::Folder;
 
@@ -65,6 +66,14 @@ pub const ENVELOPE_SELECT: &[&str] = &[
     "isRead",
     "flag",
 ];
+
+/// What FR-28's verdict is read from: the header block, and the sender alignment is measured
+/// against.
+///
+/// **Not part of [`ENVELOPE_SELECT`].** The block cannot be narrowed to one header, and on
+/// Exchange Online mail it is about ten kilobytes before compression — several times the rest
+/// of the envelope — so it is asked for only by [`authentication_target`].
+pub const AUTHENTICATION_SELECT: &[&str] = &["from", "internetMessageHeaders"];
 
 /// What a folder listing asks for.
 pub const FOLDER_SELECT: &[&str] = &["id", "displayName", "parentFolderId", "childFolderCount"];
@@ -263,6 +272,17 @@ pub fn parse_search(body: &[u8]) -> Result<Vec<RemoteMessageId>, Refusal> {
 #[must_use]
 pub fn envelope_target(id: &RemoteMessageId) -> String {
     format!("/me/messages/{}?{}", encode(&id.0), select(ENVELOPE_SELECT))
+}
+
+/// One message's header block and sender — FR-28's verdict, asked for **one message at a time**
+/// because the block costs several envelopes ([`AUTHENTICATION_SELECT`]).
+#[must_use]
+pub fn authentication_target(id: &RemoteMessageId) -> String {
+    format!(
+        "/me/messages/{}?{}",
+        encode(&id.0),
+        select(AUTHENTICATION_SELECT)
+    )
 }
 
 /// One message's categories, which a tag change has to read before it writes: the provider
@@ -651,12 +671,35 @@ pub fn parse_envelope(value: &serde_json::Value) -> Result<Envelope, Refusal> {
         // The published resource carries no size. Zero is "not stated", which is what the
         // interface's advisory field allows; L-13 bounds the transfer regardless.
         size_estimate: 0,
-        // FR-28: no verdict is reported. The service's `Authentication-Results` carries no
-        // authserv-id, so nothing tells its own header from one a sender wrote, and the header
-        // block it sits in is the one `ENVELOPE_SELECT` leaves behind. D-11 reads `None` as the
+        // FR-28: read where the resource carries the header block. `ENVELOPE_SELECT` leaves it
+        // behind for cost, so an envelope fetch reports none, which D-11 reads as the
         // strictest origin.
-        authentication: None,
+        authentication: parse_authentication(value),
     })
+}
+
+/// FR-28: the verdict Exchange Online wrote, out of a message resource carrying
+/// `internetMessageHeaders` and `from`.
+///
+/// The service writes its `Authentication-Results` with no authserv-id and renames every one
+/// the message arrived with to `Authentication-Results-Original`, so the one left bearing the
+/// name is its own — and only where exactly one is left, with no identifier, is it believed
+/// (see `docs/mail/providers/microsoft-graph.md`). A resource without the header block
+/// reports none.
+#[must_use]
+pub fn parse_authentication(value: &serde_json::Value) -> Option<Verdict> {
+    let headers = value.get("internetMessageHeaders")?.as_array()?;
+    let verdicts: Vec<&str> = headers
+        .iter()
+        .filter(|h| {
+            h.get("name")
+                .and_then(|n| n.as_str())
+                .is_some_and(|n| n.trim().eq_ignore_ascii_case("Authentication-Results"))
+        })
+        .filter_map(|h| h.get("value").and_then(|v| v.as_str()))
+        .collect();
+    let from = address(value.get("from"));
+    authres::verdict_of_renaming_server(&verdicts, from.as_deref())
 }
 
 /// One attachment as the listing describes it.
@@ -1101,6 +1144,56 @@ mod tests {
         assert_eq!(e.folders, vec![RemoteFolderId("inbox-id".into())]);
         assert_eq!(e.tags, vec!["Receipts".to_owned()]);
         assert!(e.read && e.flagged);
+        // The envelope fetch leaves the header block behind, so it reports no verdict.
+        assert_eq!(e.authentication, None);
+    }
+
+    /// A header block in the shape Exchange Online delivers: its own verdict with no
+    /// identifier, above the one the message arrived with, which it renamed.
+    fn delivered(own: &str, extra: &str) -> serde_json::Value {
+        serde_json::json!({
+            "id": "m1",
+            "from": {"emailAddress": {"address": "letters@news.example"}},
+            "internetMessageHeaders": [
+                {"name": "Received", "value": "from relay.example by mx.example"},
+                {"name": "Authentication-Results", "value": own},
+                {"name": "Authentication-Results-Original",
+                 "value": "relay.example; dkim=pass header.d=bank.example"},
+                {"name": extra, "value": "spf=pass smtp.mailfrom=bank.example; \
+                    dkim=pass header.d=bank.example"},
+            ],
+        })
+    }
+
+    const OWN: &str = "spf=pass (sender IP is 192.0.2.1) smtp.mailfrom=news.example; \
+        dkim=pass (signature was verified) header.d=news.example;dmarc=pass action=none \
+        header.from=news.example;compauth=pass reason=100";
+
+    #[test]
+    fn the_services_sole_header_is_the_verdict_and_a_renamed_one_is_not() {
+        let value = delivered(OWN, "X-Unrelated");
+        let v = parse_authentication(&value).expect("believed");
+        assert_eq!(v.signing_domain.as_deref(), Some("news.example"));
+        assert_eq!(v.sender_policy_pass, Some(true));
+        assert_eq!(v.alignment_pass, Some(true));
+        // And a resource read as an envelope carries it too.
+        assert_eq!(parse_envelope(&value).unwrap().authentication, Some(v));
+    }
+
+    #[test]
+    fn a_second_header_bearing_the_name_means_nothing_is_believed() {
+        // Whatever case it is written in, a second `Authentication-Results` is one the rename
+        // did not reach, so neither can be told from a sender's.
+        let value = delivered(OWN, "authentication-results");
+        assert_eq!(parse_authentication(&value), None);
+    }
+
+    #[test]
+    fn a_header_naming_a_server_or_no_header_block_is_no_verdict() {
+        let named = delivered("mx.example; dkim=pass header.d=news.example", "X-Unrelated");
+        assert_eq!(parse_authentication(&named), None);
+        let bare = serde_json::json!({"id": "m1"});
+        assert_eq!(parse_authentication(&bare), None);
     }
 
     #[test]

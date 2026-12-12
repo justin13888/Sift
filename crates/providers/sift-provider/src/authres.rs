@@ -18,6 +18,11 @@
 //!
 //! Anything else is no verdict at all, which D-11 reads as the strictest origin.
 //!
+//! **A server that names nobody** is read by its own, stronger rule: Exchange Online writes its
+//! header with no authserv-id, and renames every header the message arrived with to
+//! `Authentication-Results-Original`, so the only one left bearing the name is its own
+//! ([`verdict_of_renaming_server`]).
+//!
 //! **Everything here is attacker-influenced** — the header's text below the server's own
 //! identifier is assembled from what the sender's DNS and message said. Nothing fails: text
 //! that does not parse is a method that did not pass. The parse is one linear pass per header.
@@ -45,12 +50,35 @@ pub struct Verdict {
 #[must_use]
 pub fn verdict(headers: &[&str], trusted: &[&str], from: Option<&str>) -> Option<Verdict> {
     let topmost = Header::parse(headers.first()?)?;
-    if !trusted
-        .iter()
-        .any(|t| domain(t).is_some_and(|t| t == topmost.authserv_id))
-    {
+    let id = topmost.authserv_id.as_deref()?;
+    if !trusted.iter().any(|t| domain(t).is_some_and(|t| t == id)) {
         return None;
     }
+    judge(&topmost, from)
+}
+
+/// The verdict of a server that **renames** every `Authentication-Results` a message arrives
+/// with rather than naming itself in its own — Exchange Online, which writes its header with
+/// no authserv-id and turns each earlier one into `Authentication-Results-Original`.
+///
+/// Under that rule the one header left with the name is the server's, so it is believed only
+/// where it is the **only** one and carries **no** authserv-id: a second header means the
+/// rename did not happen, and an identifier means the header is not in the server's shape.
+/// Either is no verdict, which D-11 reads as the strictest origin.
+#[must_use]
+pub fn verdict_of_renaming_server(headers: &[&str], from: Option<&str>) -> Option<Verdict> {
+    let [only] = headers else {
+        return None;
+    };
+    let header = Header::parse(only)?;
+    if header.authserv_id.is_some() {
+        return None;
+    }
+    judge(&header, from)
+}
+
+/// What one believed header reports about a message from `from`.
+fn judge(topmost: &Header, from: Option<&str>) -> Option<Verdict> {
     let from_domain = from
         .and_then(|f| f.rsplit_once('@'))
         .and_then(|(_, d)| domain(d));
@@ -110,7 +138,9 @@ pub fn verdict(headers: &[&str], trusted: &[&str], from: Option<&str>) -> Option
 
 /// One parsed header: whose it is, and what it reports.
 struct Header {
-    authserv_id: String,
+    /// `None` where the header opens with a result rather than an identifier — the shape a
+    /// renaming server writes.
+    authserv_id: Option<String>,
     results: Vec<Outcome>,
 }
 
@@ -134,14 +164,29 @@ impl Header {
     fn parse(value: &str) -> Option<Self> {
         let text = without_comments(value);
         let mut segments = split_unquoted(&text, ';').into_iter();
-        // `authserv-id [version]`: the identifier is the first word.
-        let authserv_id = segments
-            .next()?
-            .split_whitespace()
-            .next()
-            .map(unquote)
-            .and_then(|id| domain(&id))?;
-        let results = segments.filter_map(|s| parse_result(&s)).collect();
+        let first = segments.next()?;
+        // `authserv-id [version]`: the identifier is the first word. An identifier is a token
+        // or a quoted string, and a token cannot hold `=`, so a first segment that is a
+        // `method=result` is a header written with no identifier at all — and is itself the
+        // first result.
+        let opens_with_result = split_unquoted(&tight_equals(&first), ' ')
+            .iter()
+            .find(|w| !w.is_empty())
+            .is_some_and(|w| !w.starts_with('"') && w.contains('='));
+        let (authserv_id, first_result) = if opens_with_result {
+            (None, parse_result(&first))
+        } else {
+            let id = first
+                .split_whitespace()
+                .next()
+                .map(unquote)
+                .and_then(|id| domain(&id))?;
+            (Some(id), None)
+        };
+        let results = first_result
+            .into_iter()
+            .chain(segments.filter_map(|s| parse_result(&s)))
+            .collect();
         Some(Self {
             authserv_id,
             results,
@@ -383,6 +428,52 @@ mod tests {
         assert_eq!(verdict(&[], GOOGLE, None), None);
         assert_eq!(verdict(&[";;;==("], GOOGLE, None), None);
         assert_eq!(verdict(&[GMAIL], &[], None), None);
+    }
+
+    /// The shape Exchange Online writes: no authserv-id, comments after each result, and no
+    /// space after some of the separators.
+    const EXCHANGE: &str = "spf=pass (sender IP is 192.0.2.1)\r\n smtp.mailfrom=news.example; \
+        dkim=pass (signature was verified)\r\n header.d=news.example;dmarc=pass action=none\r\n \
+        header.from=news.example;compauth=pass reason=100";
+
+    #[test]
+    fn a_renaming_servers_only_header_yields_its_three_outcomes() {
+        let v = verdict_of_renaming_server(&[EXCHANGE], Some("letters@news.example"))
+            .expect("believed");
+        assert_eq!(v.signing_domain.as_deref(), Some("news.example"));
+        assert_eq!(v.sender_policy_pass, Some(true));
+        assert_eq!(v.alignment_pass, Some(true));
+    }
+
+    #[test]
+    fn a_renaming_server_is_believed_only_for_a_sole_header_with_no_identifier() {
+        // Two headers bearing the name: the rename did not happen, so neither is the server's.
+        let sender = "spf=pass smtp.mailfrom=bank.example; dkim=pass header.d=bank.example";
+        assert_eq!(
+            verdict_of_renaming_server(&[EXCHANGE, sender], Some("a@bank.example")),
+            None
+        );
+        assert_eq!(
+            verdict_of_renaming_server(&[sender, EXCHANGE], Some("a@bank.example")),
+            None
+        );
+        // A header naming a server is not in the renaming server's shape, whoever it names.
+        let named = "mx.example; dkim=pass header.d=bank.example";
+        assert_eq!(verdict_of_renaming_server(&[named], None), None);
+        assert_eq!(verdict_of_renaming_server(&[], None), None);
+        // And the identifying rule never believes a header that names nobody.
+        assert_eq!(verdict(&[EXCHANGE], GOOGLE, Some("x@news.example")), None);
+    }
+
+    #[test]
+    fn a_renaming_servers_failures_are_read_as_failures() {
+        let h = "spf=fail (sender IP is 192.0.2.1) smtp.mailfrom=attacker.example; dkim=none \
+                 (message not signed) header.d=none;dmarc=fail action=quarantine \
+                 header.from=bank.example;compauth=fail reason=000";
+        let v = verdict_of_renaming_server(&[h], Some("a@bank.example")).expect("believed");
+        assert_eq!(v.signing_domain, None);
+        assert_eq!(v.sender_policy_pass, Some(false));
+        assert_eq!(v.alignment_pass, Some(false));
     }
 
     #[test]
