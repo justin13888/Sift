@@ -1,3 +1,5 @@
+# typed: strict
+
 # The Homebrew Cask — D-33, D-45, D-62.
 #
 # **Owner: @justin13888**, recorded in `CODEOWNERS` — the named owner this file MUST have before
