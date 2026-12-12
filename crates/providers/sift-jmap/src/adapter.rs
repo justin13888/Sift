@@ -790,6 +790,14 @@ impl<T: Transport> Adapter for Jmap<T> {
         *self.password.borrow_mut() = secret.to_owned();
     }
 
+    /// The session's user name, where it is shaped like an address — the server's statement of
+    /// whose credential this is, not the name the person typed. Discovering the session is all
+    /// this costs, and the session is held afterwards, so a sync that follows discovers it no
+    /// second time.
+    fn mailbox_address(&self) -> Result<Option<String>, Self::Error> {
+        Ok(wire::mailbox_address(&self.session()?))
+    }
+
     fn wire_bytes(&self) -> (u64, u64) {
         self.transport.borrow().wire_bytes()
     }

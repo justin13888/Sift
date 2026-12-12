@@ -194,7 +194,7 @@ fn split_authority(authority: &str) -> Option<(String, u16)> {
 }
 
 /// What the session resource says, reduced to what the adapter uses.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct Session {
     /// The API endpoint, as a path on the origin.
     pub api: String,
@@ -210,6 +210,25 @@ pub struct Session {
     /// How many method calls one request may carry. More than this is refused by the server
     /// as a whole, so the adapter splits a request that would exceed it.
     pub max_calls_in_request: u32,
+    /// The user name the server says the credential belongs to — RFC 8620's `username`, the
+    /// empty string where it says none.
+    pub username: String,
+}
+
+impl core::fmt::Debug for Session {
+    // The user name is not printed, for the reason the adapter's own debug line gives: a debug
+    // line is the kind of thing that ends up in a diagnostic log.
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("Session")
+            .field("api", &self.api)
+            .field("download", &self.download)
+            .field("account", &self.account)
+            .field("state", &self.state)
+            .field("max_objects_in_get", &self.max_objects_in_get)
+            .field("max_objects_in_set", &self.max_objects_in_set)
+            .field("max_calls_in_request", &self.max_calls_in_request)
+            .finish_non_exhaustive()
+    }
 }
 
 /// Read the session resource.
@@ -260,7 +279,21 @@ pub fn parse_session(origin: &Origin, body: &[u8]) -> Result<Session, Refusal> {
         max_objects_in_get: limit("maxObjectsInGet", CONSERVATIVE_OBJECTS),
         max_objects_in_set: limit("maxObjectsInSet", CONSERVATIVE_OBJECTS),
         max_calls_in_request: limit("maxCallsInRequest", 1),
+        username: url("username").unwrap_or_default().to_owned(),
     })
+}
+
+/// The address of the mailbox the session reaches — D-89.
+///
+/// The session's user name where it is shaped like an address, and `None` where it is not: a
+/// server may sign in by a bare name, and two accounts called `admin` on two servers are not
+/// one mailbox. The sending identities would say it better, but they belong to the submission
+/// capability this adapter never declares.
+#[must_use]
+pub fn mailbox_address(session: &Session) -> Option<String> {
+    let name = session.username.trim();
+    let (local, domain) = name.split_once('@')?;
+    (!local.is_empty() && !domain.is_empty() && !domain.contains('@')).then(|| name.to_owned())
 }
 
 /// What a limit the session does not state is planned against. The specification requires

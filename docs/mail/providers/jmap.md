@@ -58,6 +58,10 @@ download address on another origin is refused rather than followed. Because the 
 address, the transport may reach it on their own machine or network — every host a message names is
 still held to public addresses only (D-123).
 
+The mailbox's address, for [D-89](../accounts.md)'s duplicate warning, is the session's own user name
+where that is shaped like an address, and unknown where it is not. A server's sending identities are the
+better statement of it, but they belong to the submission capability this adapter never declares.
+
 ## No send path
 
 Every request declares the core and mail capabilities and nothing else. The submission capability is
