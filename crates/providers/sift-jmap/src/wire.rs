@@ -103,6 +103,9 @@ impl Origin {
         if rest.is_empty() || rest.contains(['/', '?', '#', '@', ' ']) {
             return Err("the address must be a host name, with a port at most");
         }
+        if !rest.starts_with('[') && rest.matches(':').count() > 1 {
+            return Err("an IPv6 address must be written in brackets");
+        }
         let (host, port) = split_authority(rest).ok_or("the port is not a number")?;
         if host.is_empty() {
             return Err("the address has no host");
@@ -147,6 +150,10 @@ impl Origin {
 }
 
 /// `host` or `host:port`, with an IPv6 literal in brackets. The port defaults to 443.
+///
+/// An unbracketed authority with more than one colon is an IPv6 literal written without its
+/// brackets, and is refused rather than split on its last colon into a host and port that are
+/// not the address meant.
 fn split_authority(authority: &str) -> Option<(String, u16)> {
     if let Some(rest) = authority.strip_prefix('[') {
         let (host, after) = rest.split_once(']')?;
@@ -157,7 +164,10 @@ fn split_authority(authority: &str) -> Option<(String, u16)> {
         };
         return Some((host.to_owned(), port));
     }
-    match authority.rsplit_once(':') {
+    if authority.matches(':').count() > 1 {
+        return None;
+    }
+    match authority.split_once(':') {
         Some((host, port)) => Some((host.to_owned(), port.parse().ok()?)),
         None => Some((authority.to_owned(), 443)),
     }
@@ -1089,6 +1099,8 @@ mod tests {
             "https://mail.example.test/jmap",
             "https://mail.example.test?x",
             "https://mail.example.test:port",
+            "fd00::1",
+            "https://fd00::1:8443",
             "https://",
             "",
         ] {
@@ -1114,6 +1126,7 @@ mod tests {
             "http://mail.example.test/jmap/",
             "//elsewhere.example/jmap/",
             "https://mail.example.test@elsewhere.example/",
+            "https://fd00::1/jmap/",
             "jmap/session",
             "javascript:alert(1)",
         ] {
