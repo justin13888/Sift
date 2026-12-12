@@ -121,11 +121,6 @@ issue number is where the fix is tracked.
 - **Under memory pressure, Sift does not always release the message view's memory** (#98). Memory
   also grows a little with each sync, each message read and each action (#89).
 
-**Diagnostics**
-
-- **No diagnostic log is written yet, and crash reports carry only the crashing thread** (#63,
-  #138).
-
 **Installing**
 
 - **The DMG window has no background art or arranged icons.** Drag *Sift* onto *Applications*

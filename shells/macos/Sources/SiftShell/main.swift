@@ -38,6 +38,13 @@ if CommandLine.arguments.contains("--probe-quarantine") {
     exit(Provenance.probe())
 }
 
+// D-35's report, written for real: the handler installed against the path given, an image
+// loaded after launch and a second thread parked, then a fatal signal. The process ends by that
+// signal, and the report at the path is what a crash would have left.
+if let flag = CommandLine.arguments.firstIndex(of: Diagnostics.probeFlag) {
+    exit(Diagnostics.probe(arguments: Array(CommandLine.arguments[(flag + 1)...])))
+}
+
 // D-35: core dumps off and the crash handler in place before the application shell exists, so
 // nothing the layer reads into memory — a credential included — is ever in a dump. After the
 // probes, which run with no container and so have nowhere to put a report.
