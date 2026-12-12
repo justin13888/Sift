@@ -1,7 +1,7 @@
 //! The adapter itself: six responsibilities over one transport.
 
 use core::cell::RefCell;
-use sift_foundation::limits::{L26_BACKFILL_PAGE, L32_SERVER_SEARCH_HITS};
+use sift_foundation::limits::{L26_BACKFILL_PAGE, L32_SERVER_SEARCH_HITS, L36_RAW_SOURCE_BYTES};
 use sift_provider::adapter::{
     Adapter, Change, Cursor, Delta, Envelope, Failure, MutationOutcome, Operation, PartDescriptor,
     RemoteFolder, RemoteFolderId, RemoteMessageId, SearchTerm, WireMutation,
@@ -468,6 +468,18 @@ impl<T: Transport> Adapter for Gmail<T> {
             return Ok(wire::parse_attachment(&body)?);
         }
         Ok(Vec::new())
+    }
+
+    /// D-126: the provider's own `format=raw`, decoded, and refused past L-36.
+    fn fetch_source(&self, id: &RemoteMessageId) -> Result<Option<Vec<u8>>, Self::Error> {
+        let source = wire::parse_source(&self.get(&wire::source_target(id))?)?;
+        if u64::try_from(source.len()).unwrap_or(u64::MAX) > L36_RAW_SOURCE_BYTES {
+            return Err(TransportError::TooLarge {
+                limit_bytes: L36_RAW_SOURCE_BYTES,
+            }
+            .into());
+        }
+        Ok(Some(source))
     }
 
     fn apply(&self, batch: &[WireMutation]) -> Result<Vec<MutationOutcome>, Self::Error> {

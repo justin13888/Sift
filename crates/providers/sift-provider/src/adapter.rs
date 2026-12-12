@@ -91,6 +91,27 @@ pub trait Adapter {
     /// 4b. Fetch a specific body part.
     fn fetch_part(&self, id: &RemoteMessageId, part: &str) -> Result<Vec<u8>, Self::Error>;
 
+    /// 4c. Fetch a message's whole RFC 5322 source — FR-9's raw view, and nothing else.
+    ///
+    /// **The one whole-message fetch, and D-126 is what permits it.** It is made only because
+    /// the person asked to see the source; nothing renders, indexes or prefetches through it,
+    /// and *Sift MUST NOT fetch whole messages* holds for every other caller. The bytes are
+    /// the provider's own whole-message form, never a source reassembled from parts.
+    ///
+    /// Refuses with a too-large failure past L-36 rather than truncating: a source cut short
+    /// is one whose end the sender chose. An adapter that can learn the size before the bytes
+    /// checks it there, so the transfer is not spent on an answer that will be refused.
+    ///
+    /// `None` where the provider has no whole-message form or this adapter has not been taught
+    /// to ask, which the view states as unavailable rather than as an error. Not a seventh
+    /// responsibility: it is the fourth's, reading the message at a different grain.
+    ///
+    /// # Errors
+    /// The provider could not be reached, refused, or the source exceeds L-36.
+    fn fetch_source(&self, _id: &RemoteMessageId) -> Result<Option<Vec<u8>>, Self::Error> {
+        Ok(None)
+    }
+
     /// 5. Apply a batch of mutations.
     ///
     /// Batched to [`Capabilities::batch_size`]. **A batch MUST NOT contain two intents for
