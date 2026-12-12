@@ -675,7 +675,7 @@ impl App {
     /// account whose address is unknown matches nothing here: a warning on no evidence is one
     /// a person learns to dismiss.
     ///
-    /// **Across provider kinds, deliberately** — unlike [`App::revocation_for`], which looks
+    /// **Across provider kinds, deliberately** — unlike `App::revocation_for`, which looks
     /// only within one kind. An address names one mailbox whichever protocol reaches it, so a
     /// mailbox added once through one kind and again through another is the duplicate D-89
     /// warns about. Revocation is narrower because what it protects is a *grant*, and a grant
