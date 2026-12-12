@@ -22,6 +22,7 @@ pub mod authorize;
 pub mod container;
 pub mod diagnostics;
 pub mod document;
+pub mod folder;
 pub mod relevance;
 pub mod rows;
 pub mod search;

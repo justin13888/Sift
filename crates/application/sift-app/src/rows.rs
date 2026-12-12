@@ -62,6 +62,34 @@ pub fn message_rows(account: &OpenAccount, limit: u32) -> Result<Vec<MessageRow>
     )
 }
 
+/// One folder's rows, in the same order and through the same overlay as [`message_rows`] —
+/// the list a shell draws when a folder is selected (#196).
+///
+/// **A message is in the folder where the store records it there**, which is the provider's
+/// last word plus nothing: a move the user made that has not settled hides the row here as it
+/// does in every other view (D-51), and it appears in the destination once the provider has
+/// applied it and sync has recorded where it went.
+///
+/// # Errors
+/// The store could not be read.
+pub fn folder_rows(
+    account: &OpenAccount,
+    folder: i64,
+    limit: u32,
+) -> Result<Vec<MessageRow>, String> {
+    read(
+        account,
+        &format!(
+            "{COLUMNS}
+             WHERE EXISTS (SELECT 1 FROM message_location l
+                           WHERE l.message_id = m.id AND l.folder_id = ?2)
+             ORDER BY m.received_at_millis DESC, m.id DESC
+             LIMIT ?1"
+        ),
+        rusqlite::params![i64::from(limit), folder],
+    )
+}
+
 /// One row, by identity, read exactly as the list reads it — FR-23's activation.
 ///
 /// **Through the overlay like every other read.** A notification the user acts on after
@@ -243,4 +271,52 @@ fn removes(
         return !already_there;
     }
     intent.removes_from_view()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::App;
+
+    #[test]
+    fn a_folder_lists_only_what_the_store_records_in_it() {
+        let mut app = App::new();
+        app.add_account("mail", "rich").expect("add");
+        let account = app.account("mail").expect("open");
+        account
+            .store
+            .store
+            .execute(
+                "INSERT INTO folder (id, remote_id, special_use, display_name, watched)
+                 VALUES (2, 'work', NULL, 'Work', 1)",
+                [],
+            )
+            .expect("folder");
+        let inbox = LocalId::from_u128(1);
+        let work = LocalId::from_u128(2);
+        crate::insert_message(account, inbox, "in the inbox", 100).expect("insert");
+        crate::insert_message(account, work, "filed under work", 200).expect("insert");
+        account
+            .store
+            .store
+            .execute(
+                "UPDATE message_location SET folder_id = 2 WHERE message_id = ?1",
+                rusqlite::params![work.to_bytes().to_vec()],
+            )
+            .expect("move");
+
+        let account = app.account("mail").expect("open");
+        let subjects = |folder| -> Vec<String> {
+            folder_rows(account, folder, 50)
+                .expect("rows")
+                .into_iter()
+                .map(|r| r.subject)
+                .collect()
+        };
+        assert_eq!(subjects(1), ["in the inbox"]);
+        assert_eq!(subjects(2), ["filed under work"]);
+        assert!(subjects(99).is_empty(), "a folder nobody has holds nothing");
+        // The account's own list is still every message, newest first.
+        assert_eq!(message_rows(account, 50).expect("rows").len(), 2);
+    }
 }

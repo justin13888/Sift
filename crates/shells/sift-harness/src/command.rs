@@ -22,7 +22,7 @@ pub fn run(session: &mut Session, line: &str) -> Output {
     // D-24: the tag is task-scoped and re-established at each boundary, not set once. A
     // command is this shell's equivalent of a stage boundary.
     let subsystem = match verb {
-        "ingest" | "list" | "row" | "folders" | "watch" => Subsystem::Store,
+        "ingest" | "list" | "row" | "folders" | "folder-list" | "watch" => Subsystem::Store,
         "observe" | "poll" => Subsystem::Presentation,
         "do" | "queue" | "flush" | "restart" => Subsystem::Mutations,
         "actions" | "select" | "open" => Subsystem::Presentation,
@@ -63,6 +63,7 @@ fn dispatch(session: &mut Session, verb: &str, rest: &[&str]) -> Output {
         "restart" => restart(app, &rest),
         "memory" => memory(),
         "folders" => folders(app, &rest),
+        "folder-list" => folder_list(app, &rest),
         "watch" => watch(app, &rest),
         "sync" => sync(app, &rest),
         "body" => body(app, &rest),
@@ -89,13 +90,15 @@ fn help() -> Vec<String> {
         "account forget <name>                            FR-4: erase every credential, by enumeration",
         "account list                                     accounts and what they declare",
         "folders <account>                                what the provider enumerates (D-83)",
+        "folder-list <account>                            what a shell lists: id, role, name (#196)",
         "watch <account> <remote-id> <on|off>             FR-43's watched set",
         "sync <account> [max-pages]                       cursor, delta, envelopes, one transaction",
         "body <id|#n>                                     fetch and render through the seven stages",
         "blocked <id|#n>                                  FR-29: what was withheld, and the rule",
         "links <id|#n>                                    FR-30/FR-42: where each link really goes",
         "attachments <id|#n>                              FR-10: what is carried, fetching none of it",
-        "search [--server] [--in <account>] <query>       FR-20: operators, and how they were read;",
+        "search [--server] [--in <account> [--folder <id>]] <query>",
+        "                                                 FR-20: operators, and how they were read;",
         "                                                 --server also asks each provider (FR-21)",
         "relevance record <file> <#n|id> <query>          #24: <query> sought its hit n (unscoped) or <id>",
         "save <id|#n> <part> <dir> [write]                NFR-53: the final path, shown before the write",
@@ -317,7 +320,11 @@ fn observe(session: &mut Session, args: &[&str]) -> Output {
     } else {
         Some(session.app_mut().account(target)?.id)
     };
-    let id = session.observe(Watching::Messages { account, limit });
+    let id = session.observe(Watching::Messages {
+        account,
+        folder: None,
+        limit,
+    });
     Ok(vec![format!("observing {} as #{}", target, id.0)])
 }
 
@@ -780,6 +787,34 @@ fn folders(app: &mut App, args: &[&str]) -> Output {
     Ok(out)
 }
 
+/// The folders a shell lists — the read `sift_folders` makes, through the same function (#196).
+///
+/// Distinct from `folders`, which asks the provider: this asks only the store, so it is what a
+/// shell would draw with no network, and the identities it prints are what `do
+/// message.move-to-folder <id>` and `search --folder <id>` take.
+fn folder_list(app: &mut App, args: &[&str]) -> Output {
+    let [name] = args else {
+        return Err("folder-list <account>".to_owned());
+    };
+    let account = app.account(name)?;
+    let folders = sift_app::folder::folders(account)?;
+    if folders.is_empty() {
+        return Ok(vec!["(no folders)".to_owned()]);
+    }
+    Ok(folders
+        .iter()
+        .map(|f| {
+            format!(
+                "  {:<4} {:<8} {}{}",
+                f.id,
+                f.role.as_deref().unwrap_or("-"),
+                f.name,
+                if f.watched { "  (watched)" } else { "" }
+            )
+        })
+        .collect())
+}
+
 /// FR-43's watched set, per account and persisted.
 fn watch(app: &mut App, args: &[&str]) -> Output {
     let [name, remote, state] = args else {
@@ -1104,13 +1139,25 @@ fn link_lines(document: &sift_app::document::Document) -> Vec<String> {
 /// that the store did not hold is ingested as envelopes, and each result is labelled by where
 /// it came from. Without it nothing leaves the process.
 fn search(app: &mut App, args: &[&str]) -> Output {
-    const USAGE: &str = "search [--server] [--in <account>] <query>";
+    const USAGE: &str = "search [--server] [--in <account> [--folder <id>]] <query>";
     let (server, args) = match args {
         ["--server", rest @ ..] => (true, rest),
         rest => (false, rest),
     };
     let (account, terms) = match args {
         ["--in", account, rest @ ..] => (Some(*account), rest),
+        rest => (None, rest),
+    };
+    // FR-20's folder scope (#196), by the identity `folder-list` prints.
+    let (folder, terms) = match terms {
+        ["--folder", folder, rest @ ..] => (
+            Some(
+                folder
+                    .parse::<i64>()
+                    .map_err(|_| format!("`{folder}` is not a folder identity"))?,
+            ),
+            rest,
+        ),
         rest => (None, rest),
     };
     if terms.is_empty() {
@@ -1120,9 +1167,9 @@ fn search(app: &mut App, args: &[&str]) -> Output {
     let report = if server {
         // The same whole-mailbox reach as the local half below, so the two transcripts of one
         // query differ only by what the providers added.
-        app.search_with_server(&query, account, u32::MAX)?
+        app.search_with_server_in(&query, account, folder, u32::MAX)?
     } else {
-        whole_mailbox_search(app, &query, account)?
+        app.search_in(&query, account, folder, u32::MAX)?
     };
 
     let mut out = vec![format!("read as: {}", report.interpretation.join("; "))];
