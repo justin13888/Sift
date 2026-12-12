@@ -1724,6 +1724,7 @@ dependencies = [
  "sift-mime",
  "sift-mutations",
  "sift-net",
+ "sift-observe",
  "sift-pipeline",
  "sift-provider",
  "sift-registry",

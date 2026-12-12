@@ -161,8 +161,8 @@ issue number is where the fix is tracked.
 
 **Diagnostics**
 
-- **No diagnostic log is written yet.** A crash report carries the crashing thread only, and no
-  memory counters (#138).
+- **Memory by subsystem reads zero.** The per-subsystem byte counts in *Runtime…* and in a crash
+  report are all 0, because the shipped app does not yet count them (#193).
 
 **Installing**
 

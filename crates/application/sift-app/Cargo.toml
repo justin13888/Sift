@@ -38,6 +38,7 @@ sift-governor.workspace = true
 # The shed targets the governor names. One enum, so a tier and a cache cannot disagree
 # about which subsystem is which.
 sift-subsystem.workspace = true
+sift-observe.workspace = true
 sift-mutations.workspace = true
 sift-credentials.workspace = true
 # The container's registry is sealed like any other database, under a key derived from the
