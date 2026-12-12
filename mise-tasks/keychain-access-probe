@@ -55,7 +55,7 @@ codesign --remove-signature "$impostor"
 codesign --force --sign - "$impostor"
 
 echo "keychain-access-probe: signer of the bundle"
-codesign -dv "$binary" 2>&1 | grep -E '^(Authority=Developer ID|TeamIdentifier)' || true
+codesign -dvv "$binary" 2>&1 | grep -E '^(Authority=Developer ID|TeamIdentifier)' || true
 echo "keychain-access-probe: signer of the copy"
 codesign -dv "$impostor" 2>&1 | grep -E '^(Signature|TeamIdentifier)' || true
 
