@@ -170,7 +170,7 @@ pub const ACTIONS: &[Action] = &[
     // **The parameter has nowhere to come from, for either shell.** A tag is a string a
     // person types; a folder is one of a set, and no folder crosses this boundary — sync
     // discovers them into the store and nothing lists them back. So this is the layer's gap
-    // rather than a missing picker, and it is absent until the folder list exists.
+    // rather than a missing picker, and it is absent until the folder list exists (#196).
     mutate_not_yet(
         "message.move-to-folder",
         MutationKind::MoveTo,
@@ -190,6 +190,7 @@ pub const ACTIONS: &[Action] = &[
     act("read.previous-message", Scope::Window),
     act("read.next-unread", Scope::Window),
     act("read.previous-unread", Scope::Window),
+    // Both thread gestures wait on D-54's native rows (#199).
     not_yet(
         "read.expand-thread",
         Scope::Selection,
@@ -200,6 +201,7 @@ pub const ACTIONS: &[Action] = &[
         Scope::Selection,
         "the list presents no threads to collapse — D-54's native rows are not built yet",
     ),
+    // FR-9's two views wait on the boundary carrying either text (#197).
     not_yet(
         "read.show-plain-text",
         Scope::OpenMessage,
@@ -211,6 +213,8 @@ pub const ACTIONS: &[Action] = &[
         "a raw payload never crosses this boundary; FR-33's debug view is what shows the stages",
     ),
     act("read.toggle-dark-transform", Scope::OpenMessage),
+    // Every document opens with a null origin, so nothing is attested yet and the bar's own
+    // durable control is absent for the same reason (#198).
     not_yet(
         "read.allow-remote-content-for-sender",
         Scope::OpenMessage,
@@ -223,7 +227,7 @@ pub const ACTIONS: &[Action] = &[
     act("read.reply", Scope::OpenMessage),
     act("read.reply-all", Scope::OpenMessage),
     act("read.forward", Scope::OpenMessage),
-    // Navigation.
+    // Navigation. Both folder gestures, and narrowing search to one, wait on #196.
     not_yet(
         "navigate.next-folder",
         Scope::Window,
@@ -557,6 +561,37 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn the_not_yet_set_is_exactly_the_one_the_qa_checklist_and_release_notes_name() {
+        // `packaging/QA_CHECKLIST.md` (TRI-2, READ-3, READ-7, READ-9, SRCH-5) and the release
+        // notes' known limitation tell a tester which menu items never appear, citing the issue
+        // that tracks each. An action that becomes reachable — or one newly declared not yet —
+        // fails here, which is the prompt to correct those rows in the same change.
+        let not_yet: BTreeSet<&str> = ACTIONS
+            .iter()
+            .filter(|a| matches!(a.reach, Reach::NotYet(_)))
+            .map(|a| a.id)
+            .collect();
+        let expected: BTreeSet<&str> = [
+            // #196 — no folder crosses the boundary.
+            "message.move-to-folder",
+            "navigate.next-folder",
+            "navigate.previous-folder",
+            "search.narrow-to-folder",
+            // #197 — FR-9's plain-text and raw-source views.
+            "read.show-plain-text",
+            "read.show-raw-source",
+            // #198 — no sender is attested.
+            "read.allow-remote-content-for-sender",
+            // #199 — D-54's native thread rows.
+            "read.expand-thread",
+            "read.collapse-thread",
+        ]
+        .into_iter()
+        .collect();
+        assert_eq!(not_yet, expected);
     }
 
     #[test]
