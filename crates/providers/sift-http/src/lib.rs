@@ -197,12 +197,18 @@ impl Https {
         Ok(https)
     }
 
-    /// The `Host` header's value: the name, and the port where it is not the default.
+    /// The `Host` header's value: the name — an IPv6 literal in brackets — and the port where it
+    /// is not the default.
     fn authority(&self) -> String {
-        if self.port == 443 {
-            self.host.clone()
+        let host = if self.host.contains(':') {
+            format!("[{}]", self.host)
         } else {
-            format!("{}:{}", self.host, self.port)
+            self.host.clone()
+        };
+        if self.port == 443 {
+            host
+        } else {
+            format!("{host}:{}", self.port)
         }
     }
 
@@ -628,6 +634,10 @@ mod tests {
                 .unwrap()
                 .authority(),
             "mail.home.example"
+        );
+        assert_eq!(
+            Https::to_named_server("fd00::1", 8443).unwrap().authority(),
+            "[fd00::1]:8443"
         );
     }
 
