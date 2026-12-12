@@ -218,6 +218,7 @@ impl App {
             .owner_of_stored(id)
             .ok_or("no account holds this message")?;
         let account = self.account(&owner)?;
+        account.may_send(&owner)?;
         let remote: String = account
             .store
             .store

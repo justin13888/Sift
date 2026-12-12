@@ -1214,6 +1214,27 @@ pub fn takes_password(kind: &str) -> bool {
         .is_some_and(|d| d.authentication == sift_registry::Authentication::Password)
 }
 
+impl OpenAccount {
+    /// Refuse a conversation with the provider while this account's password stands refused.
+    ///
+    /// A refused password is refused again on every try, and a server that counts failed
+    /// sign-ins locks the account out for them. So nothing is sent — no sync, no flush, no
+    /// message opened, no attachment listed or saved — until a new one is entered
+    /// ([`App::set_password`]). Every path that reaches the adapter, lent or held, asks this
+    /// first.
+    ///
+    /// # Errors
+    /// The account signs in with a password and that password was refused.
+    pub fn may_send(&self, name: &str) -> Result<(), String> {
+        if self.needs_authentication && takes_password(&self.kind) {
+            return Err(format!(
+                "`{name}`'s password was refused, so nothing is sent until a new one is entered"
+            ));
+        }
+        Ok(())
+    }
+}
+
 /// Capability shapes, named by what they *are* rather than by who has them.
 ///
 /// D-12: everything above the adapter layer plans against capabilities, never provider
@@ -1357,6 +1378,9 @@ impl App {
                 {
                     Ok(password) => password,
                     Err(sift_credentials::store::StoreError::NotFound) => {
+                        // FR-2's prompt is what asks for it, and it is raised by this state:
+                        // without it the account could only be removed.
+                        self.account(name)?.needs_authentication = true;
                         return Err(format!(
                             "`{name}` has no stored password, so it cannot be reached. \
                              Enter its password again."
@@ -1532,15 +1556,8 @@ impl App {
         if self.account(name)?.lent {
             return Err(format!("`{name}` is already talking to its provider"));
         }
-        // A refused password is refused again on every try, and a server that counts failed
-        // sign-ins locks the account out for them. So nothing is sent until a new one is
-        // entered (`App::set_password`), rather than once a minute until then.
-        let account = self.account(name)?;
-        if account.needs_authentication && takes_password(&account.kind) {
-            return Err(format!(
-                "`{name}`'s password was refused, so nothing is sent until a new one is entered"
-            ));
-        }
+        // Not once a minute with a password the server has already refused.
+        self.account(name)?.may_send(name)?;
         if self.account(name)?.adapter.is_none() {
             self.reconnect(name)?;
         }

@@ -164,10 +164,10 @@ impl Adapter for Server {
         Err(Said("not asked"))
     }
     fn structure(&self, _: &RemoteMessageId) -> Result<Vec<PartDescriptor>, Said> {
-        Err(Said("not asked"))
+        self.answer(Vec::new())
     }
     fn fetch_part(&self, _: &RemoteMessageId, _: &str) -> Result<Vec<u8>, Said> {
-        Err(Said("not asked"))
+        self.answer(Vec::new())
     }
     fn apply(&self, _: &[WireMutation]) -> Result<Vec<MutationOutcome>, Said> {
         Err(Said("not asked"))
@@ -257,4 +257,97 @@ fn a_server_account_with_no_server_recorded_says_so_rather_than_reaching_anywher
     app.account("home").expect("open").server = None;
     let why = app.reconnect("home").expect_err("no server");
     assert!(why.contains("no server recorded"), "{why}");
+}
+
+/// A hold that runs `act` once, before the first of a job's held steps taken while the
+/// account's adapter is out — where a person's gesture lands while a sync talks to the server.
+struct WhileLent<F: FnMut(&mut App)> {
+    app: App,
+    acted: bool,
+    act: F,
+}
+
+impl<F: FnMut(&mut App)> sift_app::Locked for WhileLent<F> {
+    fn with<R>(&mut self, step: impl FnOnce(&mut App) -> R) -> Option<R> {
+        if !self.acted && self.app.account("home").expect("open").lent {
+            self.acted = true;
+            (self.act)(&mut self.app);
+        }
+        Some(step(&mut self.app))
+    }
+}
+
+#[test]
+fn a_password_entered_while_a_refused_sync_is_out_is_not_overruled_by_that_refusal() {
+    // The sync in flight carries the old password and is refused. The new one, entered while
+    // it was out, is what decides: no latch, and the adapter is given the new password as it
+    // comes back, so the next sync presents it.
+    let mut app = App::new();
+    let server = Server::new("right", "wrong");
+    add(&mut app, &server);
+    let mut hold = WhileLent {
+        app,
+        acted: false,
+        act: |app: &mut App| app.set_password("home", "right").expect("a new password"),
+    };
+
+    App::sync_held(&mut hold, "home", 1).expect_err("the old password is refused");
+    assert!(
+        hold.acted,
+        "the password was not entered while the sync was out"
+    );
+    let account = hold.app.account("home").expect("open");
+    assert!(
+        !account.needs_authentication,
+        "the refusal of the old password latched over the new one"
+    );
+    assert!(!account.lent);
+    assert_eq!(*server.presented.lock().expect("lock"), "right");
+    hold.app
+        .sync("home", 1)
+        .expect("the new password is accepted");
+}
+
+#[test]
+fn a_refused_password_opens_no_message_and_lists_or_saves_no_attachment() {
+    // Reading reaches the server as surely as a sync does, so the latch holds there too: the
+    // held adapter is not asked, rather than being sent the refused password on every open.
+    let mut app = App::new();
+    app.add_replayed_account("home").expect("added");
+    app.sync("home", 1).expect("sync");
+    let (id, _) = sift_app::list_messages(app.account("home").expect("open"))
+        .expect("list")
+        .into_iter()
+        .next()
+        .expect("the corpus has a message");
+
+    let server = Server::new("right", "wrong");
+    let account = app.account("home").expect("open");
+    account.kind = password_kind().as_str().to_owned();
+    account.adapter = Some(Box::new(server.clone()));
+    account.needs_authentication = true;
+
+    let why = app
+        .open_document(id, false, false)
+        .expect_err("nothing is opened");
+    assert!(why.contains("password was refused"), "{why}");
+    let why = app.attachments(id).expect_err("nothing is listed");
+    assert!(why.contains("password was refused"), "{why}");
+    let plan = sift_app::attachment::SavePlan {
+        message: id,
+        part: "2".to_owned(),
+        media_type: "application/octet-stream".to_owned(),
+        file_name: "never-written".to_owned(),
+        final_path: std::env::temp_dir().join("sift-never-written-refused-password"),
+        renamed: false,
+        declared_size: 0,
+    };
+    let why = app.write_attachment(&plan).expect_err("nothing is saved");
+    assert!(why.contains("password was refused"), "{why}");
+    assert!(!plan.final_path.exists(), "a file was written");
+    assert_eq!(
+        server.requests.load(Ordering::Relaxed),
+        0,
+        "the refused password was sent"
+    );
 }
