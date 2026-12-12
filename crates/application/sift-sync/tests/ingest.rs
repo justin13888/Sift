@@ -1122,6 +1122,65 @@ fn a_subject_is_normalized_once_before_it_is_stored() {
     );
 }
 
+/// FR-28: the verdict an adapter reported is stored on the message, and an envelope that
+/// carries none leaves none behind.
+#[test]
+fn a_reported_verdict_is_stored_on_the_message_and_follows_the_envelope() {
+    use sift_provider::authres::Verdict;
+    let s = Scratch::new("authentication");
+    let mut account = s.open();
+    ingest::reconcile_folders(&account.store, &[inbox()]).unwrap();
+    let folder = ingest::folder_local_id(&account.store, &RemoteFolderId("INBOX".into())).unwrap();
+    let apply = |account: &mut Account, envelope: Envelope, cursor: &str| {
+        ingest::apply_page(
+            &mut account.store,
+            folder,
+            &page(vec![present("m1", Provenance::Delivered)], cursor, false).unwrap(),
+            &[envelope],
+            &ids(),
+        )
+        .unwrap();
+    };
+    let stored = |account: &Account| -> Option<(Option<String>, Option<bool>, Option<bool>)> {
+        account
+            .store
+            .query_row(
+                "SELECT a.signing_domain, a.sender_policy_pass, a.alignment_pass
+                 FROM authentication_result a JOIN message m ON m.id = a.message_id
+                 WHERE m.remote_id = 'm1'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .ok()
+    };
+
+    let mut attested = envelope("m1", "Hello", 100);
+    attested.authentication = Some(Verdict {
+        signing_domain: Some("example.test".into()),
+        sender_policy_pass: Some(true),
+        alignment_pass: Some(false),
+    });
+    apply(&mut account, attested, "c1");
+    assert_eq!(
+        stored(&account),
+        Some((Some("example.test".into()), Some(true), Some(false)))
+    );
+
+    // A later envelope with a different verdict replaces the row rather than adding one.
+    let mut unsigned = envelope("m1", "Hello", 100);
+    unsigned.authentication = Some(Verdict {
+        signing_domain: None,
+        sender_policy_pass: None,
+        alignment_pass: None,
+    });
+    apply(&mut account, unsigned, "c2");
+    assert_eq!(stored(&account), Some((None, None, None)));
+
+    // And one that reports nothing leaves nothing behind.
+    apply(&mut account, envelope("m1", "Hello", 100), "c3");
+    assert_eq!(stored(&account), None);
+}
+
 // ---------------------------------------------------------------------------
 // What a server-side search found — FR-21.
 // ---------------------------------------------------------------------------
