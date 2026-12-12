@@ -327,19 +327,54 @@ impl Broker {
     /// Refuses for a null origin, because there is nothing to key on. That is not an error
     /// to report to the user: the interface must not have offered the control at all.
     pub fn allow_origin(&mut self, origin: &Origin) -> bool {
-        let Some(domain) = origin.domain() else {
+        let Some(key) = Self::durable_key(origin) else {
             return false;
         };
-        if !origin.can_carry_a_durable_allowance() {
-            return false;
+        self.record_allowance(key);
+        true
+    }
+
+    /// The key a durable allowance for `origin` is recorded under, or `None` where it cannot
+    /// carry one — the same refusal [`Broker::allow_origin`] makes.
+    ///
+    /// **One derivation for the live list and the stored one.** The application writes this
+    /// key to the account's `sender_allowlist` before granting, so a row read back at the next
+    /// launch matches exactly what the gate compares against.
+    #[must_use]
+    pub fn durable_key(origin: &Origin) -> Option<String> {
+        let domain = origin.domain()?;
+        origin
+            .can_carry_a_durable_allowance()
+            .then(|| domain.to_ascii_lowercase())
+    }
+
+    /// Replace every durable allowance with the keys stored ones were recorded under — FR-8's
+    /// allowance read back at launch, and re-read when an account's are erased.
+    ///
+    /// The keys come from [`Broker::durable_key`] by way of storage; they are normalised again
+    /// rather than trusted, so a row in another case still matches the gate's comparison.
+    pub fn replace_allowances<I: IntoIterator<Item = String>>(&mut self, keys: I) {
+        self.allowed_origins.clear();
+        for key in keys {
+            let key = key.trim().to_ascii_lowercase();
+            if !key.is_empty() {
+                self.record_allowance(key);
+            }
         }
-        let domain = domain.to_ascii_lowercase();
+    }
+
+    /// The keys of every durable allowance held now, in the order they were granted.
+    #[must_use]
+    pub fn allowances(&self) -> &[String] {
+        &self.allowed_origins
+    }
+
+    fn record_allowance(&mut self, key: String) {
         // Deduplicated: the control can be pressed twice, and a list that grows per click is
         // a linear scan on every resource request that never shrinks.
-        if !self.allowed_origins.contains(&domain) {
-            self.allowed_origins.push(domain);
+        if !self.allowed_origins.contains(&key) {
+            self.allowed_origins.push(key);
         }
-        true
     }
 
     /// FR-8's *load once* — let this open document fetch, and nothing after it.
@@ -950,6 +985,46 @@ mod tests {
             1,
             "each click added an entry, so every resource request scans a list that only grows"
         );
+    }
+
+    /// #219: a stored allowance read back at launch is matched exactly as a granted one is,
+    /// and a replacement drops what it does not name.
+    #[test]
+    fn a_restored_allowance_is_the_key_a_grant_records() {
+        let origin = attested("Sender.TEST");
+        assert_eq!(Broker::durable_key(&origin).as_deref(), Some("sender.test"));
+        assert_eq!(Broker::durable_key(&Origin::Null), None);
+
+        let (mut b, _) = broker_with(
+            origin.clone(),
+            vec![position("https://cdn.other.test/x.png")],
+        );
+        b.replace_allowances(["SENDER.test ".to_owned(), "sender.test".to_owned()]);
+        assert_eq!(b.allowances(), ["sender.test".to_owned()]);
+        let next = b.open_document(origin, vec![position("https://cdn.other.test/x.png")]);
+        let ask = |b: &mut Broker| {
+            b.answer(
+                &Request {
+                    url: Address {
+                        token: next.clone(),
+                        position: 0,
+                    }
+                    .to_url(),
+                    transferred_length: None,
+                },
+                &authority(),
+                &Infrastructure::default(),
+            )
+        };
+        assert_ne!(
+            ask(&mut b),
+            Answer::Blocked(Reason::NotAllowedBySender),
+            "a restored allowance did not apply"
+        );
+
+        b.replace_allowances(std::iter::empty());
+        assert!(b.allowances().is_empty());
+        assert_eq!(ask(&mut b), Answer::Blocked(Reason::NotAllowedBySender));
     }
 
     #[test]
