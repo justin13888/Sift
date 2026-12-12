@@ -105,8 +105,8 @@ seconds (L-30) until push is built.
 ## Connecting a real Gmail account
 
 Sift ships with **no OAuth client**. A build with none still offers a JMAP server and the
-recorded corpus, and says why it cannot sign in through a browser. A client identifier is not a secret — it appears in every authorization URL, which is
-why PKCE exists — but quota, verification status and the consent screen all attach to the
+recorded corpus, and says why it cannot sign in through a browser. A client identifier is not a
+secret — it appears in every authorization URL, which is why PKCE exists — but quota, verification status and the consent screen all attach to the
 client rather than to the application, so a committed one would make every checkout share all
 three.
 
@@ -170,8 +170,8 @@ and Sift does not pretend otherwise.
 The same, with one client per provider: a build with both configured offers both in the
 add-account window, and a build with neither offers a JMAP server and the recorded mailbox.
 `mise run release-rc` warns, rather than refuses, when a client is missing, naming the provider the
-release will not offer. One client serves
-personal Outlook.com accounts and Microsoft 365 work or school accounts alike.
+release will not offer. One client serves personal Outlook.com accounts and Microsoft 365 work or
+school accounts alike.
 
 **1. Register the application.** In the [Microsoft Entra admin
 center](https://entra.microsoft.com), under *App registrations*, create a **New registration**:
