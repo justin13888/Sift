@@ -4631,8 +4631,6 @@ mod tests {
         let _ = unsafe { sift_shutdown(app) };
     }
 
-    /// FR-42. Shown, reported as needing a mail handler, and never sent — nothing on this
-    /// boundary can be made to issue the request.
     /// D-39's state crosses as an identifier and its scheme, never as words (D-56), and an
     /// opaque signature is never reported as encryption.
     #[test]
@@ -4654,6 +4652,8 @@ mod tests {
         );
     }
 
+    /// FR-42. Shown, reported as needing a mail handler, and never sent — nothing on this
+    /// boundary can be made to issue the request.
     #[test]
     fn the_unsubscribe_destination_crosses_and_says_it_needs_a_mail_handler() {
         let app = start(run_inline, ignored_root());
