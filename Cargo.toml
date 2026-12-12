@@ -98,7 +98,11 @@ publish = false
 # no `rust-version` of its own** while using language features stabilised in 1.88, so nothing
 # announced the change — the per-change job that builds against this floor is the only reason
 # it was noticed rather than discovered by a contributor on an older toolchain.
-rust-version = "1.88"
+#
+# **Raised from 1.88 to 1.89 with `rusqlite` 0.41**, the first release built on a
+# `libsqlite3-sys` that clears RUSTSEC-2026-0459. That release declares 1.89, so the same rule
+# applies: the floor of the dependency that carries the security fix becomes Sift's.
+rust-version = "1.89"
 
 [workspace.lints.rust]
 # Overview confines unsafe to exactly four places, from the first commit. This is the
