@@ -116,10 +116,20 @@ pub fn message_row(account: &OpenAccount, id: LocalId) -> Result<Option<MessageR
 /// identity breaking ties exactly as the list breaks them.
 ///
 /// The thread is the one `message` belongs to (D-103's local identity), and a message that
-/// belongs to none is its own thread of one. A member every pending intent removes from view
-/// is absent here as it is from the list, because a thread that showed a message the user just
-/// archived would be the one surface that disagreed (D-51). `limit` bounds what is read; the
-/// caller chooses it, as an observation's window does.
+/// belongs to none is its own thread of one. `limit` bounds what is read; the caller chooses
+/// it, as an observation's window does.
+///
+/// **A conversation spans folders, except the bin.** A thread is the account's, not a
+/// folder's (D-83 keeps a message reachable through its thread whatever folder it is in), so
+/// the reply in Sent and the archived message are members wherever the thread was expanded.
+/// A member in Trash or Spam is not: mail the user threw away is not part of the conversation
+/// they are reading. The message the thread was expanded from is always listed, so a thread
+/// expanded from the Trash still shows the message it was expanded from.
+///
+/// The overlay applies the same rule rather than the list's (D-51): a member whose last
+/// pending intent takes it to Trash or Spam is absent at once, and one being archived or
+/// moved stays, marked pending — because once that settles it is still a member, and a member
+/// hidden while its change is queued and shown once it settles would contradict itself.
 ///
 /// # Errors
 /// The store could not be read.
@@ -128,24 +138,33 @@ pub fn thread_rows(
     message: LocalId,
     limit: u32,
 ) -> Result<Vec<MessageRow>, String> {
-    read(
+    read_as(
         account,
         &format!(
             "{COLUMNS}
              WHERE m.id = ?2
-                OR m.thread_id = (SELECT s.thread_id FROM message s WHERE s.id = ?2)
+                OR (m.thread_id = (SELECT s.thread_id FROM message s WHERE s.id = ?2)
+                    AND NOT {IN_THE_BIN})
              ORDER BY m.received_at_millis ASC, m.id ASC
              LIMIT ?1"
         ),
         rusqlite::params![i64::from(limit), message.to_bytes().to_vec()],
+        View::Thread,
     )
 }
+
+/// Whether message `m` is recorded in a Trash or Spam folder — out of a conversation.
+const IN_THE_BIN: &str = "EXISTS (SELECT 1 FROM message_location l
+                                  JOIN folder f ON f.id = l.folder_id
+                                  WHERE l.message_id = m.id
+                                    AND f.special_use IN ('Trash', 'Spam'))";
 
 /// Whether `message` stands for a conversation — a thread holding more than itself.
 ///
 /// What scopes D-54's two thread gestures: expanding a message that is its own thread would
 /// list the row already on screen and nothing else. Counted from the store rather than
-/// through the overlay, which matches the count every list row carries.
+/// through the overlay, and with [`thread_rows`]'s folder rule, so a message whose only
+/// company is in Trash or Spam is not offered a thread that would show it alone.
 ///
 /// # Errors
 /// The store could not be read.
@@ -154,8 +173,12 @@ pub fn is_thread(account: &OpenAccount, message: LocalId) -> Result<bool, String
         .store
         .store
         .query_row(
-            "SELECT COUNT(*) > 1 FROM message t
-             WHERE t.thread_id = (SELECT s.thread_id FROM message s WHERE s.id = ?1)",
+            &format!(
+                "SELECT COUNT(*) > 0 FROM message m
+                 WHERE m.id <> ?1
+                   AND m.thread_id = (SELECT s.thread_id FROM message s WHERE s.id = ?1)
+                   AND NOT {IN_THE_BIN}"
+            ),
             [message.to_bytes().to_vec()],
             |r| r.get(0),
         )
@@ -168,10 +191,28 @@ const COLUMNS: &str = "SELECT m.id, m.received_at_millis, m.origination_millis, 
         (SELECT COUNT(*) FROM message t WHERE t.thread_id = m.thread_id)
      FROM message m";
 
+/// Which surface a read is for, which decides what a pending intent hides.
+#[derive(Clone, Copy)]
+enum View {
+    /// FR-6's list: anything that leaves the view is gone.
+    List,
+    /// D-54's thread rows: only what leaves the conversation is gone.
+    Thread,
+}
+
 fn read<P: rusqlite::Params>(
     account: &OpenAccount,
     sql: &str,
     params: P,
+) -> Result<Vec<MessageRow>, String> {
+    read_as(account, sql, params, View::List)
+}
+
+fn read_as<P: rusqlite::Params>(
+    account: &OpenAccount,
+    sql: &str,
+    params: P,
+    view: View,
 ) -> Result<Vec<MessageRow>, String> {
     let overlay: Overlay = account.queue.overlay();
     let mut stmt = account
@@ -239,7 +280,10 @@ fn read<P: rusqlite::Params>(
             .find(|i| {
                 i.removes_from_view() || matches!(i, sift_mutations::intent::Intent::MoveTo { .. })
             })
-            .is_some_and(|last| removes(last, account, id))
+            .is_some_and(|last| match view {
+                View::List => removes(last, account, id),
+                View::Thread => leaves_conversation(last, account),
+            })
         {
             continue;
         }
@@ -325,6 +369,27 @@ fn removes(
         return !already_there;
     }
     intent.removes_from_view()
+}
+
+/// Whether one pending intent takes the message out of its conversation: into Trash or Spam.
+///
+/// [`thread_rows`]'s folder rule, applied before the provider has. An archive or a move to
+/// any other folder leaves the message a member, so it does not hide it.
+fn leaves_conversation(intent: &sift_mutations::intent::Intent, account: &OpenAccount) -> bool {
+    use sift_mutations::intent::Intent;
+    match intent {
+        Intent::DeleteToTrash | Intent::ReportJunk => true,
+        Intent::MoveTo { folder } => account
+            .store
+            .store
+            .query_row(
+                "SELECT 1 FROM folder WHERE id = ?1 AND special_use IN ('Trash', 'Spam')",
+                [folder],
+                |_| Ok(true),
+            )
+            .unwrap_or(false),
+        _ => false,
+    }
 }
 
 #[cfg(test)]
@@ -453,19 +518,68 @@ mod tests {
     }
 
     #[test]
-    fn a_member_the_user_put_away_is_not_listed() {
-        // D-51: the thread reads through the overlay like the list does.
+    fn a_member_being_archived_stays_and_one_being_binned_goes() {
+        // D-51 with the thread's rule: an archived member is still a member once it settles,
+        // so it is not hidden while it is queued; one going to the Trash leaves at once.
+        use sift_mutations::intent::Intent;
         let mut app = App::new();
         let (first, reply, _) = threaded(&mut app);
         let account = app.account("mail").expect("open");
-        account
-            .queue
-            .enqueue(1, first, sift_mutations::intent::Intent::Archive, 0);
+        account.queue.enqueue(1, first, Intent::Archive, 0);
+        let rows = thread_rows(account, reply, 50).expect("rows");
+        assert_eq!(
+            rows.iter().map(|r| r.id).collect::<Vec<_>>(),
+            [first, reply]
+        );
+        assert_eq!(rows[0].pending, ["archive"], "listed, and marked pending");
+        account.queue.enqueue(2, first, Intent::DeleteToTrash, 1);
         let ids: Vec<LocalId> = thread_rows(account, reply, 50)
             .expect("rows")
             .into_iter()
             .map(|r| r.id)
             .collect();
         assert_eq!(ids, [reply]);
+    }
+
+    #[test]
+    fn a_member_in_the_bin_is_not_part_of_the_conversation() {
+        let mut app = App::new();
+        let (first, reply, _) = threaded(&mut app);
+        let account = app.account("mail").expect("open");
+        account
+            .store
+            .store
+            .execute(
+                "INSERT INTO folder (id, remote_id, special_use, display_name, watched)
+                 VALUES (3, 'bin', 'Trash', 'Trash', 1)",
+                [],
+            )
+            .expect("folder");
+        account
+            .store
+            .store
+            .execute(
+                "UPDATE message_location SET folder_id = 3 WHERE message_id = ?1",
+                rusqlite::params![first.to_bytes().to_vec()],
+            )
+            .expect("bin");
+        let ids = |from| -> Vec<LocalId> {
+            thread_rows(account, from, 50)
+                .expect("rows")
+                .into_iter()
+                .map(|r| r.id)
+                .collect()
+        };
+        assert_eq!(ids(reply), [reply], "the binned message is left out");
+        assert_eq!(
+            ids(first),
+            [first, reply],
+            "except where it was expanded from"
+        );
+        assert!(
+            !is_thread(account, reply).expect("read"),
+            "no thread whose only company is in the bin"
+        );
+        assert!(is_thread(account, first).expect("read"));
     }
 }
