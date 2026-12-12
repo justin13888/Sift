@@ -187,6 +187,10 @@ whatsoever; this is invariant N-1 in [webview isolation](webview-isolation.md).
 A plain-text view and a raw source view MUST be available for **any** message, including one that rendered
 successfully. The raw view is also the degradation target when parsing fails.
 
+The raw source is the one whole-message fetch the fetch discipline permits, and only when the person asks
+for it, under [D-126](../mail/sync-engine.md) and bounded by L-36 in [limits](../limits.md). Both views
+are inert text drawn natively and never handed to the body view, so neither reaches the engine.
+
 ## NFR-19 — Hostile input must not crash Sift
 
 A malformed or hostile message MUST NEVER crash the process. Parse failure degrades to the raw source

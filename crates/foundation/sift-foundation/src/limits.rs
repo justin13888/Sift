@@ -1,6 +1,6 @@
 //! Every numeric bound Sift enforces at runtime, in one place.
 //!
-//! Owns L-1 through L-35. See `docs/limits.md`.
+//! Owns L-1 through L-36. See `docs/limits.md`.
 //!
 //! # Why this is a register rather than a scattered set of constants
 //!
@@ -217,6 +217,15 @@ pub const L16_SNIPPET_CHARS: u64 = 280;
 /// discards the previous, so eviction is oldest-first and the files never exceed this. Counted
 /// on disk. The log's memory is the Logging row of the attribution partition, not this.
 pub const L33_DIAGNOSTIC_LOG_BYTES: u64 = 4 * MIB;
+
+/// L-36 · Bytes of a message's raw source fetched for FR-9's raw view — D-126.
+///
+/// The one whole-message fetch the fetch discipline permits, and only on the person's own
+/// request. **Refused rather than truncated**: a source cut short is one whose end the sender
+/// chose, and a partial source shown as the source is the dishonesty FR-12 rejects. The same
+/// figure as L-1, the most text Sift hands any single view; the structure, the plain-text
+/// view and each attachment stay reachable for a message past it.
+pub const L36_RAW_SOURCE_BYTES: u64 = 8 * MIB;
 
 // ---------------------------------------------------------------------------
 // Time limits. Bounds on behaviour, not performance targets: a target belongs to its
@@ -626,6 +635,12 @@ pub const ALL: &[Limit] = &[
         consequence: Capacity,
     },
     Limit {
+        id: "L-36",
+        magnitude: Bytes(L36_RAW_SOURCE_BYTES),
+        bounds: "bytes of a message's raw source fetched for the raw view",
+        consequence: Refuse,
+    },
+    Limit {
         id: "L-34",
         magnitude: Time(L34_DIAGNOSTIC_LOG_RETENTION),
         bounds: "age beyond which a line of the local diagnostic log is deleted",
@@ -646,11 +661,11 @@ mod tests {
 
     #[test]
     fn the_register_holds_every_identifier_the_document_owns_exactly_once() {
-        // docs/limits.md says it owns L-1 through L-35. A gap here means a bound that
+        // docs/limits.md says it owns L-1 through L-36. A gap here means a bound that
         // exists in the specification and is enforced by nothing, or the reverse.
         let ids: BTreeSet<&str> = ALL.iter().map(|l| l.id).collect();
         assert_eq!(ids.len(), ALL.len(), "an identifier appears twice");
-        for n in 1..=35 {
+        for n in 1..=36 {
             let id = format!("L-{n}");
             assert!(
                 ids.contains(id.as_str()),
@@ -659,7 +674,7 @@ mod tests {
         }
         assert_eq!(
             ALL.len(),
-            35,
+            36,
             "an identifier is here and not in docs/limits.md"
         );
     }

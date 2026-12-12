@@ -2,7 +2,7 @@
 
 How Sift learns that mail changed, and what it fetches when it does.
 
-**Owns:** D-53, D-82, D-83, D-84, NFR-18.
+**Owns:** D-53, D-82, D-83, D-84, D-126, NFR-18.
 
 ## Planning against capabilities
 
@@ -25,14 +25,39 @@ code path that applies change.
 
 ## The fetch discipline
 
-**Sift MUST NOT fetch whole messages.** It fetches structure first, then only the part it has decided to
-display. A message carrying a 40 MB attachment MUST cost a few kilobytes until the user asks for the
+**Sift MUST NOT fetch whole messages**, except for the raw source a person asks to see (D-126, below). It
+fetches structure first, then only the part it has decided to display. A message carrying a 40 MB attachment MUST cost a few kilobytes until the user asks for the
 attachment.
 
 This is the single largest lever on perceived speed and on the network targets in
 [network conditions](../runtime/network-conditions.md). Envelopes are cheap and are what makes list
 scrolling instant; bodies are fetched on demand; attachments are fetched only on request. See
 [cache and blobs](../storage/cache-and-blobs.md) for what is retained.
+
+## D-126 — The raw source is the one whole-message fetch, and only on request
+
+FR-9 in [pipeline](../rendering/pipeline.md) requires a raw source view for any message, and the source
+is the whole message: no structure-first fetch can produce it. **A whole message MAY be fetched only when
+the person asks for its raw source**, and for nothing else — not to render, not to index, not to prefetch,
+and not to satisfy a degraded render on its own initiative. The rule above holds everywhere else, and the
+exception is narrow enough to state as one gesture.
+
+The fetch is bounded by L-36 in [limits](../limits.md), checked against the size the store already holds
+before anything is asked for, where the provider stated one, and against the transferred length after,
+because a sender controls both. **A source past the bound is refused, not truncated**: a source cut short
+is one whose end the sender chose, shown as though it were the message. The plain-text view, the structure
+and each attachment stay reachable for a message past it.
+
+The source is **not retained**. It is not written to the store, the blob cache or the index, and it is held
+only for as long as a shell takes to draw it, so asking twice fetches twice. The person asked to see a
+message's bytes, not to keep a second copy of them; a retained source would be a cache of the largest thing
+a message holds, and every cache needs the budget and the eviction this one would have no use for.
+
+It crosses to a shell as **inert text**, drawn in a native view and never handed to the body view, so N-1
+and the no-script rule in [webview isolation](../rendering/webview-isolation.md) hold by construction
+rather than by escaping. Each adapter fetches the source through its provider's own whole-message form; an
+adapter that has none says so, and the view says the source is unavailable rather than assembling one from
+parts.
 
 ## The snippet is part of the envelope only where the provider supplies one
 
