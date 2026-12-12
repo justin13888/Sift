@@ -17,7 +17,7 @@
 
 use base64::Engine as _;
 use sift_provider::adapter::{
-    Change, Envelope, Provenance, RemoteFolderId, RemoteMessageId, SearchTerm,
+    AuthenticationReport, Change, Envelope, Provenance, RemoteFolderId, RemoteMessageId, SearchTerm,
 };
 use sift_provider::{authres, rfc5322};
 
@@ -519,7 +519,11 @@ fn envelope_from(value: &serde_json::Value) -> Result<Envelope, Refusal> {
     let from = header("From").as_deref().and_then(rfc5322::address_of);
 
     Ok(Envelope {
-        authentication: authres::verdict(&verdicts, &[AUTHSERV_ID], from.as_deref()),
+        authentication: AuthenticationReport::Reported(authres::verdict(
+            &verdicts,
+            &[AUTHSERV_ID],
+            from.as_deref(),
+        )),
         id: RemoteMessageId(id.to_owned()),
         thread_id: value
             .get("threadId")
@@ -1124,7 +1128,8 @@ mod tests {
             {"name":"From","value":"Shop <x@shop.example>"},
             {"name":"Authentication-Results","value":"mx.google.com; dkim=pass header.d=bank.example"}
         ]}}"#;
-        let verdict = parse_envelope(body).unwrap().authentication.expect("read");
+        let envelope = parse_envelope(body).unwrap();
+        let verdict = envelope.authentication.verdict().expect("read");
         assert_eq!(verdict.signing_domain.as_deref(), Some("shop.example"));
         assert_eq!(verdict.sender_policy_pass, Some(true));
         assert_eq!(verdict.alignment_pass, Some(true));
@@ -1134,8 +1139,14 @@ mod tests {
             {"name":"Authentication-Results","value":"relay.example; dkim=pass header.d=bank.example"},
             {"name":"From","value":"a@bank.example"}
         ]}}"#;
-        assert_eq!(parse_envelope(forged).unwrap().authentication, None);
-        assert_eq!(parse_envelope(MESSAGE).unwrap().authentication, None);
+        assert_eq!(
+            parse_envelope(forged).unwrap().authentication,
+            AuthenticationReport::Reported(None)
+        );
+        assert_eq!(
+            parse_envelope(MESSAGE).unwrap().authentication,
+            AuthenticationReport::Reported(None)
+        );
     }
 
     #[test]

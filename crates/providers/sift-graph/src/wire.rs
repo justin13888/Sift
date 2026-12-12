@@ -18,7 +18,7 @@
 //!    bearer token travels with every request this adapter makes.
 
 use sift_provider::adapter::{
-    Change, Envelope, Provenance, RemoteFolderId, RemoteMessageId, SearchTerm,
+    AuthenticationReport, Change, Envelope, Provenance, RemoteFolderId, RemoteMessageId, SearchTerm,
 };
 use sift_provider::authres::{self, Verdict};
 
@@ -672,9 +672,14 @@ pub fn parse_envelope(value: &serde_json::Value) -> Result<Envelope, Refusal> {
         // interface's advisory field allows; L-13 bounds the transfer regardless.
         size_estimate: 0,
         // FR-28: read where the resource carries the header block. `ENVELOPE_SELECT` leaves it
-        // behind for cost, so an envelope fetch reports none, which D-11 reads as the
-        // strictest origin.
-        authentication: parse_authentication(value),
+        // behind for cost, so an envelope fetch did not ask — which is not a server reporting
+        // nothing, and leaves the verdict the open path read (`Adapter::authentication`) where
+        // it is stored.
+        authentication: if value.get("internetMessageHeaders").is_some() {
+            AuthenticationReport::Reported(parse_authentication(value))
+        } else {
+            AuthenticationReport::Unasked
+        },
     })
 }
 
@@ -1144,8 +1149,8 @@ mod tests {
         assert_eq!(e.folders, vec![RemoteFolderId("inbox-id".into())]);
         assert_eq!(e.tags, vec!["Receipts".to_owned()]);
         assert!(e.read && e.flagged);
-        // The envelope fetch leaves the header block behind, so it reports no verdict.
-        assert_eq!(e.authentication, None);
+        // The envelope fetch leaves the header block behind, so it did not ask.
+        assert_eq!(e.authentication, AuthenticationReport::Unasked);
     }
 
     /// A header block in the shape Exchange Online delivers: its own verdict with no
@@ -1177,7 +1182,10 @@ mod tests {
         assert_eq!(v.sender_policy_pass, Some(true));
         assert_eq!(v.alignment_pass, Some(true));
         // And a resource read as an envelope carries it too.
-        assert_eq!(parse_envelope(&value).unwrap().authentication, Some(v));
+        assert_eq!(
+            parse_envelope(&value).unwrap().authentication,
+            AuthenticationReport::Reported(Some(v))
+        );
     }
 
     #[test]

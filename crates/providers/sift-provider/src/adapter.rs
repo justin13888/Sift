@@ -112,6 +112,23 @@ pub trait Adapter {
         Ok(None)
     }
 
+    /// 4d. Read one message's FR-28 verdict, where [`Self::fetch_envelopes`] does not carry it.
+    ///
+    /// For a provider whose verdict costs too much to ask for with every envelope, so the
+    /// envelope fetch reports [`AuthenticationReport::Unasked`] and the open path asks here
+    /// instead, once, for a message whose origin it needs. Not a seventh responsibility: it is
+    /// the third's, read at a different grain — the same header block, for one message.
+    ///
+    /// [`AuthenticationReport::Unasked`] by default, which is "not offered": an adapter whose
+    /// envelopes already carry the verdict has nothing further to say here, and the caller
+    /// stores nothing for that answer.
+    ///
+    /// # Errors
+    /// The provider could not be reached or refused.
+    fn authentication(&self, _id: &RemoteMessageId) -> Result<AuthenticationReport, Self::Error> {
+        Ok(AuthenticationReport::Unasked)
+    }
+
     /// 5. Apply a batch of mutations.
     ///
     /// Batched to [`Capabilities::batch_size`]. **A batch MUST NOT contain two intents for
@@ -382,9 +399,45 @@ pub struct Envelope {
     /// FR-28 — what the account's own server established about the sender, where it said.
     ///
     /// Read only from a header that server wrote, and never from one the sender could have
-    /// ([`crate::authres`] says how the two are told apart). `None` is "the server reported
-    /// nothing this adapter can believe", which D-11 reads as the strictest origin.
-    pub authentication: Option<crate::authres::Verdict>,
+    /// ([`crate::authres`] says how the two are told apart). An envelope fetch that did not
+    /// ask says [`AuthenticationReport::Unasked`], which is not the same as a server that
+    /// reported nothing: the first leaves a verdict already stored where it is.
+    pub authentication: AuthenticationReport,
+}
+
+/// FR-28 — what a read said about a message's authentication verdict, **including whether it
+/// asked**.
+///
+/// A provider whose verdict is too costly to fetch with every envelope reads it once, at open
+/// ([`Adapter::authentication`]); its later envelope refetches — a flag change, a search hit —
+/// did not ask, and must not be mistaken for a server that said nothing, or the next flag
+/// change would erase the verdict the open read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AuthenticationReport {
+    /// The read did not ask for the verdict. It says nothing about one already held.
+    Unasked,
+    /// The read asked. `None` is "the server reported nothing this adapter can believe",
+    /// which D-11 reads as the strictest origin.
+    Reported(Option<crate::authres::Verdict>),
+}
+
+impl AuthenticationReport {
+    /// The verdict, where one was asked for and believed.
+    #[must_use]
+    pub const fn verdict(&self) -> Option<&crate::authres::Verdict> {
+        match self {
+            Self::Reported(Some(verdict)) => Some(verdict),
+            Self::Reported(None) | Self::Unasked => None,
+        }
+    }
+}
+
+/// An envelope that names no verdict asked and heard none — the strictest reading, and what
+/// every envelope meant before a read could decline to ask.
+impl Default for AuthenticationReport {
+    fn default() -> Self {
+        Self::Reported(None)
+    }
 }
 
 /// A mutation as the adapter will send it. Resolved from a provider-agnostic intent

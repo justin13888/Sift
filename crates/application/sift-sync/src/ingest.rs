@@ -19,11 +19,12 @@
 //! wheel; this module is called when the scheduler says so and returns when it is done.
 
 use crate::join;
-use rusqlite::{Connection, Transaction, params};
+use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use sift_foundation::identity::{LocalId, LocalIdGenerator};
 use sift_foundation::normalize;
 use sift_provider::adapter::{
-    Change, Delta, Envelope, Provenance, RemoteFolder, RemoteFolderId, RemoteMessageId, SpecialUse,
+    AuthenticationReport, Change, Delta, Envelope, Provenance, RemoteFolder, RemoteFolderId,
+    RemoteMessageId, SpecialUse,
 };
 use sift_store::flags;
 use sift_store::schema::{HELD_DEPARTURES, HELD_SELECT};
@@ -908,7 +909,7 @@ fn upsert(
             )?;
         }
         write_tags(tx, local, &envelope.tags)?;
-        write_authentication(tx, local, envelope.authentication.as_ref())?;
+        write_authentication(tx, local, &envelope.authentication)?;
     } else if existing.is_none() {
         // A presence with no envelope. The message exists and nothing is known about it yet;
         // recording it as present is honest, and inventing content for it would not be.
@@ -995,22 +996,79 @@ fn thread_for(
 
 /// FR-28: the verdict the account's server reported, stored on the message at ingest.
 ///
-/// The row mirrors the envelope it came with, like the tags: an envelope that carries no
-/// verdict leaves none behind, so a stored row is never older than what the adapter last said.
-/// What D-11 makes of it is the open path's business, not this one's.
+/// The row mirrors the envelope it came with, like the tags: an envelope that asked and heard
+/// no verdict leaves none behind, so a stored row is never older than what the adapter last
+/// said. **An envelope that did not ask says nothing**, and leaves the row as it is: on a
+/// provider whose verdict is read once at open ([`store_opened_authentication`]), every later
+/// refetch — a flag change, a search hit — is one of those, and erasing the verdict on it would
+/// undo the open's read. What D-11 makes of the row is the open path's business, not this one's.
 fn write_authentication(
-    tx: &Transaction<'_>,
+    tx: &Connection,
     message: LocalId,
-    verdict: Option<&sift_provider::authres::Verdict>,
+    report: &AuthenticationReport,
 ) -> Result<(), IngestError> {
     let key = message.to_bytes().to_vec();
-    let Some(verdict) = verdict else {
-        tx.execute(
-            "DELETE FROM authentication_result WHERE message_id = ?1",
-            params![key],
-        )?;
+    let verdict = match report {
+        AuthenticationReport::Unasked => return Ok(()),
+        AuthenticationReport::Reported(None) => {
+            tx.execute(
+                "DELETE FROM authentication_result WHERE message_id = ?1",
+                params![key],
+            )?;
+            return Ok(());
+        }
+        AuthenticationReport::Reported(Some(verdict)) => verdict,
+    };
+    write_verdict(tx, &key, verdict)
+}
+
+/// Whether the store holds an FR-28 row for `message` — a verdict read, or a read that found
+/// none (see [`store_opened_authentication`]).
+///
+/// # Errors
+/// The store refused the read.
+pub fn holds_authentication(store: &Connection, message: LocalId) -> Result<bool, IngestError> {
+    Ok(store
+        .query_row(
+            "SELECT 1 FROM authentication_result WHERE message_id = ?1",
+            params![message.to_bytes().to_vec()],
+            |_| Ok(()),
+        )
+        .optional()?
+        .is_some())
+}
+
+/// FR-28: store the verdict the open path read for one message through
+/// [`Adapter::authentication`](sift_provider::adapter::Adapter::authentication).
+///
+/// **A read that found no believable verdict is stored too**, as a row that attests nothing,
+/// which D-11 reads exactly as it reads no row — the strictest origin. It is there so the read
+/// is made once: without it, every open of a message whose server said nothing would ask
+/// again. [`AuthenticationReport::Unasked`] — an adapter that does not offer the read — writes
+/// nothing.
+///
+/// # Errors
+/// The store refused the write.
+pub fn store_opened_authentication(
+    store: &Connection,
+    message: LocalId,
+    report: &AuthenticationReport,
+) -> Result<(), IngestError> {
+    let AuthenticationReport::Reported(verdict) = report else {
         return Ok(());
     };
+    write_verdict(
+        store,
+        &message.to_bytes(),
+        &verdict.clone().unwrap_or_default(),
+    )
+}
+
+fn write_verdict(
+    tx: &Connection,
+    key: &[u8],
+    verdict: &sift_provider::authres::Verdict,
+) -> Result<(), IngestError> {
     tx.execute(
         "INSERT OR REPLACE INTO authentication_result
              (message_id, signing_domain, sender_policy_pass, alignment_pass)

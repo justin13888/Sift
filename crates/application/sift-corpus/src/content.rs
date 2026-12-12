@@ -6,7 +6,7 @@
 //! (D-81). So the content is plain, but it is shaped like mail.
 
 use sift_foundation::limits::L16_SNIPPET_CHARS;
-use sift_provider::adapter::{Envelope, RemoteFolderId, RemoteMessageId};
+use sift_provider::adapter::{AuthenticationReport, Envelope, RemoteFolderId, RemoteMessageId};
 
 /// SplitMix64. Small, fast, and — the property that matters — the same sequence on every
 /// machine, so a seed names a corpus rather than a run.
@@ -176,7 +176,7 @@ impl Writer {
             size_estimate: size,
             // No server stood behind this mail, so none reported a verdict on it: FR-28's
             // row stays absent and D-11 reads the origin as null.
-            authentication: None,
+            authentication: AuthenticationReport::Reported(None),
         }
     }
 

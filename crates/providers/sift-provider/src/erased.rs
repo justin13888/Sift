@@ -19,8 +19,8 @@
 use core::fmt;
 
 use crate::adapter::{
-    Adapter, Cursor, Delta, Envelope, Failure, MutationOutcome, PartDescriptor, RemoteFolder,
-    RemoteFolderId, RemoteMessageId, SearchTerm, WireMutation,
+    Adapter, AuthenticationReport, Cursor, Delta, Envelope, Failure, MutationOutcome,
+    PartDescriptor, RemoteFolder, RemoteFolderId, RemoteMessageId, SearchTerm, WireMutation,
 };
 use crate::capability::Capabilities;
 
@@ -70,6 +70,8 @@ pub trait ErasedAdapter: Send {
     fn fetch_part(&self, id: &RemoteMessageId, part: &str) -> Result<Vec<u8>, ProviderError>;
     /// D-126's one whole-message fetch, for FR-9's raw view only.
     fn fetch_source(&self, id: &RemoteMessageId) -> Result<Option<Vec<u8>>, ProviderError>;
+    /// FR-28's per-message verdict, where the envelope fetch does not carry it.
+    fn authentication(&self, id: &RemoteMessageId) -> Result<AuthenticationReport, ProviderError>;
     fn apply(&self, batch: &[WireMutation]) -> Result<Vec<MutationOutcome>, ProviderError>;
     fn watch(&self, folders: &[RemoteFolderId]) -> Result<(), ProviderError>;
     fn search(
@@ -124,6 +126,10 @@ where
 
     fn fetch_source(&self, id: &RemoteMessageId) -> Result<Option<Vec<u8>>, ProviderError> {
         Adapter::fetch_source(self, id).map_err(|e| self.erase(&e))
+    }
+
+    fn authentication(&self, id: &RemoteMessageId) -> Result<AuthenticationReport, ProviderError> {
+        Adapter::authentication(self, id).map_err(|e| self.erase(&e))
     }
 
     fn apply(&self, batch: &[WireMutation]) -> Result<Vec<MutationOutcome>, ProviderError> {
@@ -214,6 +220,10 @@ impl Adapter for dyn ErasedAdapter + '_ {
         ErasedAdapter::fetch_source(self, id)
     }
 
+    fn authentication(&self, id: &RemoteMessageId) -> Result<AuthenticationReport, Self::Error> {
+        ErasedAdapter::authentication(self, id)
+    }
+
     fn apply(&self, batch: &[WireMutation]) -> Result<Vec<MutationOutcome>, Self::Error> {
         ErasedAdapter::apply(self, batch)
     }
@@ -290,6 +300,10 @@ impl<A: Adapter + ?Sized> Adapter for Box<A> {
 
     fn fetch_source(&self, id: &RemoteMessageId) -> Result<Option<Vec<u8>>, Self::Error> {
         (**self).fetch_source(id)
+    }
+
+    fn authentication(&self, id: &RemoteMessageId) -> Result<AuthenticationReport, Self::Error> {
+        (**self).authentication(id)
     }
 
     fn apply(&self, batch: &[WireMutation]) -> Result<Vec<MutationOutcome>, Self::Error> {

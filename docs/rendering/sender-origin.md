@@ -48,6 +48,14 @@ message is treated as maximally hostile.
 alignment outcomes — MUST be stored on the message. See [data model](../storage/data-model.md). They feed
 both this origin and the [debug view](../runtime/observability.md).
 
+**Where the envelope cannot carry it.** One provider's verdict costs several envelopes to fetch, so its
+envelope fetch does not ask, and the verdict is read **once, at first open**, before the body renders —
+the only moment the origin is needed. A read that found no verdict is stored as a record that attests
+nothing, so it is not asked again; a read that failed stores nothing, renders under a null origin, and is
+asked again at the next open. An envelope that **did not ask** is not one that reported none: a later
+refetch of it — a flag change, a search hit — leaves the stored verdict as it is, where an envelope that
+asked and found none clears it.
+
 **Whose verdict is stored.** Sift verifies no signature itself: the account's own server did, on delivery,
 and wrote its conclusion into the `Authentication-Results` header (RFC 8601). Anybody can write that header,
 so an adapter reports it only where it is the **topmost** one in the message and carries an authserv-id the
@@ -61,7 +69,7 @@ believes:
 |---|---|---|
 | [Gmail](../mail/providers/gmail.md) | `mx.google.com` | The identifier Google's receiving servers write |
 | [JMAP](../mail/providers/jmap.md) | The host the account was added at | A self-hosted server writes its own host name; one configured to write another is believed by nothing, which is the strict direction |
-| [Microsoft Graph](../mail/providers/microsoft-graph.md) | The sole `Authentication-Results`, with no authserv-id — read one message at a time, and not yet asked for by the open path, so no verdict is stored yet | The service writes its verdict without an authserv-id and renames every earlier header to `Authentication-Results-Original`, so the one left is its own; two left means the rename did not happen. The header block it sits in costs several envelopes, so the envelope fetch leaves it behind |
+| [Microsoft Graph](../mail/providers/microsoft-graph.md) | The sole `Authentication-Results`, with no authserv-id — read one message at a time, once, at first open | The service writes its verdict without an authserv-id and renames every earlier header to `Authentication-Results-Original`, so the one left is its own; two left means the rename did not happen. The header block it sits in costs several envelopes, so the envelope fetch leaves it behind |
 
 Alignment is strict — the policy-checked envelope domain is the From domain
 itself — except that the server's own DMARC pass for the From domain stands for a relaxed alignment where

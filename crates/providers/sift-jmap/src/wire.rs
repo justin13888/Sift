@@ -12,7 +12,8 @@
 
 use serde_json::{Value, json};
 use sift_provider::adapter::{
-    Envelope, PartDescriptor, RemoteFolderId, RemoteMessageId, SearchTerm, SpecialUse,
+    AuthenticationReport, Envelope, PartDescriptor, RemoteFolderId, RemoteMessageId, SearchTerm,
+    SpecialUse,
 };
 use sift_provider::authres;
 use sift_provider::transport::{Replay, Request, Response, Transport, TransportError};
@@ -759,7 +760,11 @@ pub fn parse_envelope(email: &Value, server: &str) -> Result<Envelope, Refusal> 
         .filter_map(Value::as_str)
         .collect();
     Ok(Envelope {
-        authentication: authres::verdict(&verdicts, &[server], from.as_deref()),
+        authentication: AuthenticationReport::Reported(authres::verdict(
+            &verdicts,
+            &[server],
+            from.as_deref(),
+        )),
         id: RemoteMessageId(id),
         thread_id: text(email, "threadId"),
         internet_message_id: ids(email, "messageId").first().map(|m| bracketed(m)),
@@ -1272,10 +1277,8 @@ mod tests {
                 "mail.example.test; dkim=pass header.d=bank.example.test",
             ],
         });
-        let verdict = parse_envelope(&email, "mail.example.test")
-            .unwrap()
-            .authentication
-            .expect("read");
+        let envelope = parse_envelope(&email, "mail.example.test").unwrap();
+        let verdict = envelope.authentication.verdict().expect("read");
         assert_eq!(verdict.signing_domain.as_deref(), Some("shop.example.test"));
         assert_eq!(verdict.alignment_pass, Some(true));
         // Another name is not this account's server.
@@ -1283,7 +1286,7 @@ mod tests {
             parse_envelope(&email, "other.example.test")
                 .unwrap()
                 .authentication,
-            None
+            AuthenticationReport::Reported(None)
         );
         assert!(ENVELOPE_PROPERTIES.contains(&AUTHENTICATION_RESULTS));
     }
