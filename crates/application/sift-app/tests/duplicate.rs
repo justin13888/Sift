@@ -53,6 +53,22 @@ fn a_different_mailbox_or_an_unknown_one_raises_no_warning() {
 }
 
 #[test]
+fn one_mailbox_reached_through_two_provider_kinds_is_still_warned_about() {
+    // An address names a mailbox whichever protocol reaches it, so the warning compares
+    // across kinds; only revocation, which protects one client's grant, stays within a kind.
+    let [first, second, ..] = sift_registry::KINDS else {
+        panic!("two kinds");
+    };
+    let mut app = App::new();
+    app.add_provider_account("one", first.kind, sift_app::authorize::replayed())
+        .expect("added");
+    app.add_provider_account("other", second.kind, sift_app::authorize::replayed())
+        .expect("added");
+    assert_eq!(app.same_mailbox("other"), ["one"]);
+    assert_eq!(app.same_mailbox("one"), ["other"]);
+}
+
+#[test]
 fn the_comparison_ignores_case_because_the_provider_may_not_preserve_it() {
     let mut app = App::new();
     signed_in(&mut app, "work");

@@ -674,6 +674,12 @@ impl App {
     /// provider that reports the local part in another case still means the same mailbox. An
     /// account whose address is unknown matches nothing here: a warning on no evidence is one
     /// a person learns to dismiss.
+    ///
+    /// **Across provider kinds, deliberately** — unlike [`App::revocation_for`], which looks
+    /// only within one kind. An address names one mailbox whichever protocol reaches it, so a
+    /// mailbox added once through one kind and again through another is the duplicate D-89
+    /// warns about. Revocation is narrower because what it protects is a *grant*, and a grant
+    /// belongs to one provider's client: another kind's account holds a different one.
     #[must_use]
     pub fn same_mailbox(&self, name: &str) -> Vec<String> {
         let Some(mine) = self.accounts.get(name).and_then(|a| a.address.as_deref()) else {
