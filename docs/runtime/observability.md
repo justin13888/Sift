@@ -123,6 +123,13 @@ better answer.
 is what makes it acceptable to leave **on in release**. Stack-capture mode is development-only behind a
 feature flag.
 
+**Where it is installed.** A global allocator is a property of the final artifact, so it is declared by
+every artifact a user runs: the core's library that the macOS shell links, and the Linux shell's binary.
+An artifact that omits it does not fail — every per-subsystem count it reports reads zero, which looks
+like an honest measurement and is not one. It wraps whatever allocator [D-20](memory-pressure.md) puts
+beneath it; until mimalloc is a dependency, that is the system allocator, and the attribution is
+unchanged by the swap.
+
 **Wakeup accounting.** Timer fires and socket wakes MUST be counted per minute on **two axes: per
 subsystem and per account.** Per subsystem is what localises a coalescing regression to the component that
 caused it. Per account is what makes NFR-11 in [scheduling](scheduling.md) falsifiable at all, and it does

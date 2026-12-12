@@ -31,6 +31,9 @@ path = "src/main.rs"
 [dependencies]
 sift-presentation.workspace = true
 sift-foundation.workspace = true
+# D-24's tagging allocator. Cargo owns this binary (D-61), so the binary is the one artifact
+# that can declare it the global allocator; FR-34's counters read zero without it.
+sift-alloc.workspace = true
 
 # D-61 inverts the macOS relationship here: **Cargo owns the Linux binary** and the GTK shell
 # is Rust in the same workspace, so the Flatpak manifest wraps an ordinary Cargo build.
