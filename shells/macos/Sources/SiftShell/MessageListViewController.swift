@@ -79,7 +79,8 @@ final class MessageListViewController: NSViewController {
         let interpretation = SiftText.string(found.interpretation)
         let caveats = SiftText.string(found.caveats)
         let asking = found.delegable_accounts
-        onSearchReport?(interpretation, caveats, rows.count, asking)
+        // `base`, not `rows`: an open thread's members are drawn rows, not results.
+        onSearchReport?(interpretation, caveats, base.count, asking)
         onSelect?(nil)
 
         // FR-21's second half, once the first is on screen: only where some account's server
@@ -117,7 +118,7 @@ final class MessageListViewController: NSViewController {
                 interpretation,
                 [caveats, "The server search could not be started."].filter { !$0.isEmpty }
                     .joined(separator: "\n"),
-                rows.count, 0)
+                base.count, 0)
         }
     }
 
@@ -152,7 +153,7 @@ final class MessageListViewController: NSViewController {
             onSearchReport?(
                 interpretation,
                 "The server search did not complete, so only the mail Sift holds was searched.",
-                rows.count, 0)
+                base.count, 0)
             return
         }
         let previous = selection
@@ -160,7 +161,7 @@ final class MessageListViewController: NSViewController {
         rebuild()
         table.reloadData()
         restore(previous)
-        onSearchReport?(interpretation, caveats, rows.count, 0)
+        onSearchReport?(interpretation, caveats, base.count, 0)
     }
 
     /// Where the interpretation and the caveats go, with how many servers are still being
