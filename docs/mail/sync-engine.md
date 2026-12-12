@@ -48,8 +48,9 @@ because a sender controls both. **A source past the bound is refused, not trunca
 is one whose end the sender chose, shown as though it were the message. The plain-text view, the structure
 and each attachment stay reachable for a message past it.
 
-The source is **not retained**. It is not written to the store, the blob cache or the index, and it is held
-only for as long as a shell takes to draw it, so asking twice fetches twice. The person asked to see a
+The source is **not retained**. It is not written to the store, the blob cache or the index, and the
+boundary holds at most one, in a single slot the next request replaces and a failed request empties, so
+nothing ever reads a kept source and asking twice fetches twice. The person asked to see a
 message's bytes, not to keep a second copy of them; a retained source would be a cache of the largest thing
 a message holds, and every cache needs the budget and the eviction this one would have no use for.
 
