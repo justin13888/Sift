@@ -76,6 +76,12 @@ pub const ATTACHMENT_SELECT: &[&str] = &["id", "name", "contentType", "size", "i
 /// What a delta page asks for: the identifier, and nothing the envelope fetch will ask again.
 pub const DELTA_SELECT: &[&str] = &["id"];
 
+/// What the signed-in user's profile is asked for — D-89's address, and nothing else about
+/// the person. `mail` is the mailbox's primary address; `userPrincipalName` is the sign-in
+/// name, which for a personal account is the address and for a work or school account
+/// usually is.
+pub const USER_SELECT: &[&str] = &["mail", "userPrincipalName"];
+
 /// How many folders a listing page asks for.
 pub const FOLDER_PAGE: u32 = 100;
 
@@ -119,6 +125,12 @@ pub fn rooted(target: &str) -> String {
 
 fn select(fields: &[&str]) -> String {
     format!("$select={}", fields.join(","))
+}
+
+/// The signed-in user, asked only for the address fields — D-89.
+#[must_use]
+pub fn me_target() -> String {
+    format!("/me?{}", select(USER_SELECT))
 }
 
 /// The account's top-level folders.
@@ -404,6 +416,27 @@ pub fn delta_link_expired(status: u16, body: &[u8]) -> bool {
 
 fn string(value: &serde_json::Value, key: &str) -> Option<String> {
     value.get(key)?.as_str().map(str::to_owned)
+}
+
+/// The address of the mailbox the token reaches, from the signed-in user's profile — D-89.
+///
+/// `mail` first, because it is the mailbox's own address; the sign-in name only where `mail`
+/// is absent, which is how a personal account answers. A sign-in name that is not shaped like
+/// an address — no `@`, or the `#EXT#` form a guest's name takes in a directory it was invited
+/// to — is not one, and is read as unknown: the address is corroboration, and an answer that
+/// cannot corroborate is "unknown" rather than a failed sign-in.
+///
+/// # Errors
+/// [`Refusal::Malformed`] where the answer is not JSON at all — a captive portal's page, which
+/// says nothing about the mailbox.
+pub fn parse_mailbox_address(body: &[u8]) -> Result<Option<String>, Refusal> {
+    let value = json(body)?;
+    let field = |key: &str| {
+        string(&value, key)
+            .map(|a| a.trim().to_owned())
+            .filter(|a| a.contains('@') && !a.contains('#'))
+    };
+    Ok(field("mail").or_else(|| field("userPrincipalName")))
 }
 
 fn array<'a>(value: &'a serde_json::Value, key: &str) -> &'a [serde_json::Value] {

@@ -74,11 +74,18 @@ unlike Gmail the scheme is not derived from the client identifier.
 accounts and work or school accounts alike, and the platform decides which directory holds the one a
 person signs in with. Choosing an authority per account type would be the tenant branch D-12 forbids.
 
-**The scope set is two scopes, and it is permanent:**
+**The scope set is three scopes, and it is permanent:**
 
 - the Graph resource's *read-write mail* permission — read, search, and every FR-13 intent this adapter
   declares, including permanent delete. It carries no submission right: the platform puts sending behind
   a permission of its own;
+- the Graph resource's *read the signed-in user's profile* permission — the only place the platform states
+  the mailbox's address, which [D-89](../accounts.md)'s duplicate warning and FR-4's narrowed revocation
+  read once, at sign-in. The mail permission does not reach the profile. Only the address fields are
+  asked for; the permission carries no mail and no submission right, and it is the one a new client
+  registration holds by default, so a directory that lets a person consent to the mail permission lets
+  them consent to this. A grant made before it joined the set refreshes as it was — a refresh names no
+  scope — and its address is unknown, which is the conservative answer;
 - *offline access* — the refresh token FR-2's silent refresh depends on. Without it the account stops
   working an hour after it is added.
 

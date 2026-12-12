@@ -1216,3 +1216,89 @@ fn the_whole_recorded_run_never_declares_submission_or_names_a_sending_method() 
 fn the_replay_harness_is_not_on_anybodys_data_plan() {
     assert_eq!(jmap(account(&[])).wire_bytes(), (0, 0));
 }
+
+// ---------------------------------------------------------------------------
+// D-89: the address of the mailbox the session reaches.
+// ---------------------------------------------------------------------------
+
+/// The recorded session, stating `username` as the credential's user name.
+fn session_for(username: &str) -> Vec<u8> {
+    let mut session: Value = serde_json::from_slice(SESSION).unwrap();
+    session["username"] = json!(username);
+    serde_json::to_vec(&session).unwrap()
+}
+
+#[test]
+fn the_mailbox_address_is_the_sessions_user_name_and_costs_only_discovery() {
+    let mut r = discovered_with(&session_for("someone@example.test"));
+    wire::record(&mut r, API, MAILBOXES).unwrap();
+    let j = jmap(r);
+    assert_eq!(
+        j.mailbox_address(),
+        Ok(Some("someone@example.test".to_owned()))
+    );
+    let discovery: Vec<(String, String)> = asked(&j)
+        .into_iter()
+        .map(|(verb, path, _)| (verb, path))
+        .collect();
+    assert_eq!(
+        discovery,
+        [
+            ("GET".to_owned(), wire::WELL_KNOWN.to_owned()),
+            ("GET".to_owned(), SESSION_PATH.to_owned()),
+        ]
+    );
+    // The session is held: the sync that follows sign-in does not discover it again.
+    j.enumerate_folders().unwrap();
+    let after = asked(&j);
+    assert_eq!(after.len(), 3, "{after:?}");
+    assert_eq!(after[2].1, API);
+}
+
+#[test]
+fn a_user_name_that_is_not_an_address_leaves_the_address_unknown() {
+    // The recorded server signs in by a bare name. Two servers' `admin` are not one mailbox,
+    // so it corroborates nothing.
+    assert_eq!(jmap(discovered()).mailbox_address(), Ok(None));
+    for name in ["", "  ", "@example.test", "someone@", "a@b@example.test"] {
+        assert_eq!(
+            jmap(discovered_with(&session_for(name))).mailbox_address(),
+            Ok(None),
+            "{name:?}"
+        );
+    }
+}
+
+#[test]
+fn a_session_that_omits_the_user_name_leaves_the_address_unknown() {
+    let mut session: Value = serde_json::from_slice(SESSION).unwrap();
+    session.as_object_mut().unwrap().remove("username");
+    let j = jmap(discovered_with(&serde_json::to_vec(&session).unwrap()));
+    assert_eq!(j.mailbox_address(), Ok(None));
+}
+
+#[test]
+fn a_refused_password_leaves_the_mailbox_address_a_failure_the_caller_can_read_as_unknown() {
+    let mut r = Replay::new();
+    r.respond(
+        "GET",
+        wire::WELL_KNOWN,
+        Response {
+            status: 401,
+            headers: vec![],
+            body: Vec::new(),
+        },
+    );
+    assert_eq!(
+        jmap(r).mailbox_address(),
+        Err(JmapError::CredentialRejected)
+    );
+}
+
+#[test]
+fn the_user_name_is_not_in_the_sessions_debug_line() {
+    let session = jmap(discovered_with(&session_for("someone@example.test")))
+        .session()
+        .unwrap();
+    assert!(!format!("{session:?}").contains("someone"));
+}

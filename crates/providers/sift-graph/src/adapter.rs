@@ -696,6 +696,18 @@ impl<T: Transport> Adapter for Graph<T> {
         self.set_access_token(secret);
     }
 
+    /// The signed-in user's `mail`, or its sign-in name where that is the address — one
+    /// request, made once at sign-in, under the profile scope D-88 adds for exactly this.
+    ///
+    /// A grant made before that scope was in the set is refused here, and the caller reads the
+    /// refusal as unknown; a refresh asks for no scope, so the grant is never widened behind
+    /// the person's back.
+    fn mailbox_address(&self) -> Result<Option<String>, Self::Error> {
+        Ok(wire::parse_mailbox_address(
+            &self.get(&wire::rooted(&wire::me_target()), None)?,
+        )?)
+    }
+
     fn wire_bytes(&self) -> (u64, u64) {
         self.transport.borrow().wire_bytes()
     }
