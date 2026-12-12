@@ -71,8 +71,9 @@ pub struct Document {
 
 /// Stage 2, or D-39's state where the message is sealed.
 ///
-/// `fetch` reads one part's bytes. It is called once — for the body chosen, or for the S/MIME
-/// part whose wrapper must be told apart — and never for anything else.
+/// `fetch` reads one part's bytes. It is called for the body chosen, for the S/MIME part whose
+/// wrapper must be told apart, or — only where a sealed part sits beside a body described with
+/// no size — for that body and then the S/MIME part. Never for anything else.
 ///
 /// A sealed message is handed to the pipeline as an empty plain-text body rather than refused,
 /// so it still gets a document and a token: the reader's lifetime is the same for every
@@ -87,20 +88,50 @@ fn select_or_seal(
         text: Some(String::new()),
         reason: Some(reason.to_owned()),
     };
-    if let Some((part, scheme)) = sift_mime::select::sealed_part(parts) {
+    let seal = |fetch: &mut dyn FnMut(&str) -> Result<Vec<u8>, String>,
+                part: &sift_mime::select::PartDescriptor,
+                scheme: Scheme| {
         let wrapper = match scheme {
-            Scheme::Smime => sift_mime::select::pkcs7_wrapper(&fetch(&part.id)?),
+            // Unread means encrypted — `pkcs7_wrapper`'s own rule for bytes it cannot place.
+            // A part that cannot be fetched (L-13, a transport failure) is still the message's
+            // sealed content, and D-39's state says more than "could not be displayed".
+            Scheme::Smime => fetch(&part.id).map_or(Wrapper::Encrypted, |bytes| {
+                sift_mime::select::pkcs7_wrapper(&bytes)
+            }),
             Scheme::OpenPgp => Wrapper::Encrypted,
         };
-        return Ok((empty("Sealed"), Some(Sealed { scheme, wrapper })));
+        (empty("Sealed"), Some(Sealed { scheme, wrapper }))
+    };
+    let candidate = sift_mime::select::sealed_part(parts);
+    // A body described with no size is one a provider offers whatever the message holds;
+    // beside a sealed candidate, whether it is empty decides, and only reading it says.
+    let unsized_body = parts.iter().any(|p| p.is_body() && p.size == 0);
+    if let Some((part, scheme)) = candidate
+        && !unsized_body
+    {
+        return Ok(seal(&mut fetch, part, scheme));
     }
 
     // Stage 2: HTML preferred, plain text as the fallback, and plain text where the HTML
     // exceeds L-1 — which rejects rather than truncating.
     let chosen =
         sift_mime::select::choose(parts).ok_or("this message carries no renderable part")?;
-    let text = String::from_utf8_lossy(&fetch(&chosen.part)?).into_owned();
-    if !chosen.is_html && sift_mime::select::is_armored_message(&text) {
+    let text = match fetch(&chosen.part) {
+        Ok(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
+        Err(_) if candidate.is_some() => String::new(),
+        Err(error) => return Err(error),
+    };
+    if let Some((part, scheme)) = candidate
+        && sift_mime::select::is_blank(&text, chosen.is_html)
+    {
+        return Ok(seal(&mut fetch, part, scheme));
+    }
+    let armored = if chosen.is_html {
+        sift_mime::select::is_armored_html(&text)
+    } else {
+        sift_mime::select::is_armored_message(&text)
+    };
+    if armored {
         return Ok((
             empty("Sealed"),
             Some(Sealed {
@@ -783,10 +814,8 @@ mod tests {
             assert!(selected.html.is_none());
         }
 
-        // PGP/MIME is encrypted by its type alone, and nothing is fetched to say so — even
-        // where the provider describes a body beside it.
+        // PGP/MIME is encrypted by its type alone, and nothing is fetched to say so.
         let pgp = [
-            described("html", "text/html", None),
             described("1", "application/pgp-encrypted", None),
             described("2", "application/octet-stream", Some("encrypted.asc")),
         ];
@@ -800,6 +829,120 @@ mod tests {
             })
         );
         assert_eq!(selected.text.as_deref(), Some(""));
+    }
+
+    /// An S/MIME part that cannot be fetched — past L-13, or a transport failure — is still
+    /// the message's sealed content, and reads as encrypted rather than "could not be shown".
+    #[test]
+    fn an_smime_part_that_cannot_be_fetched_is_reported_encrypted() {
+        let p7m = [described("0", "application/pkcs7-mime", Some("smime.p7m"))];
+        let (_, sealed) =
+            select_or_seal(&p7m, |_| Err("the part exceeds L-13".into())).expect("selected");
+        assert_eq!(
+            sealed,
+            Some(Sealed {
+                scheme: Scheme::Smime,
+                wrapper: Wrapper::Encrypted
+            })
+        );
+    }
+
+    /// A readable body with an attached signed document renders; the attachment never seals
+    /// the message it is attached to.
+    #[test]
+    fn a_readable_body_beside_a_p7m_attachment_renders() {
+        let parts = [
+            described("0", "text/plain", None),
+            described("1", "text/html", None),
+            described("2", "application/pkcs7-mime", Some("contract.pdf.p7m")),
+        ];
+        let mut asked = Vec::new();
+        let (selected, sealed) = select_or_seal(&parts, |part| {
+            asked.push(part.to_owned());
+            Ok(b"<p>Signed contract attached.</p>".to_vec())
+        })
+        .expect("selected");
+        assert_eq!(sealed, None);
+        assert_eq!(asked, ["1"], "only the body is read");
+        assert_eq!(
+            selected.html.as_deref(),
+            Some("<p>Signed contract attached.</p>")
+        );
+    }
+
+    /// A provider that describes an HTML and a plain body whatever the message holds, with no
+    /// size: the sealed attachment decides only where the body read is blank.
+    #[test]
+    fn a_body_described_without_a_size_is_read_to_decide() {
+        let unsized_body = |id: &str, media_type: &str| PartDescriptor {
+            size: 0,
+            ..described(id, media_type, None)
+        };
+        let enveloped = vec![
+            0x30, 0x80, 0x06, 0x09, 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x07, 0x03,
+        ];
+        let parts = [
+            unsized_body("html", "text/html"),
+            unsized_body("text", "text/plain"),
+            described("a", "application/pkcs7-mime", Some("smime.p7m")),
+        ];
+        let mut asked = Vec::new();
+        let (_, sealed) = select_or_seal(&parts, |part| {
+            asked.push(part.to_owned());
+            Ok(match part {
+                "html" => b"<html><head></head><body></body></html>".to_vec(),
+                _ => enveloped.clone(),
+            })
+        })
+        .expect("selected");
+        assert_eq!(asked, ["html", "a"]);
+        assert_eq!(
+            sealed,
+            Some(Sealed {
+                scheme: Scheme::Smime,
+                wrapper: Wrapper::Encrypted
+            })
+        );
+
+        // The same structure with a body in it is a readable message with an attachment.
+        let (selected, sealed) =
+            select_or_seal(
+                &parts,
+                |_| Ok(b"<p>See the attached contract.</p>".to_vec()),
+            )
+            .expect("selected");
+        assert_eq!(sealed, None);
+        assert!(selected.html.is_some());
+
+        // PGP/MIME as such a provider lists it: two attachments beside an empty body.
+        let pgp = [
+            unsized_body("html", "text/html"),
+            unsized_body("text", "text/plain"),
+            described("1", "application/pgp-encrypted", Some("PGPMIME version")),
+            described("2", "application/octet-stream", Some("encrypted.asc")),
+        ];
+        let (_, sealed) = select_or_seal(&pgp, |_| Ok(Vec::new())).expect("selected");
+        assert_eq!(sealed.map(|s| s.scheme), Some(Scheme::OpenPgp));
+    }
+
+    /// Stage 2 prefers HTML, so an inline OpenPGP message a provider rendered as HTML is
+    /// checked through its markup.
+    #[test]
+    fn an_armored_body_chosen_as_html_is_sealed() {
+        let parts = [
+            described("0", "text/plain", None),
+            described("1", "text/html", None),
+        ];
+        let (selected, sealed) = select_or_seal(&parts, |_| {
+            Ok(
+                b"<html><body><div>-----BEGIN PGP MESSAGE-----<br><br>hQEMA<br>\
+                 -----END PGP MESSAGE-----</div></body></html>"
+                    .to_vec(),
+            )
+        })
+        .expect("selected");
+        assert_eq!(sealed.map(|s| s.scheme), Some(Scheme::OpenPgp));
+        assert!(selected.html.is_none(), "ciphertext rendered as HTML");
     }
 
     #[test]
