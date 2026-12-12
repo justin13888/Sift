@@ -52,7 +52,7 @@
 use std::collections::{BTreeSet, HashMap};
 
 use rusqlite::OptionalExtension as _;
-use sift_foundation::identity::LocalId;
+use sift_foundation::identity::{AccountId, LocalId};
 use sift_foundation::limits::L32_SERVER_SEARCH_HITS;
 use sift_index::merge::{self, Features, Result_};
 use sift_index::query::{Column, Query, Term, TextScope};
@@ -60,7 +60,7 @@ use sift_provider::adapter::{Failure, SearchTerm};
 use sift_provider::erased::ErasedAdapter;
 
 use crate::rows::MessageRow;
-use crate::{App, OpenAccount};
+use crate::{App, Locked, OpenAccount, UNREACHABLE};
 
 /// Where a result came from — FR-21.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -232,10 +232,43 @@ impl App {
         folder: Option<i64>,
         limit: u32,
     ) -> Result<Report, String> {
+        Self::search_with_server_held(self, input, account, folder, limit)
+    }
+
+    /// [`App::search_with_server_in`] through a [`Locked`], holding it only across store work
+    /// — D-122, as [`App::sync_held`] does for a sync.
+    ///
+    /// Each account's adapter is lent to this call for its conversation, and the application
+    /// is let go of for the provider's search request and for every envelope fetch, so a
+    /// gesture on the shell's loop made while a server search is out waits for a store read or
+    /// write rather than for a provider. It is held for the plan, the local reads, the ingest
+    /// of what was found, and the merge.
+    ///
+    /// An account whose adapter another job has out is not waited for: its half is skipped
+    /// and the report says it is busy, as [`App::search_with_server_in`] has always said. An
+    /// account removed while its search was out — or between its plan and its request —
+    /// contributes nothing, and its half is skipped with a note rather than failing the search.
+    ///
+    /// # Errors
+    /// As [`App::search_with_server_in`]; and the application could not be reached.
+    pub fn search_with_server_held<L: Locked + ?Sized>(
+        lock: &mut L,
+        input: &str,
+        account: Option<&str>,
+        folder: Option<i64>,
+        limit: u32,
+    ) -> Result<Report, String> {
         let query = Query::parse(input);
-        let names = self.scope(account)?;
-        self.check_folder(account, folder)?;
-        let (mut owner, mut candidates) = self.local_candidates(&names, &query, folder, limit)?;
+        let names = lock
+            .with(|app| {
+                let names = app.scope(account)?;
+                app.check_folder(account, folder)?;
+                Ok::<_, String>(names)
+            })
+            .ok_or(UNREACHABLE)??;
+        let (mut owner, mut candidates) = lock
+            .with(|app| app.local_candidates(&names, &query, folder, limit))
+            .ok_or(UNREACHABLE)??;
         let local: BTreeSet<u128> = candidates.iter().map(|c| c.message).collect();
 
         let mut notes = Vec::new();
@@ -244,7 +277,8 @@ impl App {
             attachments: true,
         };
         for name in &names {
-            let (terms, local_only) = match self.plan(name, &query) {
+            let plan = lock.with(|app| app.plan(name, &query)).ok_or(UNREACHABLE)?;
+            let (terms, local_only) = match plan {
                 Plan::Ask { terms, local_only } => (terms, local_only),
                 Plan::Skip(note) => {
                     coverage = Coverage::default();
@@ -259,7 +293,7 @@ impl App {
                 || terms
                     .iter()
                     .any(|t| matches!(t, SearchTerm::HasAttachment(_)));
-            let found = match self.ask(name, &terms)? {
+            let (id, found) = match Self::ask(lock, name, &terms)? {
                 Ok(found) => found,
                 Err(note) => {
                     coverage = Coverage::default();
@@ -296,35 +330,9 @@ impl App {
                 ));
             }
 
-            let account = self
-                .accounts
-                .get(name)
-                .ok_or_else(|| format!("no account `{name}`"))?;
-            let count = u32::try_from(found.len()).unwrap_or(u32::MAX);
-            let passing: Vec<LocalId> =
-                matching(account, &local_only, count, Some(&found), folder)?
-                    .into_iter()
-                    .map(|(id, _)| id)
-                    .filter(|id| !local.contains(&id.as_u128()))
-                    .collect();
-            // A hit the local index also matches is a local result the local cut had not
-            // reached, and is labelled as one; only what the local index cannot find is the
-            // server's. Either way it is one row.
-            let also_local = matching(account, &query, count, Some(&passing), folder)?;
-            let also: BTreeSet<u128> = also_local.iter().map(|(id, _)| id.as_u128()).collect();
-            let server_only: Vec<LocalId> = passing
-                .iter()
-                .copied()
-                .filter(|id| !also.contains(&id.as_u128()))
-                .collect();
-            let labelled = also_local
-                .into_iter()
-                .map(|(id, features)| (id, merge::Source::Local, features))
-                .chain(
-                    server_features(account, &query, &server_only)?
-                        .into_iter()
-                        .map(|(id, features)| (id, merge::Source::Server, features)),
-                );
+            let labelled = lock
+                .with(|app| label(app, id, &query, &local_only, &found, &local, folder))
+                .ok_or(UNREACHABLE)??;
             for (id, source, features) in labelled {
                 owner.insert(id.as_u128(), name);
                 candidates.push(Result_ {
@@ -336,7 +344,9 @@ impl App {
             }
         }
 
-        let mut report = self.assemble(&query, candidates, &owner, limit)?;
+        let mut report = lock
+            .with(|app| app.assemble(&query, candidates, &owner, limit))
+            .ok_or(UNREACHABLE)??;
         report.caveats = caveats(&query, coverage);
         report.caveats.extend(notes);
         report.delegable_accounts = 0;
@@ -526,86 +536,139 @@ impl App {
 
     /// Ask one account's provider, and bring what it found into the store.
     ///
-    /// Answers the local identities of the messages it found, in the provider's order, or the
-    /// sentence the report carries about why it could not.
+    /// Answers the account's identity and the local identities of the messages it found, in
+    /// the provider's order, or the sentence the report carries about why it could not.
+    ///
+    /// **The adapter is lent for the conversation** (D-122), and the application is held only
+    /// for the lending, the store reads and the ingest between the round trips, and the
+    /// return.
     ///
     /// # Errors
-    /// The store refused — which, unlike a provider's failure, is not something to report and
-    /// carry on from.
-    fn ask(
-        &mut self,
+    /// The store refused, or the application could not be reached — which, unlike a
+    /// provider's failure, are not something to report and carry on from.
+    fn ask<L: Locked + ?Sized>(
+        lock: &mut L,
         name: &str,
         terms: &[SearchTerm],
-    ) -> Result<Result<Vec<LocalId>, String>, String> {
+    ) -> Result<Result<(AccountId, Vec<LocalId>), String>, String> {
         let failed = |kind: &str| {
             format!(
                 "`{name}`'s server search did not complete ({kind}), so only the mail Sift \
                  already holds was searched there."
             )
         };
-        // A lent adapter is busy rather than missing, and reconnecting it would be a second
-        // conversation with the provider — D-122.
-        if self.account(name)?.lent {
-            return Ok(Err(failed("it is already talking to its provider")));
-        }
-        // A restored account is reconnected the way a sync reconnects it: this is already a
-        // network call, and a launch that reconnected every account up front would be one that
-        // waits on the network.
-        if self.account(name)?.adapter.is_none()
-            && let Err(why) = self.reconnect(name)
-        {
-            return Ok(Err(failed(&why)));
-        }
-        let account = self.account(name)?;
-        let Some(adapter) = account.adapter.take() else {
-            return Ok(Err(failed("it has no provider behind it")));
+        let lent = lock
+            .with(
+                |app| -> Result<Result<(AccountId, crate::Live, usize), String>, String> {
+                    // One removed since its plan was made costs its own half, not the search.
+                    let Ok(account) = app.account(name) else {
+                        return Ok(Err(failed("the account was removed")));
+                    };
+                    // A lent adapter is busy rather than missing, and reconnecting it would be a
+                    // second conversation with the provider — D-122.
+                    if account.lent {
+                        return Ok(Err(failed("it is already talking to its provider")));
+                    }
+                    let batch = account.capabilities.batch_size() as usize;
+                    // A restored account is reconnected the way a sync reconnects it, by `lend`:
+                    // this is already a network call, and a launch that reconnected every account
+                    // up front would be one that waits on the network.
+                    Ok(app
+                        .lend(name)
+                        .map(|(id, adapter)| (id, adapter, batch))
+                        .map_err(|why| failed(&why)))
+                },
+            )
+            .ok_or(UNREACHABLE)??;
+        let (id, adapter, batch) = match lent {
+            Ok(lent) => lent,
+            Err(note) => return Ok(Err(note)),
         };
-        let outcome = found(adapter.as_ref(), account, terms);
-        // The adapter goes back before the result is examined, as it does after a sync.
-        account.adapter = Some(adapter);
-        Ok(outcome?.map_err(|failure| failed(failure_words(failure))))
+
+        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            found(adapter.as_ref(), lock, id, batch, terms)
+        }));
+        // The adapter goes back before the result is examined — and before a panic travels on
+        // — as it does after a sync, so an account is never left lent to a search that ended.
+        lock.with(|app| app.give_back(id, adapter));
+        match outcome {
+            Ok(outcome) => Ok(outcome?
+                .map(|local| (id, local))
+                .map_err(|failure| failed(&failure))),
+            Err(panic) => std::panic::resume_unwind(panic),
+        }
     }
 }
 
 /// One search against one provider: identifiers, then envelopes for the ones not held, then
-/// the local identity of each. The inner error is the provider's; the outer one the store's.
-fn found(
+/// the local identity of each — each round trip made with `lock` let go of, and each store
+/// step taken under it, finding the account by identity.
+///
+/// The inner error is why the search did not complete, in words: the provider's failure, or
+/// the account removed while the search was out. The outer one is the store's.
+fn found<L: Locked + ?Sized>(
     adapter: &dyn ErasedAdapter,
-    account: &mut OpenAccount,
+    lock: &mut L,
+    id: AccountId,
+    batch: usize,
     terms: &[SearchTerm],
-) -> Result<Result<Vec<LocalId>, Failure>, String> {
+) -> Result<Result<Vec<LocalId>, String>, String> {
+    const REMOVED: &str = "the account was removed";
     let bound = usize::try_from(L32_SERVER_SEARCH_HITS).unwrap_or(usize::MAX);
     let remote = match ErasedAdapter::search(adapter, terms, bound) {
         Ok(ids) => ids,
-        Err(e) => return Ok(Err(e.failure)),
+        Err(e) => return Ok(Err(failure_words(e.failure).to_owned())),
     };
-    let unknown = sift_sync::ingest::unknown_to_us(&account.store.store, &remote)
-        .map_err(|e| e.to_string())?;
+    let Some(unknown) = lock
+        .with(|app| {
+            app.by_id(id).map(|account| {
+                sift_sync::ingest::unknown_to_us(&account.store.store, &remote)
+                    .map_err(|e| e.to_string())
+            })
+        })
+        .ok_or(UNREACHABLE)?
+        .transpose()?
+    else {
+        return Ok(Err(REMOVED.to_owned()));
+    };
     // Envelopes only, batched as a sync batches them. *Sift MUST NOT fetch whole messages*
     // holds here as it does for a backfill.
-    let batch = account.capabilities.batch_size() as usize;
     let mut envelopes = Vec::with_capacity(unknown.len());
     for chunk in unknown.chunks(batch.max(1)) {
         match ErasedAdapter::fetch_envelopes(adapter, chunk) {
             Ok(mut more) => envelopes.append(&mut more),
-            Err(e) => return Ok(Err(e.failure)),
+            Err(e) => return Ok(Err(failure_words(e.failure).to_owned())),
         }
     }
+    let local = lock
+        .with(|app| {
+            app.by_id(id)
+                .map(|account| held_as(account, &remote, &envelopes))
+        })
+        .ok_or(UNREACHABLE)?
+        .transpose()?;
+    Ok(local.ok_or_else(|| REMOVED.to_owned()))
+}
+
+/// Ingest what a provider's search fetched, and answer the local identity of every identifier
+/// it named that is now a row — whether it was held before or arrived just now. One whose
+/// envelope did not come back vanished between the two requests, and is not a result.
+fn held_as(
+    account: &mut OpenAccount,
+    remote: &[sift_provider::adapter::RemoteMessageId],
+    envelopes: &[sift_provider::adapter::Envelope],
+) -> Result<Vec<LocalId>, String> {
     if !envelopes.is_empty() {
-        sift_sync::ingest::ingest_found(&mut account.store.store, &envelopes, &account.ids)
+        sift_sync::ingest::ingest_found(&mut account.store.store, envelopes, &account.ids)
             .map_err(|e| e.to_string())?;
     }
-
-    // Every identifier the provider named that is now a row — whether it was held before or
-    // arrived just now. One whose envelope did not come back vanished between the two
-    // requests, and is not a result.
     let mut stmt = account
         .store
         .store
         .prepare("SELECT id FROM message WHERE remote_id = ?1")
         .map_err(|e| e.to_string())?;
     let mut local = Vec::with_capacity(remote.len());
-    for id in &remote {
+    for id in remote {
         let key: Option<Vec<u8>> = stmt
             .query_row([&id.0], |r| r.get(0))
             .optional()
@@ -615,7 +678,51 @@ fn found(
             local.push(LocalId::from_bytes(bytes));
         }
     }
-    Ok(Ok(local))
+    Ok(local)
+}
+
+/// One account's server hits, labelled for the merge — taken in one held step.
+///
+/// The terms the provider did not evaluate are applied to what it returned, and what the
+/// local candidates already hold is dropped. A hit the local index also matches is a local
+/// result the local cut had not reached, and is labelled as one; only what the local index
+/// cannot find is the server's. Either way it is one row. An account removed while its search
+/// was out labels nothing.
+fn label(
+    app: &mut App,
+    id: AccountId,
+    query: &Query,
+    local_only: &Query,
+    found: &[LocalId],
+    local: &BTreeSet<u128>,
+    folder: Option<i64>,
+) -> Result<Vec<(LocalId, merge::Source, Features)>, String> {
+    let Some(account) = app.by_id(id) else {
+        return Ok(Vec::new());
+    };
+    let account: &OpenAccount = account;
+    let count = u32::try_from(found.len()).unwrap_or(u32::MAX);
+    let passing: Vec<LocalId> = matching(account, local_only, count, Some(found), folder)?
+        .into_iter()
+        .map(|(id, _)| id)
+        .filter(|id| !local.contains(&id.as_u128()))
+        .collect();
+    let also_local = matching(account, query, count, Some(&passing), folder)?;
+    let also: BTreeSet<u128> = also_local.iter().map(|(id, _)| id.as_u128()).collect();
+    let server_only: Vec<LocalId> = passing
+        .iter()
+        .copied()
+        .filter(|id| !also.contains(&id.as_u128()))
+        .collect();
+    Ok(also_local
+        .into_iter()
+        .map(|(id, features)| (id, merge::Source::Local, features))
+        .chain(
+            server_features(account, query, &server_only)?
+                .into_iter()
+                .map(|(id, features)| (id, merge::Source::Server, features)),
+        )
+        .collect())
 }
 
 /// A provider's failure, in words a person can act on. The kind only: what the provider said
@@ -1796,6 +1903,93 @@ mod tests {
         let report = app.search_with_server("quokka", None, 20).unwrap();
         assert!(
             report.hits.iter().any(|h| h.source == Source::Server),
+            "{:?}",
+            report.caveats
+        );
+    }
+
+    /// A hold that records, at each of its steps, whether the account's adapter was out.
+    struct Steps<'a> {
+        app: &'a mut App,
+        lent: Vec<bool>,
+    }
+
+    impl crate::Locked for Steps<'_> {
+        fn with<R>(&mut self, step: impl FnOnce(&mut App) -> R) -> Option<R> {
+            self.lent.push(self.app.account("mail").unwrap().lent);
+            Some(step(self.app))
+        }
+    }
+
+    #[test]
+    fn the_server_half_holds_the_application_only_between_round_trips() {
+        // D-122 (#182): the adapter is lent for the conversation, so the steps taken while it
+        // is out — the store read between the search and the envelope fetch, and the ingest
+        // after it — are separate holds, and the round trips are made with none taken.
+        let mut app = synced();
+        let mut steps = Steps {
+            app: &mut app,
+            lent: Vec::new(),
+        };
+        let report = App::search_with_server_held(&mut steps, "quokka", None, None, 20).unwrap();
+        assert!(
+            report.hits.iter().any(|h| h.source == Source::Server),
+            "{:?}",
+            report.caveats
+        );
+        let lent_steps = steps.lent.iter().filter(|lent| **lent).count();
+        assert!(
+            lent_steps >= 2,
+            "the store steps were not taken while the adapter was out: {:?}",
+            steps.lent
+        );
+        assert!(
+            !steps.lent.first().unwrap() && !steps.lent.last().unwrap(),
+            "the search began or ended with the adapter out: {:?}",
+            steps.lent
+        );
+        let account = app.account("mail").unwrap();
+        assert!(
+            account.adapter.is_some() && !account.lent,
+            "the adapter was not given back"
+        );
+    }
+
+    /// A hold that removes the account just before its `at`th step.
+    struct RemoveAt<'a> {
+        app: &'a mut App,
+        step: usize,
+        at: usize,
+    }
+
+    impl crate::Locked for RemoveAt<'_> {
+        fn with<R>(&mut self, step: impl FnOnce(&mut App) -> R) -> Option<R> {
+            self.step += 1;
+            if self.step == self.at {
+                self.app.forget_account("mail").unwrap();
+            }
+            Some(step(self.app))
+        }
+    }
+
+    #[test]
+    fn an_account_removed_between_its_plan_and_its_request_skips_its_half() {
+        // The steps are: scope, local candidates, plan, then the request's first hold. An
+        // account removed just before that hold is a skipped half with a note, not a failed
+        // search.
+        let mut app = synced();
+        let mut steps = RemoveAt {
+            app: &mut app,
+            step: 0,
+            at: 4,
+        };
+        let report = App::search_with_server_held(&mut steps, "quokka", None, None, 20).unwrap();
+        assert!(report.hits.iter().all(|h| h.source != Source::Server));
+        assert!(
+            report
+                .caveats
+                .iter()
+                .any(|c| c.contains("the account was removed")),
             "{:?}",
             report.caveats
         );

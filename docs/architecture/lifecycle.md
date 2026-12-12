@@ -223,9 +223,10 @@ the folder and not the message — is defensible and loses the thing users most 
 
 ## D-122 — A provider round trip holds nothing the shell's loop waits for
 
-**Chosen:** a sync or a queue flush holds the application's state only across its store work — reading
-what to ask the provider, and writing what came back — and **never across a provider round trip**. For
-the length of one job — a sync's turn or a flush's batch — an account's adapter is *lent* to that job,
+**Chosen:** a sync, a queue flush, or FR-21's server search holds the application's state only across
+its store work — reading what to ask the provider, and writing what came back — and **never across a
+provider round trip**. For the length of one job — a sync's turn, a flush's batch, or one account's
+search request and the envelope fetch for its unheld hits — an account's adapter is *lent* to that job,
 and each of its round trips runs with nothing else held.
 **Rejected:** holding the application for a whole account's walk, which is what moving the work onto
 [D-19](overview.md)'s blocking pool left behind; a lock per account; one adapter shared between threads; lending the adapter per round trip rather than
@@ -249,7 +250,7 @@ do may happen. Each case is decided here rather than left to whichever interleav
 
 | While a job is inside a round trip… | What happens |
 |---|---|
-| A second sync or flush of the **same account** is asked for | It is refused as busy. It does not reconnect — the adapter is lent, not lost — and it does not wait. One conversation per account at a time |
+| A second sync, flush, or server search of the **same account** is asked for | It is refused as busy; a server search reports that account's half as skipped. It does not reconnect — the adapter is lent, not lost — and it does not wait. One conversation per account at a time |
 | A gesture that **needs no provider** — selecting, observing, triaging, searching what is held | It proceeds at once. It never waits for a round trip |
 | A gesture that **needs the provider** — opening a message's body, listing or saving an attachment, the runtime panel's own flush | It waits for lent adapters to come back, which is **the job in flight, not only its current round trip**: a sync's whole turn, bounded by its per-folder page cap, or a flush's one batch. A job does not return its adapter between its round trips, for the reason the next paragraph gives |
 | The user **triages a message whose earlier intent is in flight** | [D-85](../mail/mutations.md)'s durable marker is written under the hold *before* the request leaves, exactly as before. The new intent — an undo included — is queued behind the issued one: coalescing considers only intents not yet issued, and the account has one flush out at a time, so the new intent cannot be sent until the issued one is answered. Per-message order holds |
