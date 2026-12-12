@@ -39,4 +39,4 @@ sift-sync.workspace = true
 # application opens at launch rather than loose files beside one.
 sift-app.workspace = true
 sift-credentials.workspace = true
-rusqlite = { version = "0.37", features = ["bundled"] }
+rusqlite = { version = "0.41", features = ["bundled"] }
