@@ -56,6 +56,11 @@ fn origin() -> Origin {
 /// The recorded discovery: a redirect from the well-known address to the session resource,
 /// on the same origin, and the session it leads to.
 fn discovered() -> Replay {
+    discovered_with(SESSION)
+}
+
+/// Discovery leading to `session` rather than the recorded one.
+fn discovered_with(session: &[u8]) -> Replay {
     let redirect: Value = serde_json::from_slice(WELL_KNOWN).unwrap();
     let mut r = Replay::new();
     r.respond(
@@ -70,8 +75,15 @@ fn discovered() -> Replay {
             body: Vec::new(),
         },
     );
-    r.on("GET", SESSION_PATH, SESSION);
+    r.on("GET", SESSION_PATH, session);
     r
+}
+
+/// The recorded session, advertising `calls` as its `maxCallsInRequest`.
+fn session_allowing(calls: u64) -> Vec<u8> {
+    let mut session: Value = serde_json::from_slice(SESSION).unwrap();
+    session["capabilities"]["urn:ietf:params:jmap:core"]["maxCallsInRequest"] = json!(calls);
+    serde_json::to_vec(&session).unwrap()
 }
 
 /// The recorded account: discovery and its mailboxes, plus whatever `fixtures` add.
@@ -356,7 +368,7 @@ fn a_full_page_is_followed_by_the_next_position_on_the_state_the_walk_began_with
         &mut r,
         &[
             wire::state_call(ACCOUNT),
-            wire::page_call(ACCOUNT, &inbox(), 0, 500),
+            wire::page_call(ACCOUNT, &inbox(), None, 500),
         ],
         json!({ "methodResponses": [
             ["Email/get", { "accountId": ACCOUNT, "list": [], "state": "s0" }, "s"],
@@ -365,7 +377,7 @@ fn a_full_page_is_followed_by_the_next_position_on_the_state_the_walk_began_with
     );
     constructed(
         &mut r,
-        &[wire::page_call(ACCOUNT, &inbox(), 500, 500)],
+        &[wire::page_call(ACCOUNT, &inbox(), Some("m499"), 500)],
         json!({ "methodResponses": [
             ["Email/query", { "accountId": ACCOUNT, "ids": ["m500"], "position": 500 }, "q"],
         ], "sessionState": "12a06551" }),
@@ -391,7 +403,7 @@ fn a_page_the_server_shortened_is_still_followed() {
         &mut r,
         &[
             wire::state_call(ACCOUNT),
-            wire::page_call(ACCOUNT, &inbox(), 0, 500),
+            wire::page_call(ACCOUNT, &inbox(), None, 500),
         ],
         json!({ "methodResponses": [
             ["Email/get", { "accountId": ACCOUNT, "list": [], "state": "s0" }, "s"],
@@ -403,6 +415,171 @@ fn a_page_the_server_shortened_is_still_followed() {
     assert!(
         first.more,
         "a page the server cut short was taken as the end"
+    );
+}
+
+/// Message identifiers `m{n}` for every `n` in `range`, newest first.
+fn folder_of(range: core::ops::Range<u32>) -> Vec<String> {
+    range.map(|n| format!("m{n}")).collect()
+}
+
+#[test]
+fn a_message_leaving_the_folder_between_pages_does_not_hide_the_one_at_the_boundary() {
+    let mut r = account(&[]);
+    constructed(
+        &mut r,
+        &[
+            wire::state_call(ACCOUNT),
+            wire::page_call(ACCOUNT, &inbox(), None, 500),
+        ],
+        json!({ "methodResponses": [
+            ["Email/get", { "accountId": ACCOUNT, "list": [], "state": "s0" }, "s"],
+            ["Email/query", { "accountId": ACCOUNT, "ids": folder_of(0..500), "position": 0 }, "q"],
+        ] }),
+    );
+    // Between the pages `m10` is archived, so every later message moves up a place: `m500`
+    // is now at position 499, and a walk that asked for position 500 would step over it.
+    // `m500` itself is unchanged, so the delta from `s0` would never report it either.
+    // Anchored on the last message listed, the next page starts with it.
+    constructed(
+        &mut r,
+        &[wire::page_call(ACCOUNT, &inbox(), Some("m499"), 500)],
+        json!({ "methodResponses": [
+            ["Email/query", { "accountId": ACCOUNT, "ids": ["m500", "m501"], "position": 499 }, "q"],
+        ] }),
+    );
+    let j = jmap(r);
+    let first = j.delta(&inbox(), None).unwrap();
+    let second = j.delta(&inbox(), Some(&first.next)).unwrap();
+    assert_eq!(
+        ids(&second.changes),
+        [("discovered", "m500"), ("discovered", "m501")],
+        "the message at the page boundary was stepped over"
+    );
+    let posts: Vec<_> = asked(&j)
+        .into_iter()
+        .filter(|(verb, _, _)| verb == "POST")
+        .collect();
+    let query = &posts[1].2["methodCalls"][0][1];
+    assert_eq!(query["anchor"], "m499");
+    assert_eq!(query["anchorOffset"], 1);
+    assert!(
+        query.get("position").is_none(),
+        "the page was asked for by position"
+    );
+}
+
+#[test]
+fn an_anchor_that_left_the_folder_starts_the_walk_again_on_the_same_state() {
+    let mut r = account(&[]);
+    constructed(
+        &mut r,
+        &[
+            wire::state_call(ACCOUNT),
+            wire::page_call(ACCOUNT, &inbox(), None, 500),
+        ],
+        json!({ "methodResponses": [
+            ["Email/get", { "accountId": ACCOUNT, "list": [], "state": "s0" }, "s"],
+            ["Email/query", { "accountId": ACCOUNT, "ids": folder_of(0..500), "position": 0 }, "q"],
+        ] }),
+    );
+    // `m499`, the anchor, is archived between the pages.
+    constructed(
+        &mut r,
+        &[wire::page_call(ACCOUNT, &inbox(), Some("m499"), 500)],
+        json!({ "methodResponses": [
+            ["error", { "type": "anchorNotFound" }, "q"],
+        ] }),
+    );
+    // The top again, which no longer holds `m499`: `m500` is the last of the page.
+    let mut again = folder_of(0..499);
+    again.push("m500".into());
+    constructed(
+        &mut r,
+        &[wire::page_call(ACCOUNT, &inbox(), None, 500)],
+        json!({ "methodResponses": [
+            ["Email/query", { "accountId": ACCOUNT, "ids": again, "position": 0 }, "q"],
+        ] }),
+    );
+    let j = jmap(r);
+    let first = j.delta(&inbox(), None).unwrap();
+    let second = j.delta(&inbox(), Some(&first.next)).unwrap();
+    assert_eq!(second.changes.len(), 500);
+    assert!(second.more);
+    assert_eq!(
+        serde_json::from_slice::<Value>(&second.next.0).unwrap(),
+        json!({ "phase": "backfill", "state": "s0", "after": "m500" }),
+        "the restarted walk lost the state it began with, or its place"
+    );
+}
+
+#[test]
+fn a_server_allowing_one_call_per_request_is_sent_one_call_per_request() {
+    let mut r = discovered_with(&session_allowing(1));
+    constructed(
+        &mut r,
+        &[wire::state_call(ACCOUNT)],
+        json!({ "methodResponses": [
+            ["Email/get", { "accountId": ACCOUNT, "list": [], "state": "s0" }, "s"],
+        ] }),
+    );
+    constructed(
+        &mut r,
+        &[wire::page_call(ACCOUNT, &inbox(), None, 500)],
+        json!({ "methodResponses": [
+            ["Email/query", { "accountId": ACCOUNT, "ids": ["m1"], "position": 0 }, "q"],
+        ] }),
+    );
+    constructed(
+        &mut r,
+        &[wire::changes_call(ACCOUNT, "s0", 500)],
+        json!({ "methodResponses": [
+            ["Email/changes", { "accountId": ACCOUNT, "oldState": "s0", "newState": "s1",
+                "hasMoreChanges": false, "created": ["m2"], "updated": ["m1"], "destroyed": [] }, "c"],
+        ] }),
+    );
+    constructed(
+        &mut r,
+        &[wire::membership_call(ACCOUNT, &["m2".into()], "cm")],
+        json!({ "methodResponses": [
+            ["Email/get", { "accountId": ACCOUNT, "list": [{ "id": "m2", "mailboxIds": { "a": true } }],
+                "notFound": [] }, "cm"],
+        ] }),
+    );
+    constructed(
+        &mut r,
+        &[wire::membership_call(ACCOUNT, &["m1".into()], "um")],
+        json!({ "methodResponses": [
+            ["Email/get", { "accountId": ACCOUNT, "list": [{ "id": "m1", "mailboxIds": { "b": true } }],
+                "notFound": [] }, "um"],
+        ] }),
+    );
+    let j = jmap(r);
+    let first = j.delta(&inbox(), None).unwrap();
+    assert_eq!(ids(&first.changes), [("discovered", "m1")]);
+    let delta = j.delta(&inbox(), Some(&first.next)).unwrap();
+    assert_eq!(
+        ids(&delta.changes),
+        [("delivered", "m2"), ("removed", "m1")]
+    );
+    let posts: Vec<_> = asked(&j)
+        .into_iter()
+        .filter(|(verb, _, _)| verb == "POST")
+        .collect();
+    assert!(
+        posts.iter().all(|(_, _, body)| methods(body).len() == 1),
+        "a request carried more calls than the server allows"
+    );
+    // In order: the state before the listing, and the changes before their membership.
+    assert_eq!(
+        posts.iter().map(|(_, _, b)| methods(b)).collect::<Vec<_>>(),
+        [
+            ["Email/get"],
+            ["Email/query"],
+            ["Email/changes"],
+            ["Email/get"],
+            ["Email/get"]
+        ]
     );
 }
 

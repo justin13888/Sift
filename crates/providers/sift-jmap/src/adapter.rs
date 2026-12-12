@@ -76,8 +76,9 @@ impl core::fmt::Display for JmapError {
 pub struct Position {
     /// The email state the delta resumes from.
     pub state: String,
-    /// `Some` while the walk is still going: the position of its next page.
-    pub walked: Option<u64>,
+    /// `Some` while the walk is still going: the identifier of the last message it listed, which
+    /// the next page is anchored after.
+    pub walked: Option<String>,
 }
 
 impl Position {
@@ -93,8 +94,8 @@ impl Position {
             }),
         );
         value.insert("state".into(), Value::from(self.state.clone()));
-        if let Some(position) = self.walked {
-            value.insert("position".into(), Value::from(position));
+        if let Some(after) = &self.walked {
+            value.insert("after".into(), Value::from(after.clone()));
         }
         Cursor(serde_json::to_vec(&value).unwrap_or_default())
     }
@@ -112,9 +113,10 @@ impl Position {
         let walked = match value.get("phase").and_then(Value::as_str) {
             Some("backfill") => Some(
                 value
-                    .get("position")
-                    .and_then(Value::as_u64)
-                    .unwrap_or_default(),
+                    .get("after")
+                    .and_then(Value::as_str)
+                    .ok_or(Refusal::Malformed("the stored walk carried no anchor"))?
+                    .to_owned(),
             ),
             Some("live") => None,
             _ => return Err(Refusal::Malformed("the stored cursor carried no phase")),
@@ -269,9 +271,31 @@ impl<T: Transport> Jmap<T> {
         table
     }
 
-    /// One request carrying `calls`, answered.
+    /// `calls`, answered — in one request, or in as many as the session's
+    /// `maxCallsInRequest` requires, sent in order so the calls are still processed in order.
+    ///
+    /// A server refuses a request carrying more calls than it advertises as a whole, so
+    /// exceeding the limit would fail every sync. A split request cannot carry a
+    /// back-reference from one part to another; a caller that uses them checks the limit
+    /// first, as [`Self::live`] does.
     fn call(&self, calls: &[Value]) -> Result<Answers, JmapError> {
         let session = self.session()?;
+        let per = usize::try_from(session.max_calls_in_request)
+            .unwrap_or(usize::MAX)
+            .max(1);
+        let mut answered: Option<Answers> = None;
+        for part in calls.chunks(per) {
+            let answers = self.request(&session, part)?;
+            match answered.as_mut() {
+                Some(earlier) => earlier.extend(answers),
+                None => answered = Some(answers),
+            }
+        }
+        answered.ok_or_else(|| Refusal::Malformed("a request carried no method call").into())
+    }
+
+    /// One request carrying `calls`, answered.
+    fn request(&self, session: &Session, calls: &[Value]) -> Result<Answers, JmapError> {
         let body = wire::request_body(calls);
         let response = self.send(
             Request::new("POST", &session.api)
@@ -325,25 +349,51 @@ impl<T: Transport> Jmap<T> {
         let limit = Self::page_size(&session);
         let answers = self.call(&[
             wire::state_call(&session.account),
-            wire::page_call(&session.account, folder, 0, limit),
+            wire::page_call(&session.account, folder, None, limit),
         ])?;
         let state = wire::state_of(answers.of("s", "Email/get")?)?;
         let page = wire::parse_page(answers.of("q", "Email/query")?, limit);
-        Ok(Self::walked(state, 0, page))
+        Ok(Self::walked(state, page))
     }
 
-    fn backfill(&self, folder: &RemoteFolderId, state: &str, at: u64) -> Result<Delta, JmapError> {
+    /// The page after `after`, on the state the walk began with.
+    ///
+    /// Where `after` has itself left the folder since the last page, there is nothing left to
+    /// anchor on, and the walk starts again from the top **on the same state**. Listing a
+    /// message twice discovers it twice, which costs a request and changes nothing; stepping
+    /// over one loses it for good, because the delta only reports what changed. Everything
+    /// that did change since the state, the anchor included, the delta reports as usual.
+    fn backfill(
+        &self,
+        folder: &RemoteFolderId,
+        state: &str,
+        after: &str,
+    ) -> Result<Delta, JmapError> {
         let session = self.session()?;
         let limit = Self::page_size(&session);
-        let answers = self.call(&[wire::page_call(&session.account, folder, at, limit)])?;
-        let page = wire::parse_page(answers.of("q", "Email/query")?, limit);
-        Ok(Self::walked(state.to_owned(), at, page))
+        let answers = self.call(&[wire::page_call(
+            &session.account,
+            folder,
+            Some(after),
+            limit,
+        )])?;
+        let page = match answers.of("q", "Email/query") {
+            Ok(page) => wire::parse_page(page, limit),
+            Err(Refusal::Method { kind }) if kind == wire::ANCHOR_NOT_FOUND => {
+                let answers =
+                    self.call(&[wire::page_call(&session.account, folder, None, limit)])?;
+                wire::parse_page(answers.of("q", "Email/query")?, limit)
+            }
+            Err(e) => return Err(e.into()),
+        };
+        Ok(Self::walked(state.to_owned(), page))
     }
 
-    fn walked(state: String, at: u64, page: wire::Page) -> Delta {
+    fn walked(state: String, page: wire::Page) -> Delta {
         let count = page.ids.len() as u64;
         // A full page may have more behind it; a short one is the end.
         let more = count > 0 && count >= page.limit;
+        let after = page.ids.last().cloned();
         Delta {
             changes: page
                 .ids
@@ -356,7 +406,7 @@ impl<T: Transport> Jmap<T> {
                 .collect(),
             next: Position {
                 state,
-                walked: more.then_some(at + count),
+                walked: after.filter(|_| more),
             }
             .encode(),
             more,
@@ -365,14 +415,28 @@ impl<T: Transport> Jmap<T> {
 
     fn live(&self, folder: &RemoteFolderId, since: &str) -> Result<Delta, JmapError> {
         let session = self.session()?;
-        let answers = self.call(&wire::changes_calls(
-            &session.account,
-            since,
-            Self::page_size(&session),
-        ))?;
+        let max_changes = Self::page_size(&session);
+        let joined = session.max_calls_in_request >= 3;
+        let answers = if joined {
+            self.call(&wire::changes_calls(&session.account, since, max_changes))?
+        } else {
+            self.call(&[wire::changes_call(&session.account, since, max_changes)])?
+        };
         // Read first, so a stale state is reported as itself rather than as the error its
         // back-references produce.
         let changes = answers.of("c", "Email/changes")?;
+        // A server too small for the three calls in one request gets the membership in a
+        // request of its own, naming the identifiers the changes answered with.
+        let fetched;
+        let membership = if joined {
+            &answers
+        } else {
+            fetched = self.call(&[
+                wire::membership_call(&session.account, &wire::ids(changes, "created"), "cm"),
+                wire::membership_call(&session.account, &wire::ids(changes, "updated"), "um"),
+            ])?;
+            &fetched
+        };
         let new_state = changes
             .get("newState")
             .and_then(Value::as_str)
@@ -382,8 +446,8 @@ impl<T: Transport> Jmap<T> {
             .get("hasMoreChanges")
             .and_then(Value::as_bool)
             .unwrap_or(false);
-        let (created_in, _) = wire::membership(answers.of("cm", "Email/get")?, folder);
-        let (updated_in, updated_out) = wire::membership(answers.of("um", "Email/get")?, folder);
+        let (created_in, _) = wire::membership(membership.of("cm", "Email/get")?, folder);
+        let (updated_in, updated_out) = wire::membership(membership.of("um", "Email/get")?, folder);
 
         let mut out = Vec::new();
         // An arrival in this folder was delivered. One created elsewhere is not this folder's
@@ -558,8 +622,8 @@ impl<T: Transport> Adapter for Jmap<T> {
             None => self.begin(folder),
             Some(Position {
                 state,
-                walked: Some(at),
-            }) => self.backfill(folder, &state, at),
+                walked: Some(after),
+            }) => self.backfill(folder, &state, &after),
             Some(Position {
                 state,
                 walked: None,

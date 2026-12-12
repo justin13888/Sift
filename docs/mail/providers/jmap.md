@@ -38,9 +38,14 @@ than the one the protocol offers. The stream is a follow-up; when it lands, this
 together.
 
 The account's state is taken in the same request as, and before, the first page of a folder's walk;
-pages are anchored by position. The delta is the account's changes since that state, with the mailbox
-membership of every created and updated message fetched in the same request by back-reference: a
-created message in the folder was delivered there, an updated one still in it is re-read as discovered,
+each later page is anchored on the identifier of the last message the one before it listed, never on a
+numeric position: the query is live, so a message leaving the folder mid-walk would shift the rest up a
+place and hide the one at the boundary, which, being unchanged, no delta would report either. Where the
+anchor itself has left the folder, the walk starts again from the top on the same state. A request never
+carries more method calls than the session's per-request limit; one that would is split, in order. The
+delta is the account's changes since that state, with the mailbox membership of every created and
+updated message fetched in the same request by back-reference — or, where the limit is too small for
+that, in a second request naming the identifiers outright: a created message in the folder was delivered there, an updated one still in it is re-read as discovered,
 and one that left it is removed. A state the server can no longer calculate changes from is D-82's
 cursor invalidation.
 

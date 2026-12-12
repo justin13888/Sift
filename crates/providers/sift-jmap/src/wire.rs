@@ -187,6 +187,8 @@ pub struct Session {
     pub state: String,
     pub max_objects_in_get: u32,
     pub max_objects_in_set: u32,
+    /// How many method calls one request may carry. More than this is refused by the server
+    /// as a whole, so the adapter splits a request that would exceed it.
     pub max_calls_in_request: u32,
 }
 
@@ -319,6 +321,15 @@ impl Answers {
             return Err(Refusal::Malformed("a method call was answered by another"));
         }
         Ok(arguments)
+    }
+
+    /// Append the answers to a later request, for calls the server's `maxCallsInRequest`
+    /// split across more than one. The session state is the later one's.
+    pub fn extend(&mut self, later: Self) {
+        self.calls.extend(later.calls);
+        if later.session_state.is_some() {
+            self.session_state = later.session_state;
+        }
     }
 }
 
@@ -472,22 +483,37 @@ pub fn state_call(account: &str) -> Value {
     )
 }
 
-/// One page of a folder's walk, anchored at a position.
+/// One page of a folder's walk: the first, or the one after the message `after` — the last
+/// one the previous page listed.
+///
+/// **Anchored on an identifier, never on a numeric position.** The query is live, so a message
+/// that leaves the folder between two pages shifts every later one up a place; a walk that
+/// asked for "the next page from position N" would then step over the message at the boundary,
+/// and that message — unchanged since the walk's state — would never be reported by the delta
+/// either. An unchanged message keeps its place relative to the anchor, so the page after the
+/// anchor is the page after it whatever left the folder in between. Where the anchor itself
+/// left, the server answers `anchorNotFound`, which [`ANCHOR_NOT_FOUND`] names.
 #[must_use]
-pub fn page_call(account: &str, folder: &RemoteFolderId, position: u64, limit: u64) -> Value {
-    call(
-        "Email/query",
-        json!({
-            "accountId": account,
-            "filter": { "inMailbox": folder.0 },
-            "sort": newest_first(),
-            "position": position,
-            "limit": limit,
-            "calculateTotal": false,
-        }),
-        "q",
-    )
+pub fn page_call(account: &str, folder: &RemoteFolderId, after: Option<&str>, limit: u64) -> Value {
+    let mut arguments = json!({
+        "accountId": account,
+        "filter": { "inMailbox": folder.0 },
+        "sort": newest_first(),
+        "limit": limit,
+        "calculateTotal": false,
+    });
+    match after {
+        Some(anchor) => {
+            arguments["anchor"] = Value::from(anchor);
+            arguments["anchorOffset"] = Value::from(1);
+        }
+        None => arguments["position"] = Value::from(0),
+    }
+    call("Email/query", arguments, "q")
 }
+
+/// The method error a page anchored on a message no longer in the folder is answered with.
+pub const ANCHOR_NOT_FOUND: &str = "anchorNotFound";
 
 /// One page of a walk, as the server answered it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -528,14 +554,33 @@ pub fn changes_calls(account: &str, since: &str, max_changes: u64) -> Vec<Value>
         )
     };
     vec![
-        call(
-            "Email/changes",
-            json!({ "accountId": account, "sinceState": since, "maxChanges": max_changes }),
-            "c",
-        ),
+        changes_call(account, since, max_changes),
         membership("/created", "cm"),
         membership("/updated", "um"),
     ]
+}
+
+/// The changes since `since`, alone — for a server whose `maxCallsInRequest` is too small to
+/// carry [`changes_calls`]' three calls, where the membership then follows in
+/// [`membership_call`]s of its own.
+#[must_use]
+pub fn changes_call(account: &str, since: &str, max_changes: u64) -> Value {
+    call(
+        "Email/changes",
+        json!({ "accountId": account, "sinceState": since, "maxChanges": max_changes }),
+        "c",
+    )
+}
+
+/// The mailbox membership of `ids`, named outright rather than by back-reference — a
+/// back-reference cannot reach an answer from another request.
+#[must_use]
+pub fn membership_call(account: &str, ids: &[String], tag: &str) -> Value {
+    call(
+        "Email/get",
+        json!({ "accountId": account, "ids": ids, "properties": ["id", "mailboxIds"] }),
+        tag,
+    )
 }
 
 /// Which messages an `Email/get` answer found in `folder`, and which it did not find at all.
