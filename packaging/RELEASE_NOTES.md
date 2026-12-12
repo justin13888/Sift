@@ -61,7 +61,9 @@ This is the first release, so everything is new. Sift can:
 - Add JMAP accounts by server address and password, and sign in to Gmail and Microsoft accounts
   through your browser. Passwords and tokens are stored only in your macOS Keychain, and an
   account survives a restart (FR-1, FR-2).
-- Show a unified inbox across accounts, with a message list and a reader (FR-6, FR-7).
+- Show a unified inbox across accounts, with a message list and a reader (FR-6, FR-7). The
+  sidebar lists each account's watched folders beneath it, and selecting one shows only its mail.
+  *Next Folder* and *Previous Folder* step between them (FR-24).
 - Render HTML mail with scripts disabled in the engine and remote content blocked. A bar outside
   the message says what was blocked, and can load a message's images once when you ask (FR-8,
   FR-29, NFR-20).
@@ -70,7 +72,7 @@ This is the first release, so everything is new. Sift can:
   (FR-10, NFR-49).
 - Say that an encrypted or opaque-signed message (S/MIME or OpenPGP) cannot be read, naming its
   scheme, instead of showing a blank body (D-39).
-- Archive, trash, flag, mark read or unread, tag, and report junk or not junk. It can also delete
+- Archive, trash, move to a folder, flag, mark read or unread, tag, and report junk or not junk. It can also delete
   permanently where the provider allows it (Gmail does not). Every action except permanent delete
   can be undone (FR-13, FR-15).
 - Keep a **new account read-only** until you allow Sift to change that mailbox. Until then, your
@@ -78,7 +80,8 @@ This is the first release, so everything is new. Sift can:
   waiting (D-110).
 - Search local mail as you type, with operators such as `from:`, `to:`, `subject:`,
   `has:attachment`, `is:unread`, `in:`, `before:` and `after:`. Then ask each account's server for
-  what Sift has not downloaded, and label the results that came from it (FR-19, FR-20, FR-21).
+  what Sift has not downloaded, and label the results that came from it. *Search This Account*
+  and *Search This Folder* narrow a search to what the window shows (FR-19, FR-20, FR-21).
 - Warn you when you add a Gmail mailbox that is already in Sift (D-89).
 - Keep running in the menu bar after you close its last window, and start at login if you turn on
   *Open at Login* in the menu bar menu. *Quit Sift Entirely* stops it (FR-22, FR-25, D-119).
@@ -133,8 +136,7 @@ issue number is where the fix is tracked.
 
 **Reading**
 
-- **Some menu items never appear.** *Move to Folder…*, *Next Folder*, *Previous Folder* and
-  *Search This Folder* wait on the folder list (#196). *Show Plain Text* and *Show Raw Source*
+- **Some menu items never appear.** *Show Plain Text* and *Show Raw Source*
   wait on FR-9's two views (#197). *Expand Thread* and *Collapse Thread* wait on thread rows in
   the list (#199).
 - **Images can be loaded once, but not always for a sender.** No sender is verified yet, so

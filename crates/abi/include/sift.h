@@ -660,6 +660,55 @@ typedef struct {
 } SiftRows_SiftAccount;
 
 /**
+ * One folder of one account, as a shell lists it — #196.
+ *
+ * **Sync discovered these and nothing listed them back**, so no shell could draw a folder,
+ * offer one as a move's destination, step between them, or narrow a search to one. The
+ * identity is D-83's local one: it is what `message.move-to-folder` takes as its parameter,
+ * what [`sift_observe_messages`] and [`sift_search`] take as their `folder`, and it means
+ * something only within the account it was listed for.
+ */
+typedef struct {
+  /**
+   * D-83's local identity. Never zero, so zero can mean *no folder* wherever one is taken.
+   */
+  int64_t id;
+  /**
+   * What the provider calls it, normalized under NFR-54 when it was discovered.
+   */
+  SiftStr name;
+  /**
+   * FR-5's semantic role — `Inbox`, `Archive`, `Sent`, `Trash`, `Spam` or `Drafts` — or
+   * empty where the provider declared none. **A shell chooses an icon by this, never by the
+   * name**: an inbox called `Posteingang` is still the inbox.
+   */
+  SiftStr role;
+  /**
+   * Whether FR-43's watched set includes it — whether Sift holds its mail to list. A move
+   * may go to any folder; a list is worth drawing only for a watched one.
+   */
+  uint8_t watched;
+} SiftFolder;
+
+/**
+ * A contiguous, borrowed array of fixed-layout records.
+ *
+ * The alternative — an opaque row handle with a per-field accessor — was excluded
+ * arithmetically rather than on taste. FR-6's list row carries about ten fields, and
+ * NFR-6 requires 60 fps with **zero dropped frames over a 10,000-row fling**. That is a
+ * hundred thousand boundary crossings per fling, against one delivery.
+ *
+ * # Safety
+ *
+ * Borrowed for the duration of the delivery. Each record's text fields are [`SiftStr`]
+ * pointing into layer-owned storage with the same lifetime.
+ */
+typedef struct {
+  const SiftFolder *ptr;
+  size_t len;
+} SiftRows_SiftFolder;
+
+/**
  * What one turn of the flush did.
  *
  * **`authorized` is not a failure.** An account that is only being watched has a queue that
@@ -1415,6 +1464,19 @@ uint32_t sift_account_count(SiftApp *app);
 SiftStatus sift_accounts(SiftApp *app, SiftRows_SiftAccount *out);
 
 /**
+ * Every folder of one account that the provider still enumerates — #196.
+ *
+ * Folders with a role come first, in a fixed order, then the rest by name; a retired folder
+ * (D-83) is not listed, because it is not somewhere a message can go. The rows are borrowed
+ * like every other row array here, and the text behind them lives in the layer until the next
+ * call replaces it. An account this installation does not hold is an error.
+ *
+ * # Safety
+ * `app` and `out` must be valid.
+ */
+SiftStatus sift_folders(SiftApp *app, SiftId account, SiftRows_SiftFolder *out);
+
+/**
  * FR-4 — remove an account, by D-89's identity: its files, its credentials, its per-account
  * settings, and everything in this process that still names it.
  *
@@ -1661,6 +1723,10 @@ SiftStatus sift_same_mailbox(SiftApp *app, const uint8_t *label, size_t label_le
  * spelling it as an operator would mean parsing, translating and explaining a word for
  * something the shell already knows.
  *
+ * `folder` narrows it further, to one of that account's folders as [`sift_folders`] listed
+ * it, and zero is all of them (#196). A folder with no account, or one the account does not
+ * have, is an error rather than an empty result.
+ *
  * **The interpretation crosses the boundary as a result, not as a debug aid.** A query that
  * found nothing and one that was misread look identical from the results alone, and
  * `form:alice` is a plausible typo for `from:alice`. So is the caveat list: empty results and
@@ -1678,15 +1744,16 @@ SiftStatus sift_search(SiftApp *app,
                        const uint8_t *query,
                        size_t query_len,
                        SiftId account,
+                       int64_t folder,
                        uint32_t limit,
                        SiftSearch *out);
 
 /**
  * FR-21 — the server half of a search, run on the layer's worker (#49, D-19).
  *
- * Takes what [`sift_search`] took and **returns at once**: the provider is asked on the
- * worker, never on the shell's loop, so this call itself never waits for a server. A shell
- * calls this after drawing the local half, when that half's
+ * Takes what [`sift_search`] took, the folder scope included, and **returns at once**: the
+ * provider is asked on the worker, never on the shell's loop, so this call itself never waits
+ * for a server. A shell calls this after drawing the local half, when that half's
  * `delegable_accounts` is non-zero. The answer — the local and server results merged under
  * D-79, each row labelled by `sources` — arrives through `callback` on the shell's main loop
  * by D-48's hop, with the `generation` written to `out_generation` here.
@@ -1717,6 +1784,7 @@ SiftStatus sift_search_server(SiftApp *app,
                               const uint8_t *query,
                               size_t query_len,
                               SiftId account,
+                              int64_t folder,
                               uint32_t limit,
                               SiftSearchCallback callback,
                               void *context,
@@ -1958,11 +2026,16 @@ SiftStatus sift_set_window_present(SiftApp *app, uint8_t present);
  * [`sift_cancel_observation`] takes. It is not a generation and the two are not
  * interchangeable.
  *
+ * `folder` narrows an account's list to one of its folders, as [`sift_folders`] listed it,
+ * and zero is the whole account (#196). A folder under the unified anchor is an error: its
+ * identity means something only within one account.
+ *
  * # Safety
  * `app` and `out` must be valid.
  */
 SiftStatus sift_observe_messages(SiftApp *app,
                                  SiftId anchor,
+                                 int64_t folder,
                                  uint32_t count,
                                  SiftRowsCallback callback,
                                  void *context,

@@ -21,6 +21,8 @@ final class MainWindowController: NSObject, NSWindowDelegate {
     /// What the list is anchored on. D-4's zero identity is every account merged, and it is
     /// where a window starts.
     private var account: SiftId = .zero
+    /// One of that account's folders, or zero for the whole account (#196).
+    private var folder: Int64 = 0
     /// The account this window is showing, or D-4's zero identity for every account merged —
     /// what `app.remove-account` offers first, because it is the one the person is looking at.
     var shownAccount: SiftId { account }
@@ -189,12 +191,18 @@ final class MainWindowController: NSObject, NSWindowDelegate {
 
         // D-4's unified inbox is the zero anchor: every account, merged on one comparator.
         list.observe(app: app, account: .zero)
-        sidebar.onSelect = { [weak self] account in
-            guard let self, !account.same(as: self.account) else { return }
+        sidebar.onSelect = { [weak self] account, folder in
+            guard let self, !(account.same(as: self.account) && folder == self.folder) else {
+                return
+            }
+            let sameAccount = account.same(as: self.account)
             self.account = account
+            self.folder = folder
             self.list.clearSearch()
-            self.list.observe(app: self.app, account: account)
-            self.fetchOnce(matching: account)
+            self.list.observe(app: self.app, account: account, folder: folder)
+            // A folder of the account already shown fetches nothing new: the walk is per
+            // account, and this one has had its walk.
+            if !sameAccount { self.fetchOnce(matching: account) }
         }
         sidebar.reload(app: app)
         annunciator.show(app: app)
@@ -239,15 +247,21 @@ final class MainWindowController: NSObject, NSWindowDelegate {
     /// it*, and `NSApp.keyWindow` is nil when the gesture came from the tray.
     var hostWindow: NSWindow? { window }
 
-    /// Whether the next search is scoped to this window's account — `search.narrow-to-account`.
-    private var narrowed = false
+    /// What the next search is scoped to — `search.narrow-to-account` and
+    /// `search.narrow-to-folder`.
+    private enum Narrowing { case none, account, folder }
+    private var narrowed = Narrowing.none
 
     @objc private func runSearch() {
         let query = searchField.stringValue
         if query.trimmingCharacters(in: .whitespaces).isEmpty {
             list.clearSearch()
         } else {
-            list.search(query, app: app, account: narrowed ? account : .zero)
+            switch narrowed {
+            case .none: list.search(query, app: app)
+            case .account: list.search(query, app: app, account: account)
+            case .folder: list.search(query, app: app, account: account, folder: folder)
+            }
         }
     }
 
@@ -258,7 +272,7 @@ final class MainWindowController: NSObject, NSWindowDelegate {
 
     /// `search.clear`: back to the list the observation maintains.
     func clearSearch() {
-        narrowed = false
+        narrowed = .none
         list.clearSearch()
     }
 
@@ -294,6 +308,11 @@ final class MainWindowController: NSObject, NSWindowDelegate {
         sidebar.step(by: delta)
     }
 
+    /// `navigate.next-folder` and `navigate.previous-folder` (#196).
+    func stepFolder(by delta: Int) {
+        sidebar.stepFolder(by: delta)
+    }
+
     /// `navigate.unified-inbox` — D-4's merged stream, which is the zero anchor.
     func showUnifiedInbox() {
         sidebar.selectUnified()
@@ -319,7 +338,19 @@ final class MainWindowController: NSObject, NSWindowDelegate {
     /// does, so narrowing is a fact the window already holds rather than a word to spell,
     /// parse, translate and explain in FR-21's interpretation.
     func narrowSearchToAccount() {
-        narrowed = true
+        narrow(to: .account)
+    }
+
+    /// `search.narrow-to-folder`: search the folder this window is looking at (#196).
+    ///
+    /// A scope for the same reason the account is. Where the window shows a whole account or
+    /// every account there is no folder to narrow to, and this narrows to what is shown.
+    func narrowSearchToFolder() {
+        narrow(to: folder != 0 ? .folder : .account)
+    }
+
+    private func narrow(to scope: Narrowing) {
+        narrowed = scope
         if searchField.stringValue.trimmingCharacters(in: .whitespaces).isEmpty {
             window?.makeFirstResponder(searchField)
             return
