@@ -1,0 +1,91 @@
+#!/usr/bin/env bash
+#MISE description="#134 (NFR-23, NFR-49, D-45) — keychain items bind to the signature, and written files carry the quarantine marking, on the Developer ID bundle."
+#
+# Builds the macOS shell, then runs the exported Developer ID bundle's own probe modes:
+#
+#   1. `--probe-keychain write` then `read` from the signed bundle: an item in the team access
+#      group is readable by the signature that made it.
+#   2. `--probe-keychain read` from an ad-hoc re-signed copy of the same binary that claims no
+#      entitlement: the same bytes under a different signature MUST be refused. That is what
+#      makes access bound to the designated requirement rather than to the path or the bundle
+#      identifier — the copy has the bundle's identifier and sits beside it.
+#   3. `--probe-keychain delete` from the signed bundle, always, so the probe item never outlives
+#      the run.
+#   4. `--probe-quarantine`: a file the sandboxed process writes, reported before and after
+#      `Provenance.mark`, so the run says whether the platform marks it unaided.
+#
+# Not part of `mise run ci`: it needs a team-signed Release export, which CI cannot make, and it
+# writes (and removes) one item in the login session's data-protection keychain.
+set -euo pipefail
+
+cd "${MISE_PROJECT_ROOT:-$(git rev-parse --show-toplevel)}"
+
+[[ "$(uname -s)" == "Darwin" ]] || {
+    echo "keychain-access-probe: this is the macOS half. The Linux credential store is the Secret Service, whose access is per session rather than per signature." >&2
+    exit 1
+}
+
+mise run macos --release
+
+# The exported Developer ID bundle, as `accessibility-probe` explains: the sandboxed, hardened
+# binary that ships, and never an ad-hoc bundle, which cannot launch.
+binary="shells/macos/.build/export/Sift.app/Contents/MacOS/Sift"
+[[ -x "$binary" ]] || {
+    echo "keychain-access-probe: no exported bundle at $binary." >&2
+    echo "       An ad-hoc build (--ad-hoc, or CI=true) exports nothing and cannot launch;" >&2
+    echo "       the probe needs a team-signed Release build." >&2
+    exit 1
+}
+
+# The impostor: the same executable, re-signed ad-hoc with no entitlements, so it claims
+# neither the sandbox nor the access group. Kept under `.build` and removed on exit.
+impostor_dir="shells/macos/.build/keychain-probe"
+rm -rf "$impostor_dir"
+mkdir -p "$impostor_dir"
+impostor="$impostor_dir/Sift"
+cp "$binary" "$impostor"
+
+cleanup() {
+    "$binary" --probe-keychain delete || echo "keychain-access-probe: the probe item may remain; rerun to remove it" >&2
+    rm -rf "$impostor_dir"
+}
+trap cleanup EXIT
+
+codesign --remove-signature "$impostor"
+codesign --force --sign - "$impostor"
+
+echo "keychain-access-probe: signer of the bundle"
+codesign -dvv "$binary" 2>&1 | grep -E '^(Authority=Developer ID|TeamIdentifier)' || true
+echo "keychain-access-probe: signer of the copy"
+codesign -dv "$impostor" 2>&1 | grep -E '^(Signature|TeamIdentifier)' || true
+
+fail=0
+status() { "$@" >&2 && echo 0 || echo $?; }
+
+"$binary" --probe-keychain write || { echo "keychain-access-probe: FAIL — the signed bundle could not write" >&2; exit 1; }
+
+signed=$(status "$binary" --probe-keychain read)
+if [[ "$signed" == 0 ]]; then
+    echo "keychain-access-probe: signed bundle reads its own item — PASS"
+else
+    echo "keychain-access-probe: signed bundle could not read its own item (exit $signed) — FAIL" >&2
+    fail=1
+fi
+
+copied=$(status "$impostor" --probe-keychain read)
+if [[ "$copied" == 2 ]]; then
+    echo "keychain-access-probe: re-signed copy is refused — PASS"
+else
+    echo "keychain-access-probe: re-signed copy was not refused (exit $copied) — FAIL" >&2
+    fail=1
+fi
+
+quarantine=$(status "$binary" --probe-quarantine)
+if [[ "$quarantine" == 0 ]]; then
+    echo "keychain-access-probe: a written file carries the quarantine marking — PASS"
+else
+    echo "keychain-access-probe: a written file does not carry the quarantine marking — FAIL" >&2
+    fail=1
+fi
+
+exit "$fail"

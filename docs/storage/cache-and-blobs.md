@@ -318,6 +318,18 @@ is — and every browser already does this, so an attachment that arrives by mai
 Where a platform offers no equivalent mechanism, that MUST be stated in the interface rather than assumed
 away: the user is then relying on FR-10's warning alone, and deserves to know it.
 
+**On macOS the shell applies the marking itself, and does not rely on the sandbox to.** After every save it
+reads the written file's quarantine properties back, sets them through the platform's own file-metadata
+interface where they are absent, and reads them back again. A marking the platform already applied is left
+as it is. A file that still carries none is reported to the user in the save's outcome, which is this
+section's "stated in the interface" for the case where the platform refuses. Whether the sandbox would
+have marked the file unaided is therefore not load-bearing — it differs between build shapes (see
+[platform baseline](../product/platform-baseline.md)) — but it was checked on the Developer ID build, and
+there the sandbox **does** mark a file the process writes before the shell looks, so the shell's own
+marking is a backstop that changes nothing on that channel. `mise run keychain-access-probe` repeats the
+check on the exported bundle, for a file in the process's own container; the QA checklist checks a file
+saved through the panel into a directory the user chose.
+
 ## FR-12 — Offline read, and honest state
 
 Any cached message MUST be readable offline. The UI MUST clearly distinguish **"not cached"** from **"not
