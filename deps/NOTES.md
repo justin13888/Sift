@@ -256,7 +256,7 @@ targets.
 `rustls` is held at 0.23.47, which clears all four of its advisories. 0.23.48 deprecates
 `crypto::ring::default_provider` and `ClientConfig::builder`, both of which `sift-http` calls, and
 `clippy -D warnings` would then fail. Moving off them affects the provider choice recorded below,
-so it is tracked separately and not done as part of an advisory upgrade.
+so it is tracked in #184 and not done as part of an advisory upgrade.
 
 ## The TLS stack, and the trust store D-30 requires
 
