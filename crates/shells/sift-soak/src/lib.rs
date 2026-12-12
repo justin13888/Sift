@@ -833,12 +833,25 @@ mod tests {
         let rows = run(&config, |_| seen += 1).expect("the run");
         let _ = std::fs::remove_file(&out);
         assert_eq!(rows.len(), seen, "the file and the progress disagree");
+        // Only what holds however slowly the machine runs: `advance` skips every deadline a
+        // slow round worked through, so a loaded runner may keep just the first sample and
+        // the final one. No deadline fires early, so 600 ms at 200 ms never holds more than
+        // the samples at 0, 200 and 400 ms plus the final one.
         assert!(
-            rows.len() >= 3,
+            (2..=4).contains(&rows.len()),
             "{} samples in 600 ms at 200 ms",
             rows.len()
         );
-        assert!(rows.last().unwrap().rounds >= 2, "the load did not run");
+        assert!(
+            rows.windows(2).all(|w| w[0].elapsed < w[1].elapsed),
+            "the series is not in time order"
+        );
+        assert!(
+            rows.last().unwrap().elapsed >= config.duration,
+            "the final sample was taken before the run ended"
+        );
+        // The round at zero always runs; whether a second fits in 600 ms is the runner's call.
+        assert!(rows.last().unwrap().rounds >= 1, "the load did not run");
         let report = soak::report(&rows, Duration::ZERO);
         assert!(!report.verdict.is_pass(), "{:?}", report.verdict);
     }
