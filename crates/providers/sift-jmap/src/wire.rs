@@ -14,6 +14,7 @@ use serde_json::{Value, json};
 use sift_provider::adapter::{
     Envelope, PartDescriptor, RemoteFolderId, RemoteMessageId, SearchTerm, SpecialUse,
 };
+use sift_provider::authres;
 use sift_provider::transport::{Replay, Request, Response, Transport, TransportError};
 
 /// The core capability. Every request names it.
@@ -682,7 +683,13 @@ pub const ENVELOPE_PROPERTIES: &[&str] = &[
     "from",
     "to",
     "preview",
+    AUTHENTICATION_RESULTS,
 ];
+
+/// Every `Authentication-Results` header, decoded and in the order the message carries them
+/// (RFC 8621's `:all` form). FR-28 believes only the topmost, and only where the account's
+/// own server wrote it.
+pub const AUTHENTICATION_RESULTS: &str = "header:Authentication-Results:asText:all";
 
 /// Envelopes for `ids`.
 #[must_use]
@@ -703,9 +710,13 @@ const NOT_JUNK: &str = "$notjunk";
 
 /// Read one envelope.
 ///
+/// `server` is the authserv-id FR-28 believes: the host the account was added at, which is the
+/// name a self-hosted server writes on the verdicts it adds. A server that writes another name
+/// is believed by none of them, which D-11 reads as the strictest origin.
+///
 /// # Errors
 /// [`Refusal::Malformed`] where the email carries no identifier.
-pub fn parse_envelope(email: &Value) -> Result<Envelope, Refusal> {
+pub fn parse_envelope(email: &Value, server: &str) -> Result<Envelope, Refusal> {
     let id = text(email, "id").ok_or(Refusal::Malformed("an email carried no identifier"))?;
     let keywords: Vec<&str> = email
         .get("keywords")
@@ -739,13 +750,22 @@ pub fn parse_envelope(email: &Value) -> Result<Envelope, Refusal> {
             .unwrap_or_default()
     };
     let millis = |key: &str| email.get(key).and_then(Value::as_str).and_then(utc_millis);
+    let from = addresses("from").into_iter().next();
+    let verdicts: Vec<&str> = email
+        .get(AUTHENTICATION_RESULTS)
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .collect();
     Ok(Envelope {
+        authentication: authres::verdict(&verdicts, &[server], from.as_deref()),
         id: RemoteMessageId(id),
         thread_id: text(email, "threadId"),
         internet_message_id: ids(email, "messageId").first().map(|m| bracketed(m)),
         references,
         subject: text(email, "subject"),
-        from: addresses("from").into_iter().next(),
+        from,
         to: addresses("to"),
         // The server's own received time; D-55 orders on this and never on the sender's.
         received_at_millis: millis("receivedAt").unwrap_or(0),
@@ -1238,6 +1258,34 @@ mod tests {
         ] {
             assert!(Origin::parse(refused).is_err(), "{refused} was accepted");
         }
+    }
+
+    /// FR-28: the verdict the account's own server wrote is carried, and is believed only
+    /// under the name the account was added at.
+    #[test]
+    fn an_envelope_carries_the_verdict_its_own_server_wrote() {
+        let email = json!({
+            "id": "m",
+            "from": [{ "email": "x@shop.example.test" }],
+            AUTHENTICATION_RESULTS: [
+                "mail.example.test; dkim=pass header.d=shop.example.test; spf=pass smtp.mailfrom=x@shop.example.test",
+                "mail.example.test; dkim=pass header.d=bank.example.test",
+            ],
+        });
+        let verdict = parse_envelope(&email, "mail.example.test")
+            .unwrap()
+            .authentication
+            .expect("read");
+        assert_eq!(verdict.signing_domain.as_deref(), Some("shop.example.test"));
+        assert_eq!(verdict.alignment_pass, Some(true));
+        // Another name is not this account's server.
+        assert_eq!(
+            parse_envelope(&email, "other.example.test")
+                .unwrap()
+                .authentication,
+            None
+        );
+        assert!(ENVELOPE_PROPERTIES.contains(&AUTHENTICATION_RESULTS));
     }
 
     #[test]

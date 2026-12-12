@@ -908,6 +908,7 @@ fn upsert(
             )?;
         }
         write_tags(tx, local, &envelope.tags)?;
+        write_authentication(tx, local, envelope.authentication.as_ref())?;
     } else if existing.is_none() {
         // A presence with no envelope. The message exists and nothing is known about it yet;
         // recording it as present is honest, and inventing content for it would not be.
@@ -990,6 +991,38 @@ fn thread_for(
         ],
     )?;
     Ok(fallback)
+}
+
+/// FR-28: the verdict the account's server reported, stored on the message at ingest.
+///
+/// The row mirrors the envelope it came with, like the tags: an envelope that carries no
+/// verdict leaves none behind, so a stored row is never older than what the adapter last said.
+/// What D-11 makes of it is the open path's business, not this one's.
+fn write_authentication(
+    tx: &Transaction<'_>,
+    message: LocalId,
+    verdict: Option<&sift_provider::authres::Verdict>,
+) -> Result<(), IngestError> {
+    let key = message.to_bytes().to_vec();
+    let Some(verdict) = verdict else {
+        tx.execute(
+            "DELETE FROM authentication_result WHERE message_id = ?1",
+            params![key],
+        )?;
+        return Ok(());
+    };
+    tx.execute(
+        "INSERT OR REPLACE INTO authentication_result
+             (message_id, signing_domain, sender_policy_pass, alignment_pass)
+         VALUES (?1, ?2, ?3, ?4)",
+        params![
+            key,
+            verdict.signing_domain,
+            verdict.sender_policy_pass,
+            verdict.alignment_pass
+        ],
+    )?;
+    Ok(())
 }
 
 fn write_tags(tx: &Transaction<'_>, message: LocalId, tags: &[String]) -> Result<(), IngestError> {

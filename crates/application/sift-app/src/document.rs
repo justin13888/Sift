@@ -682,10 +682,10 @@ fn remote_target(url: &str) -> Option<(String, String)> {
 ///   FR-28 stores the policy and alignment outcomes but not the envelope sender's domain, and
 ///   alignment is what says the `From` domain stands for it; a pass that did not align
 ///   attests a domain this row cannot name, so it attests nothing here.
-/// - **Priority 3 is not taken yet** (#218). Nothing stores a row today, so taking the `From`
-///   domain wherever no row exists would change what the content blocker treats as
-///   first-party for every message at once — and an unauthenticated domain cannot carry FR-8's
-///   allowance either way. Absent a row the origin stays null, the strictest answer.
+/// - **Priority 3 is not taken**, as `sender-origin.md` records: an unauthenticated `From`
+///   domain cannot carry FR-8's allowance nor open D-37, so its only effect would be to make a
+///   forgeable domain first-party to the content blocker. A row that attests nothing, like no
+///   row at all, is null — the strictest answer.
 ///
 /// No row, an unreadable one, or a domain that is blank is null.
 fn stored_origin(account: &crate::OpenAccount, id: LocalId) -> sift_block::origin::Origin {

@@ -651,7 +651,7 @@ impl<T: Transport> Adapter for Jmap<T> {
             {
                 // A message that vanished between the delta and the fetch is in `notFound`,
                 // and is skipped rather than failed: the delta that removes it is on its way.
-                let Ok(envelope) = wire::parse_envelope(email) else {
+                let Ok(envelope) = wire::parse_envelope(email, &self.origin.host) else {
                     continue;
                 };
                 // **Only what was asked for.** An envelope nobody requested would enter the

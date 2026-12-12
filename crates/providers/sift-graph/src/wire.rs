@@ -651,6 +651,11 @@ pub fn parse_envelope(value: &serde_json::Value) -> Result<Envelope, Refusal> {
         // The published resource carries no size. Zero is "not stated", which is what the
         // interface's advisory field allows; L-13 bounds the transfer regardless.
         size_estimate: 0,
+        // FR-28: no verdict is reported. The service's `Authentication-Results` carries no
+        // authserv-id, so nothing tells its own header from one a sender wrote, and the header
+        // block it sits in is the one `ENVELOPE_SELECT` leaves behind. D-11 reads `None` as the
+        // strictest origin.
+        authentication: None,
     })
 }
 

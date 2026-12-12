@@ -5,6 +5,7 @@
 //! D-12's no-special-casing rule mechanical rather than aspirational.
 
 pub mod adapter;
+pub mod authres;
 pub mod capability;
 pub mod erased;
 pub mod oauth;

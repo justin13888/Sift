@@ -23,7 +23,8 @@
             "subject",
             "from",
             "to",
-            "preview"
+            "preview",
+            "header:Authentication-Results:asText:all"
           ]
         },
         "e"
@@ -48,6 +49,7 @@
                   "name": "Statements"
                 }
               ],
+              "header:Authentication-Results:asText:all": [],
               "id": "uaaaaaf",
               "inReplyTo": null,
               "keywords": {
@@ -80,6 +82,7 @@
                   "name": "Newsletter"
                 }
               ],
+              "header:Authentication-Results:asText:all": [],
               "id": "maaaaad",
               "inReplyTo": null,
               "keywords": {
