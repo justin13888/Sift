@@ -101,12 +101,17 @@ final class MainWindowController: NSObject, NSWindowDelegate {
         searchReport.lineBreakMode = .byWordWrapping
         searchReport.isHidden = true
 
-        list.onSearchReport = { [weak self] interpretation, caveats, count in
+        list.onSearchReport = { [weak self] interpretation, caveats, count, asking in
             guard let self else { return }
             self.searchReport.isHidden = false
             // Both, and in this order. The interpretation answers "did it read what I meant",
             // and the caveats answer "is nothing there, or was nothing looked at".
             var text = "\(count) result(s) · read as: \(interpretation)"
+            // FR-21: while the server half is out, the caveats below describe the local half
+            // only, and saying a server is being asked keeps them from reading as final.
+            if asking > 0 {
+                text += " · asking \(asking == 1 ? "1 server" : "\(asking) servers")…"
+            }
             if !caveats.isEmpty { text += "\n\(caveats)" }
             self.searchReport.stringValue = text
         }

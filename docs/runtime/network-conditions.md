@@ -20,6 +20,18 @@ stable network identity for per-network overrides.
 **When nothing resolves, report unknown. Never guess "not metered."** The cost of a wrong optimistic guess
 is the user's data allowance; the cost of a wrong pessimistic guess is a delayed prefetch.
 
+**The shell reports facts; the layer resolves the tier.** Each shell's backend hands the layer what its
+platform monitor observed — reachability, link class, metered, constrained, and the network identity where
+there is one — once at launch and again on every change, and the layer resolves the tier from it under the
+table below. Deciding the six rows in each shell would be two products. On macOS, the platform's own
+*expensive* flag is the metered answer: where it is raised the link is metered, and where it is not, *not
+metered* is believed only for a wired or wifi link — a link the platform could classify, and so a
+resolution rather than a guess — while any other link stays unknown. A wifi network the platform misjudges
+is corrected by marking it low-data in the system's own settings, which arrives as constrained and resolves
+to Minimal. The macOS monitor offers no network identity — the one the platform has, the wifi network's
+name, sits behind a location permission a mail client should not ask for — so FR-35's override below has
+nothing to be keyed on there yet.
+
 ## FR-35 — The override is what makes this reliable
 
 **Detection will be wrong sometimes** — tethered Ethernet, a corporate VPN over cellular, a mobile hotspot

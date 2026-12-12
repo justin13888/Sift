@@ -29,10 +29,67 @@
 #define SIFT_SOURCE_LOCAL 0
 
 /**
- * The provider answered. Not reachable yet; the label exists because a merge that does not
- * distinguish the two is the mistake FR-21 is about.
+ * The provider's search found it and Sift's own index did not — usually a word in a body
+ * nobody has opened. Only [`sift_search_server`]'s answer carries it; the label exists
+ * because a merge that does not distinguish the two is the mistake FR-21 is about.
  */
 #define SIFT_SOURCE_SERVER 1
+
+/**
+ * A usable path.
+ */
+#define SIFT_REACH_ONLINE 0
+
+/**
+ * A path that carries packets but not to the provider — D-96.
+ */
+#define SIFT_REACH_PORTAL 1
+
+/**
+ * A path that is up but restricted — one that needs a connection brought up first, say.
+ */
+#define SIFT_REACH_LIMITED 2
+
+/**
+ * No path at all.
+ */
+#define SIFT_REACH_OFFLINE 3
+
+#define SIFT_LINK_WIRED 0
+
+#define SIFT_LINK_WIFI 1
+
+#define SIFT_LINK_CELLULAR 2
+
+#define SIFT_LINK_TETHERED 3
+
+#define SIFT_LINK_VPN 4
+
+/**
+ * A report, not a failure: D-14's *when nothing resolves, report unknown*.
+ */
+#define SIFT_LINK_UNKNOWN 5
+
+#define SIFT_METERED_YES 0
+
+#define SIFT_METERED_NO 1
+
+#define SIFT_METERED_UNKNOWN 2
+
+/**
+ * D-58's tiers, as [`sift_network_tier`] reports them.
+ */
+#define SIFT_TIER_UNRESTRICTED 0
+
+#define SIFT_TIER_CONSERVATIVE 1
+
+#define SIFT_TIER_MINIMAL 2
+
+#define SIFT_TIER_OFFLINE_PORTAL 3
+
+#define SIFT_TIER_OFFLINE_NO_PATH 4
+
+#define SIFT_TIER_PAUSED 5
 
 /**
  * A boolean.
@@ -646,6 +703,24 @@ typedef struct {
 } SiftRows_SiftProvider;
 
 /**
+ * A contiguous, borrowed array of fixed-layout records.
+ *
+ * The alternative — an opaque row handle with a per-field accessor — was excluded
+ * arithmetically rather than on taste. FR-6's list row carries about ten fields, and
+ * NFR-6 requires 60 fps with **zero dropped frames over a 10,000-row fling**. That is a
+ * hundred thousand boundary crossings per fling, against one delivery.
+ *
+ * # Safety
+ *
+ * Borrowed for the duration of the delivery. Each record's text fields are [`SiftStr`]
+ * pointing into layer-owned storage with the same lifetime.
+ */
+typedef struct {
+  const uint32_t *ptr;
+  size_t len;
+} SiftRows_u32;
+
+/**
  * What a search found, and what it understood.
  */
 typedef struct {
@@ -664,10 +739,62 @@ typedef struct {
    */
   SiftStr caveats;
   /**
-   * How many accounts could have been asked to search server-side, and were not.
+   * How many accounts could have been asked to search server-side, and were not. Non-zero
+   * is the shell's cue to call [`sift_search_server`]; always zero in that call's answer.
    */
   uint32_t delegable_accounts;
+  /**
+   * Where each row came from — [`SIFT_SOURCE_LOCAL`] or [`SIFT_SOURCE_SERVER`] — in step
+   * with `rows`. Beside them rather than in them, so a result row stays byte-identical to a
+   * list row and a shell draws both with one code path.
+   */
+  SiftRows_u32 sources;
 } SiftSearch;
+
+/**
+ * The server half's answer, delivered on the shell's main loop.
+ *
+ * `generation` is the one [`sift_search_server`] handed back; a shell that asked again since
+ * will not receive this one, but it may compare anyway. `status` is [`SiftStatus::Ok`] with
+ * the merged result, or an error with an empty one. D-48's rule holds inside: receive,
+ * record, return.
+ */
+typedef void (*SiftSearchCallback)(void *context,
+                                   uint64_t generation,
+                                   SiftStatus status,
+                                   SiftSearch result);
+
+/**
+ * D-14's report: what the platform's path monitor observed, as the shell read it.
+ *
+ * **Facts, not a tier.** The shell reports what its monitor says and the layer resolves the
+ * tier, so the six rows of D-58's table are decided once for both shells rather than twice.
+ * An ordinal the layer does not know is refused, never read as a permissive default.
+ */
+typedef struct {
+  /**
+   * One of the `SIFT_REACH_*` values.
+   */
+  uint32_t reachability;
+  /**
+   * One of the `SIFT_LINK_*` values.
+   */
+  uint32_t link;
+  /**
+   * One of the `SIFT_METERED_*` values. Unknown is the answer wherever the platform did not
+   * resolve one — D-14 forbids guessing *not metered*.
+   */
+  uint32_t metered;
+  /**
+   * The platform's own low-data or constrained mode.
+   */
+  uint8_t constrained;
+  /**
+   * A stable identity for this network, for FR-35's override; empty where the platform
+   * offers none.
+   */
+  SiftStr network_identity;
+} SiftNetworkConditions;
 
 /**
  * One setting, as D-101 enumerates it.
@@ -1428,6 +1555,9 @@ SiftStatus sift_same_mailbox(SiftApp *app, const uint8_t *label, size_t label_le
  * nothing, and concludes they have no attachments has been misled by a filter that was never
  * evaluated.
  *
+ * **It takes the session**, so while the worker runs a server half ([`sift_search_server`])
+ * this call waits on the shell's loop until that round trip ends.
+ *
  * # Safety
  * `app` and `out` must be valid; the strings must point to their lengths in UTF-8.
  */
@@ -1437,6 +1567,91 @@ SiftStatus sift_search(SiftApp *app,
                        SiftId account,
                        uint32_t limit,
                        SiftSearch *out);
+
+/**
+ * FR-21 — the server half of a search, run on the layer's worker (#49, D-19).
+ *
+ * Takes what [`sift_search`] took and **returns at once**: the provider is asked on the
+ * worker, never on the shell's loop, so this call itself never waits for a server. A shell
+ * calls this after drawing the local half, when that half's
+ * `delegable_accounts` is non-zero. The answer — the local and server results merged under
+ * D-79, each row labelled by `sources` — arrives through `callback` on the shell's main loop
+ * by D-48's hop, with the `generation` written to `out_generation` here.
+ *
+ * **A newer search supersedes this one's delivery.** The next [`sift_search`], the next call
+ * here, and [`sift_cancel_search`] each make this answer stale, and a stale answer is never
+ * delivered — so a provider that answers an older query after a person typed another never
+ * replaces the fresher local rows. The work itself is not interrupted once begun; a request
+ * superseded before the worker reached it is never sent at all.
+ *
+ * **What the shell's loop still waits for.** The worker holds the session for the whole
+ * server round trip (D-122's cost, bounded by L-32 and the HTTP client's deadlines), so any
+ * call on the shell's loop that takes the session — the next keystroke's [`sift_search`], a
+ * [`sift_set_network_conditions`] report, a gesture — blocks until that round trip ends. A
+ * slow server therefore delays the next local search as well as its own half; #182 is the
+ * change that releases the session across the round trip.
+ *
+ * The callback's status is [`SiftStatus::Ok`] with the merged result, or an error with an
+ * empty one where the store refused — the local rows the shell already shows stand. A
+ * provider that fails or is held back by the tier is not an error: the result says so in its
+ * caveats. Everything it borrows is valid for the callback only (D-66).
+ *
+ * # Safety
+ * `app` and `out_generation` must be valid; the query must point to its length in UTF-8.
+ * `context` must stay valid until the delivery arrives or [`sift_cancel_search`] returns.
+ */
+SiftStatus sift_search_server(SiftApp *app,
+                              const uint8_t *query,
+                              size_t query_len,
+                              SiftId account,
+                              uint32_t limit,
+                              SiftSearchCallback callback,
+                              void *context,
+                              uint64_t *out_generation);
+
+/**
+ * Stop waiting for the server half — FR-21.
+ *
+ * After this returns, no answer to any request made before it is delivered, so a shell may
+ * free the context it handed [`sift_search_server`]. Called when a search is cleared and when
+ * the view that asked goes away. Synchronous for the reason [`sift_cancel_observation`] is:
+ * a delivery computed before the cancel finds nothing to call.
+ *
+ * # Safety
+ * `app` must be valid.
+ */
+SiftStatus sift_cancel_search(SiftApp *app);
+
+/**
+ * Record what the platform's path monitor observed — D-14, NFR-30.
+ *
+ * **The only way the network reaches the application.** Until a shell calls this the layer
+ * plans against Conservative, NFR-30's rule for an unknown metered state; after it, against
+ * the tier D-58's table resolves from the report. A shell calls it once at launch with the
+ * monitor's first answer and again on every change. Pause is not read from here: D-95 makes
+ * it per account, and each account's own pause is consulted where it applies. Nor is FR-36's
+ * cap: it is per account too (`PausedByDataCap` is an account condition), its default is no
+ * cap, and nothing yet evaluates one, so the installation's tier is resolved as never over it.
+ *
+ * **It takes the session**, so a report made while the worker runs a server search
+ * ([`sift_search_server`]) waits on the shell's loop until that round trip ends.
+ *
+ * What changes with it: FR-21's server half is skipped, with a caveat, wherever the tier
+ * forbids it — with no path, behind a portal — instead of being attempted and failing; and
+ * the resource broker follows the same tier.
+ *
+ * # Safety
+ * `app` must be valid; the identity must point to its length in UTF-8.
+ */
+SiftStatus sift_set_network_conditions(SiftApp *app, SiftNetworkConditions conditions);
+
+/**
+ * The tier the application is planning against — one of the `SIFT_TIER_*` values.
+ *
+ * # Safety
+ * `app` and `out` must be valid.
+ */
+SiftStatus sift_network_tier(SiftApp *app, uint32_t *out);
 
 /**
  * D-101's settings: every one, with its scope, its default and what it currently holds.
