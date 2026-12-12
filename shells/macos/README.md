@@ -157,8 +157,9 @@ stapling** — so a first launch does not depend on the user being online.
 
 `mise run release-rc -- <version>` is that path, on the release machine and nowhere else. It
 refuses a dirty worktree, a revision not on the default branch, a failing `mise run deny`, a
-missing Developer ID identity, a missing `sift-notary` notarytool profile, or a missing OAuth
-client, naming each; then builds universal, notarizes and staples the app, wraps it in
+missing Developer ID identity, or a missing `sift-notary` notarytool profile, naming each. A
+missing OAuth client is a warning, not a refusal: it names the provider the build will not
+offer, and repeats it in the closing summary. It then builds universal, notarizes and staples the app, wraps it in
 `Sift-<version>.dmg` (itself signed, notarized and stapled), keeps the dSYM, and writes the DMG's
 sha256 into `packaging/homebrew/sift.rb`. The build number is the revision's position on the
 default branch's first-parent history, so it is never reused. **It publishes nothing**: the

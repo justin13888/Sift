@@ -42,7 +42,12 @@ recorded here says what one machine showed. It neither confirms nor changes a bu
 - **The artefacts** from `mise run release-rc -- <version>` on the release machine:
   `target/release-rc/<version>/Sift-<version>.dmg` and its `.sha256`. [Cask](#cask) needs the
   pre-release published first, using the commands `release-rc` prints.
+- **What `release-rc` warned about.** A provider whose OAuth client was missing is not in the
+  build. Mark its checks `n/a: no client`.
 - **Accounts:**
+  - A JMAP account, such as one on a self-hosted Stalwart server, with an app password. The server
+    must answer over HTTPS with a certificate macOS trusts. For JMAP-2, it should also be reachable
+    at an address on your own network or VPN.
   - A Google account on the OAuth client's test-user list, and one that is not on it.
   - A personal Outlook.com account.
   - A Microsoft 365 work or school account, if one is available.
@@ -95,14 +100,14 @@ With no Sift data present (see [Before you start](#before-you-start)).
 |---|---|---|---|---|---|
 | RUN-1 | Launch Sift | The first window is *Add an Account*, not an empty inbox | [ui-shell First run](../docs/architecture/ui-shell.md#first-run), FR-1 | | |
 | RUN-2 | Read the *Add an Account* window | It says *Sift reads your mail. It does not send it.* | FR-41 | | |
-| RUN-3 | The add-account choices | Gmail and Microsoft are offered. JMAP and IMAP are not | FR-1 | | |
+| RUN-3 | The add-account choices | *Connect a JMAP Server…* is offered. Gmail and Microsoft are each offered exactly when `release-rc` did not warn that its OAuth client was missing. IMAP is not offered | FR-1 | | |
 | RUN-4 | Watch for system permission prompts from launch until an account is added | None at launch. Notifications are asked for only when the first account is added or first syncs. Contacts are asked for only when a name is first resolved, if at all | ui-shell First run, FR-23, FR-40 | | |
 
 ## Sign-in
 
 | ID | Check | Pass when | Traces to | Known open | R1 |
 |---|---|---|---|---|---|
-| AUTH-1 | Add the Gmail test user | The browser opens Google's consent. Continue through *Google hasn't verified this app* using *Advanced*. The consent asks for one Gmail permission. The browser returns to Sift, and the account appears and starts syncing | FR-2, D-36, D-109, D-88, #16 | #78 (scope wording) | |
+| AUTH-1 | Add the Gmail test user | The browser opens Google's consent. Continue through *Google hasn't verified this app* using *Advanced*. The consent asks for one Gmail permission. The browser returns to Sift, and the account appears and starts syncing | FR-2, D-36, D-109, D-88, #16 | | |
 | AUTH-2 | Try to add a Google account that is not on the test-user list | Google refuses it. Sift is left with no half-added account and can start again | FR-2 | | |
 | AUTH-3 | Add the Outlook.com account | Same as AUTH-1, through Microsoft's consent | FR-1, FR-2, D-36 | | |
 | AUTH-4 | Add the Microsoft 365 work or school account | Same as AUTH-3, through the same sign-in. No separate work option | FR-1, D-12 | | |
@@ -112,9 +117,26 @@ With no Sift data present (see [Before you start](#before-you-start)).
 | AUTH-8 | Leave Sift running for more than an hour, then trigger a sync | It syncs without any prompt, because the refresh happened silently | FR-2 | | |
 | AUTH-9 | Revoke Sift's access at the provider (Google: *Third-party apps & services*; Microsoft: *Apps and services you've given access*). Close Sift's windows | The account turns *Needs authentication*, and this reaches you from the menu bar with no window open | D-49, [failure-model](../docs/runtime/failure-model.md) | | |
 | AUTH-10 | *Sign In Again…* on that account | Sign-in restores it, and Sift offers to remove the old account it replaces | FR-2, FR-4, #60 | | |
-| AUTH-11 | Add a mailbox that is already in Sift | Sift warns that the mailbox seems to be configured already, and lets you continue | D-89 | #126 | |
+| AUTH-11 | Add a mailbox that is already in Sift, once each for Gmail, Microsoft and JMAP | Sift warns that the mailbox seems to be configured already, and lets you continue | D-89 | #178 (Microsoft and JMAP do not warn) | |
 | AUTH-12 | Record `ls -R ~/Library/Containers/net.justinchung.sift/Data/Library` and the Keychain items. Then use *Remove Account…* on one account and confirm | A confirmation appears first. Afterwards the account's database, the blobs only it referenced, and its Keychain items are gone, and the other accounts are untouched | FR-4 | | |
 | AUTH-13 | Seven days after AUTH-1 | The Gmail account shows *Needs authentication*. This is expected for a test user and is not a defect. *Sign In Again…* restores it | D-49, #16 | | |
+
+## JMAP
+
+A JMAP account is added by server address and password, not through a browser. Run these before
+[Sync and triage](#sync-and-triage), which then applies to the JMAP account as to the others.
+
+| ID | Check | Pass when | Traces to | Known open | R1 |
+|---|---|---|---|---|---|
+| JMAP-1 | *Connect a JMAP Server…*, then type the server's `https://` address (a host and at most a port, no path), your user name and the app password, and *Add Account* | The account appears at once and starts its first sync. No browser opens | FR-1, D-88, D-123 | | |
+| JMAP-2 | Add the server by its address on your own network or VPN (a private IP address, or a name that resolves to one), or use that address in JMAP-1. Then open a message that names an image on a private address, and *Load Once* | The account connects and syncs. The image a message names on a private address is still not fetched | D-123, N-1 | | |
+| JMAP-3 | Add the server again with an `http://` address | Sift refuses it before sending anything, and says the address must be an https address. It does not quietly upgrade it | D-123 | | |
+| JMAP-4 | Add an account with a wrong password, then give the right one when asked | The account shows *Needs authentication*, and Sift asks for a new password in place rather than adding a second account. Nothing more is sent until you enter it. With the right one, the account syncs | FR-2, D-88, D-49 | | |
+| JMAP-5 | *Quit Sift Entirely*, then relaunch | The JMAP account is still there and syncs, with no password prompt. Keychain Access shows its password under `net.justinchung.sift`, and `grep -rIl '<the password>' ~/Library/Containers/net.justinchung.sift` finds nothing | FR-1, NFR-23 | | |
+| JMAP-6 | Watch the first sync, then send yourself a message from another client | Folders and mail arrive newest first. The new message appears within about a minute without any action, because Sift polls every 60 seconds | D-53, L-30, [scheduling](../docs/runtime/scheduling.md) | #176 (no push) | |
+| JMAP-7 | Search for a word that is only in a message Sift has not downloaded | The server's results are labelled as coming from it, and the message can be opened | FR-21 | | |
+| JMAP-8 | WRITE-1 to WRITE-3 on the JMAP account, then archive, trash, flag, mark read and unread, tag, and report junk, undoing each | Each change shows at once, reaches the server once the account may be changed, and shows in another client such as the server's web interface. Undo reverses each in both places | D-110, FR-13, FR-15 | | |
+| JMAP-9 | *Remove Account…* on the JMAP account | After the confirmation, the account's data and its password in the Keychain are gone, and the other accounts are untouched | FR-4, NFR-23 | | |
 
 ## Sync and triage
 
@@ -124,7 +146,7 @@ Every intent is undone after it is checked. Do WRITE-1 before anything else in t
 |---|---|---|---|---|---|
 | SYNC-1 | Watch a new account's first sync | Progress is visible, newest mail arrives first, and the account reads *Recovering* until the backfill ends | D-53, NFR-18 | | |
 | SYNC-2 | Send yourself a message from outside Sift | It appears on a later poll without any action from you. Record how long it took | [scheduling](../docs/runtime/scheduling.md) | | |
-| SYNC-3 | While a large account syncs, click through the list and use the menus | Sift keeps responding | D-19 | #114 | |
+| SYNC-3 | While a large account syncs, click through the list and use the menus | Sift keeps responding | D-19 | | |
 | WRITE-1 | On a newly added account, archive a message, then open *Sift → Runtime…* | The message leaves Sift's list but is still in the inbox on the web. The runtime window lists the intent as *Pending* and says *Nothing was sent — this mailbox is only being watched* | D-110 | | |
 | WRITE-2 | Turn on *Sift may change this mailbox* for that account | The pending intent is sent to the provider, and the web client shows it archived. Undo it (⌘Z) | D-110, FR-15 | | |
 | WRITE-3 | Turn the switch off again and triage a message | Nothing reaches the server, and the intent waits as *Pending* | D-110 | | |
@@ -143,7 +165,7 @@ Every intent is undone after it is checked. Do WRITE-1 before anything else in t
 | SYNC-6 | Turn networking back on | The waiting intent is sent and no account turns *Needs authentication*. Undo it | NFR-33, NFR-34 | | |
 | SYNC-7 | With syncing paused and an intent waiting, `kill -9 $(pgrep -x Sift)` and relaunch | The intent is still queued, and after resuming it is applied once, not twice. Undo it | NFR-16, FR-18 | | |
 | SYNC-8 | Leave Sift running with its window closed and send yourself a message | One notification is posted, and clicking it opens that message | FR-23 | | |
-| SYNC-9 | Look for quiet mode and per-account or per-folder notification rules | They exist in *Settings…* | FR-23 | #123 | |
+| SYNC-9 | In *Settings…*, turn on quiet mode, then send yourself a message. Turn it off, and turn off notifications for one account or folder, and send one there | They exist in *Settings…*. No banner is posted while quiet mode is on, or for the account or folder you turned off | FR-23 | | |
 
 ## Reading and rendering
 
@@ -151,18 +173,20 @@ Every intent is undone after it is checked. Do WRITE-1 before anything else in t
 |---|---|---|---|---|---|
 | READ-1 | Open an ordinary HTML newsletter | It renders legibly, with remote images blocked and a bar outside the message saying so | FR-8, N-1 | | |
 | READ-2 | Open a message you built to be hostile. It should contain `<script>`, an `onload=` handler, `<img>`, `<link rel=stylesheet>`, a CSS `background:url()`, `@import`, a `<meta http-equiv=refresh>`, an `<iframe>`, and a `<form action>`, each pointing at your request-capture URL. Scroll and hover over all of it | Nothing runs, and the capture URL receives **no request at all**, including after the message has been open for a minute | N-1, NFR-20, NFR-21 | | |
-| READ-3 | *Always Load Images From Sender* (⇧⌘I), or *Always Load From This Sender* in the bar, on READ-1's newsletter | Its images load, but only for that sender | FR-8 | #198 (neither control ever appears) | |
+| READ-3 | *Always Load From This Sender* in the bar above READ-1's newsletter, and the menu item *Always Load Images From Sender* (⇧⌘I) | Its images load, but only for that sender | FR-8, FR-29 | #198 (neither control ever appears) | |
 | READ-4 | Click a link in a message, and hover over one whose text differs from its target | It opens in the default browser, never inside Sift. The shown destination is unwrapped, and an internationalized domain appears decoded | FR-30 | | |
 | READ-5 | Set the system to dark appearance | Sift's own interface turns dark. Messages are unchanged by default | FR-31 | | |
-| READ-6 | *Adapt to Dark Mode* (⌃⌘D) on a light message, and open a message that declares its own dark styling | The first is transformed and stays legible. The second uses the sender's own dark styling | FR-31, FR-32, NFR-47 | #83 (Increase contrast) | |
+| READ-6 | *Adapt to Dark Mode* (⌃⌘D) on a light message, and open a message that declares its own dark styling | The first is transformed and stays legible. The second uses the sender's own dark styling | FR-31, FR-32, NFR-47 | | |
 | READ-7 | *Show Plain Text* (⌥⌘P) and *Show Raw Source* (⌥⌘U) | Both views show this message | FR-9 | #197 (neither menu item appears) | |
 | READ-8 | *Find in Message…* (⌘F) | Matches in the body are found and highlighted | D-50 | | |
 | READ-9 | *Expand Thread* (⌘→) and *Collapse Thread* (⌘←) | Threads open and close | FR-11 | #199 (neither menu item appears) | |
 | READ-10 | Save an attachment. Then save one whose name contains `../`, and one with the same name twice | The saved path is shown. The name never becomes a path outside the chosen folder, and nothing is overwritten | FR-10, NFR-53 | | |
-| READ-11 | `xattr -p com.apple.quarantine <saved attachment>` | A quarantine marking is present | NFR-49 | #134 | |
+| READ-11 | `xattr -p com.apple.quarantine <saved attachment>` | A quarantine marking is present | NFR-49 | | |
 | READ-12 | *Reply…* (⌘R), *Reply All…* (⇧⌘R), *Forward…* (⇧⌘F) | The default mail app opens with the subject filled in. With no mail app set up, Sift says it does not send mail | FR-41 | | |
-| READ-13 | Open a message whose `<html>` or `<body>` sets `dir="rtl"` and `lang` | It reads right to left, in that language | NFR-50, NFR-28 | #91 | |
+| READ-13 | Open a message whose `<html>` or `<body>` sets `dir="rtl"` and `lang` | It reads right to left, in that language | NFR-50, NFR-28 | | |
 | READ-14 | *Message Details…* (⌥⌘I) | The per-message debug view opens, showing the pipeline's stages | FR-33 | | |
+| READ-15 | Open a calendar invitation sent to each account | No event view and no Accept or Decline. On JMAP and Gmail, the `.ics` file is an attachment that saves and opens in Calendar. On Microsoft, record what shows | [scope](../docs/product/scope.md) | #175 (no event view; Microsoft may show only the text) | |
+| READ-16 | Open an S/MIME-encrypted message, and one that is opaque-signed | Each says Sift cannot read it and names its scheme, instead of a blank body | D-39 | #28 (no decryption or verification) | |
 
 ## Search
 
@@ -171,7 +195,7 @@ Every intent is undone after it is checked. Do WRITE-1 before anything else in t
 | SRCH-1 | *Search…* (⌥⌘F), and type a word slowly | Results update as you type | FR-19 | | |
 | SRCH-2 | Each of `from:`, `to:`, `subject:`, `has:attachment`, `is:unread`, `is:read`, `in:`, `before:YYYY-MM-DD`, `after:YYYY-MM-DD`, and a `"quoted phrase"` | Each narrows the results to what it names | FR-20 | | |
 | SRCH-3 | Search for a word that appears only in the body of a message you have opened | That message is found | FR-19 | | |
-| SRCH-4 | Search for a word that is only in an old message Sift never downloaded | Results that came from the server are labelled that way, and the search says what it could not cover | FR-21 | #129 | |
+| SRCH-4 | Search for a word that is only in an old message Sift never downloaded | Results that came from the server are labelled that way, and the search says what it could not cover | FR-21 | #182 (a gesture made meanwhile waits) | |
 | SRCH-5 | *Search This Account* and *Search This Folder* | Results narrow to that scope | FR-20 | #196 (*Search This Folder* never appears) | |
 | SRCH-6 | Select all the results of a search, mark them read, then undo | All of them change and all of them come back | FR-17 | | |
 
@@ -192,7 +216,7 @@ Every intent is undone after it is checked. Do WRITE-1 before anything else in t
 | RES-1 | Close the last window (⌘W) | Sift's icon stays in the menu bar and mail keeps arriving (SYNC-8) | FR-22, FR-25 | | |
 | RES-2 | Open the menu bar icon's menu | It offers *Open Sift*, *Pause syncing* and *Quit Sift entirely* | FR-22 | | |
 | RES-3 | *Quit Sift Entirely* (⌘Q), then `pgrep -x Sift` | No process is left | FR-25 | | |
-| RES-4 | Turn on *Open at Login*, log out and back in | Sift starts with its menu bar icon and no window | FR-22, [process-model](../docs/architecture/process-model.md) | #35 | |
+| RES-4 | Turn on *Open at Login*, log out and back in | Sift starts with its menu bar icon and no window | FR-22, D-119, [process-model](../docs/architecture/process-model.md) | | |
 | RES-5 | While Sift runs, `lsof -nP -a -p "$(pgrep -x Sift)" -iTCP -sTCP:LISTEN` and `lsof -nP -a -p "$(pgrep -x Sift)" -U` | No listening TCP socket, and no Unix-domain socket Sift created to listen on | NFR-24 | | |
 
 ## Resources
@@ -203,19 +227,19 @@ It is not a threshold this run passes or fails.
 | ID | Observation | How | Budget | Known open | R1 |
 |---|---|---|---|---|---|
 | PERF-1 | Cold start to the list | Time from a click on the Dock icon to the list being shown, three times | NFR-1 | | |
-| PERF-2 | Idle footprint, no window, after an hour | `footprint -p "$(pgrep -x Sift)"` (phys_footprint), and the live bytes by subsystem in *Runtime…* | NFR-8 | #98 | |
-| PERF-3 | Idle footprint, window open, no message selected, after an hour | As PERF-2 | NFR-9 | #98 | |
+| PERF-2 | Idle footprint, no window, after an hour | `footprint -p "$(pgrep -x Sift)"` (phys_footprint), and the live bytes by subsystem in *Runtime…* | NFR-8 | #98, #193 (every subsystem reads zero) | |
+| PERF-3 | Idle footprint, window open, no message selected, after an hour | As PERF-2 | NFR-9 | #98, #193 | |
 | PERF-4 | Idle CPU and wakeups over five minutes | `top -l 2 -s 300 -pid "$(pgrep -x Sift)" -stats pid,cpu,idlew`, second sample, divided by the number of accounts | NFR-10, NFR-11 | | |
 | PERF-5 | Idle network over ten minutes | Activity Monitor → Network, Sift's *Sent Bytes* and *Rcvd Bytes* at the start and at the end | NFR-15 | | |
 | PERF-6 | Memory after simulated pressure | With a message open, `sudo memory_pressure -S -l critical`, then PERF-3's reading, and whether a WebKit content process for Sift remains | NFR-13, NFR-46 | #98 | |
-| PERF-7 | Growth over the run | PERF-2 repeated at the end of the run, and the difference | NFR-12 | #89 | |
+| PERF-7 | Growth over the run | PERF-2 repeated at the end of the run, and the difference | NFR-12 | | |
 
 ## Diagnostics
 
 | ID | Check | Pass when | Traces to | Known open | R1 |
 |---|---|---|---|---|---|
-| DIAG-1 | *Help → Show Diagnostics in Finder*, and the Diagnostics section of *Runtime…* | Finder opens Sift's `Diagnostics` folder. The panel reports that core dumps are off | D-35, Q-20 | #63 | |
-| DIAG-2 | `kill -SEGV "$(pgrep -x Sift)"`, then relaunch | Sift shows the crash report it wrote, with *Save a Copy…* and *Dismiss*. The report has the version and the build, a backtrace of the thread that crashed and of each other thread, the per-subsystem live bytes, and the binary images | D-35, D-114 | #63, #193 (the live bytes read zero) | |
+| DIAG-1 | *Help → Show Diagnostics in Finder*, and the Diagnostics section of *Runtime…* | Finder opens Sift's `Diagnostics` folder. The panel reports that core dumps are off | D-35, Q-20 | | |
+| DIAG-2 | `kill -SEGV "$(pgrep -x Sift)"`, then relaunch | Sift shows the crash report it wrote, with *Save a Copy…* and *Dismiss*. The report has the version and the build, a backtrace of the thread that crashed and of each other thread, the per-subsystem live bytes, and the binary images | D-35, D-114 | #193 (the live bytes read zero) | |
 | DIAG-3 | Search the Diagnostics folder and the saved crash report for an account address, its domain, and a subject Sift has shown: `grep -rIil -e <address> -e <domain> -e '<subject>' <path>` | Nothing is found | NFR-55, NFR-22 | | |
 | DIAG-5 | After a sync and an archive that was sent, open `diagnostic.log` in the Diagnostics folder | It has a `runtime launch core_dumps=disabled` line for each launch, and `sync` and `flush` lines with an `outcome=` class, naming accounts only by a 32-digit hexadecimal identifier | NFR-55, Q-20 | | |
 | DIAG-4 | `ls ~/Library/Logs/DiagnosticReports/ \| grep -i sift` after DIAG-2 | Record whether macOS wrote its own report. Whether a sandboxed build can turn the platform's collector off is Q-20's open question, so this is an observation | D-35, Q-20 | #13 | |
@@ -226,8 +250,8 @@ It is not a threshold this run passes or fails.
 |---|---|---|---|---|---|
 | UNI-1 | `brew uninstall --cask sift` | The app is gone. `~/Library/Containers/net.justinchung.sift` and the Keychain items remain | D-33, [README](README.md#what-the-cask-publishes) | | |
 | UNI-2 | `brew install --cask local/sift/sift` again, and launch it | Every account is still there, and no one has to sign in again | D-33, D-45 | | |
-| UNI-3 | `brew uninstall --zap --cask sift` | Every path in the Cask's `zap` stanza is gone | #19 | | |
-| UNI-4 | After UNI-3, `security find-generic-password -s net.justinchung.sift` and a Keychain Access search for `net.justinchung.sift` | Neither finds anything. The Keychain Access search also covers the data-protection keychain, which the `security` command does not list | #19, NFR-23 | #141 (zap cannot reach data-protection items) | |
+| UNI-3 | *Remove Account…* on every account, as the release notes tell you to, then `brew uninstall --zap --cask sift` | Every path in the Cask's `zap` stanza is gone | #19, #141 | | |
+| UNI-4 | After UNI-3, `security find-generic-password -s net.justinchung.sift` and a Keychain Access search for `net.justinchung.sift` | Neither finds anything. The Keychain Access search also covers the data-protection keychain, which the `security` command does not list and the zap cannot reach, which is why UNI-3 removes the accounts first | #19, #141, NFR-23, FR-4 | | |
 
 ## Findings
 

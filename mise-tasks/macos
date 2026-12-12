@@ -228,9 +228,9 @@ if [[ -n "$SIFT_OAUTH_CLIENT_ID_GRAPH" ]]; then
     echo "       callback scheme     net.justinchung.sift"
 fi
 if [[ -z "$SIFT_OAUTH_CLIENT_ID_GMAIL$SIFT_OAUTH_CLIENT_ID_GRAPH" ]]; then
-    echo "macos: no OAuth client configured — this build runs against fixtures only."
-    echo "       Put one in shells/macos/oauth-client.<kind>.txt, or set"
-    echo "       SIFT_OAUTH_CLIENT_ID_<KIND>, to sign in to a real account."
+    echo "macos: no OAuth client configured — this build omits Gmail and Microsoft;"
+    echo "       JMAP is still offered. Put one in shells/macos/oauth-client.<kind>.txt,"
+    echo "       or set SIFT_OAUTH_CLIENT_ID_<KIND>, to offer that provider."
 fi
 
 # **Written to a file rather than left in the environment.** These two reached the bundle by

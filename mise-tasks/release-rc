@@ -6,8 +6,10 @@
 # machine from its own keychain, and **left there**: this task never pushes, tags, uploads or
 # updates a tap. It ends by printing what a person runs to publish.
 #
-#   1. Refuse to start dirty, off the default branch's history, insecure, or unconfigured, and
-#      name every missing precondition at once rather than the first one a later step trips on.
+#   1. Refuse to start dirty, off the default branch's history, insecure, or without its signing
+#      and notary credentials, and name every missing precondition at once rather than the
+#      first one a later step trips on. A missing OAuth client is a warning, not a refusal: the
+#      provider it serves is left out of the build.
 #   2. `mise run macos --release --universal` with the version, the build number and the
 #      revision — which builds both core slices, archives, exports for Developer ID, and reads
 #      back the clients, the schemes, the entitlements, the identity, the timestamp, the
@@ -119,14 +121,27 @@ if ! xcrun notarytool history --keychain-profile "$profile" >/dev/null 2>&1; the
     problems+=("no usable notarytool keychain profile '$profile'. Store one with:"$'\n'"  xcrun notarytool store-credentials $profile --apple-id <apple-id> --team-id $team"$'\n'"(it prompts for an app-specific password from account.apple.com)")
 fi
 
-# An OAuth client for every provider kind the candidate offers. A release bundle with none
-# can only open fixtures. Resolved by the same lookup `mise-tasks/macos` sources, which reads
-# the bundle back afterwards to confirm each one landed.
+# The OAuth clients are **not** a precondition. A provider kind with no client is absent from
+# the add-account choices rather than offered and broken (`shells/macos/oauth-clients.bash`),
+# and a kind added by server address and password needs none, so a candidate without one is
+# a smaller release rather than a broken one. Each missing client is named here, before the
+# build, so the provider it leaves out is a choice somebody saw rather than one they find in
+# QA. Resolved by the same lookup `mise-tasks/macos` sources, which reads the bundle back
+# afterwards to confirm each configured one landed.
 # shellcheck source=shells/macos/oauth-clients.bash
 source shells/macos/oauth-clients.bash
+# The providers left out, for the summary at the end: "; "-separated, empty when none is.
+absent=""
 for kind in gmail graph; do
-    [[ -n "$(sift_oauth_client "$kind")" ]] \
-        || problems+=("no $kind OAuth client: $(sift_oauth_client_sources "$kind")")
+    if [[ -z "$(sift_oauth_client "$kind")" ]]; then
+        case "$kind" in
+            gmail) provider="Gmail" ;;
+            graph) provider="Microsoft (Outlook.com and Microsoft 365)" ;;
+        esac
+        absent+="${absent:+; }$provider"
+        echo "release-rc: warning — no $kind OAuth client, so this build will not offer $provider." >&2
+        echo "            To include it, configure $(sift_oauth_client_sources "$kind")." >&2
+    fi
 done
 
 command -v brew >/dev/null 2>&1 || problems+=("brew is not on PATH, and the Cask is checked with brew style.")
@@ -251,7 +266,12 @@ release-rc: Sift $version (build $build_number, $short) — nothing has been pub
   $dmg.sha256          $sha
   $out/Sift-$version.dSYM.zip
   $cask                version and sha256 written, not committed
-
+${absent:+
+  Not offered by this build, for want of an OAuth client: $absent
+  Say so in the --notes-file text you publish with: the notes are not in the bundle, so
+  this build stands and needs no new revision. Then correct packaging/RELEASE_NOTES.md on
+  the default branch through a pull request.
+}
 To publish, a person runs:
 
   git tag -s $tag $revision -m "Sift $version"
