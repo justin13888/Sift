@@ -108,6 +108,60 @@ pub fn message_row(account: &OpenAccount, id: LocalId) -> Result<Option<MessageR
     .pop())
 }
 
+/// One thread's messages, oldest first, through the overlay — D-54's native rows (#199).
+///
+/// **Conversation order, not D-55's.** The list is newest first because the newest mail is
+/// what a person is looking for; a conversation is read in the order it was written, so a
+/// thread's members are listed by the same server-assigned received time ascending, with
+/// identity breaking ties exactly as the list breaks them.
+///
+/// The thread is the one `message` belongs to (D-103's local identity), and a message that
+/// belongs to none is its own thread of one. A member every pending intent removes from view
+/// is absent here as it is from the list, because a thread that showed a message the user just
+/// archived would be the one surface that disagreed (D-51). `limit` bounds what is read; the
+/// caller chooses it, as an observation's window does.
+///
+/// # Errors
+/// The store could not be read.
+pub fn thread_rows(
+    account: &OpenAccount,
+    message: LocalId,
+    limit: u32,
+) -> Result<Vec<MessageRow>, String> {
+    read(
+        account,
+        &format!(
+            "{COLUMNS}
+             WHERE m.id = ?2
+                OR m.thread_id = (SELECT s.thread_id FROM message s WHERE s.id = ?2)
+             ORDER BY m.received_at_millis ASC, m.id ASC
+             LIMIT ?1"
+        ),
+        rusqlite::params![i64::from(limit), message.to_bytes().to_vec()],
+    )
+}
+
+/// Whether `message` stands for a conversation — a thread holding more than itself.
+///
+/// What scopes D-54's two thread gestures: expanding a message that is its own thread would
+/// list the row already on screen and nothing else. Counted from the store rather than
+/// through the overlay, which matches the count every list row carries.
+///
+/// # Errors
+/// The store could not be read.
+pub fn is_thread(account: &OpenAccount, message: LocalId) -> Result<bool, String> {
+    account
+        .store
+        .store
+        .query_row(
+            "SELECT COUNT(*) > 1 FROM message t
+             WHERE t.thread_id = (SELECT s.thread_id FROM message s WHERE s.id = ?1)",
+            [message.to_bytes().to_vec()],
+            |r| r.get(0),
+        )
+        .map_err(|e| e.to_string())
+}
+
 /// What a row is made of — one projection, so the list and a single row cannot drift apart.
 const COLUMNS: &str = "SELECT m.id, m.received_at_millis, m.origination_millis, m.sender,
         m.subject, m.snippet, m.flags, m.has_attachments, m.fallback_digest,
@@ -318,5 +372,100 @@ mod tests {
         assert!(subjects(99).is_empty(), "a folder nobody has holds nothing");
         // The account's own list is still every message, newest first.
         assert_eq!(message_rows(account, 50).expect("rows").len(), 2);
+    }
+
+    /// Three messages, two of them one conversation, and the store said so.
+    fn threaded(app: &mut App) -> (LocalId, LocalId, LocalId) {
+        app.add_account("mail", "rich").expect("add");
+        let account = app.account("mail").expect("open");
+        let (first, reply, alone) = (
+            LocalId::from_u128(1),
+            LocalId::from_u128(2),
+            LocalId::from_u128(3),
+        );
+        crate::insert_message(account, first, "lunch?", 100).expect("insert");
+        crate::insert_message(account, reply, "re: lunch?", 300).expect("insert");
+        crate::insert_message(account, alone, "invoice", 200).expect("insert");
+        let thread = LocalId::from_u128(99).to_bytes().to_vec();
+        account
+            .store
+            .store
+            .execute(
+                "INSERT INTO thread (id, last_activity_millis, message_count)
+                 VALUES (?1, 300, 2)",
+                [&thread],
+            )
+            .expect("thread");
+        for member in [first, reply] {
+            account
+                .store
+                .store
+                .execute(
+                    "UPDATE message SET thread_id = ?1 WHERE id = ?2",
+                    rusqlite::params![&thread, member.to_bytes().to_vec()],
+                )
+                .expect("join");
+        }
+        (first, reply, alone)
+    }
+
+    #[test]
+    fn a_thread_lists_its_members_oldest_first_from_any_of_them() {
+        // D-54's rows: the conversation in the order it was written, whichever member the
+        // person expanded it from.
+        let mut app = App::new();
+        let (first, reply, alone) = threaded(&mut app);
+        let account = app.account("mail").expect("open");
+        for from in [first, reply] {
+            let ids: Vec<LocalId> = thread_rows(account, from, 50)
+                .expect("rows")
+                .into_iter()
+                .map(|r| r.id)
+                .collect();
+            assert_eq!(ids, [first, reply]);
+        }
+        // A message that belongs to no other is its own thread of one, not an empty one.
+        let ids: Vec<LocalId> = thread_rows(account, alone, 50)
+            .expect("rows")
+            .into_iter()
+            .map(|r| r.id)
+            .collect();
+        assert_eq!(ids, [alone]);
+        // And the bound is honoured.
+        assert_eq!(thread_rows(account, first, 1).expect("rows").len(), 1);
+        // A message nobody holds has no thread to list.
+        assert!(
+            thread_rows(account, LocalId::from_u128(42), 50)
+                .expect("rows")
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn only_a_message_with_company_is_a_thread() {
+        let mut app = App::new();
+        let (first, reply, alone) = threaded(&mut app);
+        let account = app.account("mail").expect("open");
+        assert!(is_thread(account, first).expect("read"));
+        assert!(is_thread(account, reply).expect("read"));
+        assert!(!is_thread(account, alone).expect("read"), "a thread of one");
+        assert!(!is_thread(account, LocalId::from_u128(42)).expect("read"));
+    }
+
+    #[test]
+    fn a_member_the_user_put_away_is_not_listed() {
+        // D-51: the thread reads through the overlay like the list does.
+        let mut app = App::new();
+        let (first, reply, _) = threaded(&mut app);
+        let account = app.account("mail").expect("open");
+        account
+            .queue
+            .enqueue(1, first, sift_mutations::intent::Intent::Archive, 0);
+        let ids: Vec<LocalId> = thread_rows(account, reply, 50)
+            .expect("rows")
+            .into_iter()
+            .map(|r| r.id)
+            .collect();
+        assert_eq!(ids, [reply]);
     }
 }

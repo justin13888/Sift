@@ -37,6 +37,9 @@ pub enum Scope {
     Selection,
     /// Requires an open message.
     OpenMessage,
+    /// Requires a selection of exactly one message whose thread holds more than it — D-54's
+    /// native rows (#199). A message that is its own thread has nothing to expand.
+    Thread,
 }
 
 /// Whether anything behind this boundary can actually carry an action out.
@@ -175,17 +178,10 @@ pub const ACTIONS: &[Action] = &[
     act("read.previous-message", Scope::Window),
     act("read.next-unread", Scope::Window),
     act("read.previous-unread", Scope::Window),
-    // Both thread gestures wait on D-54's native rows (#199).
-    not_yet(
-        "read.expand-thread",
-        Scope::Selection,
-        "the list presents no threads to expand — D-54's native rows are not built yet",
-    ),
-    not_yet(
-        "read.collapse-thread",
-        Scope::Selection,
-        "the list presents no threads to collapse — D-54's native rows are not built yet",
-    ),
+    // D-54's native rows (#199): the shell lists the thread's members beneath its row
+    // through `sift_thread_rows`, and whether a thread is open is the shell's own state.
+    act("read.expand-thread", Scope::Thread),
+    act("read.collapse-thread", Scope::Thread),
     // FR-9's two views wait on the boundary carrying either text (#197).
     not_yet(
         "read.show-plain-text",
@@ -254,6 +250,8 @@ pub const ACTIONS: &[Action] = &[
 #[derive(Debug, Clone, Copy)]
 pub struct Context<'a> {
     pub selection_len: usize,
+    /// Whether the selection is exactly one message whose thread holds more than it.
+    pub selection_is_thread: bool,
     pub has_open_message: bool,
     pub has_window: bool,
     /// The **intersection** of the capabilities of every account in the selection.
@@ -282,6 +280,7 @@ impl Action {
             Scope::Window => ctx.has_window,
             Scope::Selection => ctx.selection_len > 0,
             Scope::OpenMessage => ctx.has_open_message,
+            Scope::Thread => ctx.selection_is_thread,
         };
         if !scope_ok {
             return false;
@@ -338,6 +337,7 @@ mod tests {
     fn full<'a>(c: &'a Capabilities) -> Context<'a> {
         Context {
             selection_len: 1,
+            selection_is_thread: true,
             has_open_message: true,
             has_window: true,
             capabilities: Some(c),
@@ -423,6 +423,7 @@ mod tests {
         let c = caps(TagSupport::ReadWrite, JunkReporting::NativeReport);
         let empty = Context {
             selection_len: 0,
+            selection_is_thread: false,
             has_open_message: false,
             has_window: true,
             capabilities: Some(&c),
@@ -441,6 +442,7 @@ mod tests {
         // one of the places removal is offered.
         let nothing = Context {
             selection_len: 0,
+            selection_is_thread: false,
             has_open_message: false,
             has_window: false,
             capabilities: None,
@@ -466,6 +468,7 @@ mod tests {
         // action that writes must not be offered.
         let unknown = Context {
             selection_len: 1,
+            selection_is_thread: true,
             has_open_message: true,
             has_window: true,
             capabilities: None,
@@ -488,6 +491,7 @@ mod tests {
         assert_eq!(find.mutates, None, "finding text mutates nothing");
         let open = Context {
             selection_len: 1,
+            selection_is_thread: true,
             has_open_message: true,
             has_window: true,
             capabilities: None,
@@ -507,15 +511,12 @@ mod tests {
         // no shell could carry out was offered everywhere and did nothing when pressed.
         let everything = Context {
             selection_len: 1,
+            selection_is_thread: true,
             has_open_message: true,
             has_window: true,
             capabilities: None,
         };
-        for id in [
-            "read.show-raw-source",
-            "read.show-plain-text",
-            "read.expand-thread",
-        ] {
+        for id in ["read.show-raw-source", "read.show-plain-text"] {
             let action = by_id(id).expect("in the register");
             assert!(
                 matches!(action.reach, Reach::NotYet(_)),
@@ -541,7 +542,7 @@ mod tests {
 
     #[test]
     fn the_not_yet_set_is_exactly_the_one_the_qa_checklist_and_release_notes_name() {
-        // `packaging/QA_CHECKLIST.md` (READ-3, READ-7, READ-9) and the release
+        // `packaging/QA_CHECKLIST.md` (READ-3, READ-7) and the release
         // notes' known limitation tell a tester which menu items never appear, citing the issue
         // that tracks each. An action that becomes reachable — or one newly declared not yet —
         // fails here, which is the prompt to correct those rows in the same change.
@@ -556,13 +557,37 @@ mod tests {
             "read.show-raw-source",
             // #198 — no sender is attested.
             "read.allow-remote-content-for-sender",
-            // #199 — D-54's native thread rows.
-            "read.expand-thread",
-            "read.collapse-thread",
         ]
         .into_iter()
         .collect();
         assert_eq!(not_yet, expected);
+    }
+
+    #[test]
+    fn the_thread_gestures_are_offered_exactly_when_the_selection_is_a_thread() {
+        // D-54's native rows (#199). A selection of a message that is its own thread, or of
+        // several, has nothing to expand into and no one place to put it.
+        let thread = Context {
+            selection_len: 1,
+            selection_is_thread: true,
+            has_open_message: false,
+            has_window: true,
+            capabilities: None,
+        };
+        let lone = Context {
+            selection_is_thread: false,
+            ..thread
+        };
+        for id in ["read.expand-thread", "read.collapse-thread"] {
+            let action = by_id(id).expect("in the register");
+            assert_eq!(action.reach, Reach::Now, "`{id}` is reachable");
+            assert_eq!(action.mutates, None, "showing a thread mutates nothing");
+            assert!(action.is_available(&thread), "`{id}` hidden over a thread");
+            assert!(
+                !action.is_available(&lone),
+                "`{id}` offered over a lone message"
+            );
+        }
     }
 
     #[test]

@@ -146,6 +146,7 @@ impl Session {
     pub fn action_context<'a>(&self, capabilities: &'a Option<Capabilities>) -> Context<'a> {
         Context {
             selection_len: self.app().selection.len(),
+            selection_is_thread: self.app().selection_is_thread(),
             has_open_message: self.app().open_message.is_some(),
             has_window: self.app().has_window,
             capabilities: capabilities.as_ref(),
