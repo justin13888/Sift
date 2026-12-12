@@ -59,7 +59,8 @@ address, the transport may reach it on their own machine or network — every ho
 still held to public addresses only (D-123).
 
 The mailbox's address, for [D-89](../accounts.md)'s duplicate warning, is the session's own user name
-where that is shaped like an address, and unknown where it is not. A server's sending identities are the
+where that is shaped like an address, and unknown where it is not. Adding the account makes no request,
+so it is read after the first sync that succeeds, from the session that sync already discovered. A server's sending identities are the
 better statement of it, but they belong to the submission capability this adapter never declares.
 
 ## No send path
