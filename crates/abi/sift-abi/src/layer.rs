@@ -117,6 +117,14 @@ pub struct SiftInit {
     ///
     /// A URI scheme cannot contain a newline, so this needs no escaping.
     pub registered_schemes: crate::repr::SiftStr<'static>,
+    /// D-35 and Q-20 — `1` where the shell lowered the core-dump limit to zero and read it back
+    /// as zero, `0` otherwise, including where it did not try.
+    ///
+    /// **Measured by the shell, recorded by the layer.** The limit has to be lowered before
+    /// anything else at launch, which is before the layer exists; the layer's part is writing
+    /// the answer into NFR-55's log with the launch, so the readback is kept beside every
+    /// later line rather than only on a panel nobody had open.
+    pub core_dumps_disabled: u8,
 }
 
 /// The layer, as one process holds it.
@@ -201,7 +209,10 @@ pub(crate) struct Layer {
     /// and a window-less process has nothing to poll from. So the layer compares against what
     /// it last said and calls the host callback on a change, which is also what keeps the
     /// callback from firing on every delivery with the same answer.
-    pub(crate) conditions: Mutex<BTreeMap<u128, u32>>,
+    ///
+    /// Held as the condition itself rather than its wire value, so a change can be written to
+    /// NFR-55's log by name, from and to.
+    pub(crate) conditions: Mutex<BTreeMap<u128, sift_foundation::condition::AccountCondition>>,
     /// FR-23's new mail, computed on the worker and waiting for the main-loop hop that
     /// announces it — by account, so that two fires landing before one hop merge into one
     /// announcement rather than two.

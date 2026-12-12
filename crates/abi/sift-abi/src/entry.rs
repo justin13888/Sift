@@ -168,6 +168,10 @@ pub unsafe extern "C" fn sift_initialize(
                 // `App` now holds it and deletes it when [`sift_shutdown`] frees the layer.
                 app.open_scratch("sift-ephemeral").map_err(|_| ())?;
             }
+            // NFR-55's log, under `<root>/Diagnostics` beside D-35's crash report, with the
+            // launch and the core-dump readback the shell measured. **Never a refused launch:**
+            // a log Sift cannot write is a missing diagnostic, not a missing application.
+            let _ = app.open_diagnostic_log(init.core_dumps_disabled != 0);
 
             // **Shared, not boxed** — #49. The worker can be inside a provider round trip
             // when the shell quits, and D-70 forbids waiting for it, so the layer cannot be
@@ -1862,6 +1866,31 @@ pub unsafe extern "C" fn sift_memory(
     }
 }
 
+/// D-35's per-subsystem counters, as text, for a fatal-signal handler to copy into its report.
+///
+/// Writes `name live_bytes` lines into `out` — every subsystem in FR-34's order, then the
+/// attributed total — and returns how many bytes it wrote. A line that does not fit whole is
+/// left out with everything after it. A null `out` writes nothing and returns zero.
+///
+/// **The one entry point a signal handler may call.** It takes no `SiftApp`, because the
+/// counters are the allocator's and outlive the layer, and a handler cannot know whether the
+/// layer it would name is mid-teardown. It allocates nothing, takes no lock, touches no
+/// thread-local and has no reachable panic, so it is safe to call from a handler on any thread
+/// at any moment — including one that interrupted the allocator itself, where a torn reading
+/// is the worst it can return.
+///
+/// # Safety
+/// `out` must be null or valid for `capacity` bytes of writes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sift_crash_counters(out: *mut u8, capacity: usize) -> usize {
+    if out.is_null() {
+        return 0;
+    }
+    // SAFETY: the caller's obligation — `out` is valid for `capacity` bytes of writes.
+    let buffer = unsafe { core::slice::from_raw_parts_mut(out, capacity) };
+    sift_alloc::write_counters(buffer)
+}
+
 /// One subsystem's live bytes.
 #[derive(Debug)]
 #[repr(C)]
@@ -2510,22 +2539,31 @@ fn announce_conditions(layer: &Layer) {
         let Some((_, account)) = session.app().accounts().find(|(n, _)| *n == name) else {
             continue;
         };
-        now.push((account.id.as_u128(), SiftCondition::of(condition).0));
+        now.push((account.id.as_u128(), condition));
     }
-    drop(session);
 
     let Ok(mut last) = layer.conditions.lock() else {
         return;
     };
     let mut changed = Vec::new();
     for (id, condition) in now {
-        if last.insert(id, condition) != Some(condition) {
-            changed.push((id, condition));
+        let previous = last.insert(id, condition);
+        if previous != Some(condition) {
+            changed.push((id, previous, condition));
         }
     }
     drop(last);
+    // NFR-55 — each D-49 transition, by the condition's own identifier and the account's local
+    // one, written while the session is still held and before any callback can reenter it.
+    for (id, previous, condition) in &changed {
+        session
+            .app_mut()
+            .diagnose_condition(*id, *previous, *condition);
+    }
+    drop(session);
 
-    for (id, condition) in changed {
+    for (id, _, condition) in changed {
+        let condition = SiftCondition::of(condition).0;
         let account = SiftId::from_u128(id);
         (layer.host.account_condition_changed)(layer.host.context, account, condition);
         // FR-2 is the one that must arrive with nothing on screen, so it gets its own
@@ -3998,6 +4036,7 @@ mod tests {
             arm_timer: never_fires,
             oauth_clients: SiftStr::new(""),
             registered_schemes: SiftStr::new(""),
+            core_dumps_disabled: 1,
         };
         let status = unsafe { sift_initialize(callbacks(), init, &raw mut app) };
         assert_eq!(status, SiftStatus::Ok);
@@ -4049,6 +4088,7 @@ mod tests {
             arm_timer: never_fires,
             oauth_clients: SiftStr::new(clients),
             registered_schemes: SiftStr::new(schemes),
+            core_dumps_disabled: 1,
         };
         let status = unsafe { sift_initialize(callbacks(), init, &raw mut app) };
         assert_eq!(status, SiftStatus::Ok);
@@ -4434,6 +4474,7 @@ mod tests {
             arm_timer: never_fires,
             oauth_clients: SiftStr::new(""),
             registered_schemes: SiftStr::new(""),
+            core_dumps_disabled: 1,
         };
         assert_eq!(
             unsafe { sift_initialize(callbacks(), init, &raw mut app) },
@@ -5193,6 +5234,7 @@ mod tests {
             arm_timer: never_fires,
             oauth_clients: SiftStr::new(""),
             registered_schemes: SiftStr::new(""),
+            core_dumps_disabled: 1,
         };
         assert_eq!(
             unsafe { sift_initialize(callbacks, init, &raw mut app) },
@@ -5243,6 +5285,7 @@ mod tests {
             arm_timer: never_fires,
             oauth_clients: SiftStr::new(""),
             registered_schemes: SiftStr::new(""),
+            core_dumps_disabled: 1,
         };
         assert_eq!(
             unsafe { sift_initialize(callbacks, init, &raw mut app) },
@@ -5789,6 +5832,7 @@ mod tests {
             arm_timer: never_fires,
             oauth_clients: SiftStr::new(""),
             registered_schemes: SiftStr::new(""),
+            core_dumps_disabled: 1,
         };
         assert_eq!(
             unsafe { sift_initialize(callbacks(), init, &raw mut app) },
@@ -6419,6 +6463,7 @@ mod tests {
             arm_timer: never_fires,
             oauth_clients: SiftStr::new(""),
             registered_schemes: SiftStr::new(""),
+            core_dumps_disabled: 1,
         };
         assert_eq!(
             unsafe { sift_initialize(callbacks, init, &raw mut app) },
@@ -6515,6 +6560,7 @@ mod tests {
             arm_timer: never_fires,
             oauth_clients: SiftStr::new(""),
             registered_schemes: SiftStr::new(""),
+            core_dumps_disabled: 1,
         };
         assert_eq!(
             unsafe { sift_initialize(callbacks, init, &raw mut app) },
@@ -6633,6 +6679,7 @@ mod tests {
             arm_timer: record_arm,
             oauth_clients: SiftStr::new(""),
             registered_schemes: SiftStr::new(""),
+            core_dumps_disabled: 1,
         };
         assert_eq!(
             unsafe { sift_initialize(callbacks(), init, &raw mut app) },
@@ -6715,6 +6762,7 @@ mod tests {
             arm_timer: keep_timer,
             oauth_clients: SiftStr::new(""),
             registered_schemes: SiftStr::new(""),
+            core_dumps_disabled: 1,
         };
         assert_eq!(
             unsafe { sift_initialize(callbacks(), init, &raw mut app) },
@@ -7072,5 +7120,60 @@ mod tests {
             before,
             "a sync that finished after shutdown reached the shell, whose context may be gone"
         );
+    }
+
+    #[test]
+    fn initialization_opens_the_log_and_a_condition_change_is_written_to_it() {
+        // NFR-55's log was complete and nothing opened it. Initialization opens it with the
+        // launch and the shell's core-dump readback, and the condition the boundary announces
+        // is written beside it by its own identifier.
+        let app = start(drop_it, ignored_root());
+        let layer = unsafe { layer(app) }.expect("a live layer");
+        let name = "Work Mail";
+        let mut account = SiftId::from_u128(0);
+        assert_eq!(
+            unsafe { sift_add_replayed_account(app, name.as_ptr(), name.len(), &raw mut account) },
+            SiftStatus::Ok
+        );
+        deliver(layer);
+        let text = {
+            let session = layer.session.lock().expect("session");
+            let log = session.app().diagnostic_log().expect("the log is open");
+            std::fs::read_to_string(log.directory().join("diagnostic.log")).expect("read")
+        };
+        assert!(
+            text.lines()
+                .any(|l| l.ends_with(" runtime launch core_dumps=disabled")),
+            "{text}"
+        );
+        assert!(
+            text.contains(&format!(
+                " presentation condition account={:032x} from=none to=",
+                account.to_u128()
+            )),
+            "{text}"
+        );
+        assert!(!text.contains("Work"), "{text}");
+        assert_eq!(unsafe { sift_shutdown(app) }, SiftStatus::Ok);
+    }
+
+    #[test]
+    fn the_crash_counters_are_written_whole_into_the_buffer_a_handler_supplies() {
+        let mut buffer = [0u8; 4096];
+        let n = unsafe { sift_crash_counters(buffer.as_mut_ptr(), buffer.len()) };
+        let text = core::str::from_utf8(&buffer[..n]).expect("text");
+        assert_eq!(
+            text.lines().count(),
+            sift_subsystem::Subsystem::COUNT + 1,
+            "{text}"
+        );
+        assert!(
+            text.ends_with('\n') && text.contains("\nattributed "),
+            "{text}"
+        );
+        assert_eq!(unsafe { sift_crash_counters(core::ptr::null_mut(), 64) }, 0);
+        let mut small = [0u8; 8];
+        let n = unsafe { sift_crash_counters(small.as_mut_ptr(), small.len()) };
+        assert!(n == 0 || small[n - 1] == b'\n');
     }
 }

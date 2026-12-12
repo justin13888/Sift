@@ -20,6 +20,7 @@
 pub mod attachment;
 pub mod authorize;
 pub mod container;
+pub mod diagnostics;
 pub mod document;
 pub mod relevance;
 pub mod rows;
@@ -420,6 +421,12 @@ pub struct App {
     /// pause, D-95 — is the account's own setting and is read beside this rather than folded
     /// into it. FR-21's server-side search is the first thing that asks.
     network: sift_net::tier::Tier,
+    /// NFR-55's diagnostic log, once [`App::open_diagnostic_log`] has opened it.
+    ///
+    /// `None` until then, and for as long as it could not be opened: a log Sift cannot write is
+    /// never a reason to stop, so every call site records into this and ignores the answer.
+    /// Before `scratch`, so a scratch root's log closes before its directory is removed.
+    diagnostics: Option<sift_observe::log::Log>,
     /// The temporary root this `App` made for itself, where it made one — #137.
     ///
     /// **Last, deliberately.** Fields drop in declaration order, so every store above that
@@ -533,6 +540,7 @@ impl App {
             // Absent until a window opens: no window means no body view and so no caller.
             filter: sift_block::engine::Authority::Absent,
             network: sift_net::tier::Tier::Conservative,
+            diagnostics: None,
             scratch: None,
         }
     }
@@ -1491,6 +1499,7 @@ impl App {
             return Ok(SyncReport::default());
         };
 
+        let started = std::time::Instant::now();
         let mut hold = AccountHold { lock, id };
         let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             sift_sync::run::discover_folders_held(adapter.as_ref(), &mut hold).and_then(|folders| {
@@ -1522,11 +1531,21 @@ impl App {
                 ..
             }))
         );
+        // NFR-55: the outcome by class, in the same hold. A panic is recorded before it
+        // travels on, because a sync that panicked is the one a person most needs a trace of.
+        let ended = match &outcome {
+            Ok(result) => diagnostics::sync_ended(result),
+            Err(_) => Some(diagnostics::Ended::Local(diagnostics::Local::Panicked)),
+        };
+        let elapsed = started.elapsed();
         hold.lock.with(|app| {
             if refused {
                 app.password_refused(id);
             }
             app.give_back(id, adapter);
+            if let Some(ended) = ended {
+                app.diagnose(&diagnostics::sync_event(id.as_u128(), ended, elapsed));
+            }
         });
         match outcome {
             Ok(outcome) => outcome.map_err(|e| e.to_string()),
@@ -1854,6 +1873,7 @@ impl App {
     /// As [`App::flush`]; and the account was removed while its batch was out, or is already
     /// talking to its provider, or the application could not be reached.
     pub fn flush_held<L: Locked + ?Sized>(lock: &mut L, name: &str) -> Result<Flushed, String> {
+        let started = std::time::Instant::now();
         let (id, adapter, issued) = match lock
             .with(|app| app.begin_flush(name))
             .ok_or(UNREACHABLE)??
@@ -1874,16 +1894,26 @@ impl App {
                 // Returned before the panic travels on, for the reason a sync returns it. The
                 // batch stays `Issued`, which is exactly what a crash in the same place leaves
                 // and what D-85's recovery already answers.
-                lock.with(|app| app.give_back(id, adapter));
+                let count = issued.report().issued;
+                lock.with(|app| {
+                    app.give_back(id, adapter);
+                    app.diagnose(&diagnostics::flush_event(
+                        id.as_u128(),
+                        diagnostics::Ended::Local(diagnostics::Local::Panicked),
+                        count,
+                        started.elapsed(),
+                    ));
+                });
                 std::panic::resume_unwind(panic)
             }
         };
-        lock.with(|app| app.end_flush(id, adapter, issued, answer))
+        lock.with(|app| app.end_flush(id, adapter, issued, answer, started))
             .ok_or(UNREACHABLE)?
     }
 
     /// The first held step of a flush: the gates, the loan, and the durable `Issued` marker.
     fn begin_flush(&mut self, name: &str) -> Result<Begun, String> {
+        let started = std::time::Instant::now();
         // A paused account holds its queue for the same reason a watched one does: the user
         // asked it to stop. D-58 makes pause a policy tier everything resolves to, and the
         // tier that still flushes is the network's rather than the user's.
@@ -1937,6 +1967,7 @@ impl App {
             &resolve,
             &mut mark_issued,
         );
+        let mut ended = None;
         let (report, error) = match issued {
             Ok(issued) if !issued.is_empty() => {
                 return Ok(Begun::Out {
@@ -1946,18 +1977,29 @@ impl App {
                 });
             }
             Ok(issued) => (issued.report().clone(), None),
-            Err(failure) => (failure.report, Some(failure.error.to_string())),
+            Err(failure) => {
+                ended = Some(diagnostics::flush_ended(&failure.error));
+                (failure.report, Some(failure.error.to_string()))
+            }
         };
         // Nothing to send, or the marker could not be written: returned at once, because a
         // failed flush must not leave an account unreachable, for the same reason a failed
         // sync must not.
         account.adapter = Some(adapter);
         account.lent = false;
+        let queued = account.queue.len();
+        // NFR-55 — only the failure. An empty queue on every fire would be a line a minute
+        // saying nothing happened.
+        if let Some(ended) = ended {
+            let event =
+                diagnostics::flush_event(id.as_u128(), ended, report.issued, started.elapsed());
+            self.diagnose(&event);
+        }
         Ok(Begun::Done(Flushed {
             authorized: true,
             held: 0,
             report,
-            queued: account.queue.len(),
+            queued,
             error,
         }))
     }
@@ -1972,6 +2014,7 @@ impl App {
             Vec<sift_provider::adapter::MutationOutcome>,
             sift_mutations::flush::FlushError,
         >,
+        started: std::time::Instant,
     ) -> Result<Flushed, String> {
         // Removed while the batch was out: its queue went with it under FR-4, so the answer
         // has nothing to settle, and the adapter nothing to go back to.
@@ -1981,15 +2024,26 @@ impl App {
         let outcome = sift_mutations::flush::settle(&mut account.queue, issued, answer);
         account.adapter = Some(adapter);
         account.lent = false;
-        let (report, error) = match outcome {
-            Ok(report) => (report, None),
-            Err(failure) => (failure.report, Some(failure.error.to_string())),
+        let queued = account.queue.len();
+        let (report, error, ended) = match outcome {
+            Ok(report) => (
+                report,
+                None,
+                diagnostics::Ended::Class(sift_observe::log::Outcome::Ok),
+            ),
+            Err(failure) => {
+                let ended = diagnostics::flush_ended(&failure.error);
+                (failure.report, Some(failure.error.to_string()), ended)
+            }
         };
+        // NFR-55 — a batch went out, so its outcome is recorded whichever way it ended.
+        let event = diagnostics::flush_event(id.as_u128(), ended, report.issued, started.elapsed());
+        self.diagnose(&event);
         Ok(Flushed {
             authorized: true,
             held: 0,
             report,
-            queued: account.queue.len(),
+            queued,
             error,
         })
     }
@@ -2109,6 +2163,9 @@ impl App {
             // carrying a host callback.
             let _ = self.memory_pressure(pressure);
         }
+        // L-34 on a fire that happens anyway, so a log nothing writes to still ages out
+        // without a timer of its own.
+        self.prune_diagnostic_log();
 
         self.arm_periodic();
         due
@@ -2326,6 +2383,8 @@ impl App {
         let transition = self.governor.tick(pressure, elapsed);
         if let Some(t) = &transition {
             self.shed(t);
+            // NFR-55 — every change of tier, the releases a wheel fire makes included.
+            self.diagnose_pressure(t.to);
         }
         // After the shed rather than inside it: a transition *down* to L0 is how the engine
         // comes back, and only once L-19 of clear signal has passed — the governor's

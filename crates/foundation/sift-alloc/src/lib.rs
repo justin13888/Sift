@@ -136,6 +136,71 @@ pub fn snapshot() -> [i64; Subsystem::COUNT] {
     out
 }
 
+/// D-35's per-subsystem counters, written as text into `out` from a fatal-signal handler.
+///
+/// One line per subsystem, `name live_bytes`, in [`Subsystem::ALL`] order, then
+/// `attributed total`. Returns how many bytes were written; a line that does not fit whole is
+/// left out, along with everything after it, so the buffer never ends mid-line.
+///
+/// # Async-signal safety
+///
+/// This is the one function here a crash handler may call, and what makes that sound is what
+/// it does not do: **it allocates nothing, takes no lock, and touches no thread-local** — a
+/// thread-local's first touch on a thread can itself allocate, which is why [`snapshot`]'s
+/// shard lookup is not reused. It is relaxed atomic loads of the counters, and integer
+/// formatting onto the caller's memory by hand rather than through `core::fmt`, with every
+/// index inside a length checked first, so no reachable path leads to a panic's formatting
+/// machinery either. The counters may be torn
+/// against one another — a thread can allocate between two loads — which a report written
+/// after a crash can live with: each number is one the counter really held.
+#[must_use]
+pub fn write_counters(out: &mut [u8]) -> usize {
+    let mut written = 0;
+    let mut total: i64 = 0;
+    for subsystem in Subsystem::ALL {
+        let mut live: i64 = 0;
+        for shard in &LIVE {
+            live = live.wrapping_add(shard[subsystem.index()].load(Ordering::Relaxed));
+        }
+        total = total.wrapping_add(live);
+        match write_line(&mut out[written..], subsystem.name(), live) {
+            Some(n) => written += n,
+            None => return written,
+        }
+    }
+    written + write_line(&mut out[written..], "attributed", total).unwrap_or(0)
+}
+
+/// `name value\n` onto the front of `out`, or `None` where it does not fit whole.
+fn write_line(out: &mut [u8], name: &str, value: i64) -> Option<usize> {
+    // Twenty digits and a sign are the most an `i64` takes.
+    let mut digits = [0u8; 20];
+    let mut magnitude = value.unsigned_abs();
+    let mut start = digits.len();
+    loop {
+        start -= 1;
+        // A remainder of ten fits in a byte.
+        digits[start] = b'0' + (magnitude % 10) as u8;
+        magnitude /= 10;
+        if magnitude == 0 {
+            break;
+        }
+    }
+    let number = &digits[start..];
+    let sign = usize::from(value < 0);
+    let len = name.len() + 1 + sign + number.len() + 1;
+    let line = out.get_mut(..len)?;
+    let (head, rest) = line.split_at_mut(name.len());
+    head.copy_from_slice(name.as_bytes());
+    rest[0] = b' ';
+    if sign == 1 {
+        rest[1] = b'-';
+    }
+    rest[1 + sign..1 + sign + number.len()].copy_from_slice(number);
+    rest[rest.len() - 1] = b'\n';
+    Some(len)
+}
+
 /// The total this allocator accounts for. The *residual* is the process footprint minus
 /// this, and it is the number that matters when the slope gate fires.
 #[must_use]
@@ -511,5 +576,45 @@ mod tests {
     #[test]
     fn the_snapshot_covers_every_subsystem() {
         assert_eq!(snapshot().len(), Subsystem::COUNT);
+    }
+
+    #[test]
+    fn the_crash_counters_name_every_subsystem_then_the_total() {
+        let mut buffer = [0u8; 4096];
+        let n = write_counters(&mut buffer);
+        let text = core::str::from_utf8(&buffer[..n]).unwrap();
+        let names: Vec<&str> = text
+            .lines()
+            .map(|line| line.split(' ').next().unwrap())
+            .collect();
+        let mut expected: Vec<&str> = Subsystem::ALL.iter().map(|s| s.name()).collect();
+        expected.push("attributed");
+        assert_eq!(names, expected);
+        for line in text.lines() {
+            let (_, number) = line.split_once(' ').unwrap();
+            number
+                .parse::<i64>()
+                .expect("each counter is a signed integer");
+        }
+    }
+
+    #[test]
+    fn a_crash_counter_line_that_does_not_fit_is_left_out_whole() {
+        // Room for some lines and not all: the buffer ends on a line boundary, never mid-line.
+        let mut buffer = [0u8; 40];
+        let n = write_counters(&mut buffer);
+        assert!(n > 0, "the first line fits");
+        assert_eq!(buffer[n - 1], b'\n');
+        assert_eq!(write_counters(&mut []), 0);
+    }
+
+    #[test]
+    fn a_negative_and_an_extreme_counter_are_written_exactly() {
+        let mut buffer = [0u8; 64];
+        let n = write_line(&mut buffer, "x", i64::MIN).unwrap();
+        assert_eq!(&buffer[..n], format!("x {}\n", i64::MIN).as_bytes());
+        let n = write_line(&mut buffer, "y", 0).unwrap();
+        assert_eq!(&buffer[..n], b"y 0\n");
+        assert!(write_line(&mut buffer[..3], "y", 0).is_none());
     }
 }

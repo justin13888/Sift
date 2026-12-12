@@ -111,13 +111,14 @@ candidate's panel shows it.
 
 **What Sift's own report holds.** On a fatal signal — which is also how a panic that escapes
 [D-47](../architecture/overview.md)'s catch boundaries ends, because an escaping unwind aborts — the report
-records the crashing thread's backtrace, the signal and faulting address, the version, build number and
-source revision, and the identifier and load address of every image loaded at launch, which is what offline
-symbolication against the release's kept debug symbols needs. It is assembled from text prepared at launch
-and from the stack, and the handler reads nothing from the heap, which is how the absence of heap memory is
-a property of the writer rather than of a pass over its output. Two things D-35 allows are not yet in it:
-the other threads' backtraces, and the per-subsystem counters, which need a read the core can answer from a
-signal handler.
+records the crashing thread's backtrace and every other thread's, the signal and faulting address, the
+version, build number and source revision, the per-subsystem live bytes the core counts, and the identifier
+and load address of every image loaded — at launch or since — which is what offline symbolication against
+the release's kept debug symbols needs. It is assembled from text prepared before the crash, from the
+stacks, and from a read of the core's counters that allocates nothing and takes no lock, and the handler
+reads nothing from the heap, which is how the absence of heap memory is a property of the writer rather
+than of a pass over its output. Another thread contributes its program counter and the return addresses
+its stack holds, and no other register: a register can hold whatever the thread was working on.
 
 **What it costs:** memory-corruption bugs and NFR-19 failures on hostile MIME are exactly the class that
 backtraces alone diagnose poorly, and they are also the class least likely to be reproducible from a user
