@@ -58,6 +58,63 @@ pub struct Document {
     pub unsubscribe: Option<Link>,
     /// Which stages ran. FR-33's debug view is a view of this.
     pub stages: Vec<String>,
+    /// D-39's state: the message's content is sealed, and Sift cannot read it.
+    ///
+    /// Where this is present `html` holds nothing of the message, and the reader shows the
+    /// state in its place — **in its own words**, because the state crosses the boundary as an
+    /// identifier and a scheme (D-56). The raw source and the attachment list are unaffected:
+    /// both are read by message, not through this document.
+    pub sealed: Option<sift_mime::select::Sealed>,
+}
+
+/// Stage 2, or D-39's state where the message is sealed.
+///
+/// `fetch` reads one part's bytes. It is called once — for the body chosen, or for the S/MIME
+/// part whose wrapper must be told apart — and never for anything else.
+///
+/// A sealed message is handed to the pipeline as an empty plain-text body rather than refused,
+/// so it still gets a document and a token: the reader's lifetime is the same for every
+/// message, and nothing of the ciphertext is rendered as text, which D-39 rejects.
+fn select_or_seal(
+    parts: &[sift_mime::select::PartDescriptor],
+    mut fetch: impl FnMut(&str) -> Result<Vec<u8>, String>,
+) -> Result<(sift_pipeline::Selected, Option<sift_mime::select::Sealed>), String> {
+    use sift_mime::select::{Scheme, Sealed, Wrapper};
+    let empty = |reason: &str| sift_pipeline::Selected {
+        html: None,
+        text: Some(String::new()),
+        reason: Some(reason.to_owned()),
+    };
+    if let Some((part, scheme)) = sift_mime::select::sealed_part(parts) {
+        let wrapper = match scheme {
+            Scheme::Smime => sift_mime::select::pkcs7_wrapper(&fetch(&part.id)?),
+            Scheme::OpenPgp => Wrapper::Encrypted,
+        };
+        return Ok((empty("Sealed"), Some(Sealed { scheme, wrapper })));
+    }
+
+    // Stage 2: HTML preferred, plain text as the fallback, and plain text where the HTML
+    // exceeds L-1 — which rejects rather than truncating.
+    let chosen =
+        sift_mime::select::choose(parts).ok_or("this message carries no renderable part")?;
+    let text = String::from_utf8_lossy(&fetch(&chosen.part)?).into_owned();
+    if !chosen.is_html && sift_mime::select::is_armored_message(&text) {
+        return Ok((
+            empty("Sealed"),
+            Some(Sealed {
+                scheme: Scheme::OpenPgp,
+                wrapper: Wrapper::Encrypted,
+            }),
+        ));
+    }
+    Ok((
+        sift_pipeline::Selected {
+            html: chosen.is_html.then(|| text.clone()),
+            text: (!chosen.is_html).then_some(text),
+            reason: Some(format!("{:?}", chosen.reason)),
+        },
+        None,
+    ))
 }
 
 /// One link in a body, as FR-30 requires it be shown.
@@ -146,19 +203,11 @@ impl App {
 
         let remote_id = sift_provider::adapter::RemoteMessageId(remote);
         let parts = adapter.structure(&remote_id).map_err(|e| e.to_string())?;
-        // Stage 2: HTML preferred, plain text as the fallback, and plain text where the HTML
-        // exceeds L-1 — which rejects rather than truncating.
-        let chosen =
-            sift_mime::select::choose(&parts).ok_or("this message carries no renderable part")?;
-        let bytes = adapter
-            .fetch_part(&remote_id, &chosen.part)
-            .map_err(|e| e.to_string())?;
-        let text = String::from_utf8_lossy(&bytes).into_owned();
-        let selected = sift_pipeline::Selected {
-            html: chosen.is_html.then(|| text.clone()),
-            text: (!chosen.is_html).then_some(text),
-            reason: Some(format!("{:?}", chosen.reason)),
-        };
+        let (selected, sealed) = select_or_seal(&parts, |part| {
+            adapter
+                .fetch_part(&remote_id, part)
+                .map_err(|e| e.to_string())
+        })?;
 
         // Bound before the context borrows it, because whether an allowance has anything to
         // key on is a property of the origin rather than of the render.
@@ -260,6 +309,7 @@ impl App {
             unsubscribe: unsubscribe_among(&links),
             links,
             stages: rendered.stages.iter().map(|s| (*s).to_owned()).collect(),
+            sealed,
         })
     }
 
@@ -686,6 +736,93 @@ mod tests {
         app.resources.shed();
         app.resources_under_tier();
         assert!(app.document_owners.is_empty(), "a shed's tokens were kept");
+    }
+
+    fn described(id: &str, media_type: &str, filename: Option<&str>) -> PartDescriptor {
+        PartDescriptor {
+            id: id.into(),
+            media_type: media_type.into(),
+            filename: filename.map(Into::into),
+            size: 10,
+        }
+    }
+
+    use sift_mime::select::{PartDescriptor, Scheme, Sealed, Wrapper};
+
+    /// D-39: the state, with its scheme, rather than a blank body — and nothing of the sealed
+    /// content handed to the pipeline as text.
+    #[test]
+    fn a_sealed_message_selects_an_empty_body_and_names_its_scheme_and_wrapper() {
+        let enveloped = [
+            0x30, 0x80, 0x06, 0x09, 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x07, 0x03,
+        ];
+        let mut signed = enveloped;
+        signed[12] = 0x02;
+        let p7m = [described("0", "application/pkcs7-mime", Some("smime.p7m"))];
+        for (bytes, wrapper) in [
+            (enveloped, Wrapper::Encrypted),
+            (signed, Wrapper::OpaqueSigned),
+        ] {
+            let mut asked = Vec::new();
+            let (selected, sealed) = select_or_seal(&p7m, |part| {
+                asked.push(part.to_owned());
+                Ok(bytes.to_vec())
+            })
+            .expect("selected");
+            assert_eq!(
+                sealed,
+                Some(Sealed {
+                    scheme: Scheme::Smime,
+                    wrapper
+                })
+            );
+            assert_eq!(asked, ["0"], "only the S/MIME part is read");
+            assert_eq!(selected.text.as_deref(), Some(""));
+            assert!(selected.html.is_none());
+        }
+
+        // PGP/MIME is encrypted by its type alone, and nothing is fetched to say so — even
+        // where the provider describes a body beside it.
+        let pgp = [
+            described("html", "text/html", None),
+            described("1", "application/pgp-encrypted", None),
+            described("2", "application/octet-stream", Some("encrypted.asc")),
+        ];
+        let (selected, sealed) =
+            select_or_seal(&pgp, |_| panic!("nothing should be fetched")).expect("selected");
+        assert_eq!(
+            sealed,
+            Some(Sealed {
+                scheme: Scheme::OpenPgp,
+                wrapper: Wrapper::Encrypted
+            })
+        );
+        assert_eq!(selected.text.as_deref(), Some(""));
+    }
+
+    #[test]
+    fn an_armored_plain_body_is_sealed_and_a_clear_signed_one_renders() {
+        let plain = [described("0", "text/plain", None)];
+        let (selected, sealed) = select_or_seal(&plain, |_| {
+            Ok(b"-----BEGIN PGP MESSAGE-----\n\nhQEMA\n-----END PGP MESSAGE-----\n".to_vec())
+        })
+        .expect("selected");
+        assert_eq!(sealed.map(|s| s.scheme), Some(Scheme::OpenPgp));
+        assert_eq!(
+            selected.text.as_deref(),
+            Some(""),
+            "ciphertext rendered as text"
+        );
+
+        // multipart/signed: the body renders as it always did, and nothing is sealed.
+        let signed = [
+            described("0", "text/plain", None),
+            described("1", "application/pkcs7-signature", Some("smime.p7s")),
+        ];
+        let (selected, sealed) =
+            select_or_seal(&signed, |_| Ok(b"hello".to_vec())).expect("selected");
+        assert_eq!(sealed, None);
+        assert_eq!(selected.text.as_deref(), Some("hello"));
     }
 
     #[test]
