@@ -295,6 +295,39 @@ impl<L: Locked + ?Sized> sift_sync::run::Hold for AccountHold<'_, L> {
     }
 }
 
+/// The credential store [`App`] reaches outside the token broker — see its `credentials`.
+///
+/// A type of its own rather than the trait object, because the container's functions take a
+/// sized store.
+struct Credentials(Box<dyn sift_credentials::store::CredentialStore + Send + Sync>);
+
+impl sift_credentials::store::CredentialStore for Credentials {
+    fn write(
+        &self,
+        account: AccountId,
+        item: sift_credentials::store::Item,
+        secret: &str,
+    ) -> Result<(), sift_credentials::store::StoreError> {
+        self.0.write(account, item, secret)
+    }
+
+    fn read(
+        &self,
+        account: AccountId,
+        item: sift_credentials::store::Item,
+    ) -> Result<String, sift_credentials::store::StoreError> {
+        self.0.read(account, item)
+    }
+
+    fn delete(
+        &self,
+        account: AccountId,
+        item: sift_credentials::store::Item,
+    ) -> Result<(), sift_credentials::store::StoreError> {
+        self.0.delete(account, item)
+    }
+}
+
 pub struct App {
     accounts: BTreeMap<String, OpenAccount>,
     /// NFR-23's single place, which the shell holds and never reaches into.
@@ -353,6 +386,14 @@ pub struct App {
     /// registry, and nothing that survives the process. It is **not** a fallback a shell can
     /// end up in by accident — a shell calls [`App::open_container`] and fails if it cannot.
     pub container: Option<container::Container>,
+    /// The credential store the container is opened under, an account's key is minted in, a
+    /// password is written to, and an account is erased from.
+    ///
+    /// The platform's, always, outside this crate's own unit tests: private so no shell or
+    /// harness can put anything else here, and replaceable there because a unit test cannot
+    /// write to the developer's keychain — and could not otherwise reach the paths that
+    /// undo an account the store refused (#190).
+    credentials: Credentials,
     next_intent: u128,
     next_ordinal: u16,
     /// D-25's wheel. **One, for the whole application**, which is what makes an additional
@@ -525,6 +566,7 @@ impl App {
             oauth_clients: BTreeMap::new(),
             root: None,
             container: None,
+            credentials: Credentials(Box::new(sift_credentials::store::Platform)),
             next_intent: 0,
             next_ordinal: 0,
             // L-31 is the coalescing window, and it is the same number the platform timer is
@@ -576,13 +618,13 @@ impl App {
     /// that a refusal, because the only fallback is a key in a file — or an account's files do
     /// not authenticate, which D-73 makes a refusal rather than a repair.
     pub fn open_container(&mut self, root: &std::path::Path) -> Result<usize, String> {
-        let store = sift_credentials::store::Platform;
-        let container = container::Container::open(root, &store)?;
+        let store = &self.credentials;
+        let container = container::Container::open(root, store)?;
         let registered = container.accounts()?;
 
         for row in &registered {
             // Before the files open: D-22's retirement counts what is on disk.
-            let keys = container::account_keys(&store, root, row.id)?;
+            let keys = container::account_keys(store, root, row.id)?;
             let paths = AccountPaths::under(root, row.id);
             let account = Account::open_sealed_rotating(
                 &paths,
@@ -722,8 +764,7 @@ impl App {
         };
         if let Some(container) = self.container.as_mut() {
             let stored = container.set_server(id, &server).and_then(|()| {
-                self.broker
-                    .store()
+                self.credentials
                     .write(id, sift_credentials::store::Item::Password, password)
                     .map_err(|e| e.to_string())
             });
@@ -968,8 +1009,7 @@ impl App {
             Some(container) => {
                 let registered = container.register(shape, name)?;
                 let root = container.root().to_path_buf();
-                let owner =
-                    container::account_secret(&sift_credentials::store::Platform, registered.id)?;
+                let owner = container::account_secret(&self.credentials, registered.id)?;
                 let paths = AccountPaths::under(&root, registered.id);
                 let store = Account::open_sealed(&paths, registered.id, &owner)
                     .map_err(|e| e.to_string())?;
@@ -1769,7 +1809,7 @@ impl App {
 
         self.accounts.remove(name);
         if let Some(container) = self.container.as_mut() {
-            container.forget(id, &sift_credentials::store::Platform)?;
+            container.forget(id, &self.credentials)?;
         } else if let Some(root) = self.root.clone() {
             // The scratch mode keeps no registry and no credential, but it does keep files,
             // and "no file belonging to that account remains on disk" is the same claim here.
@@ -3179,5 +3219,116 @@ mod tests {
         };
         let printed = format!("{revocation:?}");
         assert!(!printed.contains("refresh-token-secret"), "{printed}");
+    }
+
+    /// [`Keys`], shared with the test, refusing to hold a password while `refusing` is set —
+    /// a keychain that is locked, or that turned the write down, at the one write that adds
+    /// a server account's secret.
+    struct RefusesPasswords {
+        keys: std::sync::Arc<Keys>,
+        refusing: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    }
+
+    impl sift_credentials::store::CredentialStore for RefusesPasswords {
+        fn write(
+            &self,
+            account: AccountId,
+            item: sift_credentials::store::Item,
+            secret: &str,
+        ) -> Result<(), sift_credentials::store::StoreError> {
+            if item == sift_credentials::store::Item::Password
+                && self.refusing.load(std::sync::atomic::Ordering::Relaxed)
+            {
+                return Err(sift_credentials::store::StoreError::Unavailable(
+                    "refused".into(),
+                ));
+            }
+            self.keys.write(account, item, secret)
+        }
+
+        fn read(
+            &self,
+            account: AccountId,
+            item: sift_credentials::store::Item,
+        ) -> Result<String, sift_credentials::store::StoreError> {
+            self.keys.read(account, item)
+        }
+
+        fn delete(
+            &self,
+            account: AccountId,
+            item: sift_credentials::store::Item,
+        ) -> Result<(), sift_credentials::store::StoreError> {
+            self.keys.delete(account, item)
+        }
+    }
+
+    #[test]
+    fn a_server_account_whose_password_the_store_refuses_is_not_left_behind() {
+        // #190: the account is registered, its key minted and its files made before the
+        // password is written, so a refusal there has to undo all three. Left behind, it would
+        // be an account with no password that every launch reopens, under a name the person
+        // can no longer add again.
+        let scratch = Scratch(
+            std::env::temp_dir().join(format!("sift-app-password-refused-{}", std::process::id())),
+        );
+        let root = &scratch.0;
+        let _ = std::fs::remove_dir_all(root);
+        let keys = std::sync::Arc::new(Keys::default());
+        let refusing = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let mut app = App::new();
+        app.credentials = Credentials(Box::new(RefusesPasswords {
+            keys: keys.clone(),
+            refusing: refusing.clone(),
+        }));
+        app.open_container(root).expect("container");
+        let held = |keys: &Keys| -> Vec<(u128, &'static str)> {
+            keys.0.lock().expect("keys").keys().copied().collect()
+        };
+        let before = held(&keys);
+        let kind = crate::authorize::password_kinds()
+            .next()
+            .expect("the register has a kind added by password")
+            .kind;
+
+        let why = app
+            .add_password_account("home", kind, "mail.example.test", "someone", "a-password")
+            .expect_err("the store refused the password");
+        assert!(why.contains("refused"), "{why}");
+        assert!(app.account("home").is_err(), "the account is still open");
+        let container = app.container.as_ref().expect("container");
+        assert!(
+            container.accounts().expect("registry").is_empty(),
+            "the account is still registered"
+        );
+        assert!(
+            container.orphans().expect("orphans").is_empty(),
+            "the account's files were left on disk"
+        );
+        assert_eq!(
+            held(&keys),
+            before,
+            "the account's key was left in the store"
+        );
+
+        // The name is free again: the same sign-in succeeds once the store takes the password.
+        refusing.store(false, std::sync::atomic::Ordering::Relaxed);
+        let id = app
+            .add_password_account("home", kind, "mail.example.test", "someone", "a-password")
+            .expect("added");
+        assert_eq!(
+            keys.read(id, sift_credentials::store::Item::Password)
+                .as_deref(),
+            Ok("a-password")
+        );
+        assert_eq!(
+            app.container
+                .as_ref()
+                .expect("container")
+                .accounts()
+                .expect("registry")
+                .len(),
+            1
+        );
     }
 }
