@@ -131,6 +131,11 @@ pub fn message_row(account: &OpenAccount, id: LocalId) -> Result<Option<MessageR
 /// moved stays, marked pending — because once that settles it is still a member, and a member
 /// hidden while its change is queued and shown once it settles would contradict itself.
 ///
+/// That holds in the other direction too (#212): a member recorded in Trash or Spam whose last
+/// pending intent takes it **out** — FR-15's undo of a settled delete, a move from the Trash,
+/// or `ReportNotJunk` — is listed at once, marked pending, rather than appearing only once the
+/// provider has moved it.
+///
 /// # Errors
 /// The store could not be read.
 pub fn thread_rows(
@@ -138,13 +143,14 @@ pub fn thread_rows(
     message: LocalId,
     limit: u32,
 ) -> Result<Vec<MessageRow>, String> {
+    let member = conversation_member(account, message)?;
     read_as(
         account,
         &format!(
             "{COLUMNS}
              WHERE m.id = ?2
                 OR (m.thread_id = (SELECT s.thread_id FROM message s WHERE s.id = ?2)
-                    AND NOT {IN_THE_BIN})
+                    AND {member})
              ORDER BY m.received_at_millis ASC, m.id ASC
              LIMIT ?1"
         ),
@@ -159,16 +165,78 @@ const IN_THE_BIN: &str = "EXISTS (SELECT 1 FROM message_location l
                                   WHERE l.message_id = m.id
                                     AND f.special_use IN ('Trash', 'Spam'))";
 
+/// The SQL predicate over `m` that admits a member of `message`'s conversation: not in the
+/// bin, **or** in it with a pending intent taking it out (#212).
+///
+/// The stored location is the provider's last word and the overlay is the user's, so the
+/// predicate cannot be [`IN_THE_BIN`] alone: that drops the member before [`read_as`] ever
+/// consults the overlay. The members it rescues are found here, before the query, so that
+/// `LIMIT` counts the rows the person will see rather than ones discarded after it.
+///
+/// The identities are written into the predicate as blob literals. They are 16 bytes each,
+/// hex-encoded here from a [`LocalId`], so no text from the store or the network reaches the
+/// statement.
+fn conversation_member(account: &OpenAccount, message: LocalId) -> Result<String, String> {
+    let overlay = account.queue.overlay();
+    if overlay.is_empty() {
+        return Ok(format!("NOT {IN_THE_BIN}"));
+    }
+    let mut stmt = account
+        .store
+        .store
+        .prepare(&format!(
+            "SELECT m.id FROM message m
+             WHERE m.thread_id = (SELECT s.thread_id FROM message s WHERE s.id = ?1)
+               AND {IN_THE_BIN}"
+        ))
+        .map_err(|e| e.to_string())?;
+    let binned = stmt
+        .query_map([message.to_bytes().to_vec()], |r| r.get::<_, Vec<u8>>(0))
+        .map_err(|e| e.to_string())?;
+    let mut rescued = Vec::new();
+    for key in binned {
+        let key = key.map_err(|e| e.to_string())?;
+        let bytes: [u8; 16] = key.try_into().map_err(|_| "identity is not 16 bytes")?;
+        let pending = overlay.for_message(LocalId::from_bytes(bytes));
+        if last_placement(pending).is_some_and(|last| !leaves_conversation(last, account)) {
+            let hex: String = bytes.iter().map(|b| format!("{b:02X}")).collect();
+            rescued.push(format!("X'{hex}'"));
+        }
+    }
+    Ok(if rescued.is_empty() {
+        format!("NOT {IN_THE_BIN}")
+    } else {
+        format!("(NOT {IN_THE_BIN} OR m.id IN ({}))", rescued.join(", "))
+    })
+}
+
+/// The last pending intent that decides where a message will be — D-51's "the last intent
+/// decides" — for the thread's folder rule.
+///
+/// Every intent that moves a message counts, `ReportNotJunk` included: it takes a message out
+/// of Spam, and is FR-15's compensation for `ReportJunk`, so a junk report followed by its
+/// undo nets to the message staying where it was.
+fn last_placement(
+    pending: &[sift_mutations::intent::Intent],
+) -> Option<&sift_mutations::intent::Intent> {
+    use sift_mutations::intent::Intent;
+    pending.iter().rev().find(|i| {
+        i.removes_from_view() || matches!(i, Intent::MoveTo { .. } | Intent::ReportNotJunk)
+    })
+}
+
 /// Whether `message` stands for a conversation — a thread holding more than itself.
 ///
 /// What scopes D-54's two thread gestures: expanding a message that is its own thread would
-/// list the row already on screen and nothing else. Counted from the store rather than
-/// through the overlay, and with [`thread_rows`]'s folder rule, so a message whose only
+/// list the row already on screen and nothing else. Counted from the store, with
+/// [`thread_rows`]'s folder rule — the same predicate, so a member in Trash or Spam being moved
+/// out counts as company here exactly as it is listed there (#212) — so a message whose only
 /// company is in Trash or Spam is not offered a thread that would show it alone.
 ///
 /// # Errors
 /// The store could not be read.
 pub fn is_thread(account: &OpenAccount, message: LocalId) -> Result<bool, String> {
+    let member = conversation_member(account, message)?;
     account
         .store
         .store
@@ -177,7 +245,7 @@ pub fn is_thread(account: &OpenAccount, message: LocalId) -> Result<bool, String
                 "SELECT COUNT(*) > 0 FROM message m
                  WHERE m.id <> ?1
                    AND m.thread_id = (SELECT s.thread_id FROM message s WHERE s.id = ?1)
-                   AND NOT {IN_THE_BIN}"
+                   AND {member}"
             ),
             [message.to_bytes().to_vec()],
             |r| r.get(0),
@@ -274,17 +342,22 @@ fn read_as<P: rusqlite::Params>(
         // message back and the user watched it not come back. The overlay is ordered, and the
         // last thing that happened is what is true.
         let pending = overlay.for_message(id);
-        if pending
-            .iter()
-            .rev()
-            .find(|i| {
-                i.removes_from_view() || matches!(i, sift_mutations::intent::Intent::MoveTo { .. })
-            })
-            .is_some_and(|last| match view {
-                View::List => removes(last, account, id),
-                View::Thread => leaves_conversation(last, account),
-            })
-        {
+        let hidden = match view {
+            View::List => pending
+                .iter()
+                .rev()
+                .find(|i| {
+                    i.removes_from_view()
+                        || matches!(i, sift_mutations::intent::Intent::MoveTo { .. })
+                })
+                .is_some_and(|last| removes(last, account, id)),
+            // The same selection [`conversation_member`] rescued the row with, so the two
+            // cannot disagree about a member leaving the bin.
+            View::Thread => {
+                last_placement(pending).is_some_and(|last| leaves_conversation(last, account))
+            }
+        };
+        if hidden {
             continue;
         }
 
@@ -581,5 +654,92 @@ mod tests {
             "no thread whose only company is in the bin"
         );
         assert!(is_thread(account, first).expect("read"));
+    }
+
+    /// `threaded`, with `first` recorded in a bin folder of `special_use`.
+    fn binned(app: &mut App, special_use: &str) -> (LocalId, LocalId) {
+        let (first, reply, _) = threaded(app);
+        let account = app.account("mail").expect("open");
+        account
+            .store
+            .store
+            .execute(
+                "INSERT INTO folder (id, remote_id, special_use, display_name, watched)
+                 VALUES (3, 'bin', ?1, 'Bin', 1)",
+                [special_use],
+            )
+            .expect("folder");
+        account
+            .store
+            .store
+            .execute(
+                "UPDATE message_location SET folder_id = 3 WHERE message_id = ?1",
+                rusqlite::params![first.to_bytes().to_vec()],
+            )
+            .expect("bin");
+        (first, reply)
+    }
+
+    #[test]
+    fn a_member_being_taken_out_of_the_bin_is_listed_while_it_is_queued() {
+        // #212: the converse of an archived member staying. A member in the Trash being moved
+        // back is a member once that settles, so it is listed now, marked pending — and
+        // `is_thread` agrees that it is company.
+        use sift_mutations::intent::Intent;
+        let mut app = App::new();
+        let (first, reply) = binned(&mut app, "Trash");
+        let account = app.account("mail").expect("open");
+        assert!(!is_thread(account, reply).expect("read"));
+        account
+            .queue
+            .enqueue(1, first, Intent::MoveTo { folder: 1 }, 0);
+        let rows = thread_rows(account, reply, 50).expect("rows");
+        assert_eq!(
+            rows.iter().map(|r| r.id).collect::<Vec<_>>(),
+            [first, reply]
+        );
+        assert_eq!(rows[0].pending, ["move-to"], "listed, and marked pending");
+        assert!(is_thread(account, reply).expect("read"));
+        // The last intent decides: sent back to the Trash, it is out again, in both.
+        account.queue.enqueue(2, first, Intent::DeleteToTrash, 1);
+        let ids: Vec<LocalId> = thread_rows(account, reply, 50)
+            .expect("rows")
+            .into_iter()
+            .map(|r| r.id)
+            .collect();
+        assert_eq!(ids, [reply]);
+        assert!(!is_thread(account, reply).expect("read"));
+    }
+
+    #[test]
+    fn a_member_reported_not_junk_is_listed_and_one_moved_within_the_bin_is_not() {
+        use sift_mutations::intent::Intent;
+        let mut app = App::new();
+        let (first, reply) = binned(&mut app, "Spam");
+        let account = app.account("mail").expect("open");
+        // A move from Spam to Spam is not out of the bin.
+        account
+            .queue
+            .enqueue(1, first, Intent::MoveTo { folder: 3 }, 0);
+        assert_eq!(thread_rows(account, reply, 50).expect("rows").len(), 1);
+        assert!(!is_thread(account, reply).expect("read"));
+        // Not junk takes it out of Spam, and is the last word over the move before it.
+        account.queue.enqueue(2, first, Intent::ReportNotJunk, 1);
+        let ids: Vec<LocalId> = thread_rows(account, reply, 50)
+            .expect("rows")
+            .into_iter()
+            .map(|r| r.id)
+            .collect();
+        assert_eq!(ids, [first, reply]);
+        assert!(is_thread(account, reply).expect("read"));
+        // A rescued member still counts against the bound, before the rows it displaces.
+        assert_eq!(
+            thread_rows(account, reply, 1)
+                .expect("rows")
+                .into_iter()
+                .map(|r| r.id)
+                .collect::<Vec<_>>(),
+            [first]
+        );
     }
 }
