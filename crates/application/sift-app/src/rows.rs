@@ -217,7 +217,7 @@ fn conversation_member(account: &OpenAccount, message: LocalId) -> Result<String
 }
 
 /// The last pending intent that decides where a message will be — D-51's "the last intent
-/// decides" — for the thread's folder rule.
+/// decides" — for the list view and the thread's folder rule.
 ///
 /// Every intent that moves a message counts, `ReportNotJunk` included: it takes a message out
 /// of Spam, and is FR-15's compensation for `ReportJunk`, so a junk report followed by its
@@ -347,16 +347,13 @@ fn read_as<P: rusqlite::Params>(
         // whose net effect is nothing, and under `any` the row stayed hidden — so undo put the
         // message back and the user watched it not come back. The overlay is ordered, and the
         // last thing that happened is what is true.
+        //
+        // Both views select with [`last_placement`], so a junk report followed by its undo
+        // (`ReportNotJunk`, which `removes` does not count as a removal) shows the row again
+        // while the undo is queued (#214), as an archive followed by its compensation does.
         let pending = overlay.for_message(id);
         let hidden = match view {
-            View::List => pending
-                .iter()
-                .rev()
-                .find(|i| {
-                    i.removes_from_view()
-                        || matches!(i, sift_mutations::intent::Intent::MoveTo { .. })
-                })
-                .is_some_and(|last| removes(last, account, id)),
+            View::List => last_placement(pending).is_some_and(|last| removes(last, account, id)),
             // The same selection [`conversation_member`] rescued the row with, so the two
             // cannot disagree about a member leaving the bin.
             View::Thread => {
@@ -554,6 +551,29 @@ mod tests {
         assert!(subjects(99).is_empty(), "a folder nobody has holds nothing");
         // The account's own list is still every message, newest first.
         assert_eq!(message_rows(account, 50).expect("rows").len(), 2);
+    }
+
+    #[test]
+    fn a_junk_report_being_undone_shows_the_row_again_in_the_list() {
+        use sift_mutations::intent::Intent;
+        let mut app = App::new();
+        app.add_account("mail", "rich").expect("add");
+        let account = app.account("mail").expect("open");
+        let id = LocalId::from_u128(1);
+        crate::insert_message(account, id, "reported", 100).expect("insert");
+        let listed = |account: &OpenAccount| -> Vec<LocalId> {
+            message_rows(account, 50)
+                .expect("rows")
+                .into_iter()
+                .map(|r| r.id)
+                .collect()
+        };
+
+        account.queue.enqueue(1, id, Intent::ReportJunk, 0);
+        assert!(listed(account).is_empty(), "a junk report hides the row");
+        // FR-15's compensation, queued behind the report: the last intent decides (#214).
+        account.queue.enqueue(2, id, Intent::ReportNotJunk, 1);
+        assert_eq!(listed(account), [id]);
     }
 
     /// Three messages, two of them one conversation, and the store said so.
