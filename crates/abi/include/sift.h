@@ -713,6 +713,12 @@ typedef struct {
    * begin; beginning it is refused either way.
    */
   uint8_t scheme_registered;
+  /**
+   * FR-1 — whether this kind is added by server address, user name and password through
+   * [`sift_add_password_account`] rather than by a browser sign-in. Such a kind has no
+   * callback, so `scheme_registered` is zero for it and means nothing.
+   */
+  uint8_t takes_password;
 } SiftProvider;
 
 /**
@@ -1511,11 +1517,12 @@ SiftStatus sift_undo_last(SiftApp *app, SiftGesture *out);
 SiftStatus sift_callback_scheme(SiftApp *app, const uint8_t *kind, size_t kind_len, SiftStr *out);
 
 /**
- * Every provider this installation can add an account of, in the register's order.
+ * Every provider this installation can add an account of, in the register's order: the
+ * browser sign-ins first, then the kinds added by password.
  *
- * A kind with no client configured is **absent**, not offered and broken — the rule the
- * capability model applies to every other affordance. An empty list is a build with no
- * client at all, which runs against the recorded corpus.
+ * A browser kind with no client configured is **absent**, not offered and broken — the rule
+ * the capability model applies to every other affordance. A kind added by password has no
+ * client to be missing, so it is always listed.
  *
  * The rows are borrowed until the next call; the text they point at is the register's and
  * lives for the process.
@@ -1566,6 +1573,57 @@ SiftStatus sift_complete_authorization(SiftApp *app,
                                        const uint8_t *display_name,
                                        size_t display_name_len,
                                        SiftId *out);
+
+/**
+ * FR-1 — add an account of a kind reached at a server the person names, as a user name with a
+ * password.
+ *
+ * `kind` is one a [`sift_providers`] row handed out with `takes_password` set. The server
+ * address is what the person typed: an HTTPS address with a host and at most a port, which
+ * the layer normalises — a plain `http` address is refused. The password goes to the
+ * credential store and nowhere else (NFR-23), and the account starts read-only (D-110).
+ *
+ * **It returns without touching the network**, so the main thread never waits on a server.
+ * Nothing is sent until the account is synced — ask for that with [`sift_sync_account`],
+ * which runs on the worker — and a password the server refuses then arrives as *needs
+ * authentication*, through D-48's hop like every other condition.
+ *
+ * `Failed` where the kind is not added by password, the address, user name or password is
+ * unusable, the label is taken, or the account could not be stored.
+ *
+ * # Safety
+ * `app` and `out` must be valid; every string must point to its length in UTF-8.
+ */
+SiftStatus sift_add_password_account(SiftApp *app,
+                                     const uint8_t *kind,
+                                     size_t kind_len,
+                                     const uint8_t *server,
+                                     size_t server_len,
+                                     const uint8_t *username,
+                                     size_t username_len,
+                                     const uint8_t *password,
+                                     size_t password_len,
+                                     const uint8_t *display_name,
+                                     size_t display_name_len,
+                                     SiftId *out);
+
+/**
+ * FR-2 for an account added by password — enter a new one, for an account whose password its
+ * server refused, or that was changed there.
+ *
+ * It replaces the stored password and ends *needs authentication*. Nothing is sent here: the
+ * next sync, on the worker, is what learns whether the server accepts it. `Failed` where
+ * there is no such account, it does not sign in with a password, the password is empty, or
+ * the credential store refused.
+ *
+ * # Safety
+ * `app` must be valid; `label` and `password` must point to their lengths in UTF-8.
+ */
+SiftStatus sift_set_password(SiftApp *app,
+                             const uint8_t *label,
+                             size_t label_len,
+                             const uint8_t *password,
+                             size_t password_len);
 
 /**
  * D-89 — the label of another account that appears to be the same mailbox as this one, or

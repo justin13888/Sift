@@ -26,6 +26,7 @@ pub mod rows;
 pub mod search;
 pub mod settings;
 
+use sift_credentials::store::CredentialStore as _;
 use sift_foundation::condition::AccountCondition;
 use sift_foundation::identity::{AccountId, AccountOrdinal, LocalId, LocalIdGenerator};
 use sift_mutations::queue::Queue;
@@ -232,6 +233,12 @@ pub struct OpenAccount {
     /// the recorded corpus, an adapter that cannot say, or an account added before this was
     /// read — and both readers treat unknown as "might be the same mailbox".
     pub address: Option<String>,
+    /// FR-1's server and user name, for an account of a kind added by server address and
+    /// password — what a later run reconnects it to. `None` for every other kind.
+    pub server: Option<container::Server>,
+    /// A password entered while the adapter was lent to a job, presented to it when the job
+    /// gives it back — so the conversation in flight is not the one that learns it.
+    pub fresh_password: Option<String>,
     /// The subject of each ingested message, so the harness can print something a person
     /// recognises. A shell would read this from the store; keeping it here keeps the
     /// harness's own printing out of the store's query paths.
@@ -609,6 +616,8 @@ impl App {
                     needs_authentication: false,
                     writes_enabled: row.writes_enabled,
                     address: row.address.clone(),
+                    server: row.server.clone(),
+                    fresh_password: None,
                     subjects: BTreeMap::new(),
                 },
             );
@@ -652,6 +661,126 @@ impl App {
         let id = self.add_account_of_kind(name, adapter, kind.as_str())?;
         self.record_address(name, id, address);
         Ok(id)
+    }
+
+    /// FR-1 — add an account of a kind reached at a server the person names, as a user name
+    /// with a password.
+    ///
+    /// **Nothing here touches the network.** The adapter is built, not used: the first sync,
+    /// on the worker, is what discovers the server and presents the password, and a refused
+    /// password puts the account in *needs authentication* there. A sign-in that waited on the
+    /// server here would wait on the shell's main thread.
+    ///
+    /// The address is normalised by the register into the one form the account records, and a
+    /// plain `http` address is refused rather than upgraded. Where a container is open the
+    /// server and user name go to the registry and the password to the credential store, and
+    /// nowhere else (NFR-23); an account whose password could not be stored is removed again,
+    /// because the next launch could not reach it. The account starts read-only, like every
+    /// other (D-110).
+    ///
+    /// # Errors
+    /// The kind is not one this build has or is not added by password; the address, user name
+    /// or password is unusable; the label is taken; or the account or its credential could not
+    /// be stored.
+    pub fn add_password_account(
+        &mut self,
+        name: &str,
+        kind: sift_registry::ProviderKind,
+        server: &str,
+        username: &str,
+        password: &str,
+    ) -> Result<AccountId, String> {
+        let descriptor = sift_registry::by_id(kind.as_str())
+            .filter(|d| d.authentication == sift_registry::Authentication::Password)
+            .ok_or_else(|| format!("{kind} is not added with a password"))?;
+        let username = username.trim();
+        if username.is_empty() {
+            return Err("a user name is needed".to_owned());
+        }
+        // Basic authentication separates the two with a colon, so a name holding one would be
+        // read by the server as a different name and a different password.
+        if username.contains(':') {
+            return Err("a user name may not contain a colon".to_owned());
+        }
+        if password.is_empty() {
+            return Err("a password is needed".to_owned());
+        }
+        let address = descriptor.server_address(server)?;
+        let adapter = descriptor.connect_to_server(&address, username, password)?;
+        let id = self.add_account_of_kind(name, adapter, kind.as_str())?;
+        let server = container::Server {
+            address,
+            username: username.to_owned(),
+        };
+        if let Some(container) = self.container.as_mut() {
+            let stored = container.set_server(id, &server).and_then(|()| {
+                self.broker
+                    .store()
+                    .write(id, sift_credentials::store::Item::Password, password)
+                    .map_err(|e| e.to_string())
+            });
+            if let Err(why) = stored {
+                let _ = self.forget_account(name);
+                return Err(why);
+            }
+        }
+        self.account(name)?.server = Some(server);
+        Ok(id)
+    }
+
+    /// FR-2 for a password account — a new password, for one whose password was refused or
+    /// changed on the server.
+    ///
+    /// It replaces the stored one, ends *needs authentication*, and reaches the adapter: now
+    /// where it is held, or when the job it is lent to gives it back. Nothing is sent here;
+    /// the next sync is what learns whether the server accepts it.
+    ///
+    /// # Errors
+    /// There is no such account, it is not added by password, the password is empty, or the
+    /// credential store refused.
+    pub fn set_password(&mut self, name: &str, password: &str) -> Result<(), String> {
+        let account = self.account(name)?;
+        if !takes_password(&account.kind) {
+            return Err(format!("`{name}` does not sign in with a password"));
+        }
+        if password.is_empty() {
+            return Err("a password is needed".to_owned());
+        }
+        let id = account.id;
+        if self.container.is_some() {
+            self.broker
+                .store()
+                .write(id, sift_credentials::store::Item::Password, password)
+                .map_err(|e| e.to_string())?;
+        }
+        let account = self.account(name)?;
+        account.needs_authentication = false;
+        match account.adapter.as_ref() {
+            Some(adapter) => adapter.present_credential(password),
+            None if account.lent => account.fresh_password = Some(password.to_owned()),
+            // Reconnected from the credential store when it is next needed.
+            None => {}
+        }
+        Ok(())
+    }
+
+    /// A password account's password was refused by its server: FR-2's *needs
+    /// authentication*, latched.
+    ///
+    /// **Only for a password account, and only on the adapter's own classification of an
+    /// explicit refusal** — a transport failure or an answer that does not parse never reaches
+    /// here (D-88). A token account is not latched by this: a refused token is the one the
+    /// next refresh replaces, and its own refusal latches in [`Self::reconnect`].
+    ///
+    /// A password entered while the refused request was out is not overruled by it: the
+    /// refusal was of the one it replaces.
+    fn password_refused(&mut self, id: AccountId) {
+        if let Some(account) = self.by_id(id)
+            && takes_password(&account.kind)
+            && account.fresh_password.is_none()
+        {
+            account.needs_authentication = true;
+        }
     }
 
     /// Hold the address with the account, and persist it where there is a registry.
@@ -903,6 +1032,8 @@ impl App {
                 // could be forgotten.
                 writes_enabled: false,
                 address: None,
+                server: None,
+                fresh_password: None,
                 subjects: BTreeMap::new(),
             },
         );
@@ -1075,6 +1206,35 @@ fn intersect(a: &Capabilities, b: &Capabilities) -> Capabilities {
     }
 }
 
+/// Whether an account of this recorded kind signs in with a password — FR-1's server-address
+/// kinds. Asked of the register, never answered from the kind's text.
+#[must_use]
+pub fn takes_password(kind: &str) -> bool {
+    sift_registry::by_persisted(kind)
+        .is_some_and(|d| d.authentication == sift_registry::Authentication::Password)
+}
+
+impl OpenAccount {
+    /// Refuse a conversation with the provider while this account's password stands refused.
+    ///
+    /// A refused password is refused again on every try, and a server that counts failed
+    /// sign-ins locks the account out for them. So nothing is sent — no sync, no flush, no
+    /// message opened, no attachment listed or saved — until a new one is entered
+    /// ([`App::set_password`]). Every path that reaches the adapter, lent or held, asks this
+    /// first.
+    ///
+    /// # Errors
+    /// The account signs in with a password and that password was refused.
+    pub fn may_send(&self, name: &str) -> Result<(), String> {
+        if self.needs_authentication && takes_password(&self.kind) {
+            return Err(format!(
+                "`{name}`'s password was refused, so nothing is sent until a new one is entered"
+            ));
+        }
+        Ok(())
+    }
+}
+
 /// Capability shapes, named by what they *are* rather than by who has them.
 ///
 /// D-12: everything above the adapter layer plans against capabilities, never provider
@@ -1202,6 +1362,38 @@ impl App {
                      it cannot be reached"
                 )
             })?;
+            if descriptor.authentication == sift_registry::Authentication::Password {
+                // FR-1's server account: no client and no refresh. Its server and user name
+                // are the registry's, its password the credential store's, and nothing is sent
+                // until the job that asked for the adapter uses it.
+                let account = self.account(name)?;
+                let id = account.id;
+                let server = account.server.clone().ok_or_else(|| {
+                    format!("`{name}` has no server recorded, so it cannot be reached")
+                })?;
+                let password = match self
+                    .broker
+                    .store()
+                    .read(id, sift_credentials::store::Item::Password)
+                {
+                    Ok(password) => password,
+                    Err(sift_credentials::store::StoreError::NotFound) => {
+                        // FR-2's prompt is what asks for it, and it is raised by this state:
+                        // without it the account could only be removed.
+                        self.account(name)?.needs_authentication = true;
+                        return Err(format!(
+                            "`{name}` has no stored password, so it cannot be reached. \
+                             Enter its password again."
+                        ));
+                    }
+                    Err(e) => return Err(e.to_string()),
+                };
+                let adapter = descriptor
+                    .connect_to_server(&server.address, &server.username, &password)
+                    .map_err(|e| e.to_string())?;
+                self.account(name)?.adapter = Some(adapter);
+                return Ok(());
+            }
             // A container written before the corpus had a kind of its own records a fixture
             // account as a provider. It has no credentials, and asking the store first is what
             // turns that into a sentence naming the account rather than a store error naming
@@ -1320,7 +1512,22 @@ impl App {
         // on, which is why the walk is caught at all. An account whose sync failed is an
         // account in a condition, not one that can never be reached again, and one left lent
         // to a job that has ended would be refused as busy for the life of the process.
-        hold.lock.with(|app| app.give_back(id, adapter));
+        //
+        // A refused password is latched in the same step, before the adapter is back, so a new
+        // password entered while this walk was out is what decides — see `password_refused`.
+        let refused = matches!(
+            &outcome,
+            Ok(Err(sift_sync::run::RunError::Provider {
+                failure: sift_provider::adapter::Failure::CredentialRefused,
+                ..
+            }))
+        );
+        hold.lock.with(|app| {
+            if refused {
+                app.password_refused(id);
+            }
+            app.give_back(id, adapter);
+        });
         match outcome {
             Ok(outcome) => outcome.map_err(|e| e.to_string()),
             Err(panic) => std::panic::resume_unwind(panic),
@@ -1349,6 +1556,8 @@ impl App {
         if self.account(name)?.lent {
             return Err(format!("`{name}` is already talking to its provider"));
         }
+        // Not once a minute with a password the server has already refused.
+        self.account(name)?.may_send(name)?;
         if self.account(name)?.adapter.is_none() {
             self.reconnect(name)?;
         }
@@ -1365,6 +1574,9 @@ impl App {
     /// and the adapter is dropped.
     fn give_back(&mut self, id: AccountId, adapter: Live) {
         if let Some(account) = self.by_id(id) {
+            if let Some(password) = account.fresh_password.take() {
+                adapter.present_credential(&password);
+            }
             account.adapter = Some(adapter);
             account.lent = false;
         }

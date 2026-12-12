@@ -21,3 +21,4 @@ sift-provider.workspace = true
 sift-http.workspace = true
 sift-gmail.workspace = true
 sift-graph.workspace = true
+sift-jmap.workspace = true

@@ -208,6 +208,7 @@ impl App {
     pub fn attachments(&mut self, id: LocalId) -> Result<Vec<Attachment>, String> {
         let (owner, remote) = self.remote_of(id)?;
         let account = self.account(&owner)?;
+        account.may_send(&owner)?;
         let adapter = account
             .adapter
             .as_ref()
@@ -287,6 +288,7 @@ impl App {
     pub fn write_attachment(&mut self, plan: &SavePlan) -> Result<(u64, Warning), String> {
         let (owner, remote) = self.remote_of(plan.message)?;
         let account = self.account(&owner)?;
+        account.may_send(&owner)?;
         let adapter = account
             .adapter
             .as_ref()

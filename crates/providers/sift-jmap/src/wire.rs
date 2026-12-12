@@ -149,6 +149,26 @@ impl Origin {
     }
 }
 
+/// The origin as an address: `https://host`, with the port where it is not 443 and an IPv6
+/// literal in brackets.
+///
+/// **What an account records**, so it reads back through [`Origin::parse`] as the origin it
+/// was written from — the form the person typed is normalised once, when the account is added.
+impl core::fmt::Display for Origin {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str("https://")?;
+        if self.host.contains(':') {
+            write!(f, "[{}]", self.host)?;
+        } else {
+            f.write_str(&self.host)?;
+        }
+        if self.port != 443 {
+            write!(f, ":{}", self.port)?;
+        }
+        Ok(())
+    }
+}
+
 /// `host` or `host:port`, with an IPv6 literal in brackets. The port defaults to 443.
 ///
 /// An unbracketed authority with more than one colon is an IPv6 literal written without its
@@ -1150,6 +1170,25 @@ mod tests {
             "",
         ] {
             assert!(Origin::parse(refused).is_err(), "{refused} was accepted");
+        }
+    }
+
+    #[test]
+    fn an_origin_written_out_reads_back_as_itself() {
+        // What an account records is the written form, so it must parse to the same origin.
+        for (typed, written) in [
+            ("Mail.Example.Test", "https://mail.example.test"),
+            (
+                "https://mail.example.test:443/",
+                "https://mail.example.test",
+            ),
+            ("mail.example.test:8443", "https://mail.example.test:8443"),
+            ("https://[fd00::1]:8443", "https://[fd00::1]:8443"),
+            ("[fd00::1]", "https://[fd00::1]"),
+        ] {
+            let origin = Origin::parse(typed).expect(typed);
+            assert_eq!(origin.to_string(), written);
+            assert_eq!(Origin::parse(&origin.to_string()), Ok(origin));
         }
     }
 

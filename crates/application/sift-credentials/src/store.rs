@@ -57,6 +57,12 @@ pub enum Item {
     /// erasure destroys it along with the current key — an account removed mid-rotation leaves
     /// neither generation readable.
     RetiringDatabaseKey,
+    /// The password of an account that authenticates with one — FR-1's server-address kinds.
+    ///
+    /// **Here and nowhere else** (NFR-23): the account's server address and user name are in
+    /// the registry, because neither is a secret, and this is the one thing that is. It is in
+    /// `ALL`, so FR-4's erasure destroys it with the rest of the account.
+    Password,
 }
 
 impl Item {
@@ -68,6 +74,7 @@ impl Item {
         Self::SupersededRefresh,
         Self::DatabaseKey,
         Self::RetiringDatabaseKey,
+        Self::Password,
     ];
 
     #[must_use]
@@ -79,6 +86,7 @@ impl Item {
             Self::SupersededRefresh => "superseded-refresh",
             Self::DatabaseKey => "database-key",
             Self::RetiringDatabaseKey => "retiring-database-key",
+            Self::Password => "password",
         }
     }
 }
@@ -379,13 +387,14 @@ mod tests {
                 | Item::SupersededAccess
                 | Item::SupersededRefresh
                 | Item::DatabaseKey
-                | Item::RetiringDatabaseKey => true,
+                | Item::RetiringDatabaseKey
+                | Item::Password => true,
             };
             assert!(covered);
         }
         assert_eq!(
             Item::ALL.len(),
-            6,
+            7,
             "a variant was added to the enum without joining the enumeration erasure walks"
         );
         let mut names: Vec<&str> = Item::ALL.iter().map(|i| i.name()).collect();
@@ -418,6 +427,15 @@ mod tests {
         // crash between receiving a new pair and using it would leave the account with a
         // token the provider has already invalidated and no way back.
         assert!(Item::ALL.contains(&Item::SupersededRefresh));
+    }
+
+    #[test]
+    fn a_password_is_held_in_the_store_and_erased_with_the_account() {
+        // NFR-23 and FR-4: a password account's secret is an item like any other, under the
+        // account's identity, so removing the account destroys it by the same enumeration.
+        assert!(Item::ALL.contains(&Item::Password));
+        let key = key_for(AccountId::from_u128(4), Item::Password);
+        assert!(key.ends_with("/password"), "{key}");
     }
 
     #[test]

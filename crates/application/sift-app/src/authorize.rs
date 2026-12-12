@@ -55,6 +55,17 @@ pub fn offered<'a>(
     })
 }
 
+/// Every kind a shell may offer that is added by server address, user name and password —
+/// FR-1's other flow.
+///
+/// **Always offered**: such a kind has no OAuth client to be missing, so the rule that drops a
+/// kind with none does not apply. Its flow is [`crate::App::add_password_account`].
+pub fn password_kinds() -> impl Iterator<Item = &'static sift_registry::Descriptor> {
+    sift_registry::KINDS
+        .iter()
+        .filter(|d| d.authentication == sift_registry::Authentication::Password)
+}
+
 /// Where the callback comes back to — D-36's registered URI scheme, as the client requires it.
 ///
 /// **Not a loopback address.** NFR-24 admits no listening socket for any purpose, and D-36
@@ -202,6 +213,20 @@ mod tests {
         distinct.sort();
         distinct.dedup();
         assert_eq!(hosts.len(), distinct.len(), "{hosts:?}");
+    }
+
+    #[test]
+    fn a_password_kind_is_offered_with_no_client_and_never_as_a_browser_sign_in() {
+        assert!(password_kinds().count() >= 1);
+        let browser: Vec<_> = offered(|_| true).map(|d| d.kind).collect();
+        for d in password_kinds() {
+            assert!(!browser.contains(&d.kind), "{}", d.kind);
+            assert!(registration(d.kind, "c").is_err(), "{}", d.kind);
+            assert!(crate::takes_password(d.kind.as_str()));
+        }
+        for d in offered(|_| true) {
+            assert!(!crate::takes_password(d.kind.as_str()), "{}", d.kind);
+        }
     }
 
     #[test]

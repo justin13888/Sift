@@ -1988,6 +1988,7 @@ dependencies = [
  "sift-gmail",
  "sift-graph",
  "sift-http",
+ "sift-jmap",
  "sift-provider",
 ]
 
