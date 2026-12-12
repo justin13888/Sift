@@ -63,7 +63,7 @@ This is the first release, so everything is new. Sift can:
   account survives a restart (FR-1, FR-2).
 - Show a unified inbox across accounts, with a message list and a reader (FR-6, FR-7).
 - Render HTML mail with scripts disabled in the engine and remote content blocked. A bar outside
-  the message says what was blocked, and can load it once or always for that sender (FR-8,
+  the message says what was blocked, and can load a message's images once when you ask (FR-8,
   FR-29, NFR-20).
 - Adapt a light message to dark mode, following the system's *Increase contrast* setting (FR-31).
 - Save attachments. A saved file is marked as downloaded, so macOS checks it before it opens
@@ -133,10 +133,13 @@ issue number is where the fix is tracked.
 
 **Reading**
 
-- **Some menu items are always unavailable:** *Move to Folder…*, *Expand Thread*, *Collapse
-  Thread*, *Show Plain Text*, *Show Raw Source*, *Always Load Images From Sender*, *Next Folder*,
-  *Previous Folder* and *Search This Folder*. Conversations cannot be expanded in the list. To
-  load a sender's images, use *Always Load From This Sender* in the bar above the message (#195).
+- **Some menu items never appear.** *Move to Folder…*, *Next Folder*, *Previous Folder* and
+  *Search This Folder* wait on the folder list (#196). *Show Plain Text* and *Show Raw Source*
+  wait on FR-9's two views (#197). *Expand Thread* and *Collapse Thread* wait on thread rows in
+  the list (#199).
+- **Images can be loaded once, but not always for a sender.** No sender is verified yet, so
+  neither *Always Load Images From Sender* nor the bar's *Always Load From This Sender* appears
+  (#198).
 - **Signed and encrypted mail is not verified or decrypted.** S/MIME and OpenPGP are deferred,
   and no release plans them yet (#28).
 - **Only Sift's own email-tracking list blocks content.** EasyList and EasyPrivacy are not bundled
