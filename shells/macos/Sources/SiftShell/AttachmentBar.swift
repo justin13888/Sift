@@ -181,18 +181,22 @@ final class AttachmentBar: NSView {
                 return
             }
             // NFR-49: checked and applied on every save, and an absence is said rather than
-            // left for the user to assume they are protected.
-            guard Provenance.mark(URL(fileURLWithPath: finalPath)) else {
-                AttachmentBar.report(
+            // left for the user to assume they are protected. When the marking fails, FR-10's
+            // warning is the only protection left, so the two are said together, never one
+            // in place of the other.
+            let marked = Provenance.mark(URL(fileURLWithPath: finalPath))
+            var parts: [String] = []
+            if !marked {
+                parts.append(
                     "Saved, but macOS did not accept the downloaded-from-the-internet marking, "
-                        + "so it will not check this file when you open it.",
-                    on: window)
-                return
+                        + "so it will not check this file when you open it.")
             }
             if outcome.warning != 0 {
-                AttachmentBar.report(
-                    "Saved. \(AttachmentBar.why(outcome.warning)) Sift will not open it for you.",
-                    on: window)
+                if marked { parts.append("Saved.") }
+                parts.append("\(AttachmentBar.why(outcome.warning)) Sift will not open it for you.")
+            }
+            if !parts.isEmpty {
+                AttachmentBar.report(parts.joined(separator: " "), on: window)
             }
         }
     }
