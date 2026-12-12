@@ -24,6 +24,12 @@ final class ReaderViewController: NSViewController {
     private let attachments = AttachmentBar(frame: .zero)
     private let empty = NSTextField(labelWithString: "No message selected")
     private let body = BodyView(frame: .zero)
+    /// FR-9's plain-text view, in place of the body when asked for. **A native text view, never
+    /// the body view**: the text crosses the boundary as inert text and is drawn as text, so it
+    /// reaches no engine, runs nothing and fetches nothing — N-1 and the no-script rule hold
+    /// by construction rather than by escaping.
+    private let plainScroll = NSTextView.scrollableTextView()
+    private var plainText: NSTextView { plainScroll.documentView as! NSTextView }
     /// FR-24's find-in-message, as native chrome above the body — D-116. Hidden until asked
     /// for, and hidden again with every new message: a find is about one message.
     private let findField = NSSearchField()
@@ -73,6 +79,26 @@ final class ReaderViewController: NSViewController {
         sealedNotice.translatesAutoresizingMaskIntoConstraints = false
         sealedNotice.isHidden = true
 
+        // Read-only, plain, and with nothing detected: a link the view turned clickable would
+        // be a navigation that skipped FR-30's confirmation, and data detectors read the text
+        // for things to act on, which is the body view's job and not this one's.
+        plainText.isEditable = false
+        plainText.isSelectable = true
+        plainText.isRichText = false
+        plainText.importsGraphics = false
+        plainText.isAutomaticLinkDetectionEnabled = false
+        plainText.isAutomaticDataDetectionEnabled = false
+        plainText.usesFindBar = true
+        plainText.font = .monospacedSystemFont(
+            ofSize: NSFont.systemFontSize, weight: .regular)
+        plainText.textColor = .labelColor
+        plainText.drawsBackground = false
+        plainText.textContainerInset = NSSize(width: 20, height: 16)
+        plainText.setAccessibilityLabel("Message as plain text")
+        plainScroll.drawsBackground = false
+        plainScroll.translatesAutoresizingMaskIntoConstraints = false
+        plainScroll.isHidden = true
+
         let header = NSStackView(views: [subject, sender, received, failure, unsubscribe])
         header.orientation = .vertical
         header.alignment = .leading
@@ -109,7 +135,7 @@ final class ReaderViewController: NSViewController {
         body.translatesAutoresizingMaskIntoConstraints = false
 
         let column = NSStackView(views: [
-            header, blockedBar, findBar, sealedNotice, body, attachments,
+            header, blockedBar, findBar, sealedNotice, body, plainScroll, attachments,
         ])
         column.orientation = .vertical
         column.alignment = .leading
@@ -118,6 +144,7 @@ final class ReaderViewController: NSViewController {
         column.setHuggingPriority(.defaultLow, for: .vertical)
         // The body takes what is left; the bars take what they need.
         column.setVisibilityPriority(.mustHold, for: body)
+        column.setVisibilityPriority(.mustHold, for: plainScroll)
 
         let container = NSView()
         container.addSubview(column)
@@ -136,6 +163,7 @@ final class ReaderViewController: NSViewController {
             sealedNotice.trailingAnchor.constraint(equalTo: column.trailingAnchor, constant: -24),
             attachments.widthAnchor.constraint(equalTo: column.widthAnchor),
             body.widthAnchor.constraint(equalTo: column.widthAnchor),
+            plainScroll.widthAnchor.constraint(equalTo: column.widthAnchor),
             empty.centerXAnchor.constraint(equalTo: container.centerXAnchor),
             empty.centerYAnchor.constraint(equalTo: container.centerYAnchor),
         ])
@@ -172,6 +200,7 @@ final class ReaderViewController: NSViewController {
         blockedBar.isHidden = true
         attachments.isHidden = true
         body.isHidden = true
+        hidePlainText()
         empty.isHidden = false
         links = []
         closeFindBar()
@@ -183,6 +212,15 @@ final class ReaderViewController: NSViewController {
     /// the query so a new one can be typed over it, which is what the platform's own find does.
     func beginFind() {
         _ = view
+        // The plain-text view finds with the text system's own bar: the text is native, so
+        // the platform's find applies to it directly and the body's bar has nothing to search.
+        if !plainScroll.isHidden {
+            view.window?.makeFirstResponder(plainText)
+            let show = NSMenuItem()
+            show.tag = NSTextFinder.Action.showFindInterface.rawValue
+            plainText.performTextFinderAction(show)
+            return
+        }
         guard showing != nil, !body.isHidden else {
             NSSound.beep()
             return
@@ -207,6 +245,7 @@ final class ReaderViewController: NSViewController {
     /// is shown: there is nothing in the reader to put the keyboard on.
     var focusTarget: NSView? {
         _ = view
+        if !plainScroll.isHidden { return plainText }
         return body.isHidden ? nil : body.keyboardTarget
     }
 
@@ -295,6 +334,41 @@ final class ReaderViewController: NSViewController {
         show(showing, app: app)
     }
 
+    /// FR-9's plain-text view, per message, like the transform: a different message opens
+    /// rendered, because carrying the choice into the next one would make it a mode.
+    private var plain = false
+
+    /// `read.show-plain-text` — show the open message as plain text, or back as rendered.
+    ///
+    /// The document is opened again either way, so the text and the rendering always describe
+    /// the same open, and the token on screen is the one the view was drawn from.
+    func togglePlainText(app: OpaquePointer?) {
+        _ = view
+        guard showing != nil else {
+            NSSound.beep()
+            return
+        }
+        plain.toggle()
+        closeFindBar()
+        show(showing, app: app)
+    }
+
+    /// Put the rendered view back, emptying the text so nothing of a message outlives it.
+    private func hidePlainText() {
+        plainScroll.isHidden = true
+        plainText.string = ""
+    }
+
+    /// The open document's text, as `sift_document_text` hands it over. `nil` where the layer
+    /// refused, which a revoked token is the only way to cause.
+    private static func documentText(app: OpaquePointer, token: String) -> String? {
+        var text = SiftStr()
+        let ok = SiftText.withBytes(token) { ptr, len in
+            sift_document_text(UnsafeMutablePointer(app), ptr, len, &text) == Ok
+        }
+        return ok ? ReaderViewController.string(text) : nil
+    }
+
     /// The system's increased-contrast preference, read at every open rather than cached, so
     /// a document always reflects the setting as it was when it was rendered.
     private static var increasedContrast: Bool {
@@ -352,6 +426,7 @@ final class ReaderViewController: NSViewController {
         guard let row else {
             showing = nil
             dark = false
+            plain = false
             openToken = nil
             openApp = nil
             openContrast = nil
@@ -363,6 +438,7 @@ final class ReaderViewController: NSViewController {
         // A find is about one message too, so the bar closes with it.
         if showing?.id.same(as: row.id) != true {
             dark = false
+            plain = false
             closeFindBar()
         }
         showing = row
@@ -382,6 +458,7 @@ final class ReaderViewController: NSViewController {
         guard let app else {
             failure.isHidden = true
             sealedNotice.isHidden = true
+            hidePlainText()
             blockedBar.isHidden = true
             attachments.isHidden = true
             body.clear()
@@ -404,6 +481,7 @@ final class ReaderViewController: NSViewController {
             failure.isHidden = false
             failure.stringValue = "This message could not be displayed."
             sealedNotice.isHidden = true
+            hidePlainText()
             blockedBar.isHidden = true
             attachments.isHidden = true
             body.clear()
@@ -427,6 +505,9 @@ final class ReaderViewController: NSViewController {
         {
             sealedNotice.stringValue = notice
             sealedNotice.isHidden = false
+            // Nothing of the message is readable, so there is no text to show either: the
+            // notice stands in for both views.
+            hidePlainText()
             links = []
             blockedBar.isHidden = true
             unsubscribe.isHidden = true
@@ -436,6 +517,26 @@ final class ReaderViewController: NSViewController {
             return
         }
         sealedNotice.isHidden = true
+
+        // FR-9's plain-text view. The body view is handed an empty document under this token,
+        // as for a sealed message, so the token is revoked at the next navigation like any
+        // other and nothing is fetched for a rendering nobody sees — which is also why the
+        // blocked-content bar is hidden: there is nothing on screen to load images into.
+        if plain, let text = ReaderViewController.documentText(app: app, token: token) {
+            links = []
+            blockedBar.isHidden = true
+            body.isHidden = true
+            plainText.string = text
+            plainScroll.isHidden = false
+            plainText.scrollToBeginningOfDocument(nil)
+            attachments.show(app: app, message: row.id)
+            showUnsubscribe(app: app, token: token, declared: document.has_unsubscribe != 0)
+            body.show(html: "", token: token, app: app)
+            return
+        }
+        plain = false
+        hidePlainText()
+        body.isHidden = false
 
         // Native chrome, never markup. Every number here comes from the layer, and a number a
         // sender could write would not be a number.
@@ -470,7 +571,7 @@ final class ReaderViewController: NSViewController {
         case UInt32(SIFT_SCHEME_OPENPGP): name = "OpenPGP"
         default: name = ""
         }
-        let rest = "You can still view the raw source and save its attachments."
+        let rest = "You can still save its attachments."
         switch state {
         case UInt32(SIFT_SEALED_ENCRYPTED):
             let with = name.isEmpty ? "" : " with \(name)"
