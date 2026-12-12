@@ -1,0 +1,43 @@
+{
+  "request": {
+    "methodCalls": [
+      [
+        "Email/set",
+        {
+          "accountId": "d333333",
+          "destroy": [
+            "qaaaaae",
+            "zzzzzzz"
+          ]
+        },
+        "u"
+      ]
+    ],
+    "using": [
+      "urn:ietf:params:jmap:core",
+      "urn:ietf:params:jmap:mail"
+    ]
+  },
+  "response": {
+    "methodResponses": [
+      [
+        "Email/set",
+        {
+          "accountId": "d333333",
+          "destroyed": [
+            "qaaaaae"
+          ],
+          "newState": "sbi",
+          "notDestroyed": {
+            "zzzzzzz": {
+              "type": "notFound"
+            }
+          },
+          "oldState": "sbe"
+        },
+        "u"
+      ]
+    ],
+    "sessionState": "12a06551"
+  }
+}

@@ -1,0 +1,62 @@
+{
+  "request": {
+    "methodCalls": [
+      [
+        "Email/set",
+        {
+          "accountId": "d333333",
+          "update": {
+            "eaaaaab": {
+              "mailboxIds/a": null,
+              "mailboxIds/h": true
+            },
+            "maaaaad": {
+              "keywords/receipts": true
+            },
+            "qaaaaae": {
+              "mailboxIds": {
+                "b": true
+              }
+            },
+            "uaaaaaf": {
+              "keywords/$seen": true
+            },
+            "zzzzzzz": {
+              "keywords/$flagged": true
+            }
+          }
+        },
+        "u"
+      ]
+    ],
+    "using": [
+      "urn:ietf:params:jmap:core",
+      "urn:ietf:params:jmap:mail"
+    ]
+  },
+  "response": {
+    "methodResponses": [
+      [
+        "Email/set",
+        {
+          "accountId": "d333333",
+          "newState": "sbe",
+          "notUpdated": {
+            "zzzzzzz": {
+              "type": "notFound"
+            }
+          },
+          "oldState": "sba",
+          "updated": {
+            "eaaaaab": null,
+            "maaaaad": null,
+            "qaaaaae": null,
+            "uaaaaaf": null
+          }
+        },
+        "u"
+      ]
+    ],
+    "sessionState": "12a06551"
+  }
+}
