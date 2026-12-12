@@ -2374,11 +2374,12 @@ pub extern "C" fn sift_run_scheduled(ticket: u64) {
 
 /// FR-21's server half, on the worker: ask, then hop the answer to the shell's loop.
 ///
-/// **Under the session, settled.** [`sift_app::App::search_with_server`] takes the whole
-/// application for its walk, so it waits — with the session released — for any account's
-/// adapter that another job has out, and then holds the session across the provider round
-/// trips. The cost is D-122's: a gesture on the shell's loop made during a server search
-/// waits for that search, bounded by L-32 and the HTTP client's own deadlines.
+/// **Held a step at a time** — D-122. [`sift_app::App::search_with_server_held`] lends each
+/// account's adapter for its conversation and takes the session only for the plan, the store
+/// reads, the ingest and the merge, so a gesture on the shell's loop made during a server
+/// search waits for a store step rather than for the provider. An account whose adapter is
+/// already out — a flush the shell's loop started — is refused as busy, as D-122 refuses a
+/// second job, and the report says its half was skipped.
 ///
 /// A request superseded before this reached it is not sent: nothing leaves the process for a
 /// query nobody is looking at any more.
@@ -2395,30 +2396,28 @@ fn search_now(layer: &Layer) {
     if layer.search_generation.load(Ordering::SeqCst) != request.generation {
         return;
     }
-    let report = layer.session_settled().ok().and_then(|mut session| {
-        let named = if request.account == 0 {
-            None
-        } else {
-            Some(
-                session
-                    .app()
-                    .accounts()
-                    .find(|(_, a)| a.id.as_u128() == request.account)
-                    .map(|(name, _)| name.clone())?,
-            )
-        };
-        session
-            .app_mut()
-            .search_with_server_in(
-                &request.query,
-                named.as_deref(),
-                (request.folder != 0).then_some(request.folder),
-                request.limit,
-            )
-            .ok()
+    let mut held = crate::layer::Held::new(layer);
+    let named = if request.account == 0 {
+        Some(None)
+    } else {
+        sift_app::Locked::with(&mut held, |app| {
+            app.accounts()
+                .find(|(_, a)| a.id.as_u128() == request.account)
+                .map(|(name, _)| Some(name.clone()))
+        })
+        .flatten()
+    };
+    // `Held` notifies a waiter after every step, which is where an adapter comes back.
+    let report = named.and_then(|named| {
+        sift_app::App::search_with_server_held(
+            &mut held,
+            &request.query,
+            named.as_deref(),
+            (request.folder != 0).then_some(request.folder),
+            request.limit,
+        )
+        .ok()
     });
-    // A step may have handed an adapter back; a waiter re-checks for itself.
-    layer.returned.notify_all();
     if let Ok(mut pending) = layer.server_search.lock() {
         pending.done = Some((request.generation, report));
     }
