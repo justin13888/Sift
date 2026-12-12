@@ -15,7 +15,7 @@ workspace = true
 sift-foundation.workspace = true
 sift-provider.workspace = true
 sift-store.workspace = true
-rusqlite = { version = "0.37", features = ["bundled", "blob"] }
+rusqlite = { version = "0.41", features = ["bundled", "blob"] }
 # D-44's corroborating digest. The same hash D-23 chose for content addressing, for the
 # same reason — no hardware mandate, no C toolchain.
 blake3 = { version = "1", default-features = false, features = ["pure", "std"] }
