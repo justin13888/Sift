@@ -243,6 +243,21 @@ The rule that a build failing on the floor is a defect rather than an invitation
 still holds — it is about **Sift's own code**. When a vendored dependency genuinely needs
 more, the floor moves, deliberately, with the reason written down. This is that.
 
+**1.88 to 1.89, with `rusqlite` 0.41 (#171).** RUSTSEC-2026-0459 is fixed first in
+`libsqlite3-sys` 0.39, and the first `rusqlite` built on it, 0.41, declares 1.89. This time the
+floor was declared, so it showed up in the resolve rather than as a failed build. Holding the old
+floor would have meant keeping an engine with a known advisory under the store, so the floor
+moved instead.
+
+The same upgrade brings `rsqlite-vfs` and `sqlite-wasm-rs` into the resolve. Both are
+dependencies of `libsqlite3-sys` for wasm targets only, and neither is built for any of D-46's
+targets.
+
+`rustls` is held at 0.23.47, which clears all four of its advisories. 0.23.48 deprecates
+`crypto::ring::default_provider` and `ClientConfig::builder`, both of which `sift-http` calls, and
+`clippy -D warnings` would then fail. Moving off them affects the provider choice recorded below,
+so it is tracked in #184 and not done as part of an advisory upgrade.
+
 ## The TLS stack, and the trust store D-30 requires
 
 `rustls`, `ring`, `rustls-platform-verifier` and the platform crates under them arrived with
