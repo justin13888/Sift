@@ -191,6 +191,9 @@ pub(crate) struct Layer {
     pub(crate) provider_rows: Mutex<Vec<crate::entry::SiftProvider<'static>>>,
     /// The last account setting read back, held for the string handed out.
     pub(crate) account_setting_value: Mutex<String>,
+    /// D-89's last answer — the label of an account on the same mailbox — held for the string
+    /// handed out.
+    pub(crate) same_mailbox: Mutex<String>,
     /// D-49's condition, per account, as the shell was last told it.
     ///
     /// **What makes the push a push.** The condition is computable at any moment and a shell

@@ -44,6 +44,10 @@ pub struct Registered {
     pub display_name: String,
     /// Whether the user has authorised Sift to change this mailbox. **Default false.**
     pub writes_enabled: bool,
+    /// The address the provider said the mailbox answers to at sign-in — D-89's warning and
+    /// FR-4's narrowed revocation read it. **Corroboration, never identity** (D-44): nothing
+    /// is keyed on it, and `None` means unknown, which both readers treat conservatively.
+    pub address: Option<String>,
 }
 
 /// The installation's own directory and registry.
@@ -124,7 +128,10 @@ impl Container {
                  -- The account is watched until the user says otherwise. Here rather than in
                  -- the account's own store, which is discardable: a security flag whose safe
                  -- state can be flipped by deleting a file is not a flag.
-                 writes_enabled INTEGER NOT NULL DEFAULT 0
+                 writes_enabled INTEGER NOT NULL DEFAULT 0,
+                 -- D-89's corroborating address, read at sign-in. Never a key (D-44): NULL is
+                 -- unknown, and nothing joins or indexes on it.
+                 address        TEXT
              ) STRICT;
              CREATE TABLE IF NOT EXISTS ordinal_watermark (
                  -- One row. The highest ordinal ever issued, which is *not* the highest in
@@ -158,6 +165,7 @@ impl Container {
              ) STRICT;",
         )
         .map_err(|e| format!("the registry schema: {e}"))?;
+        add_address_column(&conn)?;
         Ok(conn)
     }
 
@@ -183,7 +191,7 @@ impl Container {
         let mut statement = self
             .registry
             .prepare(
-                "SELECT id, ordinal, kind, display_name, writes_enabled
+                "SELECT id, ordinal, kind, display_name, writes_enabled, address
                  FROM account ORDER BY ordinal",
             )
             .map_err(|e| e.to_string())?;
@@ -197,6 +205,7 @@ impl Container {
                     kind: r.get(2)?,
                     display_name: r.get(3)?,
                     writes_enabled: r.get::<_, i64>(4)? != 0,
+                    address: r.get(5)?,
                 })
             })
             .map_err(|e| e.to_string())?;
@@ -250,7 +259,26 @@ impl Container {
             kind: kind.to_owned(),
             display_name: display_name.to_owned(),
             writes_enabled: false,
+            address: None,
         })
+    }
+
+    /// Record the address a sign-in read for an account — D-89's corroboration.
+    ///
+    /// # Errors
+    /// The registry refused, or there is no such account.
+    pub fn set_address(&mut self, id: AccountId, address: Option<&str>) -> Result<(), String> {
+        let changed = self
+            .registry
+            .execute(
+                "UPDATE account SET address = ?2 WHERE id = ?1",
+                rusqlite::params![id.as_u128().to_be_bytes().to_vec(), address],
+            )
+            .map_err(|e| e.to_string())?;
+        if changed == 0 {
+            return Err(format!("no account {id} in the registry"));
+        }
+        Ok(())
     }
 
     /// Authorise writes for an account, or withdraw the authorisation.
@@ -685,4 +713,49 @@ fn be_u128(bytes: &[u8]) -> u128 {
     let n = bytes.len().min(16);
     out[16 - n..].copy_from_slice(&bytes[..n]);
     u128::from_be_bytes(out)
+}
+
+/// D-89's corroborating address, added after the account table first shipped.
+///
+/// A registry written before it gains the column here rather than at `CREATE`, and its
+/// accounts read as "address unknown" — the conservative answer everywhere it is read. A
+/// registry that already has it is left alone, so this runs at every open.
+fn add_address_column(conn: &Connection) -> Result<(), String> {
+    let present: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM pragma_table_info('account') WHERE name = 'address'",
+            [],
+            |r| r.get(0),
+        )
+        .map_err(|e| format!("the registry schema: {e}"))?;
+    if present == 0 {
+        conn.execute_batch("ALTER TABLE account ADD COLUMN address TEXT")
+            .map_err(|e| format!("the registry schema: {e}"))?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_registry_from_before_the_address_gains_it_as_unknown() {
+        let conn = Connection::open_in_memory().expect("open");
+        conn.execute_batch(
+            "CREATE TABLE account (
+                 id BLOB PRIMARY KEY NOT NULL, ordinal INTEGER NOT NULL UNIQUE,
+                 kind TEXT NOT NULL, display_name TEXT NOT NULL,
+                 writes_enabled INTEGER NOT NULL DEFAULT 0
+             ) STRICT;
+             INSERT INTO account (id, ordinal, kind, display_name) VALUES (x'01', 0, 'provider', 'work');",
+        )
+        .expect("the old schema");
+        add_address_column(&conn).expect("migrated");
+        add_address_column(&conn).expect("and again, which is every later open");
+        let address: Option<String> = conn
+            .query_row("SELECT address FROM account", [], |r| r.get(0))
+            .expect("read");
+        assert_eq!(address, None);
+    }
 }

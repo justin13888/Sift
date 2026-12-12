@@ -224,6 +224,14 @@ pub struct OpenAccount {
     /// account's one condition slot with a posture the user chose would hide a real fault
     /// behind it.
     pub writes_enabled: bool,
+    /// The address the provider said this mailbox answers to when it was signed in to — D-89.
+    ///
+    /// **Corroboration, never identity** (D-44): it raises the "appears to be already
+    /// configured" warning and lets FR-4's revocation tell a second mailbox of one provider
+    /// from the same one, and nothing is keyed on it. `None` is unknown — a capability shape,
+    /// the recorded corpus, an adapter that cannot say, or an account added before this was
+    /// read — and both readers treat unknown as "might be the same mailbox".
+    pub address: Option<String>,
     /// The subject of each ingested message, so the harness can print something a person
     /// recognises. A shell would read this from the store; keeping it here keeps the
     /// harness's own printing out of the store's query paths.
@@ -600,6 +608,7 @@ impl App {
                     // in to an account that works is a prompt they learn to dismiss.
                     needs_authentication: false,
                     writes_enabled: row.writes_enabled,
+                    address: row.address.clone(),
                     subjects: BTreeMap::new(),
                 },
             );
@@ -626,6 +635,11 @@ impl App {
     /// against. It is the register's opaque string, persisted and handed back, never branched
     /// on here.
     ///
+    /// **The mailbox's address is read here, once** — this is the sign-in, and the adapter
+    /// has just been handed its first token. D-89's warning and FR-4's revocation read it
+    /// later; see [`OpenAccount::address`]. A provider that cannot say, or a request that
+    /// fails, leaves it unknown rather than failing a sign-in that has already succeeded.
+    ///
     /// # Errors
     /// The account could not be created.
     pub fn add_provider_account(
@@ -634,7 +648,53 @@ impl App {
         kind: sift_registry::ProviderKind,
         adapter: Live,
     ) -> Result<AccountId, String> {
-        self.add_account_of_kind(name, adapter, kind.as_str())
+        let address = adapter.mailbox_address().ok().flatten();
+        let id = self.add_account_of_kind(name, adapter, kind.as_str())?;
+        self.record_address(name, id, address);
+        Ok(id)
+    }
+
+    /// Hold the address with the account, and persist it where there is a registry.
+    ///
+    /// A refused registry write is not a refused account: the next run reads the address as
+    /// unknown, which is the conservative answer.
+    fn record_address(&mut self, name: &str, id: AccountId, address: Option<String>) {
+        if let Some(container) = self.container.as_mut() {
+            let _ = container.set_address(id, address.as_deref());
+        }
+        if let Some(account) = self.accounts.get_mut(name) {
+            account.address = address;
+        }
+    }
+
+    /// D-89 — the other accounts that appear to be the same mailbox as this one.
+    ///
+    /// **"Appear to be"**: an address match is corroboration, not proof (D-44), so this raises
+    /// a warning and never a refusal. Compared case-insensitively, because the domain is and a
+    /// provider that reports the local part in another case still means the same mailbox. An
+    /// account whose address is unknown matches nothing here: a warning on no evidence is one
+    /// a person learns to dismiss.
+    ///
+    /// **Across provider kinds, deliberately** — unlike `App::revocation_for`, which looks
+    /// only within one kind. An address names one mailbox whichever protocol reaches it, so a
+    /// mailbox added once through one kind and again through another is the duplicate D-89
+    /// warns about. Revocation is narrower because what it protects is a *grant*, and a grant
+    /// belongs to one provider's client: another kind's account holds a different one.
+    #[must_use]
+    pub fn same_mailbox(&self, name: &str) -> Vec<String> {
+        let Some(mine) = self.accounts.get(name).and_then(|a| a.address.as_deref()) else {
+            return Vec::new();
+        };
+        self.accounts
+            .iter()
+            .filter(|(other, a)| {
+                other.as_str() != name
+                    && a.address
+                        .as_deref()
+                        .is_some_and(|theirs| theirs.eq_ignore_ascii_case(mine))
+            })
+            .map(|(other, _)| other.clone())
+            .collect()
     }
 
     /// Configure the OAuth clients from the shell's statement of them: one `kind=client` per
@@ -842,6 +902,7 @@ impl App {
                 // and it is the default at construction rather than at a call site that
                 // could be forgotten.
                 writes_enabled: false,
+                address: None,
                 subjects: BTreeMap::new(),
             },
         );
@@ -1510,21 +1571,29 @@ impl App {
     ///   endpoint, or this build has no client for it — nothing to send, or nothing to send
     ///   it as;
     /// - there is no container, which is the scratch mode, where nothing was ever stored;
-    /// - **another open account has the same kind.** A grant belongs to a client and a
-    ///   person, not to a Sift account, and a provider that revokes a token revokes the grant
-    ///   it came from — so revoking here would sign out the *other* account whenever the two
-    ///   are one mailbox, which is precisely the replace-after-re-authentication case. No
-    ///   address crosses this layer to tell a second mailbox from the same one, so the rule is
-    ///   the conservative one: a grant left standing is revocable from the provider's own
-    ///   console, and an account signed out behind the user's back is not recoverable at all.
+    /// - **another open account of the same kind may be the same mailbox.** A grant belongs
+    ///   to a client and a person, not to a Sift account, and a provider that revokes a token
+    ///   revokes the grant it came from — so revoking here would sign out the *other* account
+    ///   whenever the two are one mailbox, which is precisely the replace-after-re-
+    ///   authentication case. Each sign-in reads the mailbox's address (D-89), so a second
+    ///   mailbox of one provider is told apart from the same one; where either address is
+    ///   unknown, the rule is the conservative one: a grant left standing is revocable from
+    ///   the provider's own console, and an account signed out behind the user's back is not
+    ///   recoverable at all.
     fn revocation_for(&self, id: AccountId, kind: &str) -> Option<Revocation> {
         self.container.as_ref()?;
         let descriptor = sift_registry::by_persisted(kind)?;
+        let mine = self
+            .accounts
+            .values()
+            .find(|a| a.id == id)
+            .and_then(|a| a.address.as_deref());
         // Compared as resolved kinds rather than as the recorded strings, because a row written
         // before kinds were recorded names the same provider by a different string.
         if self.accounts.values().any(|other| {
             other.id != id
                 && sift_registry::by_persisted(&other.kind).map(|d| d.kind) == Some(descriptor.kind)
+                && may_be_one_mailbox(mine, other.address.as_deref())
         }) {
             return None;
         }
@@ -2417,6 +2486,18 @@ fn stored_capabilities(account: &Account) -> Option<Capabilities> {
     shape_named(std::str::from_utf8(&shape).ok()?).ok()
 }
 
+/// Whether two accounts of one provider might be the same mailbox, and so share a grant —
+/// FR-4's revocation question.
+///
+/// Only two *known, different* addresses say no. Unknown on either side is "might be", because
+/// the cost of guessing wrong is an account signed out behind the user's back.
+fn may_be_one_mailbox(mine: Option<&str>, theirs: Option<&str>) -> bool {
+    match (mine, theirs) {
+        (Some(a), Some(b)) => a.eq_ignore_ascii_case(b),
+        _ => true,
+    }
+}
+
 fn be_u128(bytes: &[u8]) -> u128 {
     let mut out = [0u8; 16];
     let n = bytes.len().min(16);
@@ -2482,6 +2563,23 @@ pub struct NewMail {
 mod tests {
     use super::*;
     use sift_sync::ingest::Arrival;
+
+    #[test]
+    fn only_two_known_different_addresses_let_a_grant_be_revoked() {
+        // FR-4 narrowed by D-89: a second mailbox of one provider is told apart from the same
+        // one, and unknown on either side is still "might be the same", which withholds.
+        assert!(!may_be_one_mailbox(
+            Some("a@example.test"),
+            Some("b@example.test")
+        ));
+        assert!(may_be_one_mailbox(
+            Some("a@example.test"),
+            Some("A@Example.TEST")
+        ));
+        assert!(may_be_one_mailbox(Some("a@example.test"), None));
+        assert!(may_be_one_mailbox(None, Some("a@example.test")));
+        assert!(may_be_one_mailbox(None, None));
+    }
 
     /// FR-23's filters, over two shape accounts that each hold an inbox (folder 1) and an
     /// archive (folder 2), with messages written as ingest would leave them.
