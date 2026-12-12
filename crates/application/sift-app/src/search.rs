@@ -246,7 +246,8 @@ impl App {
     ///
     /// An account whose adapter another job has out is not waited for: its half is skipped
     /// and the report says it is busy, as [`App::search_with_server_in`] has always said. An
-    /// account removed while its search was out contributes nothing.
+    /// account removed while its search was out — or between its plan and its request —
+    /// contributes nothing, and its half is skipped with a note rather than failing the search.
     ///
     /// # Errors
     /// As [`App::search_with_server_in`]; and the application could not be reached.
@@ -559,7 +560,10 @@ impl App {
         let lent = lock
             .with(
                 |app| -> Result<Result<(AccountId, crate::Live, usize), String>, String> {
-                    let account = app.account(name)?;
+                    // One removed since its plan was made costs its own half, not the search.
+                    let Ok(account) = app.account(name) else {
+                        return Ok(Err(failed("the account was removed")));
+                    };
                     // A lent adapter is busy rather than missing, and reconnecting it would be a
                     // second conversation with the provider — D-122.
                     if account.lent {
@@ -1948,6 +1952,46 @@ mod tests {
         assert!(
             account.adapter.is_some() && !account.lent,
             "the adapter was not given back"
+        );
+    }
+
+    /// A hold that removes the account just before its `at`th step.
+    struct RemoveAt<'a> {
+        app: &'a mut App,
+        step: usize,
+        at: usize,
+    }
+
+    impl crate::Locked for RemoveAt<'_> {
+        fn with<R>(&mut self, step: impl FnOnce(&mut App) -> R) -> Option<R> {
+            self.step += 1;
+            if self.step == self.at {
+                self.app.forget_account("mail").unwrap();
+            }
+            Some(step(self.app))
+        }
+    }
+
+    #[test]
+    fn an_account_removed_between_its_plan_and_its_request_skips_its_half() {
+        // The steps are: scope, local candidates, plan, then the request's first hold. An
+        // account removed just before that hold is a skipped half with a note, not a failed
+        // search.
+        let mut app = synced();
+        let mut steps = RemoveAt {
+            app: &mut app,
+            step: 0,
+            at: 4,
+        };
+        let report = App::search_with_server_held(&mut steps, "quokka", None, None, 20).unwrap();
+        assert!(report.hits.iter().all(|h| h.source != Source::Server));
+        assert!(
+            report
+                .caveats
+                .iter()
+                .any(|c| c.contains("the account was removed")),
+            "{:?}",
+            report.caveats
         );
     }
 
