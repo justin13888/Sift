@@ -140,9 +140,10 @@ issue number is where the fix is tracked.
 
 - **Some menu items never appear.** *Show Raw Source* waits on fetching a message's
   source on request (#213).
-- **Images can be loaded once, but not always for a sender.** No sender is verified yet, so
-  neither *Always Load Images From Sender* nor the bar's *Always Load From This Sender* appears
-  (#198).
+- **Images can be loaded once, but not always for a sender.** Both *Always Load Images From
+  Sender* and the bar's *Always Load From This Sender* appear only for a sender Sift has verified,
+  and Sift does not yet record the verification your mail server performed, so neither appears
+  (#218). Once it does, the choice lasts until Sift quits (#219).
 - **Signed and encrypted mail is not verified or decrypted.** S/MIME and OpenPGP are deferred,
   and no release plans them yet (#28).
 - **Only Sift's own email-tracking list blocks content.** EasyList and EasyPrivacy are not bundled

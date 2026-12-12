@@ -23,6 +23,11 @@ third-party.
 | 3 | The From header's domain | **unauthenticated — marked low-confidence** |
 | 4 | Nothing resolves → origin is **null**, meaning everything is third-party and the strictest rules apply | none |
 
+Priority 2 resolves only where the sender-policy check passed **and aligned** with the From domain.
+FR-28 records the policy and alignment outcomes rather than the envelope sender's domain, and alignment is
+what establishes that the From domain stands for it; a pass that did not align attests a domain the stored
+results cannot name, and so attests nothing.
+
 **Why.** Only the first is cryptographically attested, and only an attested origin can safely widen what a
 message is allowed to load. Deriving the origin from authentication also produces a genuinely good
 property: **authentication results directly harden blocking**. A spoofed sender does not get the sender's
