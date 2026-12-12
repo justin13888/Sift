@@ -184,6 +184,12 @@ pub(crate) struct Layer {
     pub(crate) memory_rows: Mutex<Vec<crate::entry::SiftSubsystemBytes<'static>>>,
     pub(crate) stage_rows: Mutex<Vec<crate::repr::SiftStr<'static>>>,
     pub(crate) setting_rows: Mutex<Vec<crate::entry::SiftSetting<'static>>>,
+    /// FR-9's raw source, as last asked for — D-126.
+    ///
+    /// **One slot, replaced by each call and emptied by one that fails**, so the layer holds at
+    /// most one source and never more than L-36 of it. It is not a cache: nothing reads it but
+    /// the call that filled it, and asking again fetches again.
+    pub(crate) source: Mutex<String>,
     /// The account list, and the text it borrows.
     ///
     /// **A shell cannot name an account without this.** Every other account-taking entry point

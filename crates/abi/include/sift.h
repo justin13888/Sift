@@ -1170,7 +1170,8 @@ typedef struct {
    *
    * Anything but none means `html` holds nothing of the message, and the reader shows the
    * state in its place, in its own words (D-56). The raw source and the attachment list
-   * are read by message rather than through this document, so both still work.
+   * are read by message rather than through this document — [`sift_message_source`] and
+   * [`sift_message_attachments`] — so both still work.
    */
   uint32_t sealed;
   /**
@@ -2322,6 +2323,29 @@ SiftStatus sift_document_unsubscribe(SiftApp *app,
  * `app` and `out` must be valid; `token` must point to `token_len` bytes of UTF-8.
  */
 SiftStatus sift_document_text(SiftApp *app, const uint8_t *token, size_t token_len, SiftStr *out);
+
+/**
+ * FR-9's raw view: a message's whole RFC 5322 source, fetched now because the person asked
+ * to see it — D-126's one whole-message fetch.
+ *
+ * **Inert text, never markup.** A shell draws it as text in a native view and never hands it
+ * to the body view, so N-1 and the no-script rule hold by construction rather than by
+ * escaping — which is what lets the source carry the sender's markup and script verbatim.
+ * Bytes that are not UTF-8 arrive replaced rather than refused.
+ *
+ * Refused past L-36 rather than truncated, where the provider has no whole-message form,
+ * and wherever a fetch would be: no account holds the message, it has not been synced, or the
+ * provider failed. Read by message rather than through a document, so a sealed message has a
+ * source like any other.
+ *
+ * The layer keeps one source, and the string is valid until the next call to this function,
+ * which replaces it — or empties it, where that call fails. Nothing else is kept: asking
+ * again fetches again.
+ *
+ * # Safety
+ * `app` and `out` must be valid.
+ */
+SiftStatus sift_message_source(SiftApp *app, SiftId message, SiftStr *out);
 
 /**
  * FR-10's list. **Nothing is downloaded** — this reads the structure the sync already has.

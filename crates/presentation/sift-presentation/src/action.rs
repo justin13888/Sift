@@ -145,6 +145,13 @@ const fn mutate(id: &'static str, kind: MutationKind) -> Action {
 }
 
 /// An action the register declares and nothing can perform yet, with the reason.
+///
+/// The register holds none today — FR-9's raw source was the last (#213) — and the mechanism
+/// stays for the next action a shell is given before anything can perform it.
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "no action in the register is unperformable today")
+)]
 const fn not_yet(id: &'static str, scope: Scope, why: &'static str) -> Action {
     Action {
         id,
@@ -185,15 +192,11 @@ pub const ACTIONS: &[Action] = &[
     // through `sift_thread_rows`, and whether a thread is open is the shell's own state.
     act("read.expand-thread", Scope::Thread),
     act("read.collapse-thread", Scope::Thread),
-    // FR-9's plain-text view crosses as `sift_document_text`, the sanitized tree's text, and
-    // a shell draws it natively rather than through the body view. The raw source waits on a
-    // whole-message fetch the fetch discipline does not yet permit (#213).
+    // FR-9's two views, each drawn natively rather than through the body view. The plain-text
+    // view crosses as `sift_document_text`, the sanitized tree's text; the raw source as
+    // `sift_message_source`, D-126's one whole-message fetch, made only on this request.
     act("read.show-plain-text", Scope::OpenMessage),
-    not_yet(
-        "read.show-raw-source",
-        Scope::OpenMessage,
-        "a raw payload never crosses this boundary; FR-33's debug view is what shows the stages",
-    ),
+    act("read.show-raw-source", Scope::OpenMessage),
     act("read.toggle-dark-transform", Scope::OpenMessage),
     // FR-8's durable allowance, offered exactly where the blocked-content bar offers its own
     // button: an open message whose stored authentication results attest the sender (#198).
@@ -540,6 +543,29 @@ mod tests {
     }
 
     #[test]
+    fn show_raw_source_is_offered_exactly_when_a_message_is_open() {
+        // FR-9 and D-126: the raw view fetches the open message's source through
+        // `sift_message_source`, so it is reachable wherever a message is open and nowhere else.
+        let raw = by_id("read.show-raw-source").expect("in the register");
+        assert_eq!(raw.reach, Reach::Now);
+        assert_eq!(raw.mutates, None, "showing a view mutates nothing");
+        let open = Context {
+            selection_len: 1,
+            selection_is_thread: false,
+            has_open_message: true,
+            open_sender_attested: false,
+            has_window: true,
+            capabilities: None,
+        };
+        let closed = Context {
+            has_open_message: false,
+            ..open
+        };
+        assert!(raw.is_available(&open));
+        assert!(!raw.is_available(&closed), "there is no message to show");
+    }
+
+    #[test]
     fn always_allow_from_sender_is_offered_exactly_when_the_open_sender_is_attested() {
         // #198, FR-8: the durable allowance keys on an attested origin, so the menu item is
         // absent — not greyed, D-98 — wherever the bar's own button is absent.
@@ -587,16 +613,17 @@ mod tests {
             has_window: true,
             capabilities: None,
         };
+        // The register holds no such action today, so one is declared here the way the
+        // register would declare it.
         {
-            let id = "read.show-raw-source";
-            let action = by_id(id).expect("in the register");
-            assert!(
-                matches!(action.reach, Reach::NotYet(_)),
-                "`{id}` should carry the reason it cannot be performed"
+            let action = not_yet(
+                "read.something-unperformable",
+                Scope::OpenMessage,
+                "nothing in any shell can perform this yet",
             );
             assert!(
                 !action.is_available(&everything),
-                "`{id}` is offered in a context that satisfies its scope"
+                "an unperformable action is offered in a context that satisfies its scope"
             );
         }
         // And the reason is a sentence rather than an empty marker: it is what a person
@@ -623,12 +650,9 @@ mod tests {
             .filter(|a| matches!(a.reach, Reach::NotYet(_)))
             .map(|a| a.id)
             .collect();
-        let expected: BTreeSet<&str> = [
-            // #213 — FR-9's raw-source view.
-            "read.show-raw-source",
-        ]
-        .into_iter()
-        .collect();
+        // Empty since FR-9's raw source became reachable (#213): every menu item a tester is
+        // told about appears.
+        let expected: BTreeSet<&str> = BTreeSet::new();
         assert_eq!(not_yet, expected);
     }
 
