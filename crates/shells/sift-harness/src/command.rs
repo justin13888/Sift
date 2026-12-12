@@ -95,7 +95,8 @@ fn help() -> Vec<String> {
         "blocked <id|#n>                                  FR-29: what was withheld, and the rule",
         "links <id|#n>                                    FR-30/FR-42: where each link really goes",
         "attachments <id|#n>                              FR-10: what is carried, fetching none of it",
-        "search [--in <account>] <query>                  FR-20: operators, and how they were read",
+        "search [--server] [--in <account>] <query>       FR-20: operators, and how they were read;",
+        "                                                 --server also asks each provider (FR-21)",
         "relevance record <file> <#n|id> <query>          #24: <query> sought its hit n (unscoped) or <id>",
         "save <id|#n> <part> <dir> [write]                NFR-53: the final path, shown before the write",
         "resource <url|#n>                                answer one load, as the scheme handler does",
@@ -1097,29 +1098,53 @@ fn link_lines(document: &sift_app::document::Document) -> Vec<String> {
 /// The interpretation is printed **before** the results, because that is the order in which it
 /// is useful: a query that found nothing and one that was misread look identical from the
 /// results alone, and `form:alice` is a plausible typo for `from:alice`.
+///
+/// `--server` runs FR-21's second half as well, as a shell does once the local half is on
+/// screen: each provider whose declared capability covers the query is asked, what it found
+/// that the store did not hold is ingested as envelopes, and each result is labelled by where
+/// it came from. Without it nothing leaves the process.
 fn search(app: &mut App, args: &[&str]) -> Output {
+    const USAGE: &str = "search [--server] [--in <account>] <query>";
+    let (server, args) = match args {
+        ["--server", rest @ ..] => (true, rest),
+        rest => (false, rest),
+    };
     let (account, terms) = match args {
         ["--in", account, rest @ ..] => (Some(*account), rest),
         rest => (None, rest),
     };
     if terms.is_empty() {
-        return Err("search [--in <account>] <query>".to_owned());
+        return Err(USAGE.to_owned());
     }
-    let report = whole_mailbox_search(app, &terms.join(" "), account)?;
+    let query = terms.join(" ");
+    let report = if server {
+        // The same whole-mailbox reach as the local half below, so the two transcripts of one
+        // query differ only by what the providers added.
+        app.search_with_server(&query, account, u32::MAX)?
+    } else {
+        whole_mailbox_search(app, &query, account)?
+    };
 
     let mut out = vec![format!("read as: {}", report.interpretation.join("; "))];
     out.extend(report.caveats.iter().map(|c| format!("-- {c}")));
     out.push(format!(
         "{} result(s){}{}",
         report.hits.len(),
-        if report.delegable_accounts == 0 {
+        if server {
+            let from_server = report
+                .hits
+                .iter()
+                .filter(|h| h.source == sift_app::search::Source::Server)
+                .count();
+            format!(", {from_server} found only by a provider's own search")
+        } else if report.delegable_accounts == 0 {
             ", all from this machine — nothing was asked of a provider".to_owned()
         } else {
             // FR-21: this command is the local half. Saying how many providers the server half
             // would ask keeps the absence of server results from implying none could.
             format!(
                 ", all from this machine — nothing was asked of a provider, though {} could \
-                 search its server",
+                 search its server (`search --server` asks)",
                 report.delegable_accounts
             )
         },
