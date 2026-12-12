@@ -602,6 +602,12 @@ final class ApplicationShell: NSObject, NSApplicationDelegate, NSMenuDelegate {
         case "read.previous-unread":
             windows.first?.moveSelection(by: -1, unreadOnly: true)
             return
+        case "read.expand-thread":
+            windows.first?.expandThread()
+            return
+        case "read.collapse-thread":
+            windows.first?.collapseThread()
+            return
         case "navigate.focus-sidebar":
             windows.first?.focus(.sidebar)
             return

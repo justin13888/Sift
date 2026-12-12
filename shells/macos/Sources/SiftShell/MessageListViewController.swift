@@ -15,7 +15,22 @@ import CSift
 final class MessageListViewController: NSViewController {
     /// The rows as last delivered. The layer's window and this array are the same list, and
     /// keeping them so is the whole of what applying a batch means.
+    private var base: [MessageRow] = []
+
+    /// What the table draws: `base`, with the open thread's messages beneath its row.
     private(set) var rows: [MessageRow] = []
+
+    /// The thread shown open, if any — D-54's native rows (#199).
+    ///
+    /// **The shell's state, not the layer's**: D-103 names the collapse state as something a
+    /// thread's identity is pointed at from this side. One at a time, because expanding is
+    /// done to the row the caret is on, and the caret is in one place. `members` is the
+    /// thread as `sift_thread_rows` listed it, oldest first, without the row it opened from.
+    private var openThread: (anchor: MessageRow, members: [MessageRow])?
+
+    /// How many of a thread's messages are drawn. A conversation longer than this shows its
+    /// oldest ones; the bound is here because every list this shell asks for has one.
+    private static let threadLimit: UInt32 = 200
 
     private let table = NSTableView()
     private let scroll = NSScrollView()
@@ -57,7 +72,9 @@ final class MessageListViewController: NSViewController {
         // further delivery for it can arrive on any thread.
         cancel()
         searching = true
-        rows = Self.copy(found)
+        openThread = nil
+        base = Self.copy(found)
+        rebuild()
         table.reloadData()
         let interpretation = SiftText.string(found.interpretation)
         let caveats = SiftText.string(found.caveats)
@@ -139,11 +156,10 @@ final class MessageListViewController: NSViewController {
             return
         }
         let previous = selection
-        rows = answered
+        base = answered
+        rebuild()
         table.reloadData()
-        if let previous, let index = rows.firstIndex(where: { $0 == previous }) {
-            table.selectRowIndexes([index], byExtendingSelection: false)
-        }
+        restore(previous)
         onSearchReport?(interpretation, caveats, rows.count, 0)
     }
 
@@ -164,7 +180,9 @@ final class MessageListViewController: NSViewController {
         guard searching else { return }
         cancelServerSearch()
         searching = false
-        rows = []
+        openThread = nil
+        base = []
+        rebuild()
         table.reloadData()
         onSearchCleared?()
     }
@@ -208,6 +226,8 @@ final class MessageListViewController: NSViewController {
     func observe(app: OpaquePointer, account: SiftId, folder: Int64 = 0, window: UInt32 = 500) {
         self.app = app
         cancel()
+        // Another list: a thread open in the last one is not open in this one.
+        openThread = nil
 
         var handle = SiftObservation(SiftObservation_NONE)
         // The context is this controller, unretained: the layer never dereferences it and
@@ -265,9 +285,16 @@ final class MessageListViewController: NSViewController {
     private func received(_ incoming: [MessageRow]) {
         let previous = selectedRow()
         let wasEmpty = rows.isEmpty
-        rows = incoming
+        base = incoming
+        rebuild()
         table.reloadData()
         restore(previous)
+        // An open thread's messages may have changed with the list — read, archived, or
+        // joined by a reply. Asked again on the next turn of the loop, because asking from
+        // inside a delivery is what D-48 forbids.
+        if openThread != nil {
+            DispatchQueue.main.async { [weak self] in self?.refreshThread() }
+        }
 
         // The newest message, on first fill. A reader that opens on "nothing selected" makes
         // a person click before the product does anything, and the top of the list is what
@@ -314,9 +341,98 @@ final class MessageListViewController: NSViewController {
 
     /// Selection follows the **message**, not the cell index. A list that restored an index
     /// would move the selection whenever anything above it arrived or left.
+    ///
+    /// A message drawn twice — once in the list and once beneath an open thread — keeps the
+    /// selection on the copy that had it.
     private func restore(_ row: MessageRow?) {
-        guard let row, let index = rows.firstIndex(where: { $0 == row }) else { return }
+        guard let row else { return }
+        guard
+            let index = rows.firstIndex(where: { $0 == row && $0.threadMember == row.threadMember })
+                ?? rows.firstIndex(where: { $0 == row })
+        else { return }
         table.selectRowIndexes([index], byExtendingSelection: false)
+    }
+
+    // MARK: D-54's native rows (#199)
+
+    /// `read.expand-thread`: draw the selected row's thread beneath it, oldest first.
+    ///
+    /// The layer offers the gesture only when the selection is one message whose thread holds
+    /// more than it, so this needs no check of its own beyond there being a row. A row already
+    /// drawn as a member is in a thread that is already open, and expanding it again is
+    /// nothing. The selection stays where it was; arrowing down walks the conversation, and the
+    /// reader beneath shows whichever message is selected — the one body view D-54 allows.
+    func expandThread() {
+        guard let row = selectedRow(), !row.threadMember else { return }
+        if let open = openThread, open.anchor == row { return }
+        guard let members = threadMembers(of: row) else {
+            NSSound.beep()
+            return
+        }
+        openThread = (anchor: row, members: members)
+        rebuild()
+        table.reloadData()
+        restore(row)
+    }
+
+    /// `read.collapse-thread`: fold the open thread back into its row, and select that row.
+    ///
+    /// From the row itself or from any message drawn beneath it. A thread that is not open has
+    /// nothing to fold, and pressing it there does nothing.
+    func collapseThread() {
+        guard let open = openThread, let row = selectedRow() else { return }
+        guard row.threadMember || row == open.anchor else { return }
+        openThread = nil
+        rebuild()
+        table.reloadData()
+        restore(open.anchor)
+    }
+
+    /// The thread `row` belongs to, without `row`, marked as members. `nil` where the layer
+    /// refused.
+    private func threadMembers(of row: MessageRow) -> [MessageRow]? {
+        guard let app else { return nil }
+        var listed = SiftRows_SiftMessageRow()
+        guard
+            sift_thread_rows(UnsafeMutablePointer(app), row.id, Self.threadLimit, &listed) == Ok
+        else { return nil }
+        // Copied now: the layer holds these only until the next call.
+        guard let ptr = listed.ptr else { return [] }
+        return (0..<listed.len).compactMap { index in
+            var member = MessageRow(ptr[index])
+            guard !(member == row) else { return nil }
+            member.threadMember = true
+            return member
+        }
+    }
+
+    /// Ask for the open thread again, after the list it hangs from changed.
+    ///
+    /// A thread whose row has left the list closes with it: there is nowhere to draw it.
+    private func refreshThread() {
+        guard let open = openThread else { return }
+        let previous = selectedRow()
+        if !base.contains(where: { $0 == open.anchor }) {
+            openThread = nil
+        } else if let members = threadMembers(of: open.anchor) {
+            openThread = (anchor: open.anchor, members: members)
+        }
+        rebuild()
+        table.reloadData()
+        restore(previous)
+    }
+
+    /// Lay out what the table draws: the delivered rows, with the open thread's messages
+    /// directly beneath the row it was opened from.
+    private func rebuild() {
+        guard let open = openThread, let index = base.firstIndex(where: { $0 == open.anchor })
+        else {
+            rows = base
+            return
+        }
+        var laid = base
+        laid.insert(contentsOf: open.members, at: index + 1)
+        rows = laid
     }
 }
 
