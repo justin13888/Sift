@@ -1294,6 +1294,16 @@ extension ApplicationShell {
         NSApp.setActivationPolicy(.regular)
         NSApp.activate(ignoringOtherApps: true)
 
+        // FR-1's server accounts are repaired in place: the server refused the password, and a
+        // new one is all it needs. There is no grant to replace, so no new account is added.
+        if AddAccountWindow.takesPassword(kind: named.kind, app: app) {
+            promptForPassword(named, app: app)
+            presentingReauthentication = false
+            syncActivationPolicy()
+            raiseNextReauthenticationPrompt()
+            return
+        }
+
         let alert = NSAlert()
         // D-56: the layer returns identified states and this shell supplies every word.
         alert.messageText = "Sign in to \u{201C}\(named.name)\u{201D} again"
@@ -1320,6 +1330,53 @@ extension ApplicationShell {
         }
         syncActivationPolicy()
         raiseNextReauthenticationPrompt()
+    }
+
+    /// FR-2 for an account that signs in with a password: ask for a new one, store it, and
+    /// sync. Nothing is sent from here — the sync runs on the layer's worker, and a password the
+    /// server refuses again brings this prompt back.
+    private func promptForPassword(_ account: Account, app: OpaquePointer) {
+        let alert = NSAlert()
+        // D-56: the layer returns identified states and this shell supplies every word.
+        alert.messageText = "Enter the password for \u{201C}\(account.name)\u{201D}"
+        alert.informativeText =
+            "The server refused the password Sift has for this account, so Sift has stopped "
+            + "asking it until you enter a new one. Everything already downloaded is kept, and "
+            + "nothing has been changed or lost."
+        let field = NSSecureTextField(frame: NSRect(x: 0, y: 0, width: 280, height: 24))
+        alert.accessoryView = field
+        alert.window.initialFirstResponder = field
+        alert.addButton(withTitle: "Save Password")
+        alert.addButton(withTitle: "Later")
+        alert.addButton(withTitle: "Remove Account…")
+        switch alert.runModal() {
+        case .alertFirstButtonReturn:
+            let password = field.stringValue
+            field.stringValue = ""
+            guard !password.isEmpty else { return }
+            let saved = SiftText.withBytes(account.name) { namePtr, nameLen in
+                SiftText.withBytes(password) { passwordPtr, passwordLen in
+                    sift_set_password(
+                        UnsafeMutablePointer(app), namePtr, nameLen, passwordPtr, passwordLen)
+                        == Ok
+                }
+            }
+            guard saved else {
+                let failed = NSAlert()
+                failed.messageText = "Sift could not save the password"
+                failed.informativeText =
+                    "It could not be stored in your keychain. Nothing else has changed."
+                failed.runModal()
+                return
+            }
+            _ = SiftText.withBytes(account.name) { ptr, len in
+                sift_sync_account(UnsafeMutablePointer(app), ptr, len)
+            }
+        case .alertThirdButtonReturn:
+            confirmRemoval(of: account.id)
+        default:
+            break
+        }
     }
 
     private func raiseNextReauthenticationPrompt() {

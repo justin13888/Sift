@@ -55,17 +55,29 @@ final class AddAccountWindow: NSWindowController {
     /// which providers exist and which have a client; this screen renders `displayKey` through
     /// a string table and hands `kind` back to begin the flow. No branch here depends on which
     /// provider a choice is.
-    private struct Choice {
+    struct Choice {
         let kind: String
         let displayKey: String
+        /// FR-1's other flow: a server address, a user name and a password typed here, rather
+        /// than a browser sign-in. The core says which; this screen does not reason about it.
+        let takesPassword: Bool
     }
 
-    /// Every provider the core offers — only those with a client configured.
+    /// Every provider the core offers — the browser sign-ins with a client configured, and
+    /// every kind added by password, which needs none.
     ///
-    /// Empty is a legitimate state and is stated rather than hidden: a build with no client
-    /// runs against the recorded corpus, which is how Sift is meant to be looked at before a
-    /// real mailbox is connected.
+    /// No browser sign-in is a legitimate state and is stated rather than hidden: a build with
+    /// no client runs against the recorded corpus, which is how Sift is meant to be looked at
+    /// before a real mailbox is connected.
     private let choices: [Choice]
+
+    /// The kind the password form is open for, where it is.
+    private var passwordChoice: Choice?
+    /// FR-1's server form, shown when a kind added by password is chosen.
+    private let passwordForm = NSStackView()
+    private let serverField = NSTextField(string: "")
+    private let userField = NSTextField(string: "")
+    private let passwordField = NSSecureTextField(string: "")
 
     /// Sift's prose for a provider's display key — D-56 and D-68 keep it out of the core.
     ///
@@ -75,11 +87,12 @@ final class AddAccountWindow: NSWindowController {
         switch displayKey {
         case "provider.gmail": return "Google"
         case "provider.graph": return "Microsoft"
+        case "provider.jmap": return "JMAP"
         default: return displayKey
         }
     }
 
-    private static func offered(app: OpaquePointer) -> [Choice] {
+    static func offered(app: OpaquePointer) -> [Choice] {
         var rows = SiftRows_SiftProvider()
         guard sift_providers(UnsafeMutablePointer(app), &rows) == Ok, let ptr = rows.ptr else {
             return []
@@ -87,8 +100,15 @@ final class AddAccountWindow: NSWindowController {
         return (0..<rows.len).map { i in
             Choice(
                 kind: SiftText.string(ptr[i].kind),
-                displayKey: SiftText.string(ptr[i].display_key))
+                displayKey: SiftText.string(ptr[i].display_key),
+                takesPassword: ptr[i].takes_password != 0)
         }
+    }
+
+    /// Whether an account of this recorded kind signs in with a password — what FR-2's prompt
+    /// asks for in place of a browser sign-in. Read from the core's list, never from the text.
+    static func takesPassword(kind: String, app: OpaquePointer) -> Bool {
+        offered(app: app).contains { $0.kind == kind && $0.takesPassword }
     }
 
     /// Held for the life of the flow, because the session is cancelled when it is released.
@@ -106,7 +126,7 @@ final class AddAccountWindow: NSWindowController {
         self.onDismissed = onDismissed
         self.choices = AddAccountWindow.offered(app: app)
         let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 620, height: 560),
+            contentRect: NSRect(x: 0, y: 0, width: 620, height: 720),
             styleMask: [.titled, .closable, .miniaturizable],
             backing: .buffered, defer: false)
         window.title = "Add an Account"
@@ -158,7 +178,7 @@ final class AddAccountWindow: NSWindowController {
         replacing = label
         let untouched = nameField.stringValue.isEmpty || nameField.stringValue == previous
         if untouched { nameField.stringValue = label }
-        if session == nil, !choices.isEmpty {
+        if session == nil, choices.contains(where: { !$0.takesPassword }) {
             status.stringValue = AddAccountWindow.replacementPrompt(label)
         }
     }
@@ -250,13 +270,17 @@ final class AddAccountWindow: NSWindowController {
         // FR-1's provider choice: one button per provider the core offers, in its order. The
         // tag is the choice's index, so the action needs no knowledge of which one it is.
         let connects: [NSButton] = choices.enumerated().map { index, choice in
+            let name = AddAccountWindow.label(for: choice.displayKey)
             let button = NSButton(
-                title: "Connect a \(AddAccountWindow.label(for: choice.displayKey)) Account…",
+                title: choice.takesPassword
+                    ? "Connect a \(name) Server…" : "Connect a \(name) Account…",
                 target: self, action: #selector(connect(_:)))
             button.bezelStyle = .rounded
             button.tag = index
             return button
         }
+        let hasBrowserSignIn = choices.contains { !$0.takesPassword }
+        buildPasswordForm()
         // Return starts the first, as it did when there was one; a second is a click away.
         connects.first?.keyEquivalent = "\r"
 
@@ -271,9 +295,14 @@ final class AddAccountWindow: NSWindowController {
 
         if choices.isEmpty {
             status.stringValue = """
-                This build has no OAuth client configured, so it cannot connect to a real \
-                account. "Look Around First" opens Sift with a recorded mailbox — no network, \
-                no credentials, and nobody's mail in it.
+                This build cannot connect to a real account. "Look Around First" opens Sift \
+                with a recorded mailbox — no network, no credentials, and nobody's mail in it.
+                """
+        } else if !hasBrowserSignIn {
+            status.stringValue = """
+                This build has no OAuth client configured, so it cannot sign in through a \
+                browser. You can connect a server by its address and a password, or "Look \
+                Around First" opens Sift with a recorded mailbox.
                 """
         } else if let replacing {
             status.stringValue = AddAccountWindow.replacementPrompt(replacing)
@@ -292,7 +321,7 @@ final class AddAccountWindow: NSWindowController {
         buttons.spacing = 12
 
         let stack = NSStackView(
-            views: [heading, body, disclosure, naming, status, providers, buttons])
+            views: [heading, body, disclosure, naming, status, providers, passwordForm, buttons])
         stack.orientation = .vertical
         stack.alignment = .leading
         stack.spacing = 18
@@ -316,6 +345,10 @@ final class AddAccountWindow: NSWindowController {
         // one's verifier would be discarded under it.
         guard session == nil else { return }
         let choice = choices[sender.tag]
+        if choice.takesPassword {
+            showPasswordForm(for: choice)
+            return
+        }
 
         // The scheme the callback will arrive on, derived by the layer from the client
         // configured for this kind. Not derived here: D-17 exists to stop the two shells
@@ -405,6 +438,104 @@ final class AddAccountWindow: NSWindowController {
             self.session = nil
             return
         }
+    }
+
+    // MARK: FR-1's server sign-in
+
+    /// The server form: an address, a user name and a password, and the button that adds them.
+    /// Hidden until a kind added by password is chosen.
+    private func buildPasswordForm() {
+        serverField.placeholderString = "https://mail.example.com"
+        userField.placeholderString = "you@example.com"
+        passwordField.placeholderString = "An app password, if your server issues them"
+        for field in [serverField, userField, passwordField] as [NSTextField] {
+            field.widthAnchor.constraint(equalToConstant: 320).isActive = true
+        }
+        let rows: [(String, NSTextField)] = [
+            ("Server address", serverField), ("User name", userField), ("Password", passwordField),
+        ]
+        let grid = NSGridView(
+            views: rows.map { label, field in
+                let text = NSTextField(labelWithString: label)
+                text.font = .preferredFont(forTextStyle: .body)
+                return [text, field]
+            })
+        grid.rowSpacing = 8
+        grid.columnSpacing = 10
+
+        let note = NSTextField(
+            wrappingLabelWithString: """
+                Sift connects to this address over HTTPS only, and sends the password to it and \
+                nowhere else. The password is kept in your keychain. A server on your own \
+                network or VPN works too.
+                """)
+        note.font = .preferredFont(forTextStyle: .callout)
+        note.textColor = .secondaryLabelColor
+        note.preferredMaxLayoutWidth = 560
+
+        let add = NSButton(
+            title: "Add Account", target: self, action: #selector(addPasswordAccount))
+        add.bezelStyle = .rounded
+
+        passwordForm.setViews([grid, note, add], in: .leading)
+        passwordForm.orientation = .vertical
+        passwordForm.alignment = .leading
+        passwordForm.spacing = 10
+        passwordForm.isHidden = true
+    }
+
+    private func showPasswordForm(for choice: Choice) {
+        passwordChoice = choice
+        passwordForm.isHidden = false
+        status.stringValue =
+            "Enter your \(AddAccountWindow.label(for: choice.displayKey)) server's address and your sign-in."
+        window?.makeFirstResponder(serverField)
+    }
+
+    /// Add the account. **Nothing here waits on the network**: the layer stores what was typed
+    /// and returns, and the first sync — on the layer's worker — is what reaches the server. A
+    /// password it refuses comes back as FR-2's prompt, which asks for it again.
+    @objc private func addPasswordAccount() {
+        guard let choice = passwordChoice, !finished else { return }
+        let server = serverField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        let user = userField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        let password = passwordField.stringValue
+        guard !server.isEmpty, !user.isEmpty, !password.isEmpty else {
+            status.stringValue = "Enter the server's address, your user name and your password."
+            return
+        }
+        let name = chosenName()
+        var id = SiftId.zero
+        let added = SiftText.withBytes(choice.kind) { kindPtr, kindLen in
+            SiftText.withBytes(server) { serverPtr, serverLen in
+                SiftText.withBytes(user) { userPtr, userLen in
+                    SiftText.withBytes(password) { passwordPtr, passwordLen in
+                        SiftText.withBytes(name) { namePtr, nameLen in
+                            sift_add_password_account(
+                                UnsafeMutablePointer(app), kindPtr, kindLen, serverPtr,
+                                serverLen, userPtr, userLen, passwordPtr, passwordLen, namePtr,
+                                nameLen, &id) == Ok
+                        }
+                    }
+                }
+            }
+        }
+        guard added else {
+            status.stringValue = """
+                Sift could not add this account. The server address must be an https address \
+                — a host name, with a port at most, and no path — and the user name cannot \
+                contain a colon.
+                """
+            return
+        }
+        // Not held by this screen any longer than it has to be.
+        passwordField.stringValue = ""
+        status.stringValue = "Added. Fetching your mail…"
+        status.displayIfNeeded()
+        _ = SiftText.withBytes(name) { ptr, len in
+            sift_sync_account(UnsafeMutablePointer(app), ptr, len)
+        }
+        finish(added: true, signedIn: name)
     }
 
     /// The callback, from the authentication session or from the registered URI scheme.
