@@ -50,6 +50,14 @@ correct — both need the user, and Sift does not need to know which.
 server that counts failed sign-ins locks the account out for them, so once the server has refused it
 nothing more is sent until the person enters a new one. The new password replaces the stored item and the
 account is repaired in place: unlike a grant, there is nothing to replace, so no new account is added.
+A password account whose stored password is missing is in the same state, so FR-2's prompt asks for one
+rather than leaving removal as the only repair.
+
+**The refusal is held for the life of the process, not across a restart.** A launch presents the stored
+password once more, on its first sync, and latches again if it is refused. The password may have been
+changed back, or the server's lockout lifted, in the meantime, and a prompt carried across launches for an
+account that now works is a prompt the person learns to dismiss; the cost is one refused attempt per
+launch rather than one a minute.
 
 ### Credential items
 
