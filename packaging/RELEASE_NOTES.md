@@ -47,11 +47,10 @@ This is the first release, so everything is new. Sift can:
 
 - Sign in to several Gmail and Microsoft accounts through your browser. Tokens are stored only in
   your macOS Keychain (FR-1, FR-2).
-- Show a unified inbox across accounts, with threads, a message list and a reader (FR-6, FR-7,
-  FR-11).
-- Render HTML mail with scripts disabled in the engine and remote content blocked. It also shows a
-  message as plain text or as its raw source (FR-8, FR-9, NFR-20).
-- Archive, move, trash, flag, mark read or unread, tag, and report junk or not junk. It can also
+- Show a unified inbox across accounts, with a message list and a reader (FR-6, FR-7).
+- Render HTML mail with scripts disabled in the engine and remote content blocked, and load a
+  message's images once when you ask (FR-8, NFR-20).
+- Archive, trash, flag, mark read or unread, tag, and report junk or not junk. It can also
   delete permanently where the provider allows it (Gmail does not). Every action except permanent delete can be undone (FR-13, FR-15).
 - Keep a **new account read-only** until you allow Sift to change that mailbox. Until then, your
   actions show in Sift but are never sent to the server. The *Runtime…* window lists what is
@@ -85,8 +84,13 @@ issue number is where the fix is tracked.
 
 **Reading**
 
-- **Remote images do not load, even after you allow them.** *Always Load Images From Sender*
-  records your choice, but the image is still reported as unavailable (#119).
+- **Some menu items never appear.** *Move to Folder…*, *Next Folder*, *Previous Folder* and
+  *Search This Folder* wait on the folder list (#196). *Show Plain Text* and *Show Raw Source*
+  wait on FR-9's two views (#197). *Expand Thread* and *Collapse Thread* wait on thread rows in
+  the list (#199).
+- **Images can be loaded once, but not always for a sender.** No sender is verified yet, so
+  neither *Always Load Images From Sender* nor the bar's *Always Load From This Sender* appears
+  (#198).
 - **Messages that set right-to-left direction or a language only on the whole document** lose it.
   They show left to right and without a language (#91).
 - **The dark-mode adaptation does not follow *Increase contrast*** in Accessibility settings (#83).

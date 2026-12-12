@@ -129,7 +129,7 @@ Every intent is undone after it is checked. Do WRITE-1 before anything else in t
 | WRITE-2 | Turn on *Sift may change this mailbox* for that account | The pending intent is sent to the provider, and the web client shows it archived. Undo it (⌘Z) | D-110, FR-15 | | |
 | WRITE-3 | Turn the switch off again and triage a message | Nothing reaches the server, and the intent waits as *Pending* | D-110 | | |
 | TRI-1 | *Archive* (⌃⌘A) | Leaves the list at once and reaches the server. Undo puts it back in both places | FR-13, FR-15, NFR-7 | | |
-| TRI-2 | *Move to Folder…* (⇧⌘M) | Same as TRI-1, into the chosen folder | FR-13, FR-15 | #115 (Outlook: selection lost) | |
+| TRI-2 | *Move to Folder…* (⇧⌘M) | Same as TRI-1, into the chosen folder | FR-13, FR-15 | #196 (the menu item never appears) | |
 | TRI-3 | *Move to Trash* (⌫) | Same as TRI-1, into Trash | FR-13, FR-15 | | |
 | TRI-4 | *Flag* (⇧⌘L) | The flag shows at once and on the server, and undo clears it | FR-13, FR-15 | | |
 | TRI-5 | *Mark as Read* (⌃⌘R) and *Mark as Unread* (⇧⌘U) | Reflected at once and on the server, and undo reverses each | FR-13, FR-15 | | |
@@ -151,13 +151,13 @@ Every intent is undone after it is checked. Do WRITE-1 before anything else in t
 |---|---|---|---|---|---|
 | READ-1 | Open an ordinary HTML newsletter | It renders legibly, with remote images blocked and a bar outside the message saying so | FR-8, N-1 | | |
 | READ-2 | Open a message you built to be hostile. It should contain `<script>`, an `onload=` handler, `<img>`, `<link rel=stylesheet>`, a CSS `background:url()`, `@import`, a `<meta http-equiv=refresh>`, an `<iframe>`, and a `<form action>`, each pointing at your request-capture URL. Scroll and hover over all of it | Nothing runs, and the capture URL receives **no request at all**, including after the message has been open for a minute | N-1, NFR-20, NFR-21 | | |
-| READ-3 | *Always Load Images From Sender* (⇧⌘I) on READ-1's newsletter | Its images load, but only for that sender | FR-8 | #119 | |
+| READ-3 | *Always Load Images From Sender* (⇧⌘I), or *Always Load From This Sender* in the bar, on READ-1's newsletter | Its images load, but only for that sender | FR-8 | #198 (neither control ever appears) | |
 | READ-4 | Click a link in a message, and hover over one whose text differs from its target | It opens in the default browser, never inside Sift. The shown destination is unwrapped, and an internationalized domain appears decoded | FR-30 | | |
 | READ-5 | Set the system to dark appearance | Sift's own interface turns dark. Messages are unchanged by default | FR-31 | | |
 | READ-6 | *Adapt to Dark Mode* (⌃⌘D) on a light message, and open a message that declares its own dark styling | The first is transformed and stays legible. The second uses the sender's own dark styling | FR-31, FR-32, NFR-47 | #83 (Increase contrast) | |
-| READ-7 | *Show Plain Text* (⌥⌘P) and *Show Raw Source* (⌥⌘U) | Both views show this message | FR-9 | | |
+| READ-7 | *Show Plain Text* (⌥⌘P) and *Show Raw Source* (⌥⌘U) | Both views show this message | FR-9 | #197 (neither menu item appears) | |
 | READ-8 | *Find in Message…* (⌘F) | Matches in the body are found and highlighted | D-50 | | |
-| READ-9 | *Expand Thread* (⌘→) and *Collapse Thread* (⌘←) | Threads open and close | FR-11 | | |
+| READ-9 | *Expand Thread* (⌘→) and *Collapse Thread* (⌘←) | Threads open and close | FR-11 | #199 (neither menu item appears) | |
 | READ-10 | Save an attachment. Then save one whose name contains `../`, and one with the same name twice | The saved path is shown. The name never becomes a path outside the chosen folder, and nothing is overwritten | FR-10, NFR-53 | | |
 | READ-11 | `xattr -p com.apple.quarantine <saved attachment>` | A quarantine marking is present | NFR-49 | #134 | |
 | READ-12 | *Reply…* (⌘R), *Reply All…* (⇧⌘R), *Forward…* (⇧⌘F) | The default mail app opens with the subject filled in. With no mail app set up, Sift says it does not send mail | FR-41 | | |
@@ -172,7 +172,7 @@ Every intent is undone after it is checked. Do WRITE-1 before anything else in t
 | SRCH-2 | Each of `from:`, `to:`, `subject:`, `has:attachment`, `is:unread`, `is:read`, `in:`, `before:YYYY-MM-DD`, `after:YYYY-MM-DD`, and a `"quoted phrase"` | Each narrows the results to what it names | FR-20 | | |
 | SRCH-3 | Search for a word that appears only in the body of a message you have opened | That message is found | FR-19 | | |
 | SRCH-4 | Search for a word that is only in an old message Sift never downloaded | Results that came from the server are labelled that way, and the search says what it could not cover | FR-21 | #129 | |
-| SRCH-5 | *Search This Account* and *Search This Folder* | Results narrow to that scope | FR-20 | | |
+| SRCH-5 | *Search This Account* and *Search This Folder* | Results narrow to that scope | FR-20 | #196 (*Search This Folder* never appears) | |
 | SRCH-6 | Select all the results of a search, mark them read, then undo | All of them change and all of them come back | FR-17 | | |
 
 ## Keyboard and accessibility
