@@ -120,8 +120,8 @@ pub trait Adapter {
     /// the third's, read at a different grain — the same header block, for one message.
     ///
     /// [`AuthenticationReport::Unasked`] by default, which is "not offered": an adapter whose
-    /// envelopes already carry the verdict has nothing further to say here, and the caller asks
-    /// nothing of one that cannot.
+    /// envelopes already carry the verdict has nothing further to say here, and the caller
+    /// stores nothing for that answer.
     ///
     /// # Errors
     /// The provider could not be reached or refused.

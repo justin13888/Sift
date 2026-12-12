@@ -322,7 +322,8 @@ impl App {
         })?;
 
         // FR-28, read here where the envelope fetch did not carry it: **once**, for a message
-        // with no stored row, on an adapter that offers the read. A read that found nothing is
+        // with no stored row. An adapter that does not offer the read answers `Unasked`, and
+        // that answer stores nothing. A read that found nothing is
         // stored as a row attesting nothing, so it is not asked again; a read that failed is
         // stored as nothing, so the origin is null now and the next open asks again. Neither
         // withholds the message from the person who asked to read it.
@@ -1268,15 +1269,44 @@ mod tests {
         assert_eq!(asked(&counter), 2);
     }
 
-    /// An adapter that does not offer the read is not asked, and nothing is stored for it.
+    /// An adapter that does not offer the read keeps the trait's default, which answers
+    /// `Unasked`; the open path still asks it, and stores nothing for that answer — so the
+    /// message's origin stays null and nothing marks it as read.
+    ///
+    /// Through the recorded adapter itself, unwrapped, because it does not override the read:
+    /// what is exercised is the default method, not a stand-in answering as it would.
     #[test]
     fn an_adapter_that_does_not_offer_the_read_stores_nothing_at_open() {
-        let (mut app, id, counter) =
-            offering(Ok(sift_provider::adapter::AuthenticationReport::Unasked));
+        let mut app = App::new();
+        let id = a_synced_message(&mut app);
+        let account = app.account("mail").expect("open");
+        account
+            .store
+            .store
+            .execute("DELETE FROM authentication_result", [])
+            .expect("cleared");
+        let remote: String = account
+            .store
+            .store
+            .query_row(
+                "SELECT remote_id FROM message WHERE id = ?1",
+                rusqlite::params![id.to_bytes().to_vec()],
+                |r| r.get(0),
+            )
+            .expect("synced");
+        let adapter = account.adapter.as_ref().expect("a synced account has one");
+        assert_eq!(
+            adapter
+                .authentication(&sift_provider::adapter::RemoteMessageId(remote))
+                .expect("the default does not fail"),
+            sift_provider::adapter::AuthenticationReport::Unasked
+        );
+
         app.open_document(id, false, false).expect("opened");
+        app.open_document(id, false, false).expect("opened again");
         let account = app.account("mail").expect("open");
         assert!(!sift_sync::ingest::holds_authentication(&account.store.store, id).unwrap());
-        assert_eq!(asked(&counter), 1);
+        assert_eq!(app.origin_of_stored(id), sift_block::origin::Origin::Null);
     }
 
     fn described(id: &str, media_type: &str, filename: Option<&str>) -> PartDescriptor {
