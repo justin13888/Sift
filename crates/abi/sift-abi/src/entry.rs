@@ -2693,6 +2693,48 @@ pub struct SiftDocument<'a> {
     pub may_always_allow: u8,
     /// Whether FR-42's destination exists. Read it with [`sift_document_unsubscribe`].
     pub has_unsubscribe: u8,
+    /// D-39's *message is encrypted and unreadable* state: [`SIFT_SEALED_NONE`],
+    /// [`SIFT_SEALED_ENCRYPTED`] or [`SIFT_SEALED_SIGNED`].
+    ///
+    /// Anything but none means `html` holds nothing of the message, and the reader shows the
+    /// state in its place, in its own words (D-56). The raw source and the attachment list
+    /// are read by message rather than through this document, so both still work.
+    pub sealed: u32,
+    /// The state's parameter: [`SIFT_SCHEME_SMIME`] or [`SIFT_SCHEME_OPENPGP`], and
+    /// [`SIFT_SCHEME_UNKNOWN`] where nothing is sealed.
+    pub scheme: u32,
+}
+
+/// The message's content is readable, and `html` is its body.
+pub const SIFT_SEALED_NONE: u32 = 0;
+/// The content is encrypted to a key Sift does not hold.
+pub const SIFT_SEALED_ENCRYPTED: u32 = 1;
+/// The content sits inside an opaque S/MIME signature Sift does not unwrap. **Not
+/// encrypted**, and a shell that says it is misdescribes the message.
+pub const SIFT_SEALED_SIGNED: u32 = 2;
+/// No scheme is known.
+pub const SIFT_SCHEME_UNKNOWN: u32 = 0;
+/// S/MIME.
+pub const SIFT_SCHEME_SMIME: u32 = 1;
+/// OpenPGP.
+pub const SIFT_SCHEME_OPENPGP: u32 = 2;
+
+/// D-39's state and its scheme, as the two words [`SiftDocument`] carries.
+const fn sealed_words(sealed: Option<sift_app::document::Sealed>) -> (u32, u32) {
+    use sift_app::document::{Scheme, Wrapper};
+    match sealed {
+        None => (SIFT_SEALED_NONE, SIFT_SCHEME_UNKNOWN),
+        Some(s) => (
+            match s.wrapper {
+                Wrapper::Encrypted => SIFT_SEALED_ENCRYPTED,
+                Wrapper::OpaqueSigned => SIFT_SEALED_SIGNED,
+            },
+            match s.scheme {
+                Scheme::Smime => SIFT_SCHEME_SMIME,
+                Scheme::OpenPgp => SIFT_SCHEME_OPENPGP,
+            },
+        ),
+    }
 }
 
 /// One refused fetching position, and the rule that refused it.
@@ -2898,6 +2940,7 @@ pub unsafe extern "C" fn sift_open_document(
             let links = u32::try_from(document.links.len()).unwrap_or(u32::MAX);
             let may_always_allow = u8::from(document.may_always_allow);
             let has_unsubscribe = u8::from(document.unsubscribe.is_some());
+            let (sealed, scheme) = sealed_words(document.sealed);
             let token = document.token.clone();
 
             // The strings outlive the call, so they are held by the layer and keyed on the
@@ -2936,6 +2979,8 @@ pub unsafe extern "C" fn sift_open_document(
                 links,
                 may_always_allow,
                 has_unsubscribe,
+                sealed,
+                scheme,
             })
         })
     }
@@ -4579,6 +4624,8 @@ mod tests {
             links: 0,
             may_always_allow: 0,
             has_unsubscribe: 0,
+            sealed: u32::MAX,
+            scheme: u32::MAX,
         };
         assert_eq!(
             unsafe {
@@ -5000,6 +5047,27 @@ mod tests {
         let _ = unsafe { sift_shutdown(app) };
     }
 
+    /// D-39's state crosses as an identifier and its scheme, never as words (D-56), and an
+    /// opaque signature is never reported as encryption.
+    #[test]
+    fn a_sealed_message_crosses_as_its_state_and_scheme() {
+        use sift_app::document::{Scheme, Sealed, Wrapper};
+        let words = |scheme, wrapper| sealed_words(Some(Sealed { scheme, wrapper }));
+        assert_eq!(sealed_words(None), (SIFT_SEALED_NONE, SIFT_SCHEME_UNKNOWN));
+        assert_eq!(
+            words(Scheme::Smime, Wrapper::Encrypted),
+            (SIFT_SEALED_ENCRYPTED, SIFT_SCHEME_SMIME)
+        );
+        assert_eq!(
+            words(Scheme::Smime, Wrapper::OpaqueSigned),
+            (SIFT_SEALED_SIGNED, SIFT_SCHEME_SMIME)
+        );
+        assert_eq!(
+            words(Scheme::OpenPgp, Wrapper::Encrypted),
+            (SIFT_SEALED_ENCRYPTED, SIFT_SCHEME_OPENPGP)
+        );
+    }
+
     /// FR-42. Shown, reported as needing a mail handler, and never sent — nothing on this
     /// boundary can be made to issue the request.
     #[test]
@@ -5008,6 +5076,11 @@ mod tests {
         let message = hostile_message(app);
         let document = open(app, message);
         assert_eq!(document.has_unsubscribe, 1);
+        // A readable message says so, rather than leaving the field as the caller set it.
+        assert_eq!(
+            (document.sealed, document.scheme),
+            (SIFT_SEALED_NONE, SIFT_SCHEME_UNKNOWN)
+        );
         let token = text(document.token);
 
         let mut link = SiftLink {
@@ -6028,6 +6101,8 @@ mod tests {
             links: 0,
             may_always_allow: 0,
             has_unsubscribe: 0,
+            sealed: 0,
+            scheme: 0,
         };
         assert_eq!(
             unsafe { sift_open_document(app, message, 0, 0, &raw mut document) },

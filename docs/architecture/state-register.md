@@ -89,7 +89,7 @@ navigation and never source. They are listed as one row so that the register is 
 | Blocker disagreement | the resource, the two verdicts | [D-10](../rendering/content-blocking.md) |
 | No special-use folder resolved | the account, the semantic kind, the candidate folders | [FR-5](../mail/provider-model.md) |
 | No mail handler configured | — | [FR-41](../product/scope.md), which forbids an affordance that silently does nothing |
-| Message is encrypted and unreadable | the scheme, where known | [D-39](../product/scope.md)'s deferral, which requires the state rather than a blank body |
+| Message is encrypted and unreadable | the scheme, where known; and whether the wrapper is encryption or an opaque S/MIME signature, which is not encryption and is never called it | [D-39](../product/scope.md)'s deferral, which requires the state rather than a blank body. A clear-signed message is not in this state: its body renders, and nothing claims the signature was checked |
 | Contrast repair failed | the message | NFR-47 in [dark mode](../rendering/dark-mode.md) |
 | Attachment written | the final path, as written | [NFR-53](../storage/cache-and-blobs.md), which requires the path be shown |
 | Intent quarantined | the intent, the account, why — unrecognised, or a capability withdrawn | [data model](../storage/data-model.md), [mutations](../mail/mutations.md) |

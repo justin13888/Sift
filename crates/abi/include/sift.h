@@ -104,6 +104,37 @@
 #define SIFT_SETTING_TEXT 2
 
 /**
+ * The message's content is readable, and `html` is its body.
+ */
+#define SIFT_SEALED_NONE 0
+
+/**
+ * The content is encrypted to a key Sift does not hold.
+ */
+#define SIFT_SEALED_ENCRYPTED 1
+
+/**
+ * The content sits inside an opaque S/MIME signature Sift does not unwrap. **Not
+ * encrypted**, and a shell that says it is misdescribes the message.
+ */
+#define SIFT_SEALED_SIGNED 2
+
+/**
+ * No scheme is known.
+ */
+#define SIFT_SCHEME_UNKNOWN 0
+
+/**
+ * S/MIME.
+ */
+#define SIFT_SCHEME_SMIME 1
+
+/**
+ * OpenPGP.
+ */
+#define SIFT_SCHEME_OPENPGP 2
+
+/**
  * The declared media type is an executable one.
  */
 #define SIFT_WARN_DECLARED 1
@@ -1056,6 +1087,20 @@ typedef struct {
    * Whether FR-42's destination exists. Read it with [`sift_document_unsubscribe`].
    */
   uint8_t has_unsubscribe;
+  /**
+   * D-39's *message is encrypted and unreadable* state: [`SIFT_SEALED_NONE`],
+   * [`SIFT_SEALED_ENCRYPTED`] or [`SIFT_SEALED_SIGNED`].
+   *
+   * Anything but none means `html` holds nothing of the message, and the reader shows the
+   * state in its place, in its own words (D-56). The raw source and the attachment list
+   * are read by message rather than through this document, so both still work.
+   */
+  uint32_t sealed;
+  /**
+   * The state's parameter: [`SIFT_SCHEME_SMIME`] or [`SIFT_SCHEME_OPENPGP`], and
+   * [`SIFT_SCHEME_UNKNOWN`] where nothing is sealed.
+   */
+  uint32_t scheme;
 } SiftDocument;
 
 /**
