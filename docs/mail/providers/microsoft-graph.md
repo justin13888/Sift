@@ -73,7 +73,7 @@ before it writes its own, so the one header left bearing the name is the service
 it only where it is the **only** one and carries **no** authserv-id; a second header bearing the name, or
 one naming a server, is no verdict.
 
-**How this was established.** The header blocks of an Exchange Online (Microsoft 365) university mailbox
+**How this was established.** The header blocks of a Microsoft 365 (Exchange Online) mailbox
 were read, about 3,500 messages, about 3,050 of them delivered from outside the organisation. Every inbound
 message carried exactly one `Authentication-Results`, always without an authserv-id; none carried two. About
 2,100 carried one to five `Authentication-Results-Original` headers, from the organisation's own filtering
