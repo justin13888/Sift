@@ -68,6 +68,8 @@ pub trait ErasedAdapter: Send {
     fn fetch_envelopes(&self, ids: &[RemoteMessageId]) -> Result<Vec<Envelope>, ProviderError>;
     fn structure(&self, id: &RemoteMessageId) -> Result<Vec<PartDescriptor>, ProviderError>;
     fn fetch_part(&self, id: &RemoteMessageId, part: &str) -> Result<Vec<u8>, ProviderError>;
+    /// D-126's one whole-message fetch, for FR-9's raw view only.
+    fn fetch_source(&self, id: &RemoteMessageId) -> Result<Option<Vec<u8>>, ProviderError>;
     fn apply(&self, batch: &[WireMutation]) -> Result<Vec<MutationOutcome>, ProviderError>;
     fn watch(&self, folders: &[RemoteFolderId]) -> Result<(), ProviderError>;
     fn search(
@@ -118,6 +120,10 @@ where
 
     fn fetch_part(&self, id: &RemoteMessageId, part: &str) -> Result<Vec<u8>, ProviderError> {
         Adapter::fetch_part(self, id, part).map_err(|e| self.erase(&e))
+    }
+
+    fn fetch_source(&self, id: &RemoteMessageId) -> Result<Option<Vec<u8>>, ProviderError> {
+        Adapter::fetch_source(self, id).map_err(|e| self.erase(&e))
     }
 
     fn apply(&self, batch: &[WireMutation]) -> Result<Vec<MutationOutcome>, ProviderError> {
@@ -204,6 +210,10 @@ impl Adapter for dyn ErasedAdapter + '_ {
         ErasedAdapter::fetch_part(self, id, part)
     }
 
+    fn fetch_source(&self, id: &RemoteMessageId) -> Result<Option<Vec<u8>>, Self::Error> {
+        ErasedAdapter::fetch_source(self, id)
+    }
+
     fn apply(&self, batch: &[WireMutation]) -> Result<Vec<MutationOutcome>, Self::Error> {
         ErasedAdapter::apply(self, batch)
     }
@@ -276,6 +286,10 @@ impl<A: Adapter + ?Sized> Adapter for Box<A> {
 
     fn fetch_part(&self, id: &RemoteMessageId, part: &str) -> Result<Vec<u8>, Self::Error> {
         (**self).fetch_part(id, part)
+    }
+
+    fn fetch_source(&self, id: &RemoteMessageId) -> Result<Option<Vec<u8>>, Self::Error> {
+        (**self).fetch_source(id)
     }
 
     fn apply(&self, batch: &[WireMutation]) -> Result<Vec<MutationOutcome>, Self::Error> {
@@ -390,6 +404,9 @@ mod tests {
         fn fetch_part(&self, _: &RemoteMessageId, _: &str) -> Result<Vec<u8>, Wire> {
             Err(Wire("the provider said no"))
         }
+        fn fetch_source(&self, _: &RemoteMessageId) -> Result<Option<Vec<u8>>, Wire> {
+            Err(Wire("the provider said no"))
+        }
         fn apply(&self, _: &[WireMutation]) -> Result<Vec<MutationOutcome>, Wire> {
             Err(Wire("the provider said no"))
         }
@@ -436,6 +453,9 @@ mod tests {
             ErasedAdapter::fetch_part(&a, &message, "1")
                 .unwrap_err()
                 .failure,
+            ErasedAdapter::fetch_source(&a, &message)
+                .unwrap_err()
+                .failure,
             ErasedAdapter::apply(&a, &[]).unwrap_err().failure,
             ErasedAdapter::watch(&a, &[]).unwrap_err().failure,
             ErasedAdapter::search(&a, &[], 1).unwrap_err().failure,
@@ -443,11 +463,11 @@ mod tests {
 
         assert_eq!(
             calls.len(),
-            8,
-            "the seven responsibilities, with structure and part counted apart"
+            9,
+            "the seven responsibilities, with structure, part and source counted apart"
         );
         assert!(calls.iter().all(|f| *f == Failure::Permanent));
-        assert_eq!(a.classified.get(), 8);
+        assert_eq!(a.classified.get(), 9);
     }
 
     #[test]

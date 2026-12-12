@@ -94,6 +94,12 @@ pub fn gmail() -> Replay {
             &wire::structure_target(&RemoteMessageId((*id).into())),
             structure(id).as_bytes(),
         );
+        // D-126's whole-message form, asked for only by FR-9's raw view.
+        r.on(
+            "GET",
+            &wire::source_target(&RemoteMessageId((*id).into())),
+            source(id).as_bytes(),
+        );
         let _ = (thread, subject, received, read);
     }
     // The batch endpoint answers with a multipart document, **out of order on purpose**: the
@@ -233,6 +239,34 @@ fn structure(id: &str) -> String {
             "body":{{"size":41943040,"attachmentId":"ATT-{id}"}}}}
         ]}}}}"#,
         html.len()
+    )
+}
+
+/// A message's RFC 5322 source, as the `format=raw` resource carries it — D-126.
+///
+/// Constructed rather than recorded, under `example.test` like every other fixture here. The
+/// hostile message's source keeps its script and its tracking address verbatim: the raw view
+/// is inert text, and a source with the dangerous parts taken out would not be the source.
+fn source(id: &str) -> String {
+    let html = if id == "m1" {
+        "<p>Your statement is ready.<script>alert(1)</script>\
+         <img src=\"https://tracker.test/pixel.gif\"></p>"
+    } else {
+        "<p>Hello from a fixture.</p>"
+    };
+    let raw = format!(
+        "Message-ID: <{id}@example.test>\r\n\
+         From: Fixture Sender <sender@example.test>\r\n\
+         To: reader@example.test\r\n\
+         Subject: A fixture message\r\n\
+         MIME-Version: 1.0\r\n\
+         Content-Type: text/html; charset=utf-8\r\n\
+         \r\n\
+         {html}\r\n"
+    );
+    format!(
+        r#"{{"id":"{id}","raw":"{}"}}"#,
+        sift_provider::oauth::base64url(raw.as_bytes())
     )
 }
 

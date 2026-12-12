@@ -179,6 +179,13 @@ pub fn structure_target(id: &RemoteMessageId) -> String {
     format!("{USER}/messages/{}?format=full", encode(&id.0))
 }
 
+/// A message's whole RFC 5322 source — D-126's one whole-message fetch, asked for only when
+/// the person wants FR-9's raw view. Nothing else in this module asks for `format=raw`.
+#[must_use]
+pub fn source_target(id: &RemoteMessageId) -> String {
+    format!("{USER}/messages/{}?format=raw", encode(&id.0))
+}
+
 #[must_use]
 pub fn attachment_target(id: &RemoteMessageId, attachment: &str) -> String {
     format!(
@@ -632,6 +639,19 @@ pub fn parse_attachment(body: &[u8]) -> Result<Vec<u8>, Refusal> {
         .and_then(|d| d.as_str())
         .ok_or(Refusal::Malformed("the attachment carried no data"))?;
     decode_base64url(data)
+}
+
+/// The bytes of a message's source, out of the `format=raw` message resource.
+///
+/// # Errors
+/// [`Refusal::Malformed`] where the answer carries no source.
+pub fn parse_source(body: &[u8]) -> Result<Vec<u8>, Refusal> {
+    let value = json(body)?;
+    let raw = value
+        .get("raw")
+        .and_then(|d| d.as_str())
+        .ok_or(Refusal::Malformed("the message carried no source"))?;
+    decode_base64url(raw)
 }
 
 // ---------------------------------------------------------------------------

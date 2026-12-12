@@ -383,6 +383,66 @@ impl App {
         })
     }
 
+    /// FR-9's raw view: the message's whole RFC 5322 source, fetched now because the person
+    /// asked to see it — D-126's one whole-message fetch.
+    ///
+    /// **Bounded by L-36 twice and refused past it, never truncated.** The size the store
+    /// already holds is checked before anything is asked for, where the provider stated one,
+    /// and the transferred length after, because a sender controls both.
+    ///
+    /// **Not retained.** Nothing is written to the store, the blob cache or the index; the
+    /// caller draws it and lets it go, so asking twice fetches twice.
+    ///
+    /// The answer is inert text: bytes that are not UTF-8 are replaced rather than refused,
+    /// because a source is for reading, and a shell draws it in a native text view rather than
+    /// handing it to the body view, so nothing in it is interpreted.
+    ///
+    /// # Errors
+    /// No account holds the message, it has not been synced, its provider offers no
+    /// whole-message form, the source is past L-36, or the fetch failed.
+    pub fn raw_source(&mut self, id: LocalId) -> Result<String, String> {
+        use sift_foundation::limits::L36_RAW_SOURCE_BYTES;
+        let too_large = || {
+            format!(
+                "this message's source is larger than the {} MB the raw view shows",
+                L36_RAW_SOURCE_BYTES / (1024 * 1024)
+            )
+        };
+        let owner = self
+            .owner_of_stored(id)
+            .ok_or("no account holds this message")?;
+        let account = self.account(&owner)?;
+        account.may_send(&owner)?;
+        let (remote, size): (Option<String>, i64) = account
+            .store
+            .store
+            .query_row(
+                "SELECT remote_id, size_bytes FROM message WHERE id = ?1",
+                rusqlite::params![id.to_bytes().to_vec()],
+                |r| Ok((r.get(0)?, r.get::<_, Option<i64>>(1)?.unwrap_or(0))),
+            )
+            .map_err(|_| "no account holds this message")?;
+        let remote = remote.ok_or("this message has no remote identifier yet — sync first")?;
+        // Before the request: a size the provider stated past the bound costs no transfer.
+        // Zero is a size nobody stated, not an empty message, and the transfer decides.
+        if u64::try_from(size).unwrap_or(0) > L36_RAW_SOURCE_BYTES {
+            return Err(too_large());
+        }
+        let adapter = account
+            .adapter
+            .as_ref()
+            .ok_or("this account has no provider behind it")?;
+        let bytes = adapter
+            .fetch_source(&sift_provider::adapter::RemoteMessageId(remote))
+            .map_err(|e| e.to_string())?
+            .ok_or("this account's provider offers no message source to show")?;
+        // After it, whatever the adapter checked: the bound is this layer's to keep.
+        if u64::try_from(bytes.len()).unwrap_or(u64::MAX) > L36_RAW_SOURCE_BYTES {
+            return Err(too_large());
+        }
+        Ok(String::from_utf8_lossy(&bytes).into_owned())
+    }
+
     /// Answer one resource load from the body view.
     ///
     /// The address is validated against the **live** token. A fabricated one resolves to
@@ -855,6 +915,60 @@ mod tests {
         app.resources.shed();
         app.resources_under_tier();
         assert!(app.document_owners.is_empty(), "a shed's tokens were kept");
+    }
+
+    /// A synced message from the recorded corpus.
+    fn a_synced_message(app: &mut App) -> LocalId {
+        app.add_replayed_account("mail").expect("added");
+        app.sync("mail", 5).expect("sync");
+        let listed = crate::list_messages(app.account("mail").expect("open")).expect("list");
+        listed.first().expect("the corpus has a message").0
+    }
+
+    /// FR-9 and D-126: the raw view is the provider's own source, verbatim — headers, markup
+    /// and script included, because it is inert text and a source with parts taken out would
+    /// not be the source — and asking again fetches again rather than reading a kept copy.
+    #[test]
+    fn the_raw_source_is_the_messages_whole_source_verbatim() {
+        let mut app = App::new();
+        let id = a_synced_message(&mut app);
+        let source = app.raw_source(id).expect("fetched");
+        assert!(source.contains("Message-ID: <"), "{source}");
+        assert!(source.contains("From: Fixture Sender"), "{source}");
+        assert!(source.contains("Content-Type: text/html"), "{source}");
+        assert!(source.contains("<p>"), "the markup is the source: {source}");
+        assert_eq!(app.raw_source(id).expect("fetched again"), source);
+        // Nothing of it was kept for the body: opening the message still renders the part.
+        assert!(app.open_document(id, false, false).is_ok());
+    }
+
+    /// L-36, before the request: a size the provider stated past the bound is refused in the
+    /// reader's terms, and the message stays readable otherwise.
+    #[test]
+    fn a_raw_source_the_store_says_is_past_l36_is_refused_without_a_fetch() {
+        let mut app = App::new();
+        let id = a_synced_message(&mut app);
+        let past = i64::try_from(sift_foundation::limits::L36_RAW_SOURCE_BYTES).unwrap() + 1;
+        app.account("mail")
+            .expect("open")
+            .store
+            .store
+            .execute(
+                "UPDATE message SET size_bytes = ?1 WHERE id = ?2",
+                rusqlite::params![past, id.to_bytes().to_vec()],
+            )
+            .expect("stored");
+        let refused = app.raw_source(id).expect_err("past the bound");
+        assert!(refused.contains("8 MB"), "{refused}");
+        in_the_readers_terms(&refused);
+        assert!(app.open_document(id, false, false).is_ok());
+    }
+
+    #[test]
+    fn a_message_no_account_holds_has_no_raw_source() {
+        let mut app = App::new();
+        let _ = a_synced_message(&mut app);
+        assert!(app.raw_source(LocalId::from_u128(7)).is_err());
     }
 
     /// #198: the origin a document renders under is derived from FR-28's stored row, and

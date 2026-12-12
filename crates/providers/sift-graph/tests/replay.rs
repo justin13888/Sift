@@ -839,6 +839,45 @@ fn an_attachment_is_fetched_raw_and_only_when_its_part_is_asked_for() {
     assert!(g.fetch_part(&id("AAMk-m1"), "no-such-part").is_err());
 }
 
+#[test]
+fn the_raw_source_is_the_messages_own_mime_export_and_nothing_beside_it() {
+    // D-126: one request, for the provider's whole-message form, and no body or attachment
+    // listing beside it.
+    let source = b"From: someone@example.invalid\r\nSubject: hi\r\n\r\nhi\r\n";
+    let mut r = Replay::new();
+    let target = wire::rooted(&wire::source_target(&id("AAMk-m1")));
+    r.on("GET", &target, source);
+    let g = graph(r);
+    let fetched = g.fetch_source(&id("AAMk-m1")).unwrap();
+    assert_eq!(fetched.as_deref(), Some(&source[..]));
+    assert_eq!(wire_log(&g), [format!("GET {target}")]);
+    assert!(target.ends_with("/$value"), "{target}");
+}
+
+#[test]
+fn a_raw_source_past_l36_is_refused_whole_and_settled() {
+    let limit = usize::try_from(sift_foundation::limits::L36_RAW_SOURCE_BYTES).unwrap();
+    let target = wire::rooted(&wire::source_target(&id("AAMk-m1")));
+    let mut r = Replay::new();
+    r.on("GET", &target, &vec![b'x'; limit]);
+    r.on("GET", &target, &vec![b'x'; limit + 1]);
+    let g = graph(r);
+    // Exactly at the bound is within it.
+    assert_eq!(
+        g.fetch_source(&id("AAMk-m1")).unwrap().map(|s| s.len()),
+        Some(limit)
+    );
+    // One byte past it is refused rather than truncated.
+    let error = g.fetch_source(&id("AAMk-m1")).unwrap_err();
+    assert_eq!(
+        error,
+        sift_graph::adapter::GraphError::Transport(TransportError::TooLarge {
+            limit_bytes: sift_foundation::limits::L36_RAW_SOURCE_BYTES
+        })
+    );
+    assert_eq!(g.classify(&error), Failure::Permanent);
+}
+
 // ---------------------------------------------------------------------------
 // 6. Mutations: every intent pinned to the element it sends, outcomes per element.
 // ---------------------------------------------------------------------------

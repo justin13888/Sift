@@ -478,6 +478,72 @@ fn an_attachment_can_be_asked_for_by_reference_without_refetching_the_structure(
 }
 
 // ---------------------------------------------------------------------------
+// 5b. The raw source: D-126's one whole-message fetch.
+// ---------------------------------------------------------------------------
+
+/// A `format=raw` message resource carrying `source`, encoded the way the provider encodes it.
+fn raw_resource(source: &[u8]) -> Vec<u8> {
+    use base64::Engine as _;
+    serde_json::to_vec(&serde_json::json!({
+        "id": "m1",
+        "raw": base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(source),
+    }))
+    .unwrap()
+}
+
+#[test]
+fn the_raw_source_is_the_providers_own_whole_message_and_nothing_beside_it() {
+    let source = b"From: someone@example.invalid\r\nSubject: hi\r\n\r\n<b>hi</b>\r\n";
+    let mut r = account();
+    r.on(
+        "GET",
+        &wire::source_target(&RemoteMessageId("m1".into())),
+        &raw_resource(source),
+    );
+    let g = gmail(r);
+    let fetched = g.fetch_source(&RemoteMessageId("m1".into())).unwrap();
+    assert_eq!(fetched.as_deref(), Some(&source[..]));
+    // One request, for the whole message: no structure walk, no part, no attachment.
+    assert_eq!(
+        wire_log(&g),
+        [format!(
+            "GET {}",
+            wire::source_target(&RemoteMessageId("m1".into()))
+        )]
+    );
+    assert!(wire_log(&g)[0].contains("format=raw"));
+}
+
+#[test]
+fn a_raw_source_past_l36_is_refused_whole_and_settled() {
+    let limit = usize::try_from(sift_foundation::limits::L36_RAW_SOURCE_BYTES).unwrap();
+    let target = wire::source_target(&RemoteMessageId("m1".into()));
+    let mut r = account();
+    r.on("GET", &target, &raw_resource(&vec![b'x'; limit]));
+    r.on("GET", &target, &raw_resource(&vec![b'x'; limit + 1]));
+    let g = gmail(r);
+    // Exactly at the bound is within it.
+    assert_eq!(
+        g.fetch_source(&RemoteMessageId("m1".into()))
+            .unwrap()
+            .map(|s| s.len()),
+        Some(limit)
+    );
+    // One byte past it is refused rather than truncated, and asking again would not help.
+    let error = g.fetch_source(&RemoteMessageId("m1".into())).unwrap_err();
+    assert_eq!(
+        error,
+        GmailError::Transport(TransportError::TooLarge {
+            limit_bytes: sift_foundation::limits::L36_RAW_SOURCE_BYTES
+        })
+    );
+    assert_eq!(
+        g.classify(&error),
+        sift_provider::adapter::Failure::Permanent
+    );
+}
+
+// ---------------------------------------------------------------------------
 // 6. Mutations.
 // ---------------------------------------------------------------------------
 

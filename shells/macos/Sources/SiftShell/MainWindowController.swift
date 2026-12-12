@@ -338,6 +338,11 @@ final class MainWindowController: NSObject, NSWindowDelegate {
         reader.togglePlainText(app: app)
     }
 
+    /// `read.show-raw-source` — FR-9 and D-126, in this window's reader.
+    func showRawSource() {
+        reader.toggleRawSource(app: app)
+    }
+
     /// `read.allow-remote-content-for-sender` — FR-8, in this window's reader (#198).
     func allowRemoteContentForSender() {
         reader.allowRemoteContentForSender(app: app)

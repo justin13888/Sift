@@ -195,6 +195,7 @@ pub unsafe extern "C" fn sift_initialize(
                 memory_rows: std::sync::Mutex::new(Vec::new()),
                 stage_rows: std::sync::Mutex::new(Vec::new()),
                 setting_rows: std::sync::Mutex::new(Vec::new()),
+                source: std::sync::Mutex::new(String::new()),
                 setting_values: std::sync::Mutex::new(Vec::new()),
                 account_rows: std::sync::Mutex::new(Vec::new()),
                 account_names: std::sync::Mutex::new(Vec::new()),
@@ -3003,7 +3004,8 @@ pub struct SiftDocument<'a> {
     ///
     /// Anything but none means `html` holds nothing of the message, and the reader shows the
     /// state in its place, in its own words (D-56). The raw source and the attachment list
-    /// are read by message rather than through this document, so both still work.
+    /// are read by message rather than through this document — [`sift_message_source`] and
+    /// [`sift_message_attachments`] — so both still work.
     pub sealed: u32,
     /// The state's parameter: [`SIFT_SCHEME_SMIME`] or [`SIFT_SCHEME_OPENPGP`], and
     /// [`SIFT_SCHEME_UNKNOWN`] where nothing is sealed.
@@ -3568,6 +3570,56 @@ pub unsafe extern "C" fn sift_document_text(
             // SAFETY: the text lives in `held.document`, which only `sift_close_document`
             // removes — the call that also tells the shell to stop reading it.
             Ok(SiftStr::new(extend(&held.document.text)))
+        })
+    }
+}
+
+/// FR-9's raw view: a message's whole RFC 5322 source, fetched now because the person asked
+/// to see it — D-126's one whole-message fetch.
+///
+/// **Inert text, never markup.** A shell draws it as text in a native view and never hands it
+/// to the body view, so N-1 and the no-script rule hold by construction rather than by
+/// escaping — which is what lets the source carry the sender's markup and script verbatim.
+/// Bytes that are not UTF-8 arrive replaced rather than refused.
+///
+/// Refused past L-36 rather than truncated, where the provider has no whole-message form,
+/// and wherever a fetch would be: no account holds the message, it has not been synced, or the
+/// provider failed. Read by message rather than through a document, so a sealed message has a
+/// source like any other.
+///
+/// The layer keeps one source, and the string is valid until the next call to this function,
+/// which replaces it — or empties it, where that call fails. Nothing else is kept: asking
+/// again fetches again.
+///
+/// # Safety
+/// `app` and `out` must be valid.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sift_message_source(
+    app: *mut SiftApp,
+    message: SiftId,
+    out: *mut SiftStr<'static>,
+) -> SiftStatus {
+    unsafe {
+        guard_out(out, || {
+            let layer = layer(app).ok_or(())?;
+            let id = sift_foundation::identity::LocalId::from_u128(message.to_u128());
+            let fetched = {
+                // The source comes from the provider — see `sift_open_document` (D-122).
+                let mut session = layer.session_settled()?;
+                session.app_mut().raw_source(id)
+            };
+            let mut held = layer.source.lock().map_err(|_| ())?;
+            // A refusal empties the slot as well, so a source nobody can be shown any more is
+            // not kept beside the error that replaced it.
+            // Assigned rather than cleared, so the previous source's allocation goes with it.
+            let Ok(source) = fetched else {
+                *held = String::new();
+                return Err(());
+            };
+            *held = source;
+            // SAFETY: the text lives in `layer.source`, which only the next call to this
+            // function replaces — the call a shell makes when it wants a different source.
+            Ok(SiftStr::new(extend(held.as_str())))
         })
     }
 }
@@ -5798,6 +5850,39 @@ mod tests {
         let listed = unsafe { rows.as_slice() };
         assert_eq!(listed.len(), sift_subsystem::Subsystem::ALL.len() + 1);
         assert_eq!(text(listed[listed.len() - 1].name), "attributed");
+        let _ = unsafe { sift_shutdown(app) };
+    }
+
+    /// FR-9 and D-126: the raw view crosses as the message's own source, verbatim — the
+    /// script and the tracking address included, because it is inert text a shell draws
+    /// natively — with no document open, and a refusal empties what the layer held.
+    #[test]
+    fn the_raw_source_crosses_as_the_messages_own_text_by_message() {
+        let app = start(run_inline, ignored_root());
+        let message = hostile_message(app);
+
+        let mut source = SiftStr::null();
+        assert_eq!(
+            unsafe { sift_message_source(app, message, &raw mut source) },
+            SiftStatus::Ok
+        );
+        let read = text(source);
+        assert!(read.contains("Message-ID: <"), "{read:?}");
+        assert!(
+            read.contains("<script>"),
+            "the source is verbatim: {read:?}"
+        );
+        assert!(read.contains("https://tracker.test/"), "{read:?}");
+
+        // A message nobody holds is refused, and the source asked for before it is let go.
+        assert_ne!(
+            unsafe { sift_message_source(app, SiftId::from_u128(7), &raw mut source) },
+            SiftStatus::Ok
+        );
+        // SAFETY: the layer outlives this read, and nothing else holds its slot.
+        let held = unsafe { layer(app) }.expect("live").source.lock().unwrap();
+        assert!(held.is_empty(), "a refused call kept the previous source");
+        drop(held);
         let _ = unsafe { sift_shutdown(app) };
     }
 

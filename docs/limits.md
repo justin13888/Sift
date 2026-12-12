@@ -2,7 +2,7 @@
 
 Every numeric bound Sift enforces at runtime, in one place.
 
-**Owns:** L-1 through L-35.
+**Owns:** L-1 through L-36.
 
 **"Enforces at runtime" is the boundary, and it is narrower than the old wording.** This page previously
 claimed every numeric bound in the project, which reached two populations it does not own and should not.
@@ -99,6 +99,7 @@ Asserted by the [resource broker](architecture/resource-broker.md), before a dec
 | **L-25** | Characters in a header-derived display value | 998 | The length bound NFR-54 in [presentation layer](architecture/presentation-layer.md) requires and does not state, over display names, subjects, folder and tag names and attachment names. Chosen as the internet message format's own line bound, which is far above any legitimate value and far below a denial of service against native chrome. Truncation is at a grapheme boundary and follows normalization, per [D-100](architecture/presentation-layer.md) |
 | **L-16** | Characters in a snippet | 280 | Truncated rather than rejected, per the exception above. Bounds the envelope, which NFR-52 in [cache and blobs](storage/cache-and-blobs.md) budgets and which is retained far longer than any body |
 | **L-33** | Bytes of the local diagnostic log, across both of its segments | 4 MB | The byte budget [NFR-55](product/platform-baseline.md) requires and does not supply. The log is two segments, each bounded at half; appending past that closes the current segment and discards the previous one, so eviction is oldest-first and the files on disk never exceed the budget. Lines carry only subsystems, local identifiers, classes, counts and timings, a few dozen bytes each, so this holds tens of thousands of events — days of ordinary running, which is the window a bug report is filed in. Counted on disk and shown in the runtime panel; the log's memory is the Logging row of the attribution partition, not this |
+| **L-36** | Bytes of a message's raw source fetched for FR-9's raw view | 8 MB | The bound [D-126](mail/sync-engine.md)'s one whole-message fetch carries. Checked against the size the store already holds before anything is asked for, where the provider stated one, and against the transferred length after, since a sender controls both. **A source past it is refused, not truncated**: a source cut short is one whose end the sender chose, shown as though it were the message. The same figure as L-1, the most text Sift hands any single view; the plain-text view, the structure and each attachment stay reachable for a message past it |
 
 ## Time limits
 

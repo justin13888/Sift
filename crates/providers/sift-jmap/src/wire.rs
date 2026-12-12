@@ -789,6 +789,40 @@ pub fn structure_call(account: &str, id: &RemoteMessageId) -> Value {
     )
 }
 
+/// The blob that holds a message's whole RFC 5322 source, and its size — D-126.
+///
+/// Asked only when the person wants FR-9's raw view. The size comes with the blob so the bound
+/// is checked before the download, not after it.
+#[must_use]
+pub fn source_call(account: &str, id: &RemoteMessageId) -> Value {
+    call(
+        "Email/get",
+        json!({
+            "accountId": account,
+            "ids": [id.0],
+            "properties": ["id", "blobId", "size"],
+        }),
+        "r",
+    )
+}
+
+/// The source blob of `id` and the size the server states for it, out of a
+/// [`source_call`]'s answer.
+///
+/// # Errors
+/// [`Refusal::Malformed`] where the answer lists no such message, or one with no blob.
+pub fn parse_source(arguments: &Value, id: &RemoteMessageId) -> Result<(String, u64), Refusal> {
+    let email = arguments
+        .get("list")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .find(|e| text(e, "id").as_deref() == Some(id.0.as_str()))
+        .ok_or(Refusal::Malformed("the server listed no such message"))?;
+    let blob = text(email, "blobId").ok_or(Refusal::Malformed("the message carried no blob"))?;
+    Ok((blob, email.get("size").and_then(Value::as_u64).unwrap_or(0)))
+}
+
 /// The leaves of a body structure, in document order.
 ///
 /// A part's identifier is its **blob**, which is what the download endpoint takes: fetching
