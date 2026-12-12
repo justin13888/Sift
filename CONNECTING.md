@@ -14,8 +14,9 @@ Whichever you add, two things hold:
 - **New accounts start read-only** ([D-110](docs/mail/mutations.md)). Archiving, moving and the rest
   are queued but not sent to the server until you tick **Sift may change this mailbox** in the
   **Runtime** window (turn Runtime on in Settings first) and press **Send Queued Changes**.
-- **Sift can never send mail.** It never asks a provider for permission to send, and every sign-in
-  below is limited to that.
+- **Sift can never send mail.** It has no code that sends. Microsoft and JMAP sign-ins grant no
+  permission to send. Gmail's narrowest triage scope is described by Google as including sending,
+  but Sift never uses it to send.
 
 ## A JMAP server (Stalwart)
 
@@ -25,8 +26,8 @@ Server…** in the add-account window. It asks for three things:
 | Field | What to enter | Where to find it |
 |---|---|---|
 | Server address | The HTTPS address of the server, such as `https://mail.example.com` | The address you open Stalwart's web interface at, without the path. Sift finds the JMAP session at `/.well-known/jmap` on that address |
-| User name | The name you sign in to the server with | Stalwart's login name for your account. Depending on how the account was created, this is your full address or a short name |
-| Password | An **app password** | In Stalwart's web interface, sign in as yourself (not the administrator) and create an app password from your account's settings. Your account password also works, but an app password can be revoked on its own |
+| User name | The name you sign in to the server with | The same login you use for Stalwart's web interface or another mail client |
+| Password | An **app password**, if your server issues them | Stalwart issues them from your account's own settings in its web interface. An app password can be revoked without changing your main password |
 
 Before adding the account, check that the server is reachable with a certificate macOS trusts:
 
@@ -35,8 +36,7 @@ curl -sI https://mail.example.com/.well-known/jmap
 ```
 
 You should get a redirect or a `401`. A certificate error means Sift will refuse the server too,
-because it connects over **HTTPS only**. A self-signed certificate needs to be trusted in Keychain
-Access first.
+because it connects over **HTTPS only**, with a certificate macOS trusts.
 
 What Sift does with these:
 
