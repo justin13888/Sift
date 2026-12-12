@@ -139,9 +139,30 @@ impl App {
         account: Option<&str>,
         limit: u32,
     ) -> Result<Report, String> {
+        self.search_in(input, account, None, limit)
+    }
+
+    /// Search every account, or one, or **one folder of one** — FR-20's narrowing (#196).
+    ///
+    /// The folder is a scope rather than a query term, for the reason the account is: a shell
+    /// that is looking at a folder already holds its identity, and spelling it as `in:` would
+    /// mean matching a display name that two folders may share. It is D-83's local identity,
+    /// so it means something only within the account named beside it.
+    ///
+    /// # Errors
+    /// The named account does not exist, a folder was named without an account or is not one
+    /// of that account's folders, or the store refused.
+    pub fn search_in(
+        &mut self,
+        input: &str,
+        account: Option<&str>,
+        folder: Option<i64>,
+        limit: u32,
+    ) -> Result<Report, String> {
         let query = Query::parse(input);
         let names = self.scope(account)?;
-        let (owner, candidates) = self.local_candidates(&names, &query, limit)?;
+        self.check_folder(account, folder)?;
+        let (owner, candidates) = self.local_candidates(&names, &query, folder, limit)?;
 
         // Nothing leaves the process here. What the server half *would* do is planned, so the
         // shell knows whether to ask for it, and an account the tier or a pause holds back says
@@ -191,9 +212,30 @@ impl App {
         account: Option<&str>,
         limit: u32,
     ) -> Result<Report, String> {
+        self.search_with_server_in(input, account, None, limit)
+    }
+
+    /// [`App::search_with_server`], narrowed to one folder of one account as
+    /// [`App::search_in`] narrows the local half.
+    ///
+    /// **The provider is asked about the whole account and its answer is narrowed here**, to
+    /// the messages the store records in that folder: FR-21's server search is declared per
+    /// account, not per folder, and a hit the store does not yet place in the folder is not
+    /// shown as being in it.
+    ///
+    /// # Errors
+    /// See [`App::search_in`]. A provider that fails is not an error.
+    pub fn search_with_server_in(
+        &mut self,
+        input: &str,
+        account: Option<&str>,
+        folder: Option<i64>,
+        limit: u32,
+    ) -> Result<Report, String> {
         let query = Query::parse(input);
         let names = self.scope(account)?;
-        let (mut owner, mut candidates) = self.local_candidates(&names, &query, limit)?;
+        self.check_folder(account, folder)?;
+        let (mut owner, mut candidates) = self.local_candidates(&names, &query, folder, limit)?;
         let local: BTreeSet<u128> = candidates.iter().map(|c| c.message).collect();
 
         let mut notes = Vec::new();
@@ -259,15 +301,16 @@ impl App {
                 .get(name)
                 .ok_or_else(|| format!("no account `{name}`"))?;
             let count = u32::try_from(found.len()).unwrap_or(u32::MAX);
-            let passing: Vec<LocalId> = matching(account, &local_only, count, Some(&found))?
-                .into_iter()
-                .map(|(id, _)| id)
-                .filter(|id| !local.contains(&id.as_u128()))
-                .collect();
+            let passing: Vec<LocalId> =
+                matching(account, &local_only, count, Some(&found), folder)?
+                    .into_iter()
+                    .map(|(id, _)| id)
+                    .filter(|id| !local.contains(&id.as_u128()))
+                    .collect();
             // A hit the local index also matches is a local result the local cut had not
             // reached, and is labelled as one; only what the local index cannot find is the
             // server's. Either way it is one row.
-            let also_local = matching(account, &query, count, Some(&passing))?;
+            let also_local = matching(account, &query, count, Some(&passing), folder)?;
             let also: BTreeSet<u128> = also_local.iter().map(|(id, _)| id.as_u128()).collect();
             let server_only: Vec<LocalId> = passing
                 .iter()
@@ -317,12 +360,30 @@ impl App {
         })
     }
 
+    /// A folder scope names one folder of the one account in scope, or there is none.
+    fn check_folder(&self, account: Option<&str>, folder: Option<i64>) -> Result<(), String> {
+        let Some(folder) = folder else {
+            return Ok(());
+        };
+        let name = account.ok_or("a folder is narrowed to within one account")?;
+        let open = self
+            .accounts
+            .get(name)
+            .ok_or_else(|| format!("no account `{name}`"))?;
+        if crate::folder::holds(open, folder)? {
+            Ok(())
+        } else {
+            Err(format!("`{name}` has no folder {folder}"))
+        }
+    }
+
     /// Each account's leading local matches in D-79's order — enough of them that the merged
     /// order's first `limit` visible rows are all among them — before anything is cut.
     fn local_candidates<'n>(
         &self,
         names: &'n [String],
         query: &Query,
+        folder: Option<i64>,
         limit: u32,
     ) -> Result<(HashMap<u128, &'n str>, Vec<Result_>), String> {
         let mut owner: HashMap<u128, &str> = HashMap::new();
@@ -332,7 +393,7 @@ impl App {
                 .accounts
                 .get(name)
                 .ok_or_else(|| format!("no account `{name}`"))?;
-            for (id, features) in matching(account, query, limit, None)? {
+            for (id, features) in matching(account, query, limit, None, folder)? {
                 owner.insert(id.as_u128(), name);
                 candidates.push(Result_ {
                     message: id.as_u128(),
@@ -698,6 +759,7 @@ fn matching(
     query: &Query,
     limit: u32,
     only: Option<&[LocalId]>,
+    folder: Option<i64>,
 ) -> Result<Vec<(LocalId, Features)>, String> {
     let literal = |id: &LocalId| {
         let hex: String = id.to_bytes().iter().map(|b| format!("{b:02X}")).collect();
@@ -730,6 +792,14 @@ fn matching(
         clauses.push(format!(
             "m.id IN ({})",
             only.iter().map(literal).collect::<Vec<_>>().join(", ")
+        ));
+    }
+    // FR-20's folder scope (#196). D-83's local identity, an integer of ours, so a literal
+    // like the identities above rather than a parameter.
+    if let Some(folder) = folder {
+        clauses.push(format!(
+            "EXISTS (SELECT 1 FROM message_location l
+                     WHERE l.message_id = m.id AND l.folder_id = {folder})"
         ));
     }
     for term in &query.terms {
@@ -1034,6 +1104,65 @@ mod tests {
         let mut app = App::new();
         app.add_account("work", "rich").unwrap();
         app
+    }
+
+    #[test]
+    fn a_folder_scope_finds_only_what_that_folder_holds() {
+        // FR-20's *narrow to this folder* (#196): a scope, by D-83's identity, inside one
+        // account — never a display name, and never without the account it belongs to.
+        let mut app = one_account();
+        let inbox = put(
+            &mut app,
+            "work",
+            &Mail {
+                subject: "Budget review",
+                received: 1,
+                ..Mail::default()
+            },
+        );
+        let filed = put(
+            &mut app,
+            "work",
+            &Mail {
+                subject: "Budget archive",
+                received: 2,
+                ..Mail::default()
+            },
+        );
+        let store = &app.account("work").unwrap().store.store;
+        store
+            .execute(
+                "INSERT INTO folder (id, remote_id, special_use, display_name, watched)
+                 VALUES (2, 'filed', NULL, 'Filed', 1)",
+                [],
+            )
+            .unwrap();
+        store
+            .execute(
+                "UPDATE message_location SET folder_id = 2 WHERE message_id = ?1",
+                [filed.to_bytes().to_vec()],
+            )
+            .unwrap();
+
+        let in_folder = |app: &mut App, folder| -> Vec<LocalId> {
+            app.search_in("budget", Some("work"), Some(folder), 10)
+                .unwrap()
+                .hits
+                .iter()
+                .map(|h| h.row.id)
+                .collect()
+        };
+        assert_eq!(in_folder(&mut app, 1), [inbox]);
+        assert_eq!(in_folder(&mut app, 2), [filed]);
+        assert_eq!(
+            found(&mut app, "budget", 10).len(),
+            2,
+            "unscoped finds both"
+        );
+
+        // A folder must belong to the account named, and an account must be named.
+        assert!(app.search_in("budget", Some("work"), Some(9), 10).is_err());
+        assert!(app.search_in("budget", None, Some(1), 10).is_err());
     }
 
     #[test]
@@ -1452,7 +1581,7 @@ mod tests {
         }
         let account = app.account("work").unwrap();
         for query in ["is:unread", "r", "report", "\"report\"", "from:someone"] {
-            let rows = matching(account, &Query::parse(query), 20, None).unwrap();
+            let rows = matching(account, &Query::parse(query), 20, None, None).unwrap();
             assert_eq!(rows.len(), 20, "{query} read {} rows", rows.len());
         }
     }

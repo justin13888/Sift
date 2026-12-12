@@ -47,8 +47,13 @@ pub struct Generation(pub u64);
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Watching {
     /// One account's message list, or every account's merged, windowed to `limit`.
+    ///
+    /// `folder` narrows an account's list to one of its folders (#196), by D-83's local
+    /// identity. It means nothing without the account it belongs to, so it is ignored where
+    /// no account is named.
     Messages {
         account: Option<AccountId>,
+        folder: Option<i64>,
         limit: u32,
     },
 }
@@ -217,7 +222,11 @@ impl Session {
                 continue;
             };
             let fresh = match registration.watching {
-                Watching::Messages { account, limit } => self.project_messages(account, limit)?,
+                Watching::Messages {
+                    account,
+                    folder,
+                    limit,
+                } => self.project_messages(account, folder, limit)?,
             };
 
             let Some(registration) = self.observations.get_mut(&id) else {
@@ -265,6 +274,7 @@ impl Session {
     fn project_messages(
         &self,
         account: Option<AccountId>,
+        folder: Option<i64>,
         limit: u32,
     ) -> Result<Vec<MessageRow>, String> {
         let mut merged: Vec<MessageRow> = Vec::new();
@@ -272,7 +282,10 @@ impl Session {
             if account.is_some_and(|wanted| wanted != open.id) {
                 continue;
             }
-            merged.extend(sift_app::rows::message_rows(open, limit)?);
+            merged.extend(match folder.filter(|_| account.is_some()) {
+                Some(folder) => sift_app::rows::folder_rows(open, folder, limit)?,
+                None => sift_app::rows::message_rows(open, limit)?,
+            });
         }
         // D-55, applied across accounts as well as within one. Identity breaks ties so the
         // order is total — without that, two messages sharing a millisecond would swap
@@ -304,6 +317,7 @@ mod tests {
         for _ in 0..100 {
             let id = s.observe(Watching::Messages {
                 account: None,
+                folder: None,
                 limit: 50,
             });
             assert_ne!(id.0, 0);
@@ -319,10 +333,12 @@ mod tests {
         let mut s = session();
         let a = s.observe(Watching::Messages {
             account: None,
+            folder: None,
             limit: 50,
         });
         let b = s.observe(Watching::Messages {
             account: None,
+            folder: None,
             limit: 50,
         });
         assert!(s.cancel(a));
@@ -337,6 +353,7 @@ mod tests {
         let mut s = session();
         let id = s.observe(Watching::Messages {
             account: None,
+            folder: None,
             limit: 50,
         });
         s.cancel(id);
@@ -354,10 +371,57 @@ mod tests {
         let mut s = session();
         s.observe(Watching::Messages {
             account: None,
+            folder: None,
             limit: 50,
         });
         assert!(s.poll().expect("poll").is_empty());
         assert!(s.poll().expect("poll").is_empty());
+    }
+
+    #[test]
+    fn a_folder_observation_delivers_only_that_folders_rows() {
+        // #196: selecting a folder in the sidebar scopes the list to it, by D-83's identity.
+        let mut s = session();
+        s.app_mut().add_account("a", "rich").expect("account");
+        let account = s.app_mut().account("a").expect("open");
+        account
+            .store
+            .store
+            .execute(
+                "INSERT INTO folder (id, remote_id, special_use, display_name, watched)
+                 VALUES (2, 'work', NULL, 'Work', 1)",
+                [],
+            )
+            .expect("folder");
+        let inbox = sift_foundation::identity::LocalId::from_u128(1);
+        let filed = sift_foundation::identity::LocalId::from_u128(2);
+        sift_app::insert_message(account, inbox, "in the inbox", 100).expect("insert");
+        sift_app::insert_message(account, filed, "filed", 200).expect("insert");
+        account
+            .store
+            .store
+            .execute(
+                "UPDATE message_location SET folder_id = 2 WHERE message_id = ?1",
+                [filed.to_bytes().to_vec()],
+            )
+            .expect("file it");
+        let id = account.id;
+
+        let observed = s.observe(Watching::Messages {
+            account: Some(id),
+            folder: Some(2),
+            limit: 50,
+        });
+        let deliveries = s.poll().expect("poll");
+        let window: Vec<_> = deliveries
+            .iter()
+            .find(|d| d.observation == observed)
+            .expect("a first delivery")
+            .window
+            .iter()
+            .map(|r| r.id)
+            .collect();
+        assert_eq!(window, [filed]);
     }
 
     #[test]
@@ -366,6 +430,7 @@ mod tests {
         s.app_mut().add_account("a", "rich").expect("account");
         s.observe(Watching::Messages {
             account: None,
+            folder: None,
             limit: 50,
         });
         let _ = s.poll().expect("poll");

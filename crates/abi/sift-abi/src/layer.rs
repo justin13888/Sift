@@ -194,6 +194,11 @@ pub(crate) struct Layer {
     /// Each account's label and kind, paired. Paired rather than concatenated so that an
     /// index cannot mean one account's name and another's kind.
     pub(crate) account_names: Mutex<Vec<(String, String)>>,
+    /// One account's folders as last listed (#196), and the text they borrow — held for the
+    /// reason the account list is, and replaced by each call.
+    pub(crate) folder_rows: Mutex<Vec<crate::entry::SiftFolder<'static>>>,
+    /// Each folder's name and role, paired for the reason the account list's are.
+    pub(crate) folder_names: Mutex<Vec<(String, String)>>,
     /// The add-account choices last listed. The text they borrow is the register's own and
     /// lives for the process; the rows are held here for the same reason every other table is.
     pub(crate) provider_rows: Mutex<Vec<crate::entry::SiftProvider<'static>>>,
@@ -400,6 +405,8 @@ pub(crate) struct SearchRequest {
     pub(crate) query: String,
     /// Zero is every account — the same anchor [`crate::entry::sift_search`] takes.
     pub(crate) account: u128,
+    /// One of that account's folders, or zero for all of them — FR-20's narrowing (#196).
+    pub(crate) folder: i64,
     pub(crate) limit: u32,
 }
 

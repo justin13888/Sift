@@ -148,16 +148,6 @@ const fn not_yet(id: &'static str, scope: Scope, why: &'static str) -> Action {
     }
 }
 
-/// The same, for one of FR-13's intents whose gesture has no surface to supply its parameter.
-const fn mutate_not_yet(id: &'static str, kind: MutationKind, why: &'static str) -> Action {
-    Action {
-        id,
-        scope: Scope::Selection,
-        mutates: Some(kind),
-        reach: Reach::NotYet(why),
-    }
-}
-
 /// The action set, as D-98 enumerates it.
 pub const ACTIONS: &[Action] = &[
     // Message and selection — exactly FR-13's intent set.
@@ -167,15 +157,10 @@ pub const ACTIONS: &[Action] = &[
         "message.permanently-delete",
         MutationKind::PermanentlyDelete,
     ),
-    // **The parameter has nowhere to come from, for either shell.** A tag is a string a
-    // person types; a folder is one of a set, and no folder crosses this boundary — sync
-    // discovers them into the store and nothing lists them back. So this is the layer's gap
-    // rather than a missing picker, and it is absent until the folder list exists (#196).
-    mutate_not_yet(
-        "message.move-to-folder",
-        MutationKind::MoveTo,
-        "no folder crosses this boundary yet, so there is no destination to move to",
-    ),
+    // The destination is the gesture's parameter: a folder is one of a set, and the set
+    // crosses the boundary as `sift_folders` (#196), so a shell offers a picker over it. The
+    // folder must be one of the message's own account's — the gesture refuses the rest.
+    mutate("message.move-to-folder", MutationKind::MoveTo),
     mutate("message.flag", MutationKind::Flag),
     mutate("message.mark-read", MutationKind::MarkRead),
     mutate("message.mark-unread", MutationKind::MarkUnread),
@@ -227,17 +212,10 @@ pub const ACTIONS: &[Action] = &[
     act("read.reply", Scope::OpenMessage),
     act("read.reply-all", Scope::OpenMessage),
     act("read.forward", Scope::OpenMessage),
-    // Navigation. Both folder gestures, and narrowing search to one, wait on #196.
-    not_yet(
-        "navigate.next-folder",
-        Scope::Window,
-        "no folder crosses this boundary yet — sync discovers them and nothing lists them",
-    ),
-    not_yet(
-        "navigate.previous-folder",
-        Scope::Window,
-        "no folder crosses this boundary yet — sync discovers them and nothing lists them",
-    ),
+    // Navigation. Stepping between folders moves a window's sidebar over the folders
+    // `sift_folders` lists (#196) — the shell's own work, like stepping between accounts.
+    act("navigate.next-folder", Scope::Window),
+    act("navigate.previous-folder", Scope::Window),
     act("navigate.next-account", Scope::Window),
     act("navigate.previous-account", Scope::Window),
     act("navigate.unified-inbox", Scope::Window),
@@ -249,11 +227,9 @@ pub const ACTIONS: &[Action] = &[
     act("search.begin", Scope::Window),
     act("search.clear", Scope::Window),
     act("search.narrow-to-account", Scope::Window),
-    not_yet(
-        "search.narrow-to-folder",
-        Scope::Window,
-        "no folder crosses this boundary yet, so there is nothing to narrow to",
-    ),
+    // A scope rather than a query term, like the account: the search entry points take the
+    // folder a window is looking at (#196).
+    act("search.narrow-to-folder", Scope::Window),
     // Application.
     act("app.new-window", Scope::Application),
     act("app.close-window", Scope::Window),
@@ -537,8 +513,8 @@ mod tests {
         };
         for id in [
             "read.show-raw-source",
-            "navigate.next-folder",
-            "search.narrow-to-folder",
+            "read.show-plain-text",
+            "read.expand-thread",
         ] {
             let action = by_id(id).expect("in the register");
             assert!(
@@ -565,7 +541,7 @@ mod tests {
 
     #[test]
     fn the_not_yet_set_is_exactly_the_one_the_qa_checklist_and_release_notes_name() {
-        // `packaging/QA_CHECKLIST.md` (TRI-2, READ-3, READ-7, READ-9, SRCH-5) and the release
+        // `packaging/QA_CHECKLIST.md` (READ-3, READ-7, READ-9) and the release
         // notes' known limitation tell a tester which menu items never appear, citing the issue
         // that tracks each. An action that becomes reachable — or one newly declared not yet —
         // fails here, which is the prompt to correct those rows in the same change.
@@ -575,11 +551,6 @@ mod tests {
             .map(|a| a.id)
             .collect();
         let expected: BTreeSet<&str> = [
-            // #196 — no folder crosses the boundary.
-            "message.move-to-folder",
-            "navigate.next-folder",
-            "navigate.previous-folder",
-            "search.narrow-to-folder",
             // #197 — FR-9's plain-text and raw-source views.
             "read.show-plain-text",
             "read.show-raw-source",

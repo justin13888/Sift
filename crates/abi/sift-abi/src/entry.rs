@@ -198,6 +198,8 @@ pub unsafe extern "C" fn sift_initialize(
                 setting_values: std::sync::Mutex::new(Vec::new()),
                 account_rows: std::sync::Mutex::new(Vec::new()),
                 account_names: std::sync::Mutex::new(Vec::new()),
+                folder_rows: std::sync::Mutex::new(Vec::new()),
+                folder_names: std::sync::Mutex::new(Vec::new()),
                 provider_rows: std::sync::Mutex::new(Vec::new()),
                 account_setting_value: std::sync::Mutex::new(String::new()),
                 same_mailbox: std::sync::Mutex::new(String::new()),
@@ -542,6 +544,87 @@ pub unsafe extern "C" fn sift_accounts(
                 .collect();
             Ok(SiftRows::new(extend_rows(&table)))
         })
+    }
+}
+
+/// One folder of one account, as a shell lists it — #196.
+///
+/// **Sync discovered these and nothing listed them back**, so no shell could draw a folder,
+/// offer one as a move's destination, step between them, or narrow a search to one. The
+/// identity is D-83's local one: it is what `message.move-to-folder` takes as its parameter,
+/// what [`sift_observe_messages`] and [`sift_search`] take as their `folder`, and it means
+/// something only within the account it was listed for.
+#[derive(Debug)]
+#[repr(C)]
+pub struct SiftFolder<'a> {
+    /// D-83's local identity. Never zero, so zero can mean *no folder* wherever one is taken.
+    pub id: i64,
+    /// What the provider calls it, normalized under NFR-54 when it was discovered.
+    pub name: SiftStr<'a>,
+    /// FR-5's semantic role — `Inbox`, `Archive`, `Sent`, `Trash`, `Spam` or `Drafts` — or
+    /// empty where the provider declared none. **A shell chooses an icon by this, never by the
+    /// name**: an inbox called `Posteingang` is still the inbox.
+    pub role: SiftStr<'a>,
+    /// Whether FR-43's watched set includes it — whether Sift holds its mail to list. A move
+    /// may go to any folder; a list is worth drawing only for a watched one.
+    pub watched: u8,
+}
+
+/// Every folder of one account that the provider still enumerates — #196.
+///
+/// Folders with a role come first, in a fixed order, then the rest by name; a retired folder
+/// (D-83) is not listed, because it is not somewhere a message can go. The rows are borrowed
+/// like every other row array here, and the text behind them lives in the layer until the next
+/// call replaces it. An account this installation does not hold is an error.
+///
+/// # Safety
+/// `app` and `out` must be valid.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sift_folders(
+    app: *mut SiftApp,
+    account: SiftId,
+    out: *mut SiftRows<'static, SiftFolder<'static>>,
+) -> SiftStatus {
+    unsafe {
+        guard_out(out, || {
+            let layer = layer(app).ok_or(())?;
+            let folders = {
+                let session = layer.session.lock().map_err(|_| ())?;
+                let (_, open) = session
+                    .app()
+                    .accounts()
+                    .find(|(_, a)| a.id.as_u128() == account.to_u128())
+                    .ok_or(())?;
+                sift_app::folder::folders(open).map_err(|_| ())?
+            };
+            let mut stored = layer.folder_names.lock().map_err(|_| ())?;
+            *stored = folders
+                .iter()
+                .map(|f| (f.name.clone(), f.role.clone().unwrap_or_default()))
+                .collect();
+            let mut table = layer.folder_rows.lock().map_err(|_| ())?;
+            *table = folders
+                .iter()
+                .zip(stored.iter())
+                .map(|(f, (name, role))| SiftFolder {
+                    id: f.id,
+                    name: SiftStr::new(extend(name)),
+                    role: SiftStr::new(extend(role)),
+                    watched: u8::from(f.watched),
+                })
+                .collect();
+            Ok(SiftRows::new(extend_rows(&table)))
+        })
+    }
+}
+
+/// The folder scope a search or an observation was handed: zero is none, and a folder means
+/// nothing without the account it belongs to.
+fn folder_scope(account: SiftId, folder: i64) -> Result<Option<i64>, ()> {
+    match folder {
+        0 => Ok(None),
+        _ if account == SiftId::from_u128(0) => Err(()),
+        folder => Ok(Some(folder)),
     }
 }
 
@@ -1169,6 +1252,10 @@ pub unsafe extern "C" fn sift_same_mailbox(
 /// spelling it as an operator would mean parsing, translating and explaining a word for
 /// something the shell already knows.
 ///
+/// `folder` narrows it further, to one of that account's folders as [`sift_folders`] listed
+/// it, and zero is all of them (#196). A folder with no account, or one the account does not
+/// have, is an error rather than an empty result.
+///
 /// **The interpretation crosses the boundary as a result, not as a debug aid.** A query that
 /// found nothing and one that was misread look identical from the results alone, and
 /// `form:alice` is a plausible typo for `from:alice`. So is the caveat list: empty results and
@@ -1187,12 +1274,14 @@ pub unsafe extern "C" fn sift_search(
     query: *const u8,
     query_len: usize,
     account: SiftId,
+    folder: i64,
     limit: u32,
     out: *mut SiftSearch<'static>,
 ) -> SiftStatus {
     unsafe {
         guard_out(out, || {
             let query = borrowed(query, query_len)?;
+            let folder = folder_scope(account, folder)?;
             let layer = layer(app).ok_or(())?;
             let report = {
                 let mut session = layer.session.lock().map_err(|_| ())?;
@@ -1212,7 +1301,7 @@ pub unsafe extern "C" fn sift_search(
                 };
                 session
                     .app_mut()
-                    .search(query, named.as_deref(), limit)
+                    .search_in(query, named.as_deref(), folder, limit)
                     .map_err(|_| ())?
             };
 
@@ -1234,9 +1323,9 @@ pub unsafe extern "C" fn sift_search(
 
 /// FR-21 — the server half of a search, run on the layer's worker (#49, D-19).
 ///
-/// Takes what [`sift_search`] took and **returns at once**: the provider is asked on the
-/// worker, never on the shell's loop, so this call itself never waits for a server. A shell
-/// calls this after drawing the local half, when that half's
+/// Takes what [`sift_search`] took, the folder scope included, and **returns at once**: the
+/// provider is asked on the worker, never on the shell's loop, so this call itself never waits
+/// for a server. A shell calls this after drawing the local half, when that half's
 /// `delegable_accounts` is non-zero. The answer — the local and server results merged under
 /// D-79, each row labelled by `sources` — arrives through `callback` on the shell's main loop
 /// by D-48's hop, with the `generation` written to `out_generation` here.
@@ -1268,6 +1357,7 @@ pub unsafe extern "C" fn sift_search_server(
     query: *const u8,
     query_len: usize,
     account: SiftId,
+    folder: i64,
     limit: u32,
     callback: SiftSearchCallback,
     context: *mut c_void,
@@ -1276,6 +1366,7 @@ pub unsafe extern "C" fn sift_search_server(
     unsafe {
         guard_out(out_generation, || {
             let query = borrowed(query, query_len)?;
+            folder_scope(account, folder)?;
             let layer = layer(app).ok_or(())?;
             let generation = layer
                 .search_generation
@@ -1287,6 +1378,7 @@ pub unsafe extern "C" fn sift_search_server(
                     generation,
                     query: query.to_owned(),
                     account: account.to_u128(),
+                    folder,
                     limit,
                 });
                 pending.sink = Some(crate::layer::SearchSink {
@@ -2122,12 +2214,17 @@ fn now_millis() -> u64 {
 /// [`sift_cancel_observation`] takes. It is not a generation and the two are not
 /// interchangeable.
 ///
+/// `folder` narrows an account's list to one of its folders, as [`sift_folders`] listed it,
+/// and zero is the whole account (#196). A folder under the unified anchor is an error: its
+/// identity means something only within one account.
+///
 /// # Safety
 /// `app` and `out` must be valid.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn sift_observe_messages(
     app: *mut SiftApp,
     anchor: SiftId,
+    folder: i64,
     count: u32,
     callback: SiftRowsCallback,
     context: *mut c_void,
@@ -2151,10 +2248,12 @@ pub unsafe extern "C" fn sift_observe_messages(
                     anchor.to_u128(),
                 ))
             };
+            let folder = folder_scope(anchor, folder)?;
             let id = {
                 let mut session = layer.session.lock().map_err(|_| ())?;
                 session.observe(Watching::Messages {
                     account,
+                    folder,
                     limit: count,
                 })
             };
@@ -2310,7 +2409,12 @@ fn search_now(layer: &Layer) {
         };
         session
             .app_mut()
-            .search_with_server(&request.query, named.as_deref(), request.limit)
+            .search_with_server_in(
+                &request.query,
+                named.as_deref(),
+                (request.folder != 0).then_some(request.folder),
+                request.limit,
+            )
             .ok()
     });
     // A step may have handed an adapter back; a waiter re-checks for itself.
@@ -4553,6 +4657,7 @@ mod tests {
             sift_observe_messages(
                 app,
                 SiftId::from_u128(0),
+                0,
                 50,
                 keep_ends,
                 (&raw mut ends).cast::<c_void>(),
@@ -4618,6 +4723,7 @@ mod tests {
             sift_observe_messages(
                 app,
                 SiftId::from_u128(0),
+                0,
                 50,
                 noop_rows,
                 core::ptr::null_mut(),
@@ -4662,6 +4768,7 @@ mod tests {
             sift_observe_messages(
                 app,
                 SiftId::from_u128(0),
+                0,
                 50,
                 record,
                 core::ptr::null_mut(),
@@ -4769,6 +4876,7 @@ mod tests {
             sift_observe_messages(
                 app,
                 SiftId::from_u128(0),
+                0,
                 50,
                 noop_rows,
                 core::ptr::null_mut(),
@@ -4884,6 +4992,7 @@ mod tests {
                 sift_observe_messages(
                     app,
                     SiftId::from_u128(0),
+                    0,
                     50,
                     keep_ends,
                     (&raw mut ends).cast::<c_void>(),
@@ -5598,6 +5707,7 @@ mod tests {
                     query.as_ptr(),
                     query.len(),
                     SiftId::from_u128(0),
+                    0,
                     50,
                     &raw mut found,
                 )
@@ -5639,6 +5749,7 @@ mod tests {
                 query.as_ptr(),
                 query.len(),
                 SiftId::from_u128(0),
+                0,
                 50,
                 &raw mut found,
             )
@@ -5669,6 +5780,7 @@ mod tests {
                 query.as_ptr(),
                 query.len(),
                 SiftId::from_u128(0),
+                0,
                 50,
                 &raw mut found,
             )
@@ -5731,6 +5843,7 @@ mod tests {
                     query.as_ptr(),
                     query.len(),
                     account,
+                    0,
                     20,
                     record_answer,
                     core::ptr::from_ref(answers).cast_mut().cast(),
@@ -5889,6 +6002,7 @@ mod tests {
                     query.as_ptr(),
                     query.len(),
                     SiftId::from_u128(0),
+                    0,
                     20,
                     &raw mut found,
                 )
@@ -5995,6 +6109,7 @@ mod tests {
                     query.as_ptr(),
                     query.len(),
                     SiftId::from_u128(0),
+                    0,
                     20,
                     &raw mut found,
                 )
@@ -6055,6 +6170,131 @@ mod tests {
         );
         assert_eq!(row.held, 0, "nothing has been queued yet");
 
+        assert_eq!(unsafe { sift_shutdown(app) }, SiftStatus::Ok);
+    }
+
+    #[test]
+    fn an_accounts_folders_cross_the_boundary_and_scope_what_takes_one() {
+        // #196: sync discovered folders and nothing listed them back, so no shell could move
+        // to one, step between them, or narrow a search to one.
+        let app = start(drop_it, ignored_root());
+        let name = "mail";
+        let mut id = SiftId::from_u128(0);
+        assert_eq!(
+            unsafe { sift_add_replayed_account(app, name.as_ptr(), name.len(), &raw mut id) },
+            SiftStatus::Ok
+        );
+        {
+            let layer = unsafe { layer(app) }.expect("a layer");
+            let mut session = layer.session.lock().expect("the session");
+            let store = &session.app_mut().account(name).expect("open").store.store;
+            for (folder, remote, role, display, retired) in [
+                (1, "INBOX", Some("Inbox"), "Inbox", 0),
+                (2, "Projects", None, "Projects", 0),
+                (3, "Old", None, "Old", 1),
+            ] {
+                store
+                    .execute(
+                        "INSERT INTO folder (id, remote_id, special_use, display_name, watched,
+                                             retired)
+                         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                        (folder, remote, role, display, folder == 1, retired),
+                    )
+                    .expect("folder");
+            }
+        }
+
+        let mut rows = SiftRows::<SiftFolder<'static>>::empty();
+        assert_eq!(
+            unsafe { sift_folders(app, id, &raw mut rows) },
+            SiftStatus::Ok
+        );
+        let listed: Vec<(i64, String, String, u8)> = unsafe { rows.as_slice() }
+            .iter()
+            .map(|f| {
+                (
+                    f.id,
+                    unsafe { f.name.as_str() }.unwrap_or_default().to_owned(),
+                    unsafe { f.role.as_str() }.unwrap_or_default().to_owned(),
+                    f.watched,
+                )
+            })
+            .collect();
+        assert_eq!(
+            listed,
+            [
+                (1, "Inbox".to_owned(), "Inbox".to_owned(), 1),
+                (2, "Projects".to_owned(), String::new(), 0),
+            ],
+            "the retired folder is listed, or a role or the watched flag did not cross"
+        );
+
+        // An account nobody added has no folders to list.
+        let mut none = SiftRows::<SiftFolder<'static>>::empty();
+        assert_ne!(
+            unsafe { sift_folders(app, SiftId::from_u128(7), &raw mut none) },
+            SiftStatus::Ok
+        );
+
+        // A folder scope needs the account it belongs to, and must be one of its folders.
+        let query = "anything";
+        let search = |account: SiftId, folder: i64| {
+            let mut found = SiftSearch {
+                rows: SiftRows::empty(),
+                interpretation: SiftStr::null(),
+                caveats: SiftStr::null(),
+                delegable_accounts: 0,
+                sources: SiftRows::empty(),
+            };
+            unsafe {
+                sift_search(
+                    app,
+                    query.as_ptr(),
+                    query.len(),
+                    account,
+                    folder,
+                    20,
+                    &raw mut found,
+                )
+            }
+        };
+        assert_eq!(search(id, 2), SiftStatus::Ok);
+        assert_ne!(search(SiftId::from_u128(0), 2), SiftStatus::Ok);
+        assert_ne!(
+            search(id, 3),
+            SiftStatus::Ok,
+            "a retired folder is no scope"
+        );
+        let mut observation = SiftObservation::NONE;
+        assert_ne!(
+            unsafe {
+                sift_observe_messages(
+                    app,
+                    SiftId::from_u128(0),
+                    2,
+                    50,
+                    noop_rows,
+                    core::ptr::null_mut(),
+                    &raw mut observation,
+                )
+            },
+            SiftStatus::Ok,
+            "a folder under the unified anchor means nothing"
+        );
+        assert_eq!(
+            unsafe {
+                sift_observe_messages(
+                    app,
+                    id,
+                    2,
+                    50,
+                    noop_rows,
+                    core::ptr::null_mut(),
+                    &raw mut observation,
+                )
+            },
+            SiftStatus::Ok
+        );
         assert_eq!(unsafe { sift_shutdown(app) }, SiftStatus::Ok);
     }
 
@@ -6191,6 +6431,7 @@ mod tests {
                 sift_observe_messages(
                     app,
                     SiftId::from_u128(mail),
+                    0,
                     50,
                     noop_rows,
                     core::ptr::null_mut(),

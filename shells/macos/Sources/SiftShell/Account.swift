@@ -53,3 +53,48 @@ struct Account: Equatable {
             && a.condition == b.condition
     }
 }
+
+/// One folder of one account, copied out of the layer's borrowed record (#196).
+///
+/// The identity is D-83's local one, so it means something only beside the account it was
+/// listed for: it is what *Move to Folder…* hands the layer as its parameter, and what a list
+/// observation and a search take as their folder scope.
+struct Folder: Equatable {
+    let id: Int64
+    let name: String
+    /// FR-5's role (`Inbox`, `Archive`, `Sent`, `Trash`, `Spam`, `Drafts`), or empty. The icon
+    /// is chosen by this and never by the name, which is the provider's and may be any language.
+    let role: String
+    /// Whether Sift holds this folder's mail. Only these are drawn in the sidebar; any folder
+    /// may be a destination.
+    let watched: Bool
+
+    init(_ raw: SiftFolder) {
+        id = raw.id
+        name = SiftText.string(raw.name)
+        role = SiftText.string(raw.role)
+        watched = raw.watched != 0
+    }
+
+    /// Every folder of one account that the provider still enumerates, roles first.
+    static func all(app: OpaquePointer?, account: SiftId) -> [Folder] {
+        guard let app else { return [] }
+        var rows = SiftRows_SiftFolder()
+        guard sift_folders(UnsafeMutablePointer(app), account, &rows) == Ok, let ptr = rows.ptr
+        else { return [] }
+        return (0..<rows.len).map { Folder(ptr[$0]) }
+    }
+
+    /// The sidebar's symbol for a folder, by its role.
+    var symbol: String {
+        switch role {
+        case "Inbox": return "tray"
+        case "Archive": return "archivebox"
+        case "Sent": return "paperplane"
+        case "Trash": return "trash"
+        case "Spam": return "xmark.bin"
+        case "Drafts": return "doc"
+        default: return "folder"
+        }
+    }
+}

@@ -35,7 +35,8 @@ final class MessageListViewController: NSViewController {
     /// that never ran.
     private var searching = false
 
-    func search(_ query: String, app: OpaquePointer, account: SiftId = .zero) {
+    /// `folder` narrows to one of `account`'s folders, and zero is the whole account (#196).
+    func search(_ query: String, app: OpaquePointer, account: SiftId = .zero, folder: Int64 = 0) {
         guard !query.trimmingCharacters(in: .whitespaces).isEmpty else {
             clearSearch()
             return
@@ -45,7 +46,8 @@ final class MessageListViewController: NSViewController {
         pendingServer = nil
         var found = SiftSearch()
         let ok = SiftText.withBytes(query) { ptr, len in
-            sift_search(UnsafeMutablePointer(app), ptr, len, account, Self.searchLimit, &found)
+            sift_search(
+                UnsafeMutablePointer(app), ptr, len, account, folder, Self.searchLimit, &found)
                 == Ok
         }
         guard ok else { return }
@@ -74,7 +76,7 @@ final class MessageListViewController: NSViewController {
         let context = Unmanaged.passUnretained(self).toOpaque()
         let asked = SiftText.withBytes(query) { ptr, len in
             sift_search_server(
-                UnsafeMutablePointer(app), ptr, len, account, Self.searchLimit,
+                UnsafeMutablePointer(app), ptr, len, account, folder, Self.searchLimit,
                 { context, generation, status, result in
                     guard let context else { return }
                     let me = Unmanaged<MessageListViewController>
@@ -200,7 +202,10 @@ final class MessageListViewController: NSViewController {
     }
 
     /// Register the observation. **Anchored, not a range** — D-18.
-    func observe(app: OpaquePointer, account: SiftId, window: UInt32 = 500) {
+    ///
+    /// `folder` narrows an account's list to one of its folders, and zero is the whole account
+    /// (#196).
+    func observe(app: OpaquePointer, account: SiftId, folder: Int64 = 0, window: UInt32 = 500) {
         self.app = app
         cancel()
 
@@ -212,6 +217,7 @@ final class MessageListViewController: NSViewController {
         let status = sift_observe_messages(
             UnsafeMutablePointer(app),
             account,
+            folder,
             window,
             { context, _, _, rows in
                 guard let context else { return }

@@ -608,6 +608,12 @@ final class ApplicationShell: NSObject, NSApplicationDelegate, NSMenuDelegate {
         case "navigate.previous-account":
             windows.first?.stepAccount(by: -1)
             return
+        case "navigate.next-folder":
+            windows.first?.stepFolder(by: 1)
+            return
+        case "navigate.previous-folder":
+            windows.first?.stepFolder(by: -1)
+            return
         case "read.toggle-dark-transform":
             windows.first?.toggleDarkTransform()
             return
@@ -623,6 +629,15 @@ final class ApplicationShell: NSObject, NSApplicationDelegate, NSMenuDelegate {
             return
         case "search.narrow-to-account":
             windows.first?.narrowSearchToAccount()
+            return
+        case "search.narrow-to-folder":
+            windows.first?.narrowSearchToFolder()
+            return
+        case "message.move-to-folder":
+            // The destination is the gesture's parameter, chosen from the folders the layer
+            // lists for the message's own account (#196). A folder is one of a set, which is
+            // what makes this a picker where a tag is a field.
+            promptForFolder()
             return
         case "read.reply", "read.reply-all", "read.forward":
             // FR-41. **Sift constructs nothing and sends nothing** — there is no compose
@@ -759,6 +774,58 @@ final class ApplicationShell: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         // The sheet is up; the field is where the person is going next.
         DispatchQueue.main.async { host.makeFirstResponder(field) }
+    }
+
+    /// Ask for the folder `message.move-to-folder` carries.
+    ///
+    /// **The message's own account's folders, and only those.** A folder's identity is local to
+    /// one account, so a destination offered from another would name some other folder — the
+    /// layer refuses one it does not hold, and this never offers one.
+    private func promptForFolder() {
+        guard let app, let host = windows.first?.hostWindow,
+            let row = windows.first?.selectedRow
+        else {
+            NSSound.beep()
+            return
+        }
+        let folders = Folder.all(app: app, account: row.account)
+        guard !folders.isEmpty else {
+            NSSound.beep()
+            return
+        }
+        let alert = NSAlert()
+        alert.messageText = "Move to a folder"
+        alert.informativeText = "The selected message is moved to the folder you choose."
+        let picker = NSPopUpButton(frame: NSRect(x: 0, y: 0, width: 260, height: 26))
+        for folder in folders {
+            picker.addItem(withTitle: folder.name)
+            picker.lastItem?.image = NSImage(
+                systemSymbolName: folder.symbol, accessibilityDescription: nil)
+            picker.lastItem?.representedObject = NSNumber(value: folder.id)
+        }
+        alert.accessoryView = picker
+        alert.addButton(withTitle: "Move")
+        alert.addButton(withTitle: "Cancel")
+        alert.beginSheetModal(for: host) { [weak self] response in
+            guard response == .alertFirstButtonReturn, let self,
+                let chosen = picker.selectedItem?.representedObject as? NSNumber
+            else { return }
+            let id = "message.move-to-folder"
+            let parameter = String(chosen.int64Value)
+            var gesture = SiftGesture()
+            let status = SiftText.withBytes(id) { idPtr, idLen in
+                SiftText.withBytes(parameter) { folderPtr, folderLen in
+                    sift_invoke_action(
+                        UnsafeMutablePointer(app), idPtr, idLen, folderPtr, folderLen, 0,
+                        &gesture)
+                }
+            }
+            // A destination the layer refused is skipped rather than an error, so nothing
+            // enqueued is the failure to report.
+            if status != Ok || gesture.enqueued == 0 { NSSound.beep() }
+            for window in self.windows { window.refreshChrome() }
+        }
+        DispatchQueue.main.async { host.makeFirstResponder(picker) }
     }
 
     /// FR-14's one confirmation, as a sheet on the window that asked.

@@ -151,7 +151,7 @@ Every intent is undone after it is checked. Do WRITE-1 before anything else in t
 | WRITE-2 | Turn on *Sift may change this mailbox* for that account | The pending intent is sent to the provider, and the web client shows it archived. Undo it (⌘Z) | D-110, FR-15 | | |
 | WRITE-3 | Turn the switch off again and triage a message | Nothing reaches the server, and the intent waits as *Pending* | D-110 | | |
 | TRI-1 | *Archive* (⌃⌘A) | Leaves the list at once and reaches the server. Undo puts it back in both places | FR-13, FR-15, NFR-7 | | |
-| TRI-2 | *Move to Folder…* (⇧⌘M) | Same as TRI-1, into the chosen folder | FR-13, FR-15 | #196 (the menu item never appears) | |
+| TRI-2 | *Move to Folder…* (⇧⌘M), and choose a folder from the list it offers | Same as TRI-1, into the chosen folder. The list offers only the message's own account's folders | FR-13, FR-15 | | |
 | TRI-3 | *Move to Trash* (⌫) | Same as TRI-1, into Trash | FR-13, FR-15 | | |
 | TRI-4 | *Flag* (⇧⌘L) | The flag shows at once and on the server, and undo clears it | FR-13, FR-15 | | |
 | TRI-5 | *Mark as Read* (⌃⌘R) and *Mark as Unread* (⇧⌘U) | Reflected at once and on the server, and undo reverses each | FR-13, FR-15 | | |
@@ -196,7 +196,7 @@ Every intent is undone after it is checked. Do WRITE-1 before anything else in t
 | SRCH-2 | Each of `from:`, `to:`, `subject:`, `has:attachment`, `is:unread`, `is:read`, `in:`, `before:YYYY-MM-DD`, `after:YYYY-MM-DD`, and a `"quoted phrase"` | Each narrows the results to what it names | FR-20 | | |
 | SRCH-3 | Search for a word that appears only in the body of a message you have opened | That message is found | FR-19 | | |
 | SRCH-4 | Search for a word that is only in an old message Sift never downloaded | Results that came from the server are labelled that way, and the search says what it could not cover | FR-21 | #182 (a gesture made meanwhile waits) | |
-| SRCH-5 | *Search This Account* and *Search This Folder* | Results narrow to that scope | FR-20 | #196 (*Search This Folder* never appears) | |
+| SRCH-5 | *Search This Account*, then select a folder in the sidebar and *Search This Folder* | Results narrow to that scope | FR-20 | | |
 | SRCH-6 | Select all the results of a search, mark them read, then undo | All of them change and all of them come back | FR-17 | | |
 
 ## Keyboard and accessibility
@@ -208,6 +208,7 @@ Every intent is undone after it is checked. Do WRITE-1 before anything else in t
 | KEY-3 | ⌘1, ⌘2, ⌘3 and ⌥⌘0, then arrows in the list | Focus moves to the sidebar, the list, the reader and search, and the arrows move through messages | FR-24 | | |
 | KEY-4 | Cut, Copy, Paste and Select All in the search field, and Copy from a message body. Also *About Sift*, *Hide Sift* (⌘H), *Hide Others*, *Minimize* (⌘M) and *Zoom* | Each does what it does in any Mac app | D-118, #61 | | |
 | KEY-5 | Turn on VoiceOver (⌘F5) and move through the sidebar, the list, the reader header and the body | Every row is announced with its sender, subject, date and unread state. Headings and links in the body can be reached with VoiceOver's own navigation | NFR-27, NFR-50 | | |
+| KEY-6 | Select an account in the sidebar, then *Next Folder* (⌃↓) and *Previous Folder* (⌃↑) | Each account lists the folders Sift watches beneath it, the selection steps through them, and the list shows only the selected folder's mail | FR-24, FR-43 | | |
 
 ## Residency
 
