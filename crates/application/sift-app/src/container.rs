@@ -48,6 +48,20 @@ pub struct Registered {
     /// FR-4's narrowed revocation read it. **Corroboration, never identity** (D-44): nothing
     /// is keyed on it, and `None` means unknown, which both readers treat conservatively.
     pub address: Option<String>,
+    /// FR-1's server, for an account of a kind the person adds by address and password:
+    /// where it is reached and who signs in there. `None` for every other kind.
+    ///
+    /// **Neither half is a secret**, so both are here; the password is the credential store's
+    /// alone (NFR-23).
+    pub server: Option<Server>,
+}
+
+/// Where an account added by server address is reached, and as whom.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Server {
+    /// The address, in the one form the register wrote it out in.
+    pub address: String,
+    pub username: String,
 }
 
 /// The installation's own directory and registry.
@@ -166,6 +180,7 @@ impl Container {
         )
         .map_err(|e| format!("the registry schema: {e}"))?;
         add_address_column(&conn)?;
+        add_server_columns(&conn)?;
         Ok(conn)
     }
 
@@ -191,7 +206,7 @@ impl Container {
         let mut statement = self
             .registry
             .prepare(
-                "SELECT id, ordinal, kind, display_name, writes_enabled, address
+                "SELECT id, ordinal, kind, display_name, writes_enabled, address, server, username
                  FROM account ORDER BY ordinal",
             )
             .map_err(|e| e.to_string())?;
@@ -199,6 +214,8 @@ impl Container {
             .query_map([], |r| {
                 let id: Vec<u8> = r.get(0)?;
                 let ordinal: i64 = r.get(1)?;
+                let server: Option<String> = r.get(6)?;
+                let username: Option<String> = r.get(7)?;
                 Ok(Registered {
                     id: AccountId::from_u128(be_u128(&id)),
                     ordinal: AccountOrdinal::new(u16::try_from(ordinal).unwrap_or(u16::MAX)),
@@ -206,6 +223,9 @@ impl Container {
                     display_name: r.get(3)?,
                     writes_enabled: r.get::<_, i64>(4)? != 0,
                     address: r.get(5)?,
+                    server: server
+                        .zip(username)
+                        .map(|(address, username)| Server { address, username }),
                 })
             })
             .map_err(|e| e.to_string())?;
@@ -260,7 +280,30 @@ impl Container {
             display_name: display_name.to_owned(),
             writes_enabled: false,
             address: None,
+            server: None,
         })
+    }
+
+    /// Record where an account added by server address is reached, and as whom — FR-1.
+    ///
+    /// # Errors
+    /// The registry refused, or there is no such account.
+    pub fn set_server(&mut self, id: AccountId, server: &Server) -> Result<(), String> {
+        let changed = self
+            .registry
+            .execute(
+                "UPDATE account SET server = ?2, username = ?3 WHERE id = ?1",
+                rusqlite::params![
+                    id.as_u128().to_be_bytes().to_vec(),
+                    server.address,
+                    server.username
+                ],
+            )
+            .map_err(|e| e.to_string())?;
+        if changed == 0 {
+            return Err(format!("no account {id} in the registry"));
+        }
+        Ok(())
     }
 
     /// Record the address a sign-in read for an account — D-89's corroboration.
@@ -735,6 +778,26 @@ fn add_address_column(conn: &Connection) -> Result<(), String> {
     Ok(())
 }
 
+/// FR-1's server address and user name, added after the account table first shipped, by the
+/// same rule as [`add_address_column`]: a registry written before them gains both as NULL —
+/// an account with no server, which is every account that registry could hold.
+fn add_server_columns(conn: &Connection) -> Result<(), String> {
+    for column in ["server", "username"] {
+        let present: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM pragma_table_info('account') WHERE name = ?1",
+                [column],
+                |r| r.get(0),
+            )
+            .map_err(|e| format!("the registry schema: {e}"))?;
+        if present == 0 {
+            conn.execute_batch(&format!("ALTER TABLE account ADD COLUMN {column} TEXT"))
+                .map_err(|e| format!("the registry schema: {e}"))?;
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -757,5 +820,27 @@ mod tests {
             .query_row("SELECT address FROM account", [], |r| r.get(0))
             .expect("read");
         assert_eq!(address, None);
+    }
+
+    #[test]
+    fn a_registry_from_before_the_server_gains_it_as_none() {
+        let conn = Connection::open_in_memory().expect("open");
+        conn.execute_batch(
+            "CREATE TABLE account (
+                 id BLOB PRIMARY KEY NOT NULL, ordinal INTEGER NOT NULL UNIQUE,
+                 kind TEXT NOT NULL, display_name TEXT NOT NULL,
+                 writes_enabled INTEGER NOT NULL DEFAULT 0, address TEXT
+             ) STRICT;
+             INSERT INTO account (id, ordinal, kind, display_name) VALUES (x'01', 0, 'provider', 'work');",
+        )
+        .expect("the old schema");
+        add_server_columns(&conn).expect("migrated");
+        add_server_columns(&conn).expect("and again, which is every later open");
+        let (server, username): (Option<String>, Option<String>) = conn
+            .query_row("SELECT server, username FROM account", [], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })
+            .expect("read");
+        assert_eq!((server, username), (None, None));
     }
 }

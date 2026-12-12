@@ -139,6 +139,58 @@ fn a_sign_ins_address_survives_a_restart() {
     assert_eq!(listed[0].address.as_deref(), Some("someone@example.test"));
 }
 
+/// FR-1: an account added by server address keeps its server and user name across a restart,
+/// in the registry, and its password in the credential store alone — NFR-23 — until FR-4's
+/// erasure destroys it with the rest.
+#[test]
+fn a_servers_address_survives_a_restart_and_its_password_is_erased_with_the_account() {
+    use sift_app::container::{Container, Server};
+    let dir = scratch("server");
+    let store = InMemory::default();
+    let server = Server {
+        address: "https://mail.example.test:8443".to_owned(),
+        username: "someone@example.test".to_owned(),
+    };
+    let id = {
+        let mut container = Container::open(&dir, &store).expect("open");
+        let a = container.register("jmap", "home").expect("register");
+        assert_eq!(a.server, None, "nothing is recorded until it is set");
+        container.set_server(a.id, &server).expect("recorded");
+        store
+            .write(a.id, Item::Password, "a-made-up-password")
+            .expect("written");
+        let other = container.register("gmail", "work").expect("register");
+        assert_eq!(other.server, None);
+        a.id
+    };
+
+    let mut container = Container::open(&dir, &store).expect("reopen");
+    let listed = container.accounts().expect("read back");
+    let home = listed.iter().find(|a| a.id == id).expect("listed");
+    assert_eq!(home.server.as_ref(), Some(&server));
+    assert!(
+        listed
+            .iter()
+            .filter(|a| a.id != id)
+            .all(|a| a.server.is_none()),
+        "another kind gained a server"
+    );
+
+    // The password is nowhere in the registry's own files.
+    for entry in std::fs::read_dir(&*dir).expect("listed") {
+        let bytes = std::fs::read(entry.expect("entry").path()).unwrap_or_default();
+        assert!(
+            !bytes
+                .windows(b"a-made-up-password".len())
+                .any(|w| w == b"a-made-up-password"),
+            "the password reached a file"
+        );
+    }
+
+    container.forget(id, &store).expect("forget");
+    assert_eq!(store.read(id, Item::Password), Err(StoreError::NotFound));
+}
+
 /// D-78: local identity is never reused. Removing an account must not free its ordinal, or the
 /// next account inherits the local identities of the one that was removed.
 #[test]
