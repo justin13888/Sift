@@ -342,15 +342,24 @@ final class ReaderViewController: NSViewController {
     ///
     /// The document is opened again either way, so the text and the rendering always describe
     /// the same open, and the token on screen is the one the view was drawn from.
+    ///
+    /// Where no plain view can be drawn — a sealed message, a body that failed to render, a
+    /// layer that refused the text — `show` puts `plain` back to false, and the request beeps
+    /// as it does with no message open: a shortcut that silently changes nothing on screen
+    /// would also leave the next press meaning the opposite of what it says.
     func togglePlainText(app: OpaquePointer?) {
         _ = view
         guard showing != nil else {
             NSSound.beep()
             return
         }
-        plain.toggle()
+        let wanted = !plain
+        plain = wanted
         closeFindBar()
         show(showing, app: app)
+        if wanted && !plain {
+            NSSound.beep()
+        }
     }
 
     /// Put the rendered view back, emptying the text so nothing of a message outlives it.
@@ -458,6 +467,7 @@ final class ReaderViewController: NSViewController {
         guard let app else {
             failure.isHidden = true
             sealedNotice.isHidden = true
+            plain = false
             hidePlainText()
             blockedBar.isHidden = true
             attachments.isHidden = true
@@ -481,6 +491,8 @@ final class ReaderViewController: NSViewController {
             failure.isHidden = false
             failure.stringValue = "This message could not be displayed."
             sealedNotice.isHidden = true
+            // No text either: the failure stands in for both views, so the toggle is off.
+            plain = false
             hidePlainText()
             blockedBar.isHidden = true
             attachments.isHidden = true
@@ -506,7 +518,8 @@ final class ReaderViewController: NSViewController {
             sealedNotice.stringValue = notice
             sealedNotice.isHidden = false
             // Nothing of the message is readable, so there is no text to show either: the
-            // notice stands in for both views.
+            // notice stands in for both views, and the toggle is off.
+            plain = false
             hidePlainText()
             links = []
             blockedBar.isHidden = true
