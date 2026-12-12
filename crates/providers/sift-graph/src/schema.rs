@@ -143,6 +143,11 @@ mod tests {
                 Some("message"),
             ),
             ("GET", wire::categories_target(&message()), Some("message")),
+            (
+                "GET",
+                wire::authentication_target(&message()),
+                Some("message"),
+            ),
             ("GET", wire::body_target(&message()), Some("message")),
             ("PATCH", wire::message_target(&message()), None),
             ("POST", wire::move_target(&message()), None),

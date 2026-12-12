@@ -41,7 +41,7 @@ POST   /me/messages/{id}/permanentDelete                       # action:message.
 GET    /me/messages/{id}/attachments                           # nav:message.attachments
 GET    /me/messages/{id}/attachments/{id}/$value               # nav:message.attachments
 
-SELECT message     id conversationId internetMessageId subject from toRecipients receivedDateTime sentDateTime bodyPreview parentFolderId categories isRead flag body
+SELECT message     id conversationId internetMessageId subject from toRecipients receivedDateTime sentDateTime bodyPreview parentFolderId categories isRead flag body internetMessageHeaders
 SELECT mailFolder  id displayName parentFolderId childFolderCount
 SELECT attachment  id name contentType size isInline
 SELECT user        mail userPrincipalName

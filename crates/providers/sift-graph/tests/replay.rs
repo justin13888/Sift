@@ -855,6 +855,71 @@ fn the_raw_source_is_the_messages_own_mime_export_and_nothing_beside_it() {
 }
 
 #[test]
+fn the_verdict_is_one_request_for_the_header_block_and_never_rides_the_envelope_fetch() {
+    // FR-28: Exchange Online's own header carries no authserv-id and every earlier one was
+    // renamed, so the sole `Authentication-Results` is the service's.
+    let message = serde_json::json!({
+        "id": "AAMk-m1",
+        "from": {"emailAddress": {"address": "letters@news.example.invalid"}},
+        "internetMessageHeaders": [
+            {"name": "Received", "value": "from relay.example.invalid"},
+            {"name": "Authentication-Results", "value":
+                "spf=pass (sender IP is 192.0.2.1) smtp.mailfrom=news.example.invalid; \
+                 dkim=pass (signature was verified) header.d=news.example.invalid;dmarc=pass \
+                 action=none header.from=news.example.invalid;compauth=pass reason=100"},
+            {"name": "Authentication-Results-Original", "value":
+                "news.example.invalid; dkim=pass header.d=bank.example.invalid"},
+        ],
+    });
+    let mut r = Replay::new();
+    let target = wire::rooted(&wire::authentication_target(&id("AAMk-m1")));
+    r.on("GET", &target, message.to_string().as_bytes());
+    let g = graph(r);
+    let verdict = g.authentication(&id("AAMk-m1")).unwrap().expect("believed");
+    assert_eq!(
+        verdict.signing_domain.as_deref(),
+        Some("news.example.invalid")
+    );
+    assert_eq!(verdict.sender_policy_pass, Some(true));
+    assert_eq!(verdict.alignment_pass, Some(true));
+    assert_eq!(wire_log(&g), [format!("GET {target}")]);
+    assert!(
+        target.ends_with("$select=from,internetMessageHeaders"),
+        "{target}"
+    );
+    // The block costs several envelopes, so the envelope fetch never asks for it.
+    assert!(!wire::envelope_target(&id("AAMk-m1")).contains("internetMessageHeaders"));
+}
+
+#[test]
+fn a_header_block_with_a_second_verdict_attests_nothing_and_a_refusal_is_an_error() {
+    let message = serde_json::json!({
+        "id": "AAMk-m1",
+        "from": {"emailAddress": {"address": "a@bank.example.invalid"}},
+        "internetMessageHeaders": [
+            {"name": "Authentication-Results", "value": "spf=fail smtp.mailfrom=x.invalid"},
+            {"name": "Authentication-Results", "value":
+                "spf=pass smtp.mailfrom=bank.example.invalid; dkim=pass header.d=bank.example.invalid"},
+        ],
+    });
+    let mut r = Replay::new();
+    let target = wire::rooted(&wire::authentication_target(&id("AAMk-m1")));
+    r.on("GET", &target, message.to_string().as_bytes());
+    assert_eq!(graph(r).authentication(&id("AAMk-m1")).unwrap(), None);
+
+    let mut r = Replay::new();
+    r.respond(
+        "GET",
+        &target,
+        status(
+            404,
+            br#"{"error":{"code":"ErrorItemNotFound","message":"gone"}}"#,
+        ),
+    );
+    assert!(graph(r).authentication(&id("AAMk-m1")).is_err());
+}
+
+#[test]
 fn a_raw_source_past_l36_is_refused_whole_and_settled() {
     let limit = usize::try_from(sift_foundation::limits::L36_RAW_SOURCE_BYTES).unwrap();
     let target = wire::rooted(&wire::source_target(&id("AAMk-m1")));

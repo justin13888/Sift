@@ -150,6 +150,26 @@ impl<T: Transport> Graph<T> {
         self.transport.borrow()
     }
 
+    /// FR-28: the verdict Exchange Online wrote on one message, at the cost of one request for
+    /// its header block and sender.
+    ///
+    /// The envelope fetch leaves the block behind because it costs several envelopes, so this
+    /// is the per-message read a caller makes for a message whose origin it needs — not one
+    /// made for every message synced. `None` where the service's own header cannot be told
+    /// from another (`wire::parse_authentication`).
+    ///
+    /// # Errors
+    /// The transport's failure, a refused token, or the provider's refusal of the read.
+    pub fn authentication(
+        &self,
+        id: &RemoteMessageId,
+    ) -> Result<Option<sift_provider::authres::Verdict>, GraphError> {
+        let body = self.get(&wire::rooted(&wire::authentication_target(id)), None)?;
+        let value: serde_json::Value = serde_json::from_slice(&body)
+            .map_err(|_| Refusal::Malformed("the header block did not parse"))?;
+        Ok(wire::parse_authentication(&value))
+    }
+
     fn send(&self, request: Request<'_>) -> Result<Response, GraphError> {
         let token = self.access_token.borrow().clone();
         let request = request.header("authorization", &format!("Bearer {token}"));
