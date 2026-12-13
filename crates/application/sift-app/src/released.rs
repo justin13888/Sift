@@ -698,6 +698,7 @@ impl App {
         match how {
             Ok(Planned::Ready(adapter)) => {
                 account.adapter = Some(adapter);
+                account.adopt_declared();
                 account.unreachable = false;
                 account.credentials_unavailable = false;
                 Ok(Reconnect::Connected)
@@ -886,6 +887,8 @@ impl App {
                     adapter.present_credential(&password);
                 }
                 account.adapter = Some(adapter);
+                // #275: what it declares replaces what it was restored with, and is kept.
+                account.adopt_declared();
                 account.unreachable = false;
                 account.credentials_unavailable = false;
                 Ok(())
