@@ -45,6 +45,22 @@
 #define SIFT_UNREACHABLE_NO_ANSWER 3
 
 /**
+ * The account's server has not refused it.
+ */
+#define SIFT_REFUSED_NONE 0
+
+/**
+ * The provider's API is turned off for the application Sift signs in as — the application's
+ * switch, not the person's.
+ */
+#define SIFT_REFUSED_SERVICE_DISABLED 1
+
+/**
+ * Refused for another stated reason, such as a policy on the account.
+ */
+#define SIFT_REFUSED_OTHER 2
+
+/**
  * The server accepted the sign-in, and the account was added.
  */
 #define SIFT_SIGN_IN_ADDED 0
@@ -717,7 +733,7 @@ typedef struct {
 } SiftUndoable;
 
 /**
- * D-49's nine conditions, in precedence order. Lower is worse.
+ * D-49's ten conditions, in precedence order. Lower is worse.
  *
  * A `#[repr(transparent)]` newtype with constants rather than a C enum, because cbindgen
  * emits an enum as both a tagged type and a typedef and Swift then sees the name twice.
@@ -746,22 +762,27 @@ typedef uint32_t SiftCondition;
  */
 #define SiftCondition_SERVER_UNREACHABLE 4
 /**
+ * The account's server answered and refused it access for a reason that holds for the
+ * whole account. [`SiftAccount::refused`] says which.
+ */
+#define SiftCondition_ACCESS_REFUSED 5
+/**
  * **Progress, not a fault.** The user action is nothing, and presenting it as a fault
  * would be dishonest.
  */
-#define SiftCondition_RECOVERING 5
+#define SiftCondition_RECOVERING 6
 /**
  * NFR-29. A capability went away, or resynchronization has no efficient path.
  */
-#define SiftCondition_DEGRADED 6
+#define SiftCondition_DEGRADED 7
 /**
  * A quarantined intent, or triage held on an account that is watched but not written to.
  */
-#define SiftCondition_ATTENTION 7
+#define SiftCondition_ATTENTION 8
 /**
  * Draws nothing.
  */
-#define SiftCondition_HEALTHY 8
+#define SiftCondition_HEALTHY 9
 
 /**
  * One account, as a shell needs to see it.
@@ -830,6 +851,12 @@ typedef struct {
    * clock — zero where it has not since launch.
    */
   int64_t last_synced;
+  /**
+   * Why the server refused the account, where the condition is
+   * [`SiftCondition::ACCESS_REFUSED`] — one of the `SIFT_REFUSED_*` values;
+   * [`SIFT_REFUSED_NONE`] otherwise.
+   */
+  uint32_t refused;
 } SiftAccount;
 
 /**

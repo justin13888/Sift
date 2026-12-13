@@ -64,6 +64,16 @@ pub enum AccountCondition {
     /// the network works — a host only a VPN resolves, a mistyped name, a server that is down.
     /// Cleared by the next exchange the server answers.
     ServerUnreachable,
+    /// The account's server answered and refused it access, non-transiently, for a reason
+    /// that holds for the whole account — the provider's API turned off for the application
+    /// Sift signs in as, or a refusal by policy. Nothing syncs until someone outside Sift
+    /// changes something.
+    ///
+    /// **Not a refused credential.** The credential was accepted; what it reaches was not
+    /// opened to it. A grant that does not cover mail — a permission declined at consent — is
+    /// [`NeedsAuthentication`](Self::NeedsAuthentication) instead, because signing in again
+    /// is its remedy. Cleared by the next sync that succeeds.
+    AccessRefused,
     /// A cursor invalidation is being recovered under NFR-18, or an initial backfill is
     /// still running under D-53.
     ///
@@ -90,6 +100,7 @@ impl AccountCondition {
         Self::PausedByUser,
         Self::PausedByDataCap,
         Self::ServerUnreachable,
+        Self::AccessRefused,
         Self::Recovering,
         Self::Degraded,
         Self::Attention,
@@ -130,6 +141,7 @@ impl AccountCondition {
             Self::PausedByUser => "paused-by-user",
             Self::PausedByDataCap => "paused-by-data-cap",
             Self::ServerUnreachable => "server-unreachable",
+            Self::AccessRefused => "access-refused",
             Self::Recovering => "recovering",
             Self::Degraded => "degraded",
             Self::Attention => "attention",
@@ -272,10 +284,10 @@ mod tests {
     use std::collections::BTreeSet;
 
     #[test]
-    fn there_are_nine_account_conditions() {
-        assert_eq!(AccountCondition::ALL.len(), 9);
+    fn there_are_ten_account_conditions() {
+        assert_eq!(AccountCondition::ALL.len(), 10);
         let names: BTreeSet<&str> = AccountCondition::ALL.iter().map(|c| c.name()).collect();
-        assert_eq!(names.len(), 9, "two conditions share a name");
+        assert_eq!(names.len(), 10, "two conditions share a name");
     }
 
     #[test]
@@ -318,6 +330,25 @@ mod tests {
             AccountCondition::resolve(&[Degraded, ServerUnreachable]),
             ServerUnreachable
         );
+    }
+
+    #[test]
+    fn a_refused_account_is_below_the_pauses_and_above_progress_and_degradation() {
+        use AccountCondition::{AccessRefused, Degraded, PausedByUser, Recovering};
+        assert_eq!(
+            AccountCondition::resolve(&[AccessRefused, PausedByUser]),
+            PausedByUser
+        );
+        // A backfill the server refuses is not progress.
+        assert_eq!(
+            AccountCondition::resolve(&[Recovering, AccessRefused]),
+            AccessRefused
+        );
+        assert_eq!(
+            AccountCondition::resolve(&[Degraded, AccessRefused]),
+            AccessRefused
+        );
+        assert!(AccessRefused.asks_something_of_the_user());
     }
 
     #[test]

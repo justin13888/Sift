@@ -10,7 +10,8 @@
 //!   throttle, D-82's cursor invalidation — never by the provider's own words, which quote
 //!   addresses and folder names back. A failure carries its **reason class** beside it (#237):
 //!   the adapter's [`Reason`], by its fixed name, with an HTTP status's number or a method
-//!   error's name from the adapter's closed table where the reason has one. A class alone
+//!   error's name from the adapter's closed table where the reason has one, and a refusal's
+//!   machine reason by the neutral meaning the adapter matched it to (`provider_reason`). A class alone
 //!   could not tell a name that did not resolve from a server error, and both are transient;
 //!   *why* is what a person reading the log needs, and it is a name, never a sentence;
 //! - **a sync that did not begin**, by a fixed [`Skip`] reason beside its class: an
@@ -58,6 +59,7 @@ pub const fn condition_word(condition: AccountCondition) -> Word {
         AccountCondition::PausedByUser => "paused_by_user",
         AccountCondition::PausedByDataCap => "paused_by_data_cap",
         AccountCondition::ServerUnreachable => "server_unreachable",
+        AccountCondition::AccessRefused => "access_refused",
         AccountCondition::Recovering => "recovering",
         AccountCondition::Degraded => "degraded",
         AccountCondition::Attention => "attention",
@@ -185,18 +187,36 @@ impl Ended {
 ///
 /// `Word::try_new` rather than `Word::new`, so a name some future adapter chose outside the
 /// log's alphabet costs the line its detail rather than the process its life. Nothing here is
-/// text from the far end: a reason's name and a method error's name are both `'static`, chosen
-/// by an adapter from a closed table, and a status is a number.
-pub(crate) fn reason_fields(reason: Reason) -> (Word, Option<(Word, Value)>) {
+/// text from the far end: a reason's name, a method error's name and a denial's name are all
+/// `'static`, chosen by an adapter from a closed table, and a status is a number.
+///
+/// A denial is written as `provider_reason`: the provider's own machine reason for refusing,
+/// by the provider-neutral meaning the adapter matched it to — never the provider's string,
+/// and never its message, which names the project and quotes the account back.
+pub(crate) fn reason_fields(reason: Reason) -> (Word, [Option<(Word, Value)>; 2]) {
     let other = Word::new("other");
     let name = Word::try_new(reason.name()).unwrap_or(other);
+    let status = |status: u16| Some((Word::new("status"), Value::Count(u64::from(status))));
     let detail = match reason {
-        Reason::Status(status) => Some((Word::new("status"), Value::Count(u64::from(status)))),
-        Reason::Method(method) => Some((
-            Word::new("method"),
-            Value::Word(Word::try_new(method.name()).unwrap_or(other)),
-        )),
-        _ => None,
+        Reason::Status(code) => [status(code), None],
+        Reason::Denied {
+            status: code,
+            denial,
+        } => [
+            status(code),
+            Some((
+                Word::new("provider_reason"),
+                Value::Word(Word::try_new(denial.name()).unwrap_or(other)),
+            )),
+        ],
+        Reason::Method(method) => [
+            Some((
+                Word::new("method"),
+                Value::Word(Word::try_new(method.name()).unwrap_or(other)),
+            )),
+            None,
+        ],
+        _ => [None, None],
     };
     (name, detail)
 }
@@ -211,11 +231,10 @@ fn ended_fields(event: Event, ended: Ended) -> Event {
         return event;
     };
     let (name, detail) = reason_fields(reason);
-    let event = event.field(Word::new("reason"), Value::Word(name));
-    match detail {
-        Some((key, value)) => event.field(key, value),
-        None => event,
-    }
+    detail.into_iter().flatten().fold(
+        event.field(Word::new("reason"), Value::Word(name)),
+        |event, (key, value)| event.field(key, value),
+    )
 }
 
 pub(crate) fn sync_event(account: u128, ended: Ended, elapsed: Duration) -> Event {
@@ -421,7 +440,7 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use sift_provider::adapter::MethodError;
+    use sift_provider::adapter::{Denial, MethodError};
 
     #[test]
     fn every_provider_failure_has_a_class() {
@@ -452,6 +471,7 @@ mod tests {
             AccountCondition::PausedByUser,
             AccountCondition::PausedByDataCap,
             AccountCondition::ServerUnreachable,
+            AccountCondition::AccessRefused,
             AccountCondition::Recovering,
             AccountCondition::Degraded,
             AccountCondition::Attention,
@@ -503,6 +523,54 @@ mod tests {
         assert!(
             text.ends_with(
                 " outcome=non_transient reason=method_error method=invalid_arguments issued=3 elapsed=5ms\n"
+            ),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn a_refusal_with_a_machine_reason_names_it_by_its_neutral_meaning() {
+        for (denial, word) in [
+            (Denial::ServiceDisabled, "service_disabled"),
+            (Denial::ScopeInsufficient, "scope_insufficient"),
+            (Denial::RateLimited, "rate_limited"),
+            (Denial::Other, "other"),
+        ] {
+            let text = line(&sync_event(
+                7,
+                Ended::Failed(
+                    Outcome::NonTransient,
+                    Reason::Denied {
+                        status: 403,
+                        denial,
+                    },
+                ),
+                Duration::from_millis(255),
+            ));
+            assert!(
+                text.ends_with(&format!(
+                    " outcome=non_transient reason=http_4xx status=403 provider_reason={word} elapsed=255ms\n"
+                )),
+                "{text}"
+            );
+            assert!(sift_observe::log::line_is_permitted(&text), "{text}");
+        }
+        // A flush carries the most fields any line does, and still fits.
+        let text = line(&flush_event(
+            7,
+            Ended::Failed(
+                Outcome::NonTransient,
+                Reason::Denied {
+                    status: 403,
+                    denial: Denial::Other,
+                },
+            ),
+            2,
+            Duration::from_millis(5),
+        ));
+        assert!(
+            text.ends_with(
+                " outcome=non_transient reason=http_4xx status=403 provider_reason=other issued=2 elapsed=5ms\n"
             ),
             "{text}"
         );
@@ -576,6 +644,14 @@ mod tests {
             Reason::CredentialRejected,
             Reason::Status(0),
             Reason::Status(u16::MAX),
+            Reason::Denied {
+                status: 403,
+                denial: Denial::ServiceDisabled,
+            },
+            Reason::Denied {
+                status: u16::MAX,
+                denial: Denial::Other,
+            },
             Reason::Malformed,
             Reason::Method(MethodError::Other),
             Reason::Method(MethodError::CannotCalculateChanges),

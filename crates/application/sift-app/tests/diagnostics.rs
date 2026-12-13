@@ -281,7 +281,7 @@ mod failing {
 #[test]
 fn a_failed_sync_is_recorded_with_its_reason_and_not_its_words() {
     // #237: two accounts failed every other poll, and the log said only by which class.
-    use sift_provider::adapter::{Failure, MethodError, Reason};
+    use sift_provider::adapter::{Denial, Failure, MethodError, Reason};
 
     let mut app = opened();
     let capabilities = sift_app::authorize::replayed().capabilities().clone();
@@ -308,6 +308,16 @@ fn a_failed_sync_is_recorded_with_its_reason_and_not_its_words() {
             Failure::Permanent,
             Reason::Status(408),
             " outcome=non_transient reason=http_4xx status=408 elapsed=",
+        ),
+        (
+            // The provider's machine reason, by the neutral meaning the adapter matched it to.
+            "turned off",
+            Failure::Permanent,
+            Reason::Denied {
+                status: 403,
+                denial: Denial::ServiceDisabled,
+            },
+            " outcome=non_transient reason=http_4xx status=403 provider_reason=service_disabled elapsed=",
         ),
     ] {
         let adapter = Failing {

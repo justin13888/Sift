@@ -3,8 +3,9 @@
 use core::cell::RefCell;
 use sift_foundation::limits::{L26_BACKFILL_PAGE, L32_SERVER_SEARCH_HITS, L36_RAW_SOURCE_BYTES};
 use sift_provider::adapter::{
-    Adapter, Change, Cursor, Delta, Envelope, Failure, MutationOutcome, Operation, PartDescriptor,
-    Reason, RemoteFolder, RemoteFolderId, RemoteMessageId, SearchTerm, WireMutation,
+    Adapter, Change, Cursor, Delta, Denial, Envelope, Failure, MutationOutcome, Operation,
+    PartDescriptor, Reason, RemoteFolder, RemoteFolderId, RemoteMessageId, SearchTerm,
+    WireMutation,
 };
 use sift_provider::capability::Capabilities;
 use sift_provider::transport::{Request, Response, Transport, TransportError};
@@ -53,7 +54,9 @@ impl core::fmt::Display for GmailError {
                 )
             }
             Self::Refusal(Refusal::Malformed(why)) => write!(f, "{why}"),
-            Self::Refusal(Refusal::Denied { status, message }) => {
+            Self::Refusal(Refusal::Denied {
+                status, message, ..
+            }) => {
                 write!(f, "the provider refused ({status}): {message}")
             }
             Self::TokenRejected => write!(f, "the access token was refused"),
@@ -567,6 +570,13 @@ impl<T: Transport> Adapter for Gmail<T> {
             // is NFR-34's cascade, reaching the folder state machine instead of the
             // credential store.
             Self::Error::Refusal(Refusal::Malformed(_)) => Failure::Transient,
+            // A rate limit this provider states as a refusal rather than as a throttle: it
+            // passes on its own, and settling on it would read as a standing refusal of the
+            // account. It names no delay, so the scheduler chooses one.
+            Self::Error::Refusal(Refusal::Denied {
+                denial: Some(Denial::RateLimited),
+                ..
+            }) => Failure::Transient,
             Self::Error::Transport(TransportError::NoFixture(_))
             | Self::Error::Transport(TransportError::TooLarge { .. })
             | Self::Error::Transport(
@@ -583,6 +593,14 @@ impl<T: Transport> Adapter for Gmail<T> {
             Self::Error::TokenRejected => Reason::CredentialRejected,
             Self::Error::Refusal(Refusal::CursorInvalidated) => Reason::CursorInvalidated,
             Self::Error::Refusal(Refusal::Malformed(_)) => Reason::Malformed,
+            Self::Error::Refusal(Refusal::Denied {
+                status,
+                denial: Some(denial),
+                ..
+            }) => Reason::Denied {
+                status: *status,
+                denial: *denial,
+            },
             Self::Error::Refusal(Refusal::Denied { status, .. }) => Reason::Status(*status),
             Self::Error::Unsupported(_) => Reason::Unsupported,
         }
