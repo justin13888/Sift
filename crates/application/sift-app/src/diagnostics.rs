@@ -191,6 +191,14 @@ pub(crate) fn refresh_event(account: u128, error: &sift_credentials::oauth::Auth
         .field(Word::new("reason"), Value::Word(Word::new(reason)))
 }
 
+/// D-88 — a token refresh that renewed the account's access token mid-run (#240): one line an
+/// hour per token account, so a log can show a refresh happened before the sync that needed it.
+pub(crate) fn refresh_renewed_event(account: u128) -> Event {
+    Event::new(Subsystem::Credentials, Word::new("refresh"))
+        .account(account)
+        .field(Word::new("outcome"), Value::Word(Outcome::Ok.word()))
+}
+
 /// A sync's result, by class and reason.
 pub(crate) fn sync_ended<T>(result: &Result<T, sift_sync::run::RunError>) -> Option<Ended> {
     use sift_sync::run::RunError;
@@ -415,6 +423,18 @@ mod tests {
             );
             assert!(sift_observe::log::line_is_permitted(&text), "{text}");
         }
+    }
+
+    #[test]
+    fn a_renewed_token_is_one_permitted_line_with_nothing_of_the_token() {
+        let text = line(&refresh_renewed_event(7));
+        assert!(
+            text.ends_with(
+                " credentials refresh account=00000000000000000000000000000007 outcome=ok\n"
+            ),
+            "{text}"
+        );
+        assert!(sift_observe::log::line_is_permitted(&text), "{text}");
     }
 
     #[test]

@@ -263,7 +263,9 @@ cursor a page is asked against is still the one read before asking: no other job
 folder's cursor while the adapter is lent. That is why the lend spans the job rather than each round
 trip: an adapter returned between two pages could be lent to a second job, which could move the cursor
 the first is about to write past. And a reconnect — the token refresh an account the last run
-left behind needs before its first round trip — still runs under the hold, once per account per launch.
+left behind needs before its first round trip — still runs under the hold, once per account per launch. A
+refresh after the provider refuses an access token mid-run (D-88) does not: only its store work is
+held, and its request to the token endpoint is made with the application let go of.
 
 **Why refuse rather than wait.** The first version of this decision let a gesture that needs the
 provider wait, on the shell's loop, for the lent adapter to come back. Since the lend spans the job, that
