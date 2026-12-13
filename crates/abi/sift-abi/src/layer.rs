@@ -160,6 +160,9 @@ pub(crate) struct Layer {
     /// one session would then be five timers firing a second apart, which is precisely the
     /// per-account sleep loop the wheel exists to replace.
     pub(crate) timer_pending: std::sync::atomic::AtomicBool,
+    /// The outstanding platform timer's ticket and when it is due, while one is armed and has
+    /// not yet run — what [`hasten_timer`] compares an earlier deadline against.
+    pub(crate) timer_posted: Mutex<Option<(u64, std::time::Instant)>>,
     /// Observation handle to the shell's callback for it.
     pub(crate) sinks: Mutex<BTreeMap<u64, Sink>>,
     /// Open documents, by token.
@@ -746,6 +749,63 @@ pub(crate) fn ensure_timer(layer: &Layer) {
     }
 }
 
+/// Bring the platform timer forward to the wheel's next fire, where that is now earlier than
+/// the timer outstanding — #261.
+///
+/// [`ensure_timer`] arms only where no timer is outstanding, which is right for periodic work:
+/// every fire re-arms from the wheel as it finds it. A one-shot armed *between* fires — D-52's
+/// read dwell, a couple of seconds out while the next poll is most of a minute away — would
+/// otherwise wait for that poll. So the outstanding ticket is withdrawn and one armed for the
+/// earlier deadline in its place: still **one** live timer, and the withdrawn one, when the
+/// platform fires it, resolves to nothing. A deadline within L-31 of the outstanding timer
+/// joins it instead, which is the coalescing the wheel exists for.
+pub(crate) fn hasten_timer(layer: &Layer) {
+    use std::sync::atomic::Ordering;
+    let Some(next) = layer
+        .session
+        .lock()
+        .ok()
+        .and_then(|session| session.app().next_wake())
+    else {
+        return;
+    };
+    let due = std::time::Instant::now() + next;
+    {
+        let Ok(mut posted) = layer.timer_posted.lock() else {
+            return;
+        };
+        match *posted {
+            Some((ticket, at)) if due + sift_foundation::limits::L31_WHEEL_SLACK < at => {
+                // Already taken by the shell's loop: that fire is running, and re-arms from
+                // the wheel — which now holds this deadline — when it ends.
+                if take(ticket).is_none() {
+                    return;
+                }
+                *posted = None;
+            }
+            Some(_) => return,
+            None => {
+                drop(posted);
+                // Nothing outstanding arms one; a fire in progress re-arms when it ends.
+                ensure_timer(layer);
+                return;
+            }
+        }
+    }
+    // The claim on `timer_pending` was never let go, so nothing else armed in between.
+    debug_assert!(layer.timer_pending.load(Ordering::SeqCst));
+    post_timer(layer, next);
+}
+
+/// The platform ran `ticket`: it is no longer the outstanding timer.
+pub(crate) fn timer_ran(layer: &Layer, ticket: u64) {
+    if let Ok(mut posted) = layer.timer_posted.lock()
+        && posted.is_some_and(|(outstanding, _)| outstanding == ticket)
+    {
+        *posted = None;
+    }
+}
+
 /// Arm the platform timer. The caller has already claimed `timer_pending`.
 pub(crate) fn post_timer(layer: &Layer, delay: core::time::Duration) {
     let ticket = {
@@ -765,6 +825,9 @@ pub(crate) fn post_timer(layer: &Layer, delay: core::time::Duration) {
         );
         ticket
     };
+    if let Ok(mut posted) = layer.timer_posted.lock() {
+        *posted = Some((ticket, std::time::Instant::now() + delay));
+    }
     // A poisoned slab is the one path that reaches here with nothing armed, and it must not
     // leave the claim standing — see the release in `ensure_timer` for why.
     (layer.arm_timer)(

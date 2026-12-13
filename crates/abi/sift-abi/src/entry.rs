@@ -185,6 +185,7 @@ pub unsafe extern "C" fn sift_initialize(
                 schedule_context: init.schedule_context as usize,
                 arm_timer: init.arm_timer,
                 timer_pending: std::sync::atomic::AtomicBool::new(false),
+                timer_posted: std::sync::Mutex::new(None),
                 sinks: std::sync::Mutex::new(std::collections::BTreeMap::new()),
                 documents: std::sync::Mutex::new(std::collections::BTreeMap::new()),
                 bodies: std::sync::Mutex::new(crate::layer::BodySinks::default()),
@@ -2590,6 +2591,60 @@ pub unsafe extern "C" fn sift_select(
     })
 }
 
+/// [`sift_reader_attention`]: the whole document finished loading in the body view.
+pub const SIFT_ATTENTION_RENDERED: u32 = 0;
+/// [`sift_reader_attention`]: the reader moved to another message, or closed.
+pub const SIFT_ATTENTION_LEFT: u32 = 1;
+/// [`sift_reader_attention`]: the reader's window resigned key.
+pub const SIFT_ATTENTION_UNFOCUSED: u32 = 2;
+/// [`sift_reader_attention`]: the reader's window became key.
+pub const SIFT_ATTENTION_FOCUSED: u32 = 3;
+
+/// What a reader reports about the message in front of it — D-52's mark-read dwell (#261).
+///
+/// `state` is one of the `SIFT_ATTENTION_` constants. The dwell starts only once the body view
+/// has reported the **whole** document loaded (`RENDERED`) in a focused window; `UNFOCUSED`
+/// pauses it, `FOCUSED` resumes the remainder, and `LEFT` cancels it. When it runs out the
+/// message gets FR-13's mark-read intent. **The shell owns no timer for this**: the layer arms
+/// a one-shot on its own wheel and brings the platform timer forward to meet it.
+///
+/// A reader that never reports `RENDERED` — a failed or a superseded load — never marks
+/// anything read, and that is the point.
+///
+/// # Safety
+/// `app` must be valid.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sift_reader_attention(
+    app: *mut SiftApp,
+    message: SiftId,
+    state: u32,
+) -> SiftStatus {
+    use sift_app::attention::Signal;
+    guard(|| {
+        let signal = match state {
+            SIFT_ATTENTION_RENDERED => Signal::Rendered,
+            SIFT_ATTENTION_LEFT => Signal::Left,
+            SIFT_ATTENTION_UNFOCUSED => Signal::Unfocused,
+            SIFT_ATTENTION_FOCUSED => Signal::Focused,
+            _ => return Err(()),
+        };
+        // SAFETY: the caller's obligation.
+        let layer = (unsafe { layer(app) }).ok_or(())?;
+        {
+            let mut session = layer.session.lock().map_err(|_| ())?;
+            session.app_mut().reader_attention(
+                sift_foundation::identity::LocalId::from_u128(message.to_u128()),
+                signal,
+            );
+        }
+        // After the session is let go of: the timer reads the wheel through it.
+        if matches!(signal, Signal::Rendered | Signal::Focused) {
+            crate::layer::hasten_timer(layer);
+        }
+        Ok(())
+    })
+}
+
 /// Tell the layer whether a window exists.
 ///
 /// FR-25 makes closing a window and quitting different acts, so "a window exists" is a fact
@@ -2775,6 +2830,7 @@ pub extern "C" fn sift_run_scheduled(ticket: u64) {
                 // SAFETY: as above — a ticket that resolves names a layer shutdown has not
                 // yet freed, because shutdown abandons every outstanding ticket first.
                 let layer = unsafe { &*(layer as *const Layer) };
+                crate::layer::timer_ran(layer, ticket);
                 run_tick(layer);
                 Ok(())
             }
@@ -8882,6 +8938,74 @@ mod tests {
         returned
             .recv_timeout(std::time::Duration::from_secs(1))
             .is_ok()
+    }
+
+    /// #261 — a rendered message's dwell brings the platform timer forward to meet it, rather
+    /// than waiting for the next poll, and leaves one live timer rather than adding a second.
+    #[test]
+    fn a_rendered_message_brings_the_timer_forward_to_its_dwell() {
+        let asked: &'static Asked = Box::leak(Box::default());
+        let app = start_asking(asked);
+        let name = "mail";
+        let mut account = SiftId::from_u128(0);
+        assert_eq!(
+            unsafe { sift_add_replayed_account(app, name.as_ptr(), name.len(), &raw mut account) },
+            SiftStatus::Ok
+        );
+        let layer = unsafe { layer(app) }.expect("a live layer");
+        let message = SiftId::from_u128(0x261);
+        {
+            let mut session = layer.session.lock().expect("session");
+            let open = session.app_mut().account(name).expect("the account");
+            open.store
+                .store
+                .execute(
+                    "INSERT OR REPLACE INTO folder (id, remote_id, special_use, display_name,
+                                                    watched)
+                     VALUES (1, 'INBOX', 'Inbox', 'Inbox', 1)",
+                    (),
+                )
+                .expect("folder");
+            sift_app::insert_message(
+                open,
+                sift_foundation::identity::LocalId::from_u128(message.to_u128()),
+                "unread",
+                1_000,
+            )
+            .expect("insert");
+        }
+        let before = asked.timers.lock().expect("timers").clone();
+        assert_eq!(before.len(), 1, "adding an account armed one timer");
+
+        assert_eq!(
+            unsafe { sift_reader_attention(app, message, SIFT_ATTENTION_RENDERED) },
+            SiftStatus::Ok
+        );
+        let (ticket, due) = layer
+            .timer_posted
+            .lock()
+            .expect("posted")
+            .expect("a timer is outstanding");
+        assert!(
+            due <= std::time::Instant::now()
+                + sift_foundation::limits::L21_READ_DWELL
+                + sift_foundation::limits::L31_WHEEL_SLACK,
+            "the outstanding timer is later than the dwell, so it waits for the next poll"
+        );
+        let after = asked.timers.lock().expect("timers").clone();
+        if after.len() > 1 {
+            assert_eq!(after.last(), Some(&ticket));
+            assert!(
+                crate::layer::take(before[0]).is_none(),
+                "the later timer was left live beside the earlier one"
+            );
+        }
+        assert_eq!(
+            unsafe { sift_reader_attention(app, message, 9) },
+            SiftStatus::Failed,
+            "a state the boundary does not define was accepted"
+        );
+        assert_eq!(unsafe { sift_shutdown(app) }, SiftStatus::Ok);
     }
 
     /// #49 — neither a sync a person asked for nor a wheel fire waits on the session.

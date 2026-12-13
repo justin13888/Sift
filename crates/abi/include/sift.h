@@ -256,6 +256,26 @@
 #define SIFT_SETTING_TEXT 2
 
 /**
+ * [`sift_reader_attention`]: the whole document finished loading in the body view.
+ */
+#define SIFT_ATTENTION_RENDERED 0
+
+/**
+ * [`sift_reader_attention`]: the reader moved to another message, or closed.
+ */
+#define SIFT_ATTENTION_LEFT 1
+
+/**
+ * [`sift_reader_attention`]: the reader's window resigned key.
+ */
+#define SIFT_ATTENTION_UNFOCUSED 2
+
+/**
+ * [`sift_reader_attention`]: the reader's window became key.
+ */
+#define SIFT_ATTENTION_FOCUSED 3
+
+/**
  * The message's content is readable, and `html` is its body.
  */
 #define SIFT_SEALED_NONE 0
@@ -2454,6 +2474,23 @@ SiftStatus sift_action_available(SiftApp *app, const uint8_t *id, size_t id_len,
  * `app` must be valid; `ids` must point to `count` identifiers.
  */
 SiftStatus sift_select(SiftApp *app, const SiftId *ids, size_t count);
+
+/**
+ * What a reader reports about the message in front of it — D-52's mark-read dwell (#261).
+ *
+ * `state` is one of the `SIFT_ATTENTION_` constants. The dwell starts only once the body view
+ * has reported the **whole** document loaded (`RENDERED`) in a focused window; `UNFOCUSED`
+ * pauses it, `FOCUSED` resumes the remainder, and `LEFT` cancels it. When it runs out the
+ * message gets FR-13's mark-read intent. **The shell owns no timer for this**: the layer arms
+ * a one-shot on its own wheel and brings the platform timer forward to meet it.
+ *
+ * A reader that never reports `RENDERED` — a failed or a superseded load — never marks
+ * anything read, and that is the point.
+ *
+ * # Safety
+ * `app` must be valid.
+ */
+SiftStatus sift_reader_attention(SiftApp *app, SiftId message, uint32_t state);
 
 /**
  * Tell the layer whether a window exists.
