@@ -184,6 +184,14 @@ enum Via {
 }
 
 /// One request taken from the queue, with what to ask and through which adapter.
+/// What the queue holds next for the worker.
+enum Next {
+    /// A request to ask a provider, its adapter in hand.
+    Step(Step),
+    /// A request whose account must be reconnected first — a released step, not a held one.
+    Reconnect(String),
+}
+
 struct Step {
     request: Request,
     ask: Ask,
@@ -320,7 +328,30 @@ impl App {
         in_hand: Option<(AccountId, &dyn ErasedAdapter)>,
     ) -> usize {
         let mut served = 0;
-        while let Some(Some(step)) = lock.with(|app| app.next_body(in_hand.map(|(id, _)| id))) {
+        while let Some(Some(next)) = lock.with(|app| app.next_body(in_hand.map(|(id, _)| id))) {
+            let step = match next {
+                Next::Step(step) => step,
+                // A restored account with no adapter yet, and nobody holding it: reconnected
+                // here, with the application let go of (#271), and the queue looked at again.
+                // One that cannot be reached answers every request waiting for it, so the queue
+                // never asks it twice.
+                Next::Reconnect(owner) => {
+                    match App::reconnect_held(lock, &owner) {
+                        Ok(Ok(())) => {}
+                        Ok(Err(unreached)) => {
+                            let answered = lock
+                                .with(|app| app.fail_bodies_of(&owner, &unreached.why))
+                                .unwrap_or(0);
+                            served += answered;
+                            if answered > 0 {
+                                lock.answered();
+                            }
+                        }
+                        Err(_) => break,
+                    }
+                    continue;
+                }
+            };
             let Step { request, ask, via } = step;
             let account = ask.target().account;
             // `next_body` answers *in hand* only where there is a hand.
@@ -361,7 +392,7 @@ impl App {
     /// The next request that can be served now, taken off the queue — or answered at once,
     /// where it cannot be served at all, and the search goes on. `None` where nothing waiting
     /// can be served: a request whose account is lent to somebody else stays queued for them.
-    fn next_body(&mut self, in_hand: Option<AccountId>) -> Option<Step> {
+    fn next_body(&mut self, in_hand: Option<AccountId>) -> Option<Next> {
         let mut at = 0;
         while at < self.bodies.pending.len() {
             let request = self.bodies.pending[at];
@@ -383,6 +414,10 @@ impl App {
                 // adapter is back.
                 at += 1;
                 continue;
+            }
+            // Not a held step's work: the caller reconnects it and asks again.
+            if !mine && open.adapter.is_none() {
+                return Some(Next::Reconnect(owner));
             }
             let target = match request.kind {
                 Kind::Document { .. } | Kind::Attachments => self.body_target(request.message),
@@ -430,9 +465,27 @@ impl App {
                     }
                 },
             };
-            return Some(Step { request, ask, via });
+            return Some(Next::Step(Step { request, ask, via }));
         }
         None
+    }
+
+    /// Answer every request waiting for `owner` as failed, with `why` — an account that could
+    /// not be reconnected. Returns how many were answered.
+    fn fail_bodies_of(&mut self, owner: &str, why: &str) -> usize {
+        let mut answered = 0;
+        let mut at = 0;
+        while at < self.bodies.pending.len() {
+            let request = self.bodies.pending[at];
+            if self.owner_of_stored(request.message).as_deref() != Some(owner) {
+                at += 1;
+                continue;
+            }
+            self.bodies.pending.remove(at);
+            self.answer_body(request, Err(Failure::Failed(why.to_owned())));
+            answered += 1;
+        }
+        answered
     }
 
     /// The last held step of a served request: render what came back, and queue the answer.

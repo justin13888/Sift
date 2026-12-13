@@ -270,11 +270,27 @@ pub(crate) struct Layer {
     pub(crate) sign_in: Mutex<SignIn>,
     /// FR-34's flushes waiting for the worker or for the hop (#262).
     pub(crate) flushes: Mutex<Flushes>,
+    /// The account work a shell asked for that waits on the credential store, the disk or a
+    /// provider — the launch's open, a browser sign-in's completion, a removal, a new password
+    /// — waiting for the worker or for the hop (#271).
+    pub(crate) accounts: Mutex<AccountRequests>,
+    /// What the launch's open needs, stated at initialization and taken by the one open that
+    /// runs (#271). `None` once taken.
+    pub(crate) launch: Mutex<Option<Launch>>,
     /// D-19's blocking pool, where a sync and a wheel fire's work run — #49.
     ///
     /// Set once, immediately after the layer is shared, because the thread holds a weak
     /// reference to the layer and there is no layer to refer to until it exists.
     pub(crate) worker: OnceLock<sift_runtime::worker::Worker<Job>>,
+    /// The pool's second thread, for the account work a shell asks for (#271) — opening the
+    /// container, completing a sign-in, a removal, a new password.
+    ///
+    /// **A lane of its own, because none of it lends an adapter** and every job on the first
+    /// thread may: a removal or a sign-in queued behind a sync would wait for the sync's whole
+    /// turn, which is the wait D-122 exists to remove, moved from the loop to the person. The
+    /// two run beside each other because nothing either holds is held across a round trip.
+    /// Set once, as `worker` is.
+    pub(crate) account_worker: OnceLock<sift_runtime::worker::Worker<Job>>,
     /// Whether the shell may still be called from the worker, and the lock that makes that
     /// question answerable.
     ///
@@ -396,13 +412,21 @@ impl Layer {
         if let Some(worker) = self.worker.get() {
             worker.close();
         }
+        if let Some(worker) = self.account_worker.get() {
+            worker.close();
+        }
     }
 
-    /// Hand work to the worker. `false` means nothing will run it.
+    /// Hand work to the worker — account work to its own lane. `false` means nothing will run
+    /// it.
     pub(crate) fn dispatch(&self, job: Job) -> bool {
         use sift_runtime::worker::Submitted;
-        self.worker
-            .get()
+        let lane = if job == Job::Accounts {
+            &self.account_worker
+        } else {
+            &self.worker
+        };
+        lane.get()
             .is_some_and(|w| w.submit(job) != Submitted::Closed)
     }
 }
@@ -441,6 +465,75 @@ pub(crate) enum Job {
     /// waiting for it are in [`Flushes`]; two asks for one account coalesce into one job, and
     /// one asked after its flush began is served by another.
     Flush(String),
+    /// Account work a shell asked for (#271). **Carries nothing**, for the reason
+    /// [`Job::Search`] does: the requests — a password among them — are read from
+    /// [`AccountRequests`] in the order they were asked, so none is in a job's `Debug`.
+    Accounts,
+}
+
+/// The launch's facts, held from initialization to the open (#271).
+#[derive(Debug)]
+pub(crate) struct Launch {
+    pub(crate) root: String,
+    pub(crate) oauth_clients: String,
+    pub(crate) registered_schemes: Vec<String>,
+    pub(crate) core_dumps_disabled: bool,
+    /// `SIFT_EPHEMERAL`: the tests' scratch session, already opened at initialization —
+    /// a temporary directory and no credential store, so nothing for the open to wait on.
+    pub(crate) ephemeral: bool,
+}
+
+/// Account work asked for and not yet answered, by ticket (#271).
+///
+/// **Exactly one answer per ticket**, in the order asked: a removal asked after a sign-in is
+/// made after it, so a person who adds an account and removes the one it replaces sees both
+/// happen in that order.
+#[derive(Debug, Default)]
+pub(crate) struct AccountRequests {
+    /// The last ticket issued. Tickets start at one.
+    pub(crate) next: u64,
+    pub(crate) waiting: std::collections::VecDeque<(u64, AccountRequest, AnswerSink)>,
+    /// Answers made on the worker, waiting for the hop: the status, and the account it names.
+    pub(crate) done: Vec<(u64, AnswerSink, crate::repr::SiftStatus, u128)>,
+    /// Whether the launch's open has been asked for. It is asked once.
+    pub(crate) open_asked: bool,
+}
+
+/// One piece of account work (#271).
+pub(crate) enum AccountRequest {
+    /// Open the container the launch named.
+    Open,
+    /// Redeem a browser sign-in's callback, with the kind and the client the flow was begun
+    /// with.
+    Authorize {
+        callback: String,
+        display_name: String,
+        kind: sift_app::authorize::ProviderKind,
+        client_id: String,
+    },
+    /// Remove an account, by D-89's identity.
+    Forget(u128),
+    /// Store a new password for an account, by label.
+    SetPassword { label: String, password: String },
+}
+
+/// Names the work and nothing it carries: a callback holds a code, and a password is one.
+impl core::fmt::Debug for AccountRequest {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str(match self {
+            Self::Open => "Open",
+            Self::Authorize { .. } => "Authorize",
+            Self::Forget(_) => "Forget",
+            Self::SetPassword { .. } => "SetPassword",
+        })
+    }
+}
+
+/// Who a piece of account work is answered to.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct AnswerSink {
+    pub(crate) callback: crate::entry::SiftAnswerCallback,
+    pub(crate) context: usize,
 }
 
 /// Who each body request is answered to (#258).
@@ -712,6 +805,8 @@ pub(crate) enum Task {
     Answered { layer: usize },
     /// A flush the runtime panel asked for finished on the worker. Answer it (#262).
     Flushed { layer: usize },
+    /// Account work a shell asked for finished on the worker. Answer it (#271).
+    Accounted { layer: usize },
 }
 
 struct Slab {
@@ -908,7 +1003,8 @@ fn abandon_for(this: usize) {
             | Task::Searched { layer }
             | Task::SignedIn { layer }
             | Task::Answered { layer }
-            | Task::Flushed { layer } => *layer != this,
+            | Task::Flushed { layer }
+            | Task::Accounted { layer } => *layer != this,
         });
     }
 }

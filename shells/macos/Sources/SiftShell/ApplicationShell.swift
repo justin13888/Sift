@@ -22,6 +22,10 @@ import ServiceManagement
 /// than one that used more memory.
 final class ApplicationShell: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var app: OpaquePointer?
+    /// The layer while its container is being opened (#271): initialized, and not yet `app`,
+    /// because until the open is answered it holds no accounts and nothing may change it.
+    /// Kept so a quit during the open still shuts it down.
+    private var opening: OpaquePointer?
 
     /// The container path's bytes. The layer copies during `sift_initialize`; this simply
     /// keeps them alive for the duration of that call.
@@ -147,13 +151,82 @@ final class ApplicationShell: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 }
             }
         }
-        guard status == Ok else {
+        guard status == Ok, let handle else {
             // A caught panic is its own status, everywhere. Reporting it as an ordinary
             // failure would erase exactly the distinction D-47 insists on.
             present(startupFailure: status)
             return
         }
-        app = OpaquePointer(handle)
+
+        // **The container opens on the layer's worker** (#271): every account's key is read
+        // from the keychain and every account's files opened there, not here. The menu-bar item
+        // is already up; it says Sift is starting until the open is answered, and the rest of
+        // the launch happens then.
+        opening = OpaquePointer(handle)
+        showStarting()
+        let launchedByNotification =
+            notification.userInfo?[NSApplication.launchUserNotificationUserInfoKey] != nil
+        var ticket: UInt64 = 0
+        let asked = sift_request_open(
+            handle,
+            { _, _, status, _ in
+                // **Receive, record, return** — D-48. The rest of the launch is next turn's.
+                DispatchQueue.main.async {
+                    ApplicationShell.shared.opened(status: status)
+                }
+            },
+            nil, &ticket)
+        guard asked == Ok else {
+            present(startupFailure: asked)
+            return
+        }
+        self.launchedByNotification = launchedByNotification
+    }
+
+    /// Whether the process was launched by a notification, read at launch and acted on once the
+    /// container is open.
+    private var launchedByNotification = false
+
+    /// New passwords asked to be stored and not yet answered (#271), by ticket: the label of
+    /// the account each is for.
+    fileprivate var storingPassword: [UInt64: String] = [:]
+
+    /// Removals asked for and not yet answered (#271), by ticket.
+    fileprivate var removing: [UInt64: SiftId] = [:]
+
+    /// The menu-bar item's starting state: the envelope, dimmed, and a tooltip that says so.
+    /// "Open Sift" waits for the accounts rather than opening a window that has none.
+    private func showStarting() {
+        guard let button = statusItem?.button else { return }
+        button.image = NSImage(
+            systemSymbolName: "envelope", accessibilityDescription: "Sift is starting")
+        button.appearsDisabled = true
+        button.toolTip = "Sift is starting\u{2026}"
+        for item in statusItem?.menu?.items ?? [] where item.action != #selector(quit) {
+            item.isEnabled = false
+        }
+        statusItem?.menu?.autoenablesItems = false
+    }
+
+    /// The open's answer: the rest of the launch, or a refused one.
+    private func opened(status: SiftStatus) {
+        guard let handle = opening else { return }
+        guard status == Ok else {
+            // A refused launch, as it always was: an empty application over a container that
+            // is there would look like the person's mail had gone.
+            present(startupFailure: status)
+            return
+        }
+        opening = nil
+        app = handle
+        statusItem?.button?.appearsDisabled = false
+        statusItem?.menu?.autoenablesItems = true
+        for item in statusItem?.menu?.items ?? [] { item.isEnabled = true }
+        finishLaunching()
+    }
+
+    /// Everything a launch does once the accounts are there to read.
+    private func finishLaunching() {
         installRegisterMenu()
 
         // D-14: the network reaches the layer from here, and only once there is a layer to
@@ -172,8 +245,6 @@ final class ApplicationShell: NSObject, NSApplicationDelegate, NSMenuDelegate {
         // **Except a launch a notification caused.** That person asked for one message, and
         // D-97's standalone reader exists so that the answer is that message rather than the
         // whole main window restoring its folders around it.
-        let launchedByNotification =
-            notification.userInfo?[NSApplication.launchUserNotificationUserInfoKey] != nil
         if let pending = pendingActivation {
             pendingActivation = nil
             openNotifiedMessage(account: pending.account, message: pending.message)
@@ -236,9 +307,10 @@ final class ApplicationShell: NSObject, NSApplicationDelegate, NSMenuDelegate {
         pressureSource = nil
         pathMonitor?.cancel()
         pathMonitor = nil
-        if let app { _ = sift_shutdown(UnsafeMutablePointer(app)) }
+        if let layer = app ?? opening { _ = sift_shutdown(UnsafeMutablePointer(layer)) }
         // Cleared, so anything that still holds this shell cannot reach a freed pointer.
         app = nil
+        opening = nil
     }
 
     /// L3 — destroy every **window shell**, and leave the application shell.
@@ -1505,29 +1577,52 @@ extension ApplicationShell {
             let password = field.stringValue
             field.stringValue = ""
             guard !password.isEmpty else { return }
-            let saved = SiftText.withBytes(account.name) { namePtr, nameLen in
+            // **Asked, not made** (#271): the keychain write is the layer's worker's, and the
+            // answer — then the sync that tries the password — arrives on a later turn.
+            var ticket: UInt64 = 0
+            let asked = SiftText.withBytes(account.name) { namePtr, nameLen in
                 SiftText.withBytes(password) { passwordPtr, passwordLen in
-                    sift_set_password(
-                        UnsafeMutablePointer(app), namePtr, nameLen, passwordPtr, passwordLen)
+                    sift_request_set_password(
+                        UnsafeMutablePointer(app), namePtr, nameLen, passwordPtr, passwordLen,
+                        { _, ticket, status, _ in
+                            // **Receive, record, return** — D-48.
+                            ApplicationShell.shared.passwordStored(ticket: ticket, status: status)
+                        },
+                        nil, &ticket)
                         == Ok
                 }
             }
-            guard saved else {
-                let failed = NSAlert()
-                failed.messageText = "Sift could not save the password"
-                failed.informativeText =
-                    "It could not be stored in your keychain. Nothing else has changed."
-                failed.runModal()
+            guard asked else {
+                passwordNotStored()
                 return
             }
-            _ = SiftText.withBytes(account.name) { ptr, len in
-                sift_sync_account(UnsafeMutablePointer(app), ptr, len)
-            }
+            storingPassword[ticket] = account.name
         case .alertThirdButtonReturn:
             confirmRemoval(of: account.id)
         default:
             break
         }
+    }
+
+    /// The answer to a new password, on the main loop: sync with it, or say it was not stored.
+    fileprivate func passwordStored(ticket: UInt64, status: SiftStatus) {
+        guard let name = storingPassword.removeValue(forKey: ticket) else { return }
+        guard status == Ok else {
+            passwordNotStored()
+            return
+        }
+        guard let app else { return }
+        _ = SiftText.withBytes(name) { ptr, len in
+            sift_sync_account(UnsafeMutablePointer(app), ptr, len)
+        }
+    }
+
+    private func passwordNotStored() {
+        let failed = NSAlert()
+        failed.messageText = "Sift could not save the password"
+        failed.informativeText =
+            "It could not be stored in your keychain. Nothing else has changed."
+        failed.runModal()
     }
 
     private func raiseNextReauthenticationPrompt() {
@@ -1555,6 +1650,8 @@ extension ApplicationShell {
             return
         }
         let offered = account.flatMap { id in accounts.firstIndex { $0.id.same(as: id) } }
+        // Already being removed: the answer is on its way, and asking again would erase nothing.
+        if let account, isRemoving(account) { return }
         if account != nil && offered == nil {
             // Removed already, by another of the four ways in. Nothing to ask.
             return
@@ -1607,16 +1704,51 @@ extension ApplicationShell {
         removeAccount(chosen.id)
     }
 
+    /// Whether this account's removal has been asked for and not yet answered — so its Remove
+    /// buttons say so and are not offered twice.
+    func isRemoving(_ id: SiftId) -> Bool {
+        removing.values.contains { $0.same(as: id) }
+    }
+
     /// Remove it, then redraw every surface that listed it.
+    ///
+    /// **Asked, not made** (#271): erasing reaches the keychain and the disk, so it runs on the
+    /// layer's worker — beside a sync that has the account, if one does — and this returns at
+    /// once. The account's Remove buttons say it is being removed until the answer.
     private func removeAccount(_ id: SiftId) {
-        guard let app else { return }
-        guard sift_forget_account(UnsafeMutablePointer(app), id) == Ok else {
-            let alert = NSAlert()
-            alert.messageText = "Sift could not remove this account."
-            alert.informativeText =
-                "Nothing was removed. If the account is still listed, try again; if it is not, "
-                + "it has already gone."
-            alert.runModal()
+        guard let app, !isRemoving(id) else { return }
+        var ticket: UInt64 = 0
+        let asked = sift_request_forget_account(
+            UnsafeMutablePointer(app), id,
+            { _, ticket, status, _ in
+                // **Receive, record, return** — D-48.
+                ApplicationShell.shared.removed(ticket: ticket, status: status)
+            },
+            nil, &ticket)
+        guard asked == Ok else {
+            removalFailed()
+            return
+        }
+        removing[ticket] = id
+        settingsWindow?.markRemoving(id)
+        syncActivationPolicy()
+    }
+
+    private func removalFailed() {
+        let alert = NSAlert()
+        alert.messageText = "Sift could not remove this account."
+        alert.informativeText =
+            "Nothing was removed. If the account is still listed, try again; if it is not, "
+            + "it has already gone."
+        alert.runModal()
+    }
+
+    /// The answer to `removeAccount`, on the main loop.
+    fileprivate func removed(ticket: UInt64, status: SiftStatus) {
+        guard let id = removing.removeValue(forKey: ticket) else { return }
+        guard status == Ok else {
+            settingsWindow?.reload()
+            removalFailed()
             return
         }
         waitingReauthentication.removeAll { $0.same(as: id) }

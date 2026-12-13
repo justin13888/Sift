@@ -62,6 +62,9 @@ use sift_provider::erased::ErasedAdapter;
 use crate::rows::MessageRow;
 
 use crate::{App, Locked, OpenAccount, UNREACHABLE};
+
+/// A server search's loan of one account: whose, its adapter, and the hits it is owed.
+type SearchLoan = (AccountId, crate::Live, usize);
 /// FR-20's vocabulary and the per-token reading a shell shows as a query is typed, re-exported
 /// so the boundary reaches the grammar through the application rather than around it.
 pub use sift_index::query::{Field, OPERATORS, Operator, Reading, TokenCheck, Values, check};
@@ -572,29 +575,44 @@ impl App {
                  already holds was searched there."
             )
         };
-        let lent = lock
-            .with(
-                |app| -> Result<Result<(AccountId, crate::Live, usize), String>, String> {
-                    // One removed since its plan was made costs its own half, not the search.
-                    let Ok(account) = app.account(name) else {
-                        return Ok(Err(failed("the account was removed")));
-                    };
-                    // A lent adapter is busy rather than missing, and reconnecting it would be a
-                    // second conversation with the provider — D-122.
-                    if account.lent {
-                        return Ok(Err(failed("it is already talking to its provider")));
+        // A restored account is reconnected the way a sync reconnects it: between two held
+        // steps, with the application let go of (#271), and the loan asked for again — once.
+        let mut reconnected = false;
+        let lent = loop {
+            let begun = lock
+                .with(
+                    |app| -> Result<Option<Result<SearchLoan, String>>, String> {
+                        // One removed since its plan was made costs its own half, not the search.
+                        let Ok(account) = app.account(name) else {
+                            return Ok(Some(Err(failed("the account was removed"))));
+                        };
+                        // A lent adapter is busy rather than missing, and reconnecting it would be
+                        // a second conversation with the provider — D-122.
+                        if account.lent {
+                            return Ok(Some(Err(failed("it is already talking to its provider"))));
+                        }
+                        let batch = account.capabilities.batch_size() as usize;
+                        if !reconnected && app.needs_reconnect(name) {
+                            return Ok(None);
+                        }
+                        Ok(Some(
+                            app.lend(name)
+                                .map(|(id, adapter)| (id, adapter, batch))
+                                .map_err(|unreached| failed(&unreached.why)),
+                        ))
+                    },
+                )
+                .ok_or(UNREACHABLE)??;
+            match begun {
+                Some(lent) => break lent,
+                None => {
+                    reconnected = true;
+                    if let Err(unreached) = App::reconnect_held(lock, name)? {
+                        return Ok(Err(failed(&unreached.why)));
                     }
-                    let batch = account.capabilities.batch_size() as usize;
-                    // A restored account is reconnected the way a sync reconnects it, by `lend`:
-                    // this is already a network call, and a launch that reconnected every account
-                    // up front would be one that waits on the network.
-                    Ok(app
-                        .lend(name)
-                        .map(|(id, adapter)| (id, adapter, batch))
-                        .map_err(|unreached| failed(&unreached.why)))
-                },
-            )
-            .ok_or(UNREACHABLE)??;
+                }
+            }
+        };
         let (id, adapter, batch) = match lent {
             Ok(lent) => lent,
             Err(note) => return Ok(Err(note)),
