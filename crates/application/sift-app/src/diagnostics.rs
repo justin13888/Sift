@@ -8,7 +8,12 @@
 //! - **D-49 condition transitions**, named by their own identifiers;
 //! - **sync and flush outcomes, by class** — D-88's transient versus non-transient, D-87's
 //!   throttle, D-82's cursor invalidation — never by the provider's own words, which quote
-//!   addresses and folder names back;
+//!   addresses and folder names back. A failure carries its **reason class** beside it (#237):
+//!   the adapter's [`Reason`], by its fixed name, with an HTTP status's number or a method
+//!   error's name from the adapter's closed table where the reason has one. A class alone
+//!   could not tell a name that did not resolve from a server error, and both are transient;
+//!   *why* is what a person reading the log needs, and it is a name, never a sentence;
+//! - **D-88 token refreshes that failed**, by the refresh's own failure kind;
 //! - **D-93 tier changes**, by ordinal.
 //!
 //! **A log Sift cannot write is never a reason to stop.** Every call site records and drops
@@ -18,7 +23,7 @@
 use crate::App;
 use sift_foundation::condition::AccountCondition;
 use sift_observe::log::{Event, Log, Outcome, Value, Word};
-use sift_provider::adapter::Failure;
+use sift_provider::adapter::{Failure, Reason};
 use sift_subsystem::Subsystem;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -75,27 +80,66 @@ impl Local {
 /// How a sync or flush ended, as the log records it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Ended {
+    /// A class with nothing more to say: a success, or a flush waiting on a sync.
     Class(Outcome),
+    /// A provider failure: its class, and the adapter's reason for it.
+    Failed(Outcome, Reason),
     Local(Local),
 }
 
 impl Ended {
     const fn word(self) -> Word {
         match self {
-            Self::Class(outcome) => outcome.word(),
+            Self::Class(outcome) | Self::Failed(outcome, _) => outcome.word(),
             Self::Local(local) => local.word(),
         }
+    }
+}
+
+/// A reason, as the log writes it: its name, and what it carries where it carries anything.
+///
+/// `Word::try_new` rather than `Word::new`, so a name some future adapter chose outside the
+/// log's alphabet costs the line its detail rather than the process its life. Nothing here is
+/// text from the far end: a reason's name and a method error's name are both `'static`, chosen
+/// by an adapter from a closed table, and a status is a number.
+pub(crate) fn reason_fields(reason: Reason) -> (Word, Option<(Word, Value)>) {
+    let other = Word::new("other");
+    let name = Word::try_new(reason.name()).unwrap_or(other);
+    let detail = match reason {
+        Reason::Status(status) => Some((Word::new("status"), Value::Count(u64::from(status)))),
+        Reason::Method(method) => Some((
+            Word::new("method"),
+            Value::Word(Word::try_new(method.name()).unwrap_or(other)),
+        )),
+        _ => None,
+    };
+    (name, detail)
+}
+
+/// The outcome, then the reason where there is one, then whatever `rest` adds.
+fn ended_fields(event: Event, ended: Ended) -> Event {
+    let event = event.field(Word::new("outcome"), Value::Word(ended.word()));
+    let Ended::Failed(_, reason) = ended else {
+        return event;
+    };
+    let (name, detail) = reason_fields(reason);
+    let event = event.field(Word::new("reason"), Value::Word(name));
+    match detail {
+        Some((key, value)) => event.field(key, value),
+        None => event,
     }
 }
 
 pub(crate) fn sync_event(account: u128, ended: Ended, elapsed: Duration) -> Event {
     match ended {
         Ended::Class(outcome) => Event::sync(account, outcome, elapsed),
-        // The same line `Event::sync` writes, with the one word it has no class for.
-        Ended::Local(_) => Event::new(Subsystem::Sync, Word::new("sync"))
-            .account(account)
-            .field(Word::new("outcome"), Value::Word(ended.word()))
-            .field(Word::new("elapsed"), Value::Millis(millis(elapsed))),
+        // The same line `Event::sync` writes, with the reason, or the one word it has no
+        // class for.
+        Ended::Failed(..) | Ended::Local(_) => ended_fields(
+            Event::new(Subsystem::Sync, Word::new("sync")).account(account),
+            ended,
+        )
+        .field(Word::new("elapsed"), Value::Millis(millis(elapsed))),
     }
 }
 
@@ -103,20 +147,58 @@ pub(crate) fn flush_event(account: u128, ended: Ended, issued: usize, elapsed: D
     let issued = u64::try_from(issued).unwrap_or(u64::MAX);
     match ended {
         Ended::Class(outcome) => Event::flush(account, outcome, issued, elapsed),
-        Ended::Local(_) => Event::new(Subsystem::Mutations, Word::new("flush"))
-            .account(account)
-            .field(Word::new("outcome"), Value::Word(ended.word()))
-            .field(Word::new("issued"), Value::Count(issued))
-            .field(Word::new("elapsed"), Value::Millis(millis(elapsed))),
+        Ended::Failed(..) | Ended::Local(_) => ended_fields(
+            Event::new(Subsystem::Mutations, Word::new("flush")).account(account),
+            ended,
+        )
+        .field(Word::new("issued"), Value::Count(issued))
+        .field(Word::new("elapsed"), Value::Millis(millis(elapsed))),
     }
 }
 
-/// A sync's result, by class.
+/// D-88 — a token refresh that failed, by its kind, and whether it latched the account into
+/// needing a person.
+///
+/// Its own line rather than a sync's: the refresh runs before a sync can lend the adapter, so a
+/// sync that could not begin because of it wrote nothing at all, and an account whose token
+/// could not be renewed went silent in the log exactly when it most needed to speak. Only the
+/// kind is written — never the provider's error document, which can quote the account back.
+pub(crate) fn refresh_event(account: u128, error: &sift_credentials::oauth::AuthError) -> Event {
+    use sift_credentials::oauth::AuthError;
+    use sift_credentials::refresh::FailureKind;
+    let (outcome, reason) = match error {
+        AuthError::Failed(kind) => (
+            if kind.is_non_transient() {
+                Outcome::NonTransient
+            } else {
+                Outcome::Transient
+            },
+            match kind {
+                FailureKind::Transport => "transport",
+                FailureKind::ServerError => "server_error",
+                FailureKind::Timeout => "timeout",
+                FailureKind::Throttled => "throttled",
+                FailureKind::Unparseable => "unparseable",
+                FailureKind::ProviderDeniedTheGrant => "grant_denied",
+            },
+        ),
+        AuthError::Store(_) => (Outcome::Transient, "credential_store"),
+        _ => (Outcome::Transient, "other"),
+    };
+    Event::new(Subsystem::Credentials, Word::new("refresh"))
+        .account(account)
+        .field(Word::new("outcome"), Value::Word(outcome.word()))
+        .field(Word::new("reason"), Value::Word(Word::new(reason)))
+}
+
+/// A sync's result, by class and reason.
 pub(crate) fn sync_ended<T>(result: &Result<T, sift_sync::run::RunError>) -> Option<Ended> {
     use sift_sync::run::RunError;
     match result {
         Ok(_) => Some(Ended::Class(Outcome::Ok)),
-        Err(RunError::Provider { failure, .. }) => Some(Ended::Class(outcome_of(*failure))),
+        Err(RunError::Provider {
+            failure, reason, ..
+        }) => Some(Ended::Failed(outcome_of(*failure), *reason)),
         Err(RunError::Store(_)) => Some(Ended::Local(Local::Store)),
         // The account was removed mid-walk: there is no account left to attribute a line to,
         // and the removal is not a failure of the sync.
@@ -131,7 +213,9 @@ pub(crate) const fn flush_ended(error: &sift_mutations::flush::FlushError) -> En
         // Ordinary, and resolved by the sync that follows: a message enqueued before its
         // remote identifier arrived.
         FlushError::NotYetSynced(_) => Ended::Class(Outcome::Transient),
-        FlushError::Provider { failure, .. } => Ended::Class(outcome_of(*failure)),
+        FlushError::Provider {
+            failure, reason, ..
+        } => Ended::Failed(outcome_of(*failure), *reason),
     }
 }
 
@@ -218,6 +302,7 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use sift_provider::adapter::MethodError;
 
     #[test]
     fn every_provider_failure_has_a_class() {
@@ -256,6 +341,133 @@ mod tests {
                 condition_word(condition).as_str(),
                 condition.name().replace('-', "_")
             );
+        }
+    }
+
+    fn line(event: &Event) -> String {
+        let mut line = String::new();
+        event.format(1, &mut line);
+        line
+    }
+
+    #[test]
+    fn a_failed_sync_carries_its_reason_class() {
+        // #237: a failure the log recorded by class alone could not be traced.
+        let text = line(&sync_event(
+            7,
+            Ended::Failed(Outcome::NonTransient, Reason::Status(408)),
+            Duration::from_millis(63),
+        ));
+        assert!(
+            text.ends_with(" outcome=non_transient reason=http_4xx status=408 elapsed=63ms\n"),
+            "{text}"
+        );
+        let text = line(&sync_event(
+            7,
+            Ended::Failed(Outcome::Transient, Reason::NameUnresolved),
+            Duration::from_millis(2),
+        ));
+        assert!(
+            text.ends_with(" outcome=transient reason=name_unresolved elapsed=2ms\n"),
+            "{text}"
+        );
+        let text = line(&flush_event(
+            7,
+            Ended::Failed(
+                Outcome::NonTransient,
+                Reason::Method(MethodError::InvalidArguments),
+            ),
+            3,
+            Duration::from_millis(5),
+        ));
+        assert!(
+            text.ends_with(
+                " outcome=non_transient reason=method_error method=invalid_arguments issued=3 elapsed=5ms\n"
+            ),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn a_failed_refresh_names_its_kind_and_only_a_denial_is_non_transient() {
+        use sift_credentials::oauth::AuthError;
+        use sift_credentials::refresh::FailureKind;
+        let denied = line(&refresh_event(
+            7,
+            &AuthError::Failed(FailureKind::ProviderDeniedTheGrant),
+        ));
+        assert!(
+            denied.ends_with(" credentials refresh account=00000000000000000000000000000007 outcome=non_transient reason=grant_denied\n"),
+            "{denied}"
+        );
+        for (error, reason) in [
+            (AuthError::Failed(FailureKind::Unparseable), "unparseable"),
+            (AuthError::Failed(FailureKind::Transport), "transport"),
+            (AuthError::Failed(FailureKind::ServerError), "server_error"),
+            (AuthError::Failed(FailureKind::Timeout), "timeout"),
+            (AuthError::Failed(FailureKind::Throttled), "throttled"),
+            (AuthError::NoSuchFlow, "other"),
+        ] {
+            let text = line(&refresh_event(7, &error));
+            assert!(
+                text.ends_with(&format!(" outcome=transient reason={reason}\n")),
+                "{text}"
+            );
+            assert!(sift_observe::log::line_is_permitted(&text), "{text}");
+        }
+    }
+
+    #[test]
+    fn a_success_carries_no_reason() {
+        let text = line(&sync_event(
+            7,
+            Ended::Class(Outcome::Ok),
+            Duration::from_millis(1),
+        ));
+        assert!(!text.contains("reason="), "{text}");
+    }
+
+    #[test]
+    fn every_reason_writes_a_line_the_log_permits() {
+        for reason in [
+            Reason::Unstated,
+            Reason::NameUnresolved,
+            Reason::AddressRefused,
+            Reason::Unreachable,
+            Reason::Retryable,
+            Reason::TransportRefused,
+            Reason::NoAnswer,
+            Reason::TooLarge,
+            Reason::NoFixture,
+            Reason::Throttled,
+            Reason::CredentialRejected,
+            Reason::Status(0),
+            Reason::Status(u16::MAX),
+            Reason::Malformed,
+            Reason::Method(MethodError::Other),
+            Reason::Method(MethodError::CannotCalculateChanges),
+            Reason::CursorInvalidated,
+            Reason::CrossOrigin,
+            Reason::NotMail,
+            Reason::Unsupported,
+        ] {
+            for event in [
+                sync_event(
+                    7,
+                    Ended::Failed(Outcome::Transient, reason),
+                    Duration::from_millis(3),
+                ),
+                flush_event(
+                    7,
+                    Ended::Failed(Outcome::Transient, reason),
+                    2,
+                    Duration::from_millis(3),
+                ),
+            ] {
+                let text = line(&event);
+                assert!(sift_observe::log::line_is_permitted(&text), "{text}");
+                assert!(text.contains(" reason="), "{text}");
+            }
         }
     }
 

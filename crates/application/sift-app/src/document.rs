@@ -1163,6 +1163,7 @@ mod tests {
                 .clone()
                 .map_err(|()| sift_provider::erased::ProviderError {
                     failure: sift_provider::adapter::Failure::Transient,
+                    reason: sift_provider::adapter::Reason::Unreachable,
                     detail: "unreachable".to_owned(),
                 })
         }

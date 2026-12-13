@@ -212,3 +212,125 @@ fn a_wheel_fire_ages_the_log_out_with_nothing_written_to_it() {
         "lines older than L-34 survived a wheel fire"
     );
 }
+
+/// An adapter whose every round trip fails for one stated reason, saying so in words the log
+/// must never carry.
+#[derive(Debug, Clone)]
+struct Failing {
+    capabilities: sift_provider::capability::Capabilities,
+    failure: sift_provider::adapter::Failure,
+    reason: sift_provider::adapter::Reason,
+}
+
+#[derive(Debug)]
+struct Said;
+
+impl core::fmt::Display for Said {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str("Mail.Example.Test said no to Alice")
+    }
+}
+
+mod failing {
+    use super::{Failing, Said};
+    use sift_provider::adapter::{
+        Adapter, Cursor, Delta, Envelope, Failure, MutationOutcome, PartDescriptor, Reason,
+        RemoteFolder, RemoteFolderId, RemoteMessageId, SearchTerm, WireMutation,
+    };
+    use sift_provider::capability::Capabilities;
+
+    impl Adapter for Failing {
+        type Error = Said;
+
+        fn capabilities(&self) -> &Capabilities {
+            &self.capabilities
+        }
+        fn enumerate_folders(&self) -> Result<Vec<RemoteFolder>, Said> {
+            Err(Said)
+        }
+        fn delta(&self, _: &RemoteFolderId, _: Option<&Cursor>) -> Result<Delta, Said> {
+            Err(Said)
+        }
+        fn fetch_envelopes(&self, _: &[RemoteMessageId]) -> Result<Vec<Envelope>, Said> {
+            Err(Said)
+        }
+        fn structure(&self, _: &RemoteMessageId) -> Result<Vec<PartDescriptor>, Said> {
+            Err(Said)
+        }
+        fn fetch_part(&self, _: &RemoteMessageId, _: &str) -> Result<Vec<u8>, Said> {
+            Err(Said)
+        }
+        fn apply(&self, _: &[WireMutation]) -> Result<Vec<MutationOutcome>, Said> {
+            Err(Said)
+        }
+        fn watch(&self, _: &[RemoteFolderId]) -> Result<(), Said> {
+            Err(Said)
+        }
+        fn search(&self, _: &[SearchTerm], _: usize) -> Result<Vec<RemoteMessageId>, Said> {
+            Err(Said)
+        }
+        fn classify(&self, _: &Said) -> Failure {
+            self.failure
+        }
+        fn reason(&self, _: &Said) -> Reason {
+            self.reason
+        }
+    }
+}
+
+#[test]
+fn a_failed_sync_is_recorded_with_its_reason_and_not_its_words() {
+    // #237: two accounts failed every other poll, and the log said only by which class.
+    use sift_provider::adapter::{Failure, MethodError, Reason};
+
+    let mut app = opened();
+    let capabilities = sift_app::authorize::replayed().capabilities().clone();
+    let kind = sift_registry::KINDS
+        .first()
+        .expect("the register has a kind")
+        .kind
+        .as_str();
+    for (name, failure, reason, expected) in [
+        (
+            "unresolved",
+            Failure::Transient,
+            Reason::NameUnresolved,
+            " outcome=transient reason=name_unresolved elapsed=",
+        ),
+        (
+            "refused",
+            Failure::Permanent,
+            Reason::Method(MethodError::InvalidArguments),
+            " outcome=non_transient reason=method_error method=invalid_arguments elapsed=",
+        ),
+        (
+            "timed out",
+            Failure::Permanent,
+            Reason::Status(408),
+            " outcome=non_transient reason=http_4xx status=408 elapsed=",
+        ),
+    ] {
+        let adapter = Failing {
+            capabilities: capabilities.clone(),
+            failure,
+            reason,
+        };
+        let id = app
+            .add_account_of_kind(name, Box::new(adapter), kind)
+            .expect("added");
+        assert!(app.sync(name, 1).is_err(), "{name} synced");
+
+        let text = log_text(&app);
+        let account = format!("account={:032x}", id.as_u128());
+        assert!(
+            text.lines()
+                .any(|l| l.contains(" sync sync ") && l.contains(&account) && l.contains(expected)),
+            "{name}: {text}"
+        );
+        assert!(
+            !text.contains("Example") && !text.contains("Alice") && !text.contains("said"),
+            "{text}"
+        );
+        assert!(text.lines().all(|l| line_is_permitted(&format!("{l}\n"))));
+    }
+}

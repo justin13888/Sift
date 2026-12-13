@@ -6,7 +6,7 @@ use serde_json::Value;
 use sift_foundation::limits::{L26_BACKFILL_PAGE, L32_SERVER_SEARCH_HITS, L36_RAW_SOURCE_BYTES};
 use sift_provider::adapter::{
     Adapter, Change, Cursor, Delta, Envelope, Failure, MutationOutcome, Operation, PartDescriptor,
-    Provenance, RemoteFolder, RemoteFolderId, RemoteMessageId, SearchTerm, WireMutation,
+    Provenance, Reason, RemoteFolder, RemoteFolderId, RemoteMessageId, SearchTerm, WireMutation,
 };
 use sift_provider::capability::{Capabilities, Magnitude, MagnitudeSource};
 use sift_provider::transport::{Request, Response, Transport, TransportError};
@@ -839,7 +839,12 @@ impl<T: Transport> Adapter for Jmap<T> {
                     retry_after_millis: *retry_after_millis,
                 }
             }
-            Self::Error::Transport(TransportError::Transient) => Failure::Transient,
+            Self::Error::Transport(
+                TransportError::Transient
+                | TransportError::Unresolved
+                | TransportError::Unreachable
+                | TransportError::ServerError { .. },
+            ) => Failure::Transient,
             Self::Error::Transport(TransportError::Unknown) => Failure::Unknown,
             // An answer that did not parse says nothing about the account. A captive portal's
             // sign-in page arrives here, and settling it would degrade every account on a
@@ -856,7 +861,8 @@ impl<T: Transport> Adapter for Jmap<T> {
             Self::Error::Transport(
                 TransportError::NoFixture(_)
                 | TransportError::TooLarge { .. }
-                | TransportError::Refused(_),
+                | TransportError::Refused(_)
+                | TransportError::Inadmissible(_),
             )
             | Self::Error::Refusal(
                 Refusal::Denied { .. }
@@ -865,6 +871,22 @@ impl<T: Transport> Adapter for Jmap<T> {
                 | Refusal::NotMail,
             )
             | Self::Error::Unsupported(_) => Failure::Permanent,
+        }
+    }
+
+    fn reason(&self, error: &Self::Error) -> Reason {
+        match error {
+            Self::Error::Transport(e) => e.reason(),
+            Self::Error::CredentialRejected => Reason::CredentialRejected,
+            Self::Error::Refusal(Refusal::CursorInvalidated) => Reason::CursorInvalidated,
+            Self::Error::Refusal(Refusal::Malformed(_)) => Reason::Malformed,
+            Self::Error::Refusal(Refusal::Denied { status, .. }) => Reason::Status(*status),
+            Self::Error::Refusal(Refusal::Method { kind }) => {
+                Reason::Method(wire::method_error(kind))
+            }
+            Self::Error::Refusal(Refusal::CrossOrigin(_)) => Reason::CrossOrigin,
+            Self::Error::Refusal(Refusal::NotMail) => Reason::NotMail,
+            Self::Error::Unsupported(_) => Reason::Unsupported,
         }
     }
 }

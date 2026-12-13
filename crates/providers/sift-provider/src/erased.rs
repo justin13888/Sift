@@ -20,7 +20,8 @@ use core::fmt;
 
 use crate::adapter::{
     Adapter, AuthenticationReport, Cursor, Delta, Envelope, Failure, MutationOutcome,
-    PartDescriptor, RemoteFolder, RemoteFolderId, RemoteMessageId, SearchTerm, WireMutation,
+    PartDescriptor, Reason, RemoteFolder, RemoteFolderId, RemoteMessageId, SearchTerm,
+    WireMutation,
 };
 use crate::capability::Capabilities;
 
@@ -35,6 +36,9 @@ use crate::capability::Capabilities;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProviderError {
     pub failure: Failure,
+    /// The kind, by name, for NFR-55's log — made where the concrete error still existed,
+    /// as `failure` is.
+    pub reason: Reason,
     pub detail: String,
 }
 
@@ -174,6 +178,7 @@ where
     fn erase(&self, error: &Self::Error) -> ProviderError {
         ProviderError {
             failure: self.classify(error),
+            reason: self.reason(error),
             detail: error.to_string(),
         }
     }
@@ -260,6 +265,11 @@ impl Adapter for dyn ErasedAdapter + '_ {
     fn classify(&self, error: &Self::Error) -> Failure {
         error.failure
     }
+
+    /// The identity, for the same reason `classify` is.
+    fn reason(&self, error: &Self::Error) -> Reason {
+        error.reason
+    }
 }
 
 /// A box holding an adapter is an adapter, whether or not what it holds is sized.
@@ -336,6 +346,10 @@ impl<A: Adapter + ?Sized> Adapter for Box<A> {
 
     fn classify(&self, error: &Self::Error) -> Failure {
         (**self).classify(error)
+    }
+
+    fn reason(&self, error: &Self::Error) -> Reason {
+        (**self).reason(error)
     }
 }
 
@@ -434,6 +448,27 @@ mod tests {
             self.classified.set(self.classified.get() + 1);
             self.verdict
         }
+        fn reason(&self, _: &Wire) -> Reason {
+            Reason::Method(crate::adapter::MethodError::InvalidArguments)
+        }
+    }
+
+    #[test]
+    fn the_adapters_reason_crosses_the_erasure_and_the_box() {
+        // NFR-55's reason class is named where the concrete error is still in hand, and
+        // nothing above may recover it from the detail — so it has to travel as itself.
+        let a = Failing::new(Failure::Permanent);
+        let e = ErasedAdapter::delta(&a, &RemoteFolderId::default(), None).unwrap_err();
+        assert_eq!(
+            e.reason,
+            Reason::Method(crate::adapter::MethodError::InvalidArguments)
+        );
+        let boxed: Box<dyn ErasedAdapter> = Box::new(Failing::new(Failure::Permanent));
+        let again = Adapter::delta(&boxed, &RemoteFolderId::default(), None).unwrap_err();
+        assert_eq!(
+            Adapter::reason(&boxed, &again),
+            Reason::Method(crate::adapter::MethodError::InvalidArguments)
+        );
     }
 
     #[test]

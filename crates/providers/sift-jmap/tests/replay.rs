@@ -18,8 +18,8 @@ use serde_json::{Value, json};
 use sift_jmap::wire::{self, Keyed, Origin, Refusal};
 use sift_jmap::{Jmap, JmapError};
 use sift_provider::adapter::{
-    Adapter, Change, Cursor, Failure, MutationOutcome, Operation, Provenance, RemoteFolderId,
-    RemoteMessageId, SearchTerm, SpecialUse, WireMutation,
+    Adapter, Change, Cursor, Failure, MethodError, MutationOutcome, Operation, Provenance, Reason,
+    RemoteFolderId, RemoteMessageId, SearchTerm, SpecialUse, WireMutation,
 };
 use sift_provider::capability::{Magnitude, MagnitudeSource, PushMechanism};
 use sift_provider::transport::{Replay, Response, TransportError};
@@ -646,6 +646,97 @@ fn a_state_too_old_to_calculate_from_is_a_recovery_rather_than_a_broken_account(
     let e = j.delta(&inbox(), Some(&live("ancient"))).unwrap_err();
     assert_eq!(e, JmapError::Refusal(Refusal::CursorInvalidated));
     assert_eq!(j.classify(&e), Failure::CursorInvalidated);
+}
+
+#[test]
+fn a_method_error_is_named_from_the_table_and_never_copied() {
+    // #237: the log records why a delta failed by the method error's type, from a closed
+    // table — a type the server made up is `other`, so its text never reaches the log.
+    for (sent, named) in [
+        ("invalidArguments", MethodError::InvalidArguments),
+        ("forbidden", MethodError::Forbidden),
+        ("tooManyChanges", MethodError::TooManyChanges),
+        ("anything a server chose", MethodError::Other),
+    ] {
+        let mut r = account(&[]);
+        constructed(
+            &mut r,
+            &wire::changes_calls(ACCOUNT, "s1", 500),
+            json!({ "methodResponses": [
+                ["error", { "type": sent }, "c"],
+                ["error", { "type": "invalidResultReference" }, "cm"],
+                ["error", { "type": "invalidResultReference" }, "um"],
+            ] }),
+        );
+        let j = jmap(r);
+        let e = j.delta(&inbox(), Some(&live("s1"))).unwrap_err();
+        assert_eq!(j.classify(&e), Failure::Permanent, "{sent}");
+        assert_eq!(j.reason(&e), Reason::Method(named), "{sent}");
+    }
+}
+
+#[test]
+fn every_failure_names_its_reason() {
+    let j = jmap(Replay::new());
+    for (error, reason) in [
+        (JmapError::CredentialRejected, Reason::CredentialRejected),
+        (
+            JmapError::Refusal(Refusal::CursorInvalidated),
+            Reason::CursorInvalidated,
+        ),
+        (
+            JmapError::Refusal(Refusal::Malformed("a captive portal")),
+            Reason::Malformed,
+        ),
+        (
+            JmapError::Refusal(Refusal::Denied {
+                status: 408,
+                message: "whatever the server said".into(),
+            }),
+            Reason::Status(408),
+        ),
+        (
+            JmapError::Refusal(Refusal::CrossOrigin("the API")),
+            Reason::CrossOrigin,
+        ),
+        (JmapError::Refusal(Refusal::NotMail), Reason::NotMail),
+        (JmapError::Unsupported("a colon"), Reason::Unsupported),
+        (
+            JmapError::Transport(TransportError::Unresolved),
+            Reason::NameUnresolved,
+        ),
+        (
+            JmapError::Transport(TransportError::Inadmissible("a private address".into())),
+            Reason::AddressRefused,
+        ),
+        (
+            JmapError::Transport(TransportError::Unknown),
+            Reason::NoAnswer,
+        ),
+        (
+            JmapError::Transport(TransportError::ServerError { status: 502 }),
+            Reason::Status(502),
+        ),
+    ] {
+        assert_eq!(j.reason(&error), reason, "{error:?}");
+    }
+    // The new transport kinds keep the classes the old ones had.
+    for transient in [
+        TransportError::Unresolved,
+        TransportError::Unreachable,
+        TransportError::ServerError { status: 500 },
+    ] {
+        assert_eq!(
+            j.classify(&JmapError::Transport(transient)),
+            Failure::Transient
+        );
+    }
+    assert_eq!(
+        j.classify(&JmapError::Transport(TransportError::Inadmissible(
+            "a private address".into()
+        ))),
+        Failure::Permanent
+    );
 }
 
 #[test]

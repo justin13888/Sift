@@ -25,7 +25,8 @@ use crate::intent::{Intent, State};
 use crate::queue::Queue;
 use sift_foundation::identity::LocalId;
 use sift_provider::adapter::{
-    Adapter, Failure, MutationOutcome, Operation, RemoteFolderId, RemoteMessageId, WireMutation,
+    Adapter, Failure, MutationOutcome, Operation, Reason, RemoteFolderId, RemoteMessageId,
+    WireMutation,
 };
 
 /// What a flush did.
@@ -54,7 +55,12 @@ pub enum FlushError {
     /// account has only just discovered, and the flush that follows the sync will find it.
     NotYetSynced(LocalId),
     /// The provider failed, classified by the adapter that produced it.
-    Provider { failure: Failure, said: String },
+    Provider {
+        failure: Failure,
+        /// The kind, by name, for NFR-55's log. Nothing here branches on it.
+        reason: Reason,
+        said: String,
+    },
 }
 
 /// A failure, **with what the flush had already done when it happened**.
@@ -81,7 +87,7 @@ impl core::fmt::Display for FlushError {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
             Self::NotYetSynced(id) => write!(f, "{id} has no remote identifier yet"),
-            Self::Provider { failure, said } => write!(f, "{said} ({failure:?})"),
+            Self::Provider { failure, said, .. } => write!(f, "{said} ({failure:?})"),
         }
     }
 }
@@ -252,6 +258,9 @@ pub fn issue(
         report: report.clone(),
         error: FlushError::Provider {
             failure: Failure::Transient,
+            // Not the provider's: the queue's own write. Named as nothing rather than as a
+            // provider kind it is not.
+            reason: Reason::Unstated,
             said,
         },
     })?;
@@ -278,6 +287,7 @@ where
         .apply(&issued.batch)
         .map_err(|e| FlushError::Provider {
             failure: adapter.classify(&e),
+            reason: adapter.reason(&e),
             said: e.to_string(),
         })
 }
@@ -673,6 +683,7 @@ mod tests {
                 failure: Failure::Throttled {
                     retry_after_millis: 5_000
                 },
+                reason: Reason::Unstated,
                 said: "throttled".to_owned(),
             }
         );
