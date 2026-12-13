@@ -22,6 +22,7 @@ Consumer and organizational accounts share one code path.
 | Server search | search over mail properties |
 | Maximum batch size | **unknown — plans conservatively pending [Q-9](../../open-questions.md)** |
 | Snippet source | provider-supplied |
+| Authentication verdict | **per message** — see *Authentication verdict* below |
 
 ## Delta
 
@@ -88,9 +89,10 @@ lone header — is the one QA on a personal account checks.
 **What it costs.** The header block cannot be narrowed to one header, and on this service it is about ten
 kilobytes before compression — several times the rest of the envelope. So the envelope fetch does not ask
 for it, and the adapter reads the verdict **one message at a time**, as a separate request for the block
-and the sender. The open path makes that request **once**, at a message's first open and before its body
-renders, and stores what it said; a message never opened stores no verdict, and its sender's origin stays
-null until it is. Every envelope this adapter returns says it did not ask, so a later refetch — a flag
+and the sender. That request is made **once**, wherever the body is fetched — at a message's first open,
+before its body renders, or beside a prefetched body — and what it said is stored; a body opened from the
+cache with none stored renders at once and has it read behind it (#269). A message whose body was never
+fetched stores no verdict, and its sender's origin stays null until it is. Every envelope this adapter returns says it did not ask, so a later refetch — a flag
 change, a search hit — leaves the stored verdict where it is, as
 [sender origin](../../rendering/sender-origin.md) requires.
 

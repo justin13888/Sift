@@ -4003,6 +4003,10 @@ pub struct SiftDocument<'a> {
     pub may_always_allow: u8,
     /// Whether FR-42's destination exists. Read it with [`sift_document_unsubscribe`].
     pub has_unsubscribe: u8,
+    /// Nonzero where the body opened from the cache before its sender's FR-28 verdict was
+    /// stored, so it was drawn under a null origin and the verdict is being read behind it
+    /// (#269). Ask what it changes with [`sift_request_verdict`].
+    pub verifying: u8,
     /// D-39's *message is encrypted and unreadable* state: [`SIFT_SEALED_NONE`],
     /// [`SIFT_SEALED_ENCRYPTED`] or [`SIFT_SEALED_SIGNED`].
     ///
@@ -4330,6 +4334,63 @@ pub unsafe extern "C" fn sift_request_document(
     }
 }
 
+/// What a sender's FR-28 verdict, read after its body was drawn, changes for the reader (#269).
+#[derive(Debug, Clone, Copy)]
+#[repr(C)]
+pub struct SiftReconsidered {
+    /// Nonzero where "always load from this sender" now has an attested sender to key on. The
+    /// document on screen is judged by the verdict from now on, so the bar's button acts on it
+    /// without the body being opened again.
+    pub may_always_allow: u8,
+    /// Nonzero where the verdict permits content the document on screen was drawn withholding
+    /// — the one case to open the body again, because only a new document can load what the
+    /// body view was already refused. Zero means the body stays as it is.
+    pub permits_more: u8,
+}
+
+/// The answer to [`sift_request_verdict`]: as [`SiftDocumentCallback`], with what the verdict
+/// changes, valid for the callback only (D-66). Null unless `Ok`.
+pub type SiftVerdictCallback = extern "C" fn(
+    context: *mut c_void,
+    ticket: u64,
+    status: SiftStatus,
+    retry_after_millis: u64,
+    reconsidered: *const SiftReconsidered,
+);
+
+/// Ask what a message's FR-28 verdict changes, for a document that arrived with `verifying`
+/// set (#269).
+///
+/// The read itself is already queued — the cached open queued it — and this takes it over
+/// rather than adding a second, so a shell may ask for every such document. As
+/// [`sift_request_document`] otherwise: it returns at once, is answered exactly once through
+/// `callback` on the main loop, and a newer request with the same `context` supersedes it.
+/// Answered at once where the verdict is stored already.
+///
+/// # Safety
+/// As [`sift_request_document`].
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sift_request_verdict(
+    app: *mut SiftApp,
+    message: SiftId,
+    callback: SiftVerdictCallback,
+    context: *mut c_void,
+    ticket: *mut u64,
+) -> SiftStatus {
+    unsafe {
+        guard_out(ticket, || {
+            let layer = layer(app).ok_or(())?;
+            request_body(
+                layer,
+                message,
+                sift_app::body::Kind::Verdict,
+                crate::layer::Reply::Verdict(callback),
+                context,
+            )
+        })
+    }
+}
+
 /// FR-9's raw view: ask for a message's whole RFC 5322 source — D-126's one whole-message
 /// fetch, made now because the person asked to see it (#258).
 ///
@@ -4604,6 +4665,27 @@ fn answer_reader(layer: &Layer, reply: Ready) {
             };
             callback(context, reply.ticket, SiftStatus::Ok, 0, &raw const outcome);
         }
+        (Callback::Verdict(callback), Ok(Answer::Reconsidered(reconsidered))) => {
+            let answer = SiftReconsidered {
+                may_always_allow: u8::from(reconsidered.may_always_allow),
+                permits_more: u8::from(reconsidered.permits_more),
+            };
+            callback(context, reply.ticket, SiftStatus::Ok, 0, &raw const answer);
+        }
+        (Callback::Verdict(callback), _) => {
+            let status = if status == SiftStatus::Ok {
+                SiftStatus::Failed
+            } else {
+                status
+            };
+            callback(
+                context,
+                reply.ticket,
+                status,
+                retry_after,
+                core::ptr::null(),
+            );
+        }
         // A failure, or — which the queue never produces — an answer of another kind.
         (Callback::Save(callback), _) => {
             let status = if status == SiftStatus::Ok {
@@ -4672,6 +4754,7 @@ fn hold_document(
     let links = u32::try_from(document.links.len()).unwrap_or(u32::MAX);
     let may_always_allow = u8::from(document.may_always_allow);
     let has_unsubscribe = u8::from(document.unsubscribe.is_some());
+    let verifying = u8::from(document.verifying);
     let (sealed, scheme) = sealed_words(document.sealed);
     let token = document.token.clone();
     let mut open = layer.documents.lock().ok()?;
@@ -4709,6 +4792,7 @@ fn hold_document(
             links,
             may_always_allow,
             has_unsubscribe,
+            verifying,
             sealed,
             scheme,
         }
@@ -6919,6 +7003,8 @@ mod tests {
         attachments: Vec<(String, String, String, u32)>,
         /// What a save wrote: its byte count and its warning bits.
         saved: Option<(u64, u32)>,
+        /// What a verdict changes: *always allow*, and whether to open the body again.
+        reconsidered: Option<(u8, u8)>,
     }
 
     /// The answers one test's requests were given — the callbacks' context, per test.
@@ -6964,7 +7050,73 @@ mod tests {
             source: None,
             attachments: Vec::new(),
             saved: None,
+            reconsidered: None,
         }
+    }
+
+    extern "C" fn heard_verdict(
+        context: *mut c_void,
+        ticket: u64,
+        status: SiftStatus,
+        retry_after: u64,
+        reconsidered: *const SiftReconsidered,
+    ) {
+        let mut heard = answer(ticket, status, retry_after);
+        // SAFETY: valid for this callback, and copied before it returns.
+        heard.reconsidered = (!reconsidered.is_null()).then(|| {
+            let r = unsafe { *reconsidered };
+            (r.may_always_allow, r.permits_more)
+        });
+        Heard::push(context, heard);
+    }
+
+    /// #269, on the boundary — the reader's request to hear what a verdict changes is answered
+    /// exactly once, through its own callback. The corpus's account declares its verdict comes
+    /// with the envelope, so a cached open with none stored is final: not verifying, and the
+    /// request is answered that nothing changes and the body is not to be opened again.
+    #[test]
+    fn a_cached_open_without_a_verdict_is_answered_what_the_verdict_changes() {
+        let app = start(run_inline, ignored_root());
+        let message = hostile_message(app);
+        let first = open(app, message);
+        assert_eq!(first.verifying, 0, "a fetched open read the verdict itself");
+        {
+            let layer = unsafe { layer(app) }.expect("a live layer");
+            let mut session = layer.session.lock().expect("session");
+            session
+                .app_mut()
+                .account("mail")
+                .expect("open")
+                .store
+                .store
+                .execute("DELETE FROM authentication_result", ())
+                .expect("cleared");
+        }
+        let cached = open(app, message);
+        assert_eq!(
+            cached.verifying, 0,
+            "an account that does not declare the per-message read was to be asked"
+        );
+
+        let heard: &'static Heard = Box::leak(Box::default());
+        let mut ticket = 0;
+        assert_eq!(
+            unsafe {
+                sift_request_verdict(
+                    app,
+                    message,
+                    heard_verdict,
+                    heard.context(),
+                    &raw mut ticket,
+                )
+            },
+            SiftStatus::Ok
+        );
+        let answer = heard.answer(app, ticket);
+        assert_eq!(answer.status, SiftStatus::Ok);
+        assert_eq!(answer.reconsidered, Some((0, 0)));
+        assert_eq!(heard.count(), 0, "answered more than once");
+        let _ = unsafe { sift_shutdown(app) };
     }
 
     extern "C" fn heard_save(

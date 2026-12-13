@@ -28,9 +28,9 @@
 //! recorded.
 
 use sift_provider::capability::{
-    ArchiveSemantics, Capabilities, DeltaMechanism, IdStability, JunkReporting,
-    LocationCardinality, Magnitude, Probed, PushMechanism, SnippetSource, TagSupport,
-    ThreadOperations, TrashSemantics,
+    ArchiveSemantics, AuthenticationVerdict, Capabilities, DeltaMechanism, IdStability,
+    JunkReporting, LocationCardinality, Magnitude, Probed, PushMechanism, SnippetSource,
+    TagSupport, ThreadOperations, TrashSemantics,
 };
 
 /// What a server advertised.
@@ -118,6 +118,7 @@ pub fn capabilities_from(advertised: &Advertised) -> Capabilities {
         // fetching one** — because fetching body text without the peek form sets the seen
         // flag, and a backfill-derived snippet would mark an entire mailbox read.
         snippet_source: SnippetSource::ClientDerived,
+        authentication_verdict: AuthenticationVerdict::None,
         unrecognised: Vec::new(),
     }
 }

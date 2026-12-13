@@ -41,9 +41,9 @@ use sift_foundation::condition::AccountCondition;
 use sift_foundation::identity::{AccountId, AccountOrdinal, LocalId, LocalIdGenerator};
 use sift_mutations::queue::Queue;
 use sift_provider::capability::{
-    ArchiveSemantics, Capabilities, DeltaMechanism, IdStability, JunkReporting,
-    LocationCardinality, Magnitude, PushMechanism, ServerSearch, SnippetSource, TagSupport,
-    ThreadOperations, TrashSemantics,
+    ArchiveSemantics, AuthenticationVerdict, Capabilities, DeltaMechanism, IdStability,
+    JunkReporting, LocationCardinality, Magnitude, PushMechanism, ServerSearch, SnippetSource,
+    TagSupport, ThreadOperations, TrashSemantics,
 };
 use sift_provider::erased::ErasedAdapter;
 use sift_store::account::{Account, AccountPaths};
@@ -677,6 +677,13 @@ pub struct App {
     /// **Not a cache**: bounded by the live documents as `document_owners` is, and gone with
     /// the token that names it.
     structures: BTreeMap<String, (LocalId, Vec<sift_mime::select::PartDescriptor>)>,
+    /// Each live document drawn from the body cache before its message's FR-28 verdict was
+    /// stored, by token, with how many positions it was drawn withholding — what a verdict
+    /// read in the background is compared against (#269).
+    ///
+    /// **Not a cache**: bounded by the live documents as `structures` is, and gone with the
+    /// token that names it.
+    unverified: BTreeMap<String, usize>,
     /// Bodies, sources and attachment lists asked for and not yet handed over (#258).
     bodies: body::Bodies,
     /// D-52's mark-read dwell, per message a reader has in front of it — #261.
@@ -832,6 +839,7 @@ impl App {
             allowed_once_message: None,
             document_owners: BTreeMap::new(),
             structures: BTreeMap::new(),
+            unverified: BTreeMap::new(),
             bodies: body::Bodies::default(),
             attention: attention::Attention::default(),
             body_cache: body_cache::Counters::default(),
@@ -1836,6 +1844,7 @@ fn intersect(a: &Capabilities, b: &Capabilities) -> Capabilities {
         },
         request_budget: Magnitude::Unknown,
         snippet_source: a.snippet_source,
+        authentication_verdict: a.authentication_verdict,
         unrecognised: Vec::new(),
     }
 }
@@ -1890,6 +1899,7 @@ fn shape_named(shape: &str) -> Result<Capabilities, String> {
         max_batch_size: Magnitude::Unknown,
         request_budget: Magnitude::Unknown,
         snippet_source: SnippetSource::ProviderSupplied,
+        authentication_verdict: AuthenticationVerdict::PerMessage,
         unrecognised: Vec::new(),
     };
     Ok(match shape {
@@ -1908,6 +1918,7 @@ fn shape_named(shape: &str) -> Result<Capabilities, String> {
             push: PushMechanism::PollOnly,
             id_stability: IdStability::StablePerFolder,
             snippet_source: SnippetSource::ClientDerived,
+            authentication_verdict: AuthenticationVerdict::None,
             ..base
         },
         // Identifiers that do not survive a move, which forces D-44's corroborated join.

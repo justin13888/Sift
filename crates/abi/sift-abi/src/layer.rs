@@ -569,6 +569,8 @@ pub(crate) enum Reply {
     Attachments(crate::entry::SiftAttachmentsCallback),
     /// NFR-53's save (#262).
     Save(crate::entry::SiftSaveCallback),
+    /// What a verdict read after a cached open changes (#269).
+    Verdict(crate::entry::SiftVerdictCallback),
 }
 
 impl Reply {
@@ -579,6 +581,7 @@ impl Reply {
             Self::Source(_) => 1,
             Self::Attachments(_) => 2,
             Self::Save(_) => 3,
+            Self::Verdict(_) => 4,
         }
     }
 

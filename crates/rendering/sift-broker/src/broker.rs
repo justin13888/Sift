@@ -462,6 +462,26 @@ impl Broker {
         self.documents.get(token).map(|d| d.origin.clone())
     }
 
+    /// Give a live document drawn under a **null** origin the origin its sender's verdict,
+    /// read after the draw, attests.
+    ///
+    /// A document is drawn before its verdict is known where the body came from the cache
+    /// first; the verdict arriving later is the same evidence an open would have rendered
+    /// under, so the document is judged by it from now on. **Only null is replaced**: an origin
+    /// already derived from a verdict is never rewritten by another, so nothing here can move
+    /// a document from one attested sender to a different one.
+    ///
+    /// Returns whether the origin was replaced.
+    pub fn attest(&mut self, token: &str, origin: Origin) -> bool {
+        match self.documents.get_mut(token) {
+            Some(document) if document.origin == Origin::Null => {
+                document.origin = origin;
+                true
+            }
+            _ => false,
+        }
+    }
+
     /// Answer one request.
     ///
     /// The order of the checks is the design. Identity first, because an address that names
@@ -1001,6 +1021,29 @@ mod tests {
             Answer::Blocked(Reason::NotAllowedBySender),
             "a spoofed sender inherited the real sender's allowance"
         );
+    }
+
+    /// #269: a document drawn under null is judged by the verdict that arrives after it, so a
+    /// sender allowed durably loads in the document already open — and an attested origin is
+    /// never rewritten by another.
+    #[test]
+    fn a_null_document_is_attested_in_place_and_an_attested_one_never_rewritten() {
+        let mut b = Broker::new();
+        assert!(b.allow_origin("", &attested("sender.test")));
+        let token = b.open_document(Origin::Null, vec![position("https://cdn.other.test/x.png")]);
+        let withheld = |b: &Broker| {
+            b.withheld(token.as_str(), &authority(), &Infrastructure::default())
+                .expect("live")
+        };
+        assert_eq!(withheld(&b), vec![Some(Reason::NotAllowedBySender)]);
+
+        assert!(b.attest(token.as_str(), attested("sender.test")));
+        assert_eq!(b.origin_of(token.as_str()), Some(attested("sender.test")));
+        assert_eq!(withheld(&b), vec![None]);
+
+        assert!(!b.attest(token.as_str(), attested("other.test")));
+        assert_eq!(b.origin_of(token.as_str()), Some(attested("sender.test")));
+        assert!(!b.attest("not-a-token", attested("sender.test")));
     }
 
     #[test]

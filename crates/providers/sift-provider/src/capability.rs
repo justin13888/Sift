@@ -154,6 +154,20 @@ pub enum SnippetSource {
     None,
 }
 
+/// Where FR-28's verdict on a message's sender comes from — D-11's input.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AuthenticationVerdict {
+    /// Every envelope fetch carries it, so it is stored at ingest and nothing is asked later.
+    WithEnvelope,
+    /// Too costly for the envelope fetch, so it is read **one message at a time** through
+    /// [`Adapter::authentication`](crate::adapter::Adapter::authentication), once, wherever a
+    /// body is fetched — and behind an open from the body cache that found none (#269).
+    PerMessage,
+    /// The provider offers no verdict Sift can believe. Every sender's origin is null, and
+    /// nothing is ever asked for one.
+    None,
+}
+
 /// Rule 4 — a magnitude-valued capability.
 ///
 /// The alternative that was rejected is declaring it *unsupported*, which would make the
@@ -393,6 +407,8 @@ pub struct Capabilities {
     /// to one.
     pub request_budget: Magnitude,
     pub snippet_source: SnippetSource,
+    /// Where FR-28's verdict comes from — whether anything may ask for it per message.
+    pub authentication_verdict: AuthenticationVerdict,
     /// Rule 2: rows this build does not understand, kept rather than dropped.
     pub unrecognised: Vec<Unrecognised>,
 }
@@ -481,6 +497,17 @@ impl Capabilities {
         }
     }
 
+    /// Whether FR-28's verdict may be asked for one message at a time — the read an open, a
+    /// prefetch and a cached open's background lookup make. Where it may not, nothing asks:
+    /// the verdict came with the envelope, or there is none to have (#269).
+    #[must_use]
+    pub const fn reads_verdict_per_message(&self) -> bool {
+        matches!(
+            self.authentication_verdict,
+            AuthenticationVerdict::PerMessage
+        )
+    }
+
     /// Rule 2, as a method: unrecognised rows are ignored and the account is not refused.
     #[must_use]
     pub fn is_usable(&self) -> bool {
@@ -518,6 +545,7 @@ mod tests {
                 max_batch_size: Magnitude::Unknown,
                 request_budget: Magnitude::Unknown,
                 snippet_source: SnippetSource::ProviderSupplied,
+                authentication_verdict: AuthenticationVerdict::WithEnvelope,
                 unrecognised: Vec::new(),
             }
         }
@@ -543,6 +571,7 @@ mod tests {
                 max_batch_size: Magnitude::Unknown,
                 request_budget: Magnitude::Unknown,
                 snippet_source: SnippetSource::ProviderSupplied,
+                authentication_verdict: AuthenticationVerdict::PerMessage,
                 unrecognised: Vec::new(),
             }
         }
@@ -566,6 +595,7 @@ mod tests {
                 max_batch_size: Magnitude::Unknown,
                 request_budget: Magnitude::Unknown,
                 snippet_source: SnippetSource::ProviderSupplied,
+                authentication_verdict: AuthenticationVerdict::WithEnvelope,
                 unrecognised: Vec::new(),
             }
         }
@@ -592,6 +622,7 @@ mod tests {
                 max_batch_size: Magnitude::Unknown,
                 request_budget: Magnitude::Unknown,
                 snippet_source: SnippetSource::ClientDerived,
+                authentication_verdict: AuthenticationVerdict::None,
                 unrecognised: Vec::new(),
             }
         }

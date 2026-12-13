@@ -144,6 +144,12 @@ none waits behind a sync. The layer a launch hands back holds no accounts until 
 a shell draws a starting state meanwhile, and calls nothing that changes the application until then,
 because the open replaces it. A refused open is a refused launch, as it always was.
 
+**Amended (#269): what a sender's verdict changes is asked, too.** A body opened from the cache before
+its sender's verdict was stored says so, and a reader that wants to hear what the verdict — read behind
+it — changes asks, and is answered once through that request's callback: whether *always load from this
+sender* is now available, and whether the body should be opened again. The read is the one the open
+already queued; asking adds none.
+
 These callbacks are **answers to calls, not host callbacks**: each belongs to one request, and nothing
 in [D-67](#d-67--the-boundary-has-a-second-direction-and-it-is-not-an-observation)'s closed set grows
 for them.

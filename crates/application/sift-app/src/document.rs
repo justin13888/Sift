@@ -60,6 +60,15 @@ pub struct Document {
     /// `From` domain has something forgeable. The control is **absent** rather than disabled in
     /// that case, because an allowance keyed on nothing would apply to everyone.
     pub may_always_allow: bool,
+    /// FR-28's verdict is being read in the background (#269): the body opened from NFR-14's
+    /// cache before its verdict was stored, so it was drawn under a null origin and a lookup
+    /// is queued behind whoever has the account.
+    ///
+    /// A shell that wants to know what the verdict changes asks with
+    /// [`crate::body::Kind::Verdict`]; the answer says whether the sender can now carry a
+    /// durable allowance, and whether the body should be opened again because the verdict
+    /// permits content this document withheld. Nothing else about the document changes.
+    pub verifying: bool,
     /// Links, as the confirmation sheet must show them.
     pub links: Vec<Link>,
     /// FR-42's destination, where the message declares one.
@@ -319,8 +328,10 @@ impl App {
     ///
     /// `authenticate` is for the synchronous open alone, which already runs off the shell's
     /// loop: where FR-28's verdict is still to be read and the account's adapter is free, it is
-    /// asked for that and nothing else. A shell's request passes `false` — its hit asks nobody,
-    /// and opens all the same, as a cached body read where the provider cannot be asked does.
+    /// asked for that and nothing else. A shell's request passes `false` — its hit asks nobody
+    /// and opens at once under a null origin, and where the verdict is still to be read the
+    /// document says it is [`Document::verifying`]: [`App::request_body`] queues the read
+    /// behind whoever has the account (#269).
     pub(crate) fn open_cached(
         &mut self,
         id: LocalId,
@@ -352,7 +363,8 @@ impl App {
         let authentication = authenticate
             .then(|| self.cached_authentication(&owner, id))
             .flatten();
-        Some(self.render_fetched(
+        let verifying = !authenticate && self.verdict_to_read(&owner, id);
+        let rendered = self.render_fetched(
             id,
             &owner,
             Fetched {
@@ -367,7 +379,74 @@ impl App {
             },
             dark,
             increased_contrast,
-        ))
+        );
+        Some(rendered.map(|mut document| {
+            if verifying {
+                document.verifying = true;
+                self.unverified
+                    .insert(document.token.clone(), document.blocked);
+            }
+            document
+        }))
+    }
+
+    /// Whether FR-28's verdict for `id` is still to be read, and `owner` could be asked for it
+    /// — it declares the per-message read, is connected or lent to a job that is, and is not
+    /// refusing its credential (#269).
+    ///
+    /// **Asked of the declared capability, never of the provider.** An account whose verdict
+    /// comes with the envelope, or that has none, is never asked: a cached open there is final,
+    /// and nothing is queued. An account with no adapter yet is not reconnected for a verdict
+    /// either: the next open of an uncached body, or the next sync, does that.
+    pub(crate) fn verdict_to_read(&self, owner: &str, id: LocalId) -> bool {
+        self.accounts.get(owner).is_some_and(|account| {
+            declares_verdict_read(account)
+                && (account.lent || account.adapter.is_some())
+                && account.may_send(owner).is_ok()
+                && !sift_sync::ingest::holds_authentication(&account.store.store, id)
+                    .unwrap_or(true)
+        })
+    }
+
+    /// What the verdict stored for `message` changes about its documents drawn unverified
+    /// (#269) — each one's origin, in the broker, and whether it now withholds less.
+    ///
+    /// **A document drawn under a null origin is attested in place** once its verdict says the
+    /// sender is attested, so the bar's *Always Load From This Sender* — which keys on the
+    /// document's origin — works on the document on screen without opening it again. Opening
+    /// it again is for the one case the reader cannot avoid: the verdict permits content the
+    /// body view was already refused, which only a new document can load.
+    pub(crate) fn reconsider(&mut self, message: LocalId) -> crate::body::Reconsidered {
+        let origin = self.origin_of_stored(message);
+        let may_always_allow = origin.can_carry_a_durable_allowance();
+        let mut permits_more = false;
+        if origin != sift_block::origin::Origin::Null {
+            self.reconcile_filter_engine();
+            self.resources_under_tier();
+            let drawn: Vec<(String, usize)> = self
+                .structures
+                .iter()
+                .filter(|(_, (m, _))| *m == message)
+                .filter_map(|(token, _)| {
+                    self.unverified
+                        .get(token)
+                        .map(|blocked| (token.clone(), *blocked))
+                })
+                .collect();
+            let infrastructure = sift_block::origin::Infrastructure::default();
+            for (token, blocked) in drawn {
+                self.resources.attest(&token, origin.clone());
+                let now = self
+                    .resources
+                    .withheld(&token, &self.filter, &infrastructure)
+                    .map(|refusals| refusals.iter().filter(|r| r.is_some()).count());
+                permits_more |= now.is_some_and(|now| now < blocked);
+            }
+        }
+        crate::body::Reconsidered {
+            may_always_allow,
+            permits_more,
+        }
     }
 
     /// FR-28's verdict for a cached body, where it is still to be read and the account's own
@@ -380,6 +459,7 @@ impl App {
         let account = self.accounts.get(owner)?;
         let store = &account.store.store;
         if account.lent
+            || !declares_verdict_read(account)
             || account.may_send(owner).is_err()
             || sift_sync::ingest::holds_authentication(store, id).unwrap_or(true)
         {
@@ -427,7 +507,8 @@ impl App {
             .ok_or("this message has no remote identifier yet — sync first")?;
         // FR-28, read at open where the envelope fetch did not carry it: **once**, for a
         // message with no stored row.
-        let authentication = !sift_sync::ingest::holds_authentication(store, id).unwrap_or(true);
+        let authentication = declares_verdict_read(account)
+            && !sift_sync::ingest::holds_authentication(store, id).unwrap_or(true);
         Ok(BodyTarget {
             account: account.id,
             owner,
@@ -587,6 +668,7 @@ impl App {
             blocked: withheld.len(),
             withheld,
             may_always_allow,
+            verifying: false,
             unsubscribe: unsubscribe_among(&links),
             links,
             stages: rendered.stages.iter().map(|s| (*s).to_owned()).collect(),
@@ -732,6 +814,7 @@ impl App {
             .retain(|token, owner| resources.hold(token, paused(owner)));
         let live = &self.document_owners;
         self.structures.retain(|token, _| live.contains_key(token));
+        self.unverified.retain(|token, _| live.contains_key(token));
     }
 
     /// Revoke a document's token.
@@ -743,6 +826,7 @@ impl App {
         // should be given a way to *construct* one — that is the part that stays unforgeable.
         self.document_owners.remove(token);
         self.structures.remove(token);
+        self.unverified.remove(token);
         self.resources.revoke_named(token)
     }
 }
@@ -1013,6 +1097,17 @@ fn remote_target(url: &str) -> Option<(String, String)> {
 ///   row at all, is null — the strictest answer.
 ///
 /// No row, an unreadable one, or a domain that is blank is null.
+/// Whether `account` declares FR-28's per-message read — asked of the adapter it holds where
+/// it holds one, because that is the declaration the read would go to, and of the capabilities
+/// it was opened with while a job has the adapter out.
+fn declares_verdict_read(account: &crate::OpenAccount) -> bool {
+    account
+        .adapter
+        .as_ref()
+        .map_or(&account.capabilities, |adapter| adapter.capabilities())
+        .reads_verdict_per_message()
+}
+
 fn stored_origin(account: &crate::OpenAccount, id: LocalId) -> sift_block::origin::Origin {
     use sift_block::origin::{Authentication, Origin};
     let row = account.store.store.query_row(
@@ -1376,6 +1471,8 @@ mod tests {
     /// how often it was asked.
     struct Offering {
         inner: crate::Live,
+        /// What it declares: the wrapped adapter's, unless a test declares otherwise.
+        capabilities: sift_provider::capability::Capabilities,
         report: Result<sift_provider::adapter::AuthenticationReport, ()>,
         asked: std::sync::Arc<std::sync::atomic::AtomicUsize>,
     }
@@ -1384,7 +1481,7 @@ mod tests {
         type Error = sift_provider::erased::ProviderError;
 
         fn capabilities(&self) -> &sift_provider::capability::Capabilities {
-            self.inner.capabilities()
+            &self.capabilities
         }
         fn enumerate_folders(
             &self,
@@ -1465,7 +1562,13 @@ mod tests {
         let asked = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let account = app.account("mail").expect("open");
         let inner = account.adapter.take().expect("a synced account has one");
+        // It offers the read, so it declares it.
+        let mut capabilities = inner.capabilities().clone();
+        capabilities.authentication_verdict =
+            sift_provider::capability::AuthenticationVerdict::PerMessage;
+        account.capabilities = capabilities.clone();
         account.adapter = Some(Box::new(Offering {
+            capabilities,
             inner,
             report,
             asked: asked.clone(),
@@ -1922,5 +2025,264 @@ mod tests {
         let bytes = describe(&Reason::Bounds("L-10 image bytes"), true);
         assert_eq!(bytes, "the image is larger than Sift will load");
         in_the_readers_terms(&bytes);
+    }
+
+    /// The verdict [`offering`] answers with: a passing signature by `signer.test`.
+    fn signed() -> sift_provider::adapter::AuthenticationReport {
+        sift_provider::adapter::AuthenticationReport::Reported(Some(
+            sift_provider::authres::Verdict {
+                signing_domain: Some("signer.test".into()),
+                sender_policy_pass: Some(false),
+                alignment_pass: Some(false),
+            },
+        ))
+    }
+
+    fn signer() -> sift_block::origin::Origin {
+        sift_block::origin::Origin::Synthetic {
+            domain: "signer.test".to_owned(),
+            confidence: sift_block::origin::Confidence::Attested,
+        }
+    }
+
+    /// [`offering`]'s message with a body in NFR-14's cache carrying one remote image and no
+    /// verdict stored — the state a prefetch before #269, or an ingest that did not ask, left —
+    /// with the filter engine loaded so the image is withheld by the sender rule alone.
+    fn cached_unverified() -> (App, LocalId, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
+        let (mut app, id, counter) = offering(Ok(signed()));
+        app.set_window_present(true);
+        app.set_network_tier(sift_net::tier::Tier::Unrestricted);
+        let html = br#"<p>Hello</p><img src="https://images.elsewhere.test/photo.png" width="600" height="400" alt="a photo">"#;
+        let structure = vec![PartDescriptor {
+            id: "1".to_owned(),
+            media_type: "text/html".to_owned(),
+            filename: None,
+            size: html.len() as u64,
+        }];
+        let now = app.clock.wall_millis();
+        let store = &app.account("mail").expect("open").store.store;
+        crate::body_cache::put(
+            store,
+            id,
+            &structure,
+            &[("1".to_owned(), html.to_vec())],
+            now,
+        )
+        .expect("cached");
+        (app, id, counter)
+    }
+
+    fn document_request(ticket: u64, message: LocalId) -> crate::body::Request {
+        crate::body::Request {
+            ticket,
+            message,
+            kind: crate::body::Kind::Document {
+                dark: false,
+                increased_contrast: false,
+            },
+        }
+    }
+
+    fn verdict_reads(app: &App, message: LocalId) -> Vec<u64> {
+        app.bodies
+            .pending()
+            .filter(|r| r.kind == crate::body::Kind::Verdict && r.message == message)
+            .map(|r| r.ticket)
+            .collect()
+    }
+
+    fn drawn(app: &mut App) -> Document {
+        let mut answered = app.take_answered();
+        assert_eq!(answered.len(), 1, "{answered:?}");
+        match answered.remove(0).result {
+            Ok(crate::body::Answer::Document(document)) => *document,
+            other => panic!("not a document: {other:?}"),
+        }
+    }
+
+    /// #269 — a cache hit with no verdict stored is drawn at once, under null, with nothing
+    /// asked of anyone; **exactly one** read is queued however often it is opened, and the
+    /// reader's request to hear the answer takes that read over rather than adding one.
+    #[test]
+    fn a_cached_open_without_a_verdict_queues_exactly_one_read() {
+        use crate::body::{Kind, Request, UNASKED};
+        let (mut app, id, counter) = cached_unverified();
+
+        assert!(
+            app.request_body(document_request(1, id)),
+            "no read was queued"
+        );
+        let first = drawn(&mut app);
+        assert!(first.verifying && !first.may_always_allow, "{first:?}");
+        assert_eq!(first.blocked, 1);
+        assert_eq!(asked(&counter), 0, "a cache hit asked the provider");
+        assert_eq!(verdict_reads(&app, id), vec![UNASKED]);
+
+        // Opened again — a toggle re-renders — and still one read.
+        assert!(app.request_body(document_request(2, id)));
+        assert!(drawn(&mut app).verifying);
+        assert_eq!(verdict_reads(&app, id), vec![UNASKED]);
+
+        // The reader asks to hear it: its ticket takes the read over.
+        assert!(app.request_body(Request {
+            ticket: 3,
+            message: id,
+            kind: Kind::Verdict,
+        }));
+        assert_eq!(verdict_reads(&app, id), vec![3]);
+
+        assert_eq!(App::serve_bodies_held(&mut app, None), 1);
+        assert_eq!(asked(&counter), 1, "the read was made other than once");
+        assert!(!app.bodies_pending());
+        assert_eq!(
+            app.origin_of_stored(id),
+            signer(),
+            "the read was not stored"
+        );
+    }
+
+    /// #269 — the reader is told what the verdict changes. With no allowance for the sender,
+    /// *always allow* becomes available and the body stays as it is; the document on screen is
+    /// judged by the verdict, so the bar's button acts on it. With one, the verdict permits the
+    /// withheld image, and the reader is told to open the body again — which is then verified.
+    #[test]
+    fn the_reader_is_told_what_the_verdict_changes() {
+        use crate::body::{Answer, Kind, Reconsidered, Request};
+        for allowed in [false, true] {
+            let (mut app, id, counter) = cached_unverified();
+            if allowed {
+                assert!(app.resources.allow_origin("mail", &signer()));
+            }
+            assert!(app.request_body(document_request(1, id)));
+            let first = drawn(&mut app);
+            assert!(app.request_body(Request {
+                ticket: 2,
+                message: id,
+                kind: Kind::Verdict,
+            }));
+            App::serve_bodies_held(&mut app, None);
+            let answered = app.take_answered();
+            assert_eq!(answered.len(), 1, "{answered:?}");
+            assert_eq!(answered[0].ticket, 2);
+            let Ok(Answer::Reconsidered(reconsidered)) = answered[0].result else {
+                panic!("{:?}", answered[0].result);
+            };
+            assert_eq!(
+                reconsidered,
+                Reconsidered {
+                    may_always_allow: true,
+                    permits_more: allowed,
+                }
+            );
+            assert_eq!(app.resources.origin_of(&first.token), Some(signer()));
+            assert!(app.allow_sender_durably(id, &first.token).is_ok());
+
+            // Opened again — the reload a reader makes where content became permitted — it is
+            // drawn under the verdict, and nothing more is read.
+            assert!(!app.request_body(document_request(3, id)));
+            let again = drawn(&mut app);
+            assert!(!again.verifying && again.may_always_allow);
+            assert_eq!(again.blocked, 0, "allowed: {allowed}");
+            assert_eq!(asked(&counter), 1);
+        }
+    }
+
+    /// #269 — an account that does not declare the per-message read is never asked for one:
+    /// its cached open is final — not verifying, nothing queued, nothing lent — whether its
+    /// adapter is in hand or out with a job, and a reader's request is answered at once.
+    #[test]
+    fn an_adapter_without_the_per_message_read_queues_nothing() {
+        use crate::body::{Answer, Kind, Reconsidered, Request};
+        use sift_provider::capability::AuthenticationVerdict;
+        for declared in [
+            AuthenticationVerdict::WithEnvelope,
+            AuthenticationVerdict::None,
+        ] {
+            let (mut app, id, counter) = cached_unverified();
+            let account = app.account("mail").expect("open");
+            let inner = account.adapter.take().expect("connected");
+            let mut capabilities = inner.capabilities().clone();
+            capabilities.authentication_verdict = declared;
+            account.capabilities = capabilities.clone();
+            account.adapter = Some(Box::new(Offering {
+                inner,
+                capabilities,
+                report: Ok(signed()),
+                asked: counter.clone(),
+            }));
+
+            assert!(!app.request_body(document_request(1, id)), "{declared:?}");
+            let opened = drawn(&mut app);
+            assert!(!opened.verifying, "{declared:?}");
+            assert!(verdict_reads(&app, id).is_empty());
+            assert!(!app.request_body(Request {
+                ticket: 2,
+                message: id,
+                kind: Kind::Verdict,
+            }));
+            assert!(matches!(
+                app.take_answered()[0].result,
+                Ok(Answer::Reconsidered(Reconsidered {
+                    may_always_allow: false,
+                    permits_more: false,
+                }))
+            ));
+
+            // And with the adapter out with a job, as a sync leaves it.
+            let account = app.account("mail").expect("open");
+            account.lent = true;
+            let adapter = account.adapter.take();
+            assert!(!app.request_body(document_request(3, id)), "{declared:?}");
+            assert!(!drawn(&mut app).verifying);
+            assert!(!app.bodies_pending());
+            let account = app.account("mail").expect("open");
+            account.adapter = adapter;
+            account.lent = false;
+
+            assert_eq!(asked(&counter), 0, "{declared:?} was asked");
+        }
+    }
+
+    /// #269 — where the verdict is stored, a cache hit queues no read and a reader's request is
+    /// answered at once from it; and a read nobody asked to hear is answered to nobody.
+    #[test]
+    fn no_read_is_queued_where_the_verdict_is_stored() {
+        use crate::body::{Answer, Kind, Reconsidered, Request, UNASKED};
+        let (mut app, id, counter) = cached_unverified();
+        let store = &app.account("mail").expect("open").store.store;
+        sift_sync::ingest::store_opened_authentication(store, id, &signed()).expect("stored");
+
+        assert!(
+            !app.request_body(document_request(1, id)),
+            "a read was queued"
+        );
+        let opened = drawn(&mut app);
+        assert!(!opened.verifying && opened.may_always_allow);
+        assert!(!app.request_body(Request {
+            ticket: 2,
+            message: id,
+            kind: Kind::Verdict,
+        }));
+        assert!(matches!(
+            app.take_answered()[0].result,
+            Ok(Answer::Reconsidered(Reconsidered {
+                may_always_allow: true,
+                permits_more: false,
+            }))
+        ));
+        assert!(!app.bodies_pending());
+        assert_eq!(asked(&counter), 0);
+
+        // And unasked: the cached open's own read, served with no reader waiting, stores the
+        // verdict and answers a ticket no reader holds.
+        let (mut app, id, counter) = cached_unverified();
+        assert!(app.request_body(document_request(1, id)));
+        drop(drawn(&mut app));
+        App::serve_bodies_held(&mut app, None);
+        let answered = app.take_answered();
+        assert_eq!(answered.len(), 1);
+        assert_eq!(answered[0].ticket, UNASKED);
+        assert_eq!(asked(&counter), 1);
+        assert_eq!(app.origin_of_stored(id), signer());
     }
 }

@@ -1527,6 +1527,12 @@ typedef struct {
    */
   uint8_t has_unsubscribe;
   /**
+   * Nonzero where the body opened from the cache before its sender's FR-28 verdict was
+   * stored, so it was drawn under a null origin and the verdict is being read behind it
+   * (#269). Ask what it changes with [`sift_request_verdict`].
+   */
+  uint8_t verifying;
+  /**
    * D-39's *message is encrypted and unreadable* state: [`SIFT_SEALED_NONE`],
    * [`SIFT_SEALED_ENCRYPTED`] or [`SIFT_SEALED_SIGNED`].
    *
@@ -1561,6 +1567,34 @@ typedef void (*SiftDocumentCallback)(void *context,
                                      SiftStatus status,
                                      uint64_t retry_after_millis,
                                      const SiftDocument *document);
+
+/**
+ * What a sender's FR-28 verdict, read after its body was drawn, changes for the reader (#269).
+ */
+typedef struct {
+  /**
+   * Nonzero where "always load from this sender" now has an attested sender to key on. The
+   * document on screen is judged by the verdict from now on, so the bar's button acts on it
+   * without the body being opened again.
+   */
+  uint8_t may_always_allow;
+  /**
+   * Nonzero where the verdict permits content the document on screen was drawn withholding
+   * — the one case to open the body again, because only a new document can load what the
+   * body view was already refused. Zero means the body stays as it is.
+   */
+  uint8_t permits_more;
+} SiftReconsidered;
+
+/**
+ * The answer to [`sift_request_verdict`]: as [`SiftDocumentCallback`], with what the verdict
+ * changes, valid for the callback only (D-66). Null unless `Ok`.
+ */
+typedef void (*SiftVerdictCallback)(void *context,
+                                    uint64_t ticket,
+                                    SiftStatus status,
+                                    uint64_t retry_after_millis,
+                                    const SiftReconsidered *reconsidered);
 
 /**
  * The answer to [`sift_request_source`]: as [`SiftDocumentCallback`], with the message's
@@ -2793,6 +2827,25 @@ SiftStatus sift_request_document(SiftApp *app,
                                  SiftDocumentCallback callback,
                                  void *context,
                                  uint64_t *ticket);
+
+/**
+ * Ask what a message's FR-28 verdict changes, for a document that arrived with `verifying`
+ * set (#269).
+ *
+ * The read itself is already queued — the cached open queued it — and this takes it over
+ * rather than adding a second, so a shell may ask for every such document. As
+ * [`sift_request_document`] otherwise: it returns at once, is answered exactly once through
+ * `callback` on the main loop, and a newer request with the same `context` supersedes it.
+ * Answered at once where the verdict is stored already.
+ *
+ * # Safety
+ * As [`sift_request_document`].
+ */
+SiftStatus sift_request_verdict(SiftApp *app,
+                                SiftId message,
+                                SiftVerdictCallback callback,
+                                void *context,
+                                uint64_t *ticket);
 
 /**
  * FR-9's raw view: ask for a message's whole RFC 5322 source — D-126's one whole-message

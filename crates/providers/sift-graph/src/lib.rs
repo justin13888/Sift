@@ -41,9 +41,9 @@ pub use adapter::{Graph, GraphError};
 
 use sift_provider::adapter::Envelope;
 use sift_provider::capability::{
-    ArchiveSemantics, Capabilities, DeltaMechanism, IdStability, JunkReporting,
-    LocationCardinality, Magnitude, PushMechanism, ServerSearch, SnippetSource, TagSupport,
-    ThreadOperations, TrashSemantics,
+    ArchiveSemantics, AuthenticationVerdict, Capabilities, DeltaMechanism, IdStability,
+    JunkReporting, LocationCardinality, Magnitude, PushMechanism, ServerSearch, SnippetSource,
+    TagSupport, ThreadOperations, TrashSemantics,
 };
 
 /// What a Graph account declares.
@@ -85,6 +85,7 @@ pub fn capabilities() -> Capabilities {
         max_batch_size: Magnitude::Unknown,
         request_budget: Magnitude::Unknown,
         snippet_source: SnippetSource::ProviderSupplied,
+        authentication_verdict: AuthenticationVerdict::PerMessage,
         unrecognised: Vec::new(),
     }
 }

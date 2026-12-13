@@ -376,9 +376,9 @@ impl<A: Adapter + ?Sized> Adapter for Box<A> {
 mod tests {
     use super::*;
     use crate::capability::{
-        ArchiveSemantics, Capabilities, DeltaMechanism, IdStability, JunkReporting,
-        LocationCardinality, Magnitude, PushMechanism, ServerSearch, SnippetSource, TagSupport,
-        ThreadOperations, TrashSemantics,
+        ArchiveSemantics, AuthenticationVerdict, Capabilities, DeltaMechanism, IdStability,
+        JunkReporting, LocationCardinality, Magnitude, PushMechanism, ServerSearch, SnippetSource,
+        TagSupport, ThreadOperations, TrashSemantics,
     };
     use core::cell::Cell;
 
@@ -400,6 +400,7 @@ mod tests {
             max_batch_size: Magnitude::Unknown,
             request_budget: Magnitude::Unknown,
             snippet_source: SnippetSource::ProviderSupplied,
+            authentication_verdict: AuthenticationVerdict::WithEnvelope,
             unrecognised: Vec::new(),
         }
     }

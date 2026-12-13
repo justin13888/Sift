@@ -43,9 +43,9 @@ pub use adapter::{Jmap, JmapError};
 pub use wire::Origin;
 
 use sift_provider::capability::{
-    ArchiveSemantics, Capabilities, DeltaMechanism, IdStability, JunkReporting,
-    LocationCardinality, Magnitude, PushMechanism, SnippetSource, TagSupport, ThreadOperations,
-    TrashSemantics,
+    ArchiveSemantics, AuthenticationVerdict, Capabilities, DeltaMechanism, IdStability,
+    JunkReporting, LocationCardinality, Magnitude, PushMechanism, SnippetSource, TagSupport,
+    ThreadOperations, TrashSemantics,
 };
 
 /// What a JMAP account declares.
@@ -72,6 +72,7 @@ pub fn capabilities() -> Capabilities {
         max_batch_size: Magnitude::Unknown,
         request_budget: Magnitude::Unknown,
         snippet_source: SnippetSource::ProviderSupplied,
+        authentication_verdict: AuthenticationVerdict::WithEnvelope,
         unrecognised: Vec::new(),
     }
 }
