@@ -89,8 +89,7 @@ final class ReaderViewController: NSViewController {
         plainText.isAutomaticLinkDetectionEnabled = false
         plainText.isAutomaticDataDetectionEnabled = false
         plainText.usesFindBar = true
-        plainText.font = .monospacedSystemFont(
-            ofSize: NSFont.systemFontSize, weight: .regular)
+        plainText.font = .monospaced(.body)
         plainText.textColor = .labelColor
         plainText.drawsBackground = false
         plainText.textContainerInset = NSSize(width: 20, height: 16)
@@ -642,6 +641,9 @@ final class ReaderViewController: NSViewController {
             sourceTicket = nil
             failure.isHidden = false
             failure.stringValue = "Loading\u{2026}"
+            // NFR-27: the pane changed under a selection made elsewhere — the list has the
+            // keyboard — so the change is said aloud, quietly.
+            announce("Loading message", priority: .low, from: failure)
             sealedNotice.isHidden = true
             hidePlainText()
             blockedBar.isHidden = true
@@ -715,6 +717,7 @@ final class ReaderViewController: NSViewController {
         throttles = 0
         opened = document
         present(document, row: row, app: app)
+        announce("Message loaded", priority: .low, from: view)
     }
 
     /// The provider asked Sift to wait (#258): say so, and ask again after the delay it named
@@ -732,6 +735,7 @@ final class ReaderViewController: NSViewController {
         failure.isHidden = false
         failure.stringValue =
             "The mail server asked Sift to wait. Trying again in \(Int(seconds.rounded(.up))) s\u{2026}"
+        announce(failure.stringValue, from: failure)
         DispatchQueue.main.asyncAfter(deadline: .now() + seconds) { [weak self] in
             guard let self, let showing = self.showing, showing.id.same(as: row.id),
                 self.openToken == nil, self.pendingTicket == nil, self.openApp == app
@@ -749,6 +753,9 @@ final class ReaderViewController: NSViewController {
     private func showFailure(_ words: String) {
         failure.isHidden = false
         failure.stringValue = words
+        // NFR-27: a message that failed to open is a change the person did not cause and
+        // cannot see from the list, where the keyboard is.
+        announce(words, priority: .high, from: failure)
         sealedNotice.isHidden = true
         // No text either: the failure stands in for every view, so the toggles are off. The
         // menu acts on an open message, and a body that failed to open is not one.

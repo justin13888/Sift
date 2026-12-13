@@ -119,6 +119,9 @@ final class BodyView: NSView {
     init(frame: NSRect, instrument: BodyViewInstrument?) {
         self.instrument = instrument
         super.init(frame: frame)
+        // NFR-27: the body is a group a screen reader enters, named for what it holds — the
+        // message's own content, apart from the native chrome around it.
+        setAccessibilityLabel("Message body")
 
         let configuration = WKWebViewConfiguration()
 

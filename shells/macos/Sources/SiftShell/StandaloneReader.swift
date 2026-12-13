@@ -90,7 +90,7 @@ final class MessageDebugWindow: NSWindowController {
         super.init(window: window)
 
         text.isEditable = false
-        text.font = .monospacedSystemFont(ofSize: 11, weight: .regular)
+        text.font = .monospaced(.body)
         let scroll = NSScrollView()
         scroll.documentView = text
         scroll.hasVerticalScroller = true
