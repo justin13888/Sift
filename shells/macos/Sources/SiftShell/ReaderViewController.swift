@@ -152,7 +152,10 @@ final class ReaderViewController: NSViewController {
         container.addSubview(empty)
 
         NSLayoutConstraint.activate([
-            column.topAnchor.constraint(equalTo: container.topAnchor),
+            // The safe area, not the edge: the main window's content runs under its unified
+            // toolbar (#235), and the envelope drawn beneath the toolbar could not be read.
+            // In a window with no toolbar the safe area is the edge.
+            column.topAnchor.constraint(equalTo: container.safeAreaLayoutGuide.topAnchor),
             column.leadingAnchor.constraint(equalTo: container.leadingAnchor),
             column.trailingAnchor.constraint(equalTo: container.trailingAnchor),
             column.bottomAnchor.constraint(equalTo: container.bottomAnchor),

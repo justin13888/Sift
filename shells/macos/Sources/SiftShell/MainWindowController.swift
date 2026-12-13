@@ -57,10 +57,9 @@ final class MainWindowController: NSObject, NSWindowDelegate {
             defer: false
         )
         window.title = "Sift"
-        // The search field sits where the title would be, which is the mail-client idiom and
-        // is also the only way to reach it without a toolbar. Showing both put the field on
-        // top of the word "Sift" — the window is still named for the switcher and the Window
-        // menu, and the name is simply not drawn twice.
+        // The window is still named for the switcher and the Window menu; the name is simply
+        // not drawn, because the toolbar beside it holds the search field and the word "Sift"
+        // over a mail client's own window says nothing.
         window.titleVisibility = .hidden
         window.minSize = NSSize(width: 900, height: 560)
         window.titlebarAppearsTransparent = false
@@ -93,7 +92,8 @@ final class MainWindowController: NSObject, NSWindowDelegate {
         split.addSplitViewItem(readerItem)
 
         // FR-19's search is in the window's own chrome rather than in a pane: it replaces
-        // what the list shows, so it cannot live inside the thing it replaces.
+        // what the list shows, so it cannot live inside the thing it replaces. The toolbar's
+        // search item is handed this field, so every reference to it here is to what is drawn.
         searchField.placeholderString = "Search — from: subject: is:unread in:inbox"
         searchField.target = self
         searchField.action = #selector(runSearch)
@@ -102,6 +102,19 @@ final class MainWindowController: NSObject, NSWindowDelegate {
         searchReport.textColor = .secondaryLabelColor
         searchReport.lineBreakMode = .byWordWrapping
         searchReport.isHidden = true
+
+        // **FR-19's search field lives in a toolbar (#235).** It used to be a subview of the
+        // content view, placed six points from the top of a full-size-content window with no
+        // toolbar — inside the title bar's area, which takes the clicks, so the field could be
+        // reached with ⌘F and never with the mouse. A unified toolbar holding the platform's
+        // own search item is the macOS idiom, and the title bar is then a place controls live.
+        // Installed after the field is configured, because installing it asks for the item.
+        let toolbar = NSToolbar(identifier: "SiftMainWindow")
+        toolbar.delegate = self
+        toolbar.displayMode = .iconOnly
+        toolbar.allowsUserCustomization = false
+        window.toolbar = toolbar
+        window.toolbarStyle = .unified
 
         list.onSearchReport = { [weak self] interpretation, caveats, count, asking in
             guard let self else { return }
@@ -132,7 +145,7 @@ final class MainWindowController: NSObject, NSWindowDelegate {
         // blank when there is nothing to say.
         let container = NSView()
         let splitView = split.view
-        for view in [splitView, annunciator, undoBar, searchField, searchReport] as [NSView] {
+        for view in [splitView, annunciator, undoBar, searchReport] as [NSView] {
             view.translatesAutoresizingMaskIntoConstraints = false
             // **Every one of them, before any constraint mentions one.** A constraint between
             // two views with no common ancestor raises, and AppKit catches that exception at
@@ -146,13 +159,16 @@ final class MainWindowController: NSObject, NSWindowDelegate {
             splitView.leadingAnchor.constraint(equalTo: container.leadingAnchor),
             splitView.trailingAnchor.constraint(equalTo: container.trailingAnchor),
             splitView.bottomAnchor.constraint(equalTo: container.bottomAnchor),
-            searchField.topAnchor.constraint(equalTo: container.topAnchor, constant: 6),
-            searchField.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 250),
-            searchField.widthAnchor.constraint(equalToConstant: 320),
-            searchReport.topAnchor.constraint(equalTo: searchField.bottomAnchor, constant: 4),
-            searchReport.leadingAnchor.constraint(equalTo: searchField.leadingAnchor),
+            // Below the toolbar rather than under it: the safe area is what the title bar and
+            // toolbar leave of a full-size content view. The report describes the list, so it
+            // sits over the list's column; the badge takes clicks, so it is kept out of the
+            // title bar's area for the reason the search field was moved.
+            searchReport.topAnchor.constraint(
+                equalTo: container.safeAreaLayoutGuide.topAnchor, constant: 4),
+            searchReport.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 250),
             searchReport.widthAnchor.constraint(equalToConstant: 460),
-            annunciator.topAnchor.constraint(equalTo: container.topAnchor, constant: 6),
+            annunciator.topAnchor.constraint(
+                equalTo: container.safeAreaLayoutGuide.topAnchor, constant: 6),
             annunciator.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -12),
             undoBar.bottomAnchor.constraint(equalTo: container.bottomAnchor, constant: -20),
             undoBar.centerXAnchor.constraint(equalTo: container.centerXAnchor),
@@ -266,8 +282,18 @@ final class MainWindowController: NSObject, NSWindowDelegate {
     }
 
     /// Put the caret in the search field — `search.begin`.
+    ///
+    /// Through the toolbar item where there is one, because a toolbar too narrow for the field
+    /// collapses it to a button, and a collapsed field is not in the window to be made first
+    /// responder. The item expands it and gives it the keyboard.
     func focusSearch() {
-        window?.makeFirstResponder(searchField)
+        if let item = window?.toolbar?.items.first(where: {
+            $0.itemIdentifier == MainWindowController.searchItem
+        }) as? NSSearchToolbarItem {
+            item.beginSearchInteraction()
+        } else {
+            window?.makeFirstResponder(searchField)
+        }
     }
 
     /// `search.clear`: back to the list the observation maintains.
@@ -372,7 +398,7 @@ final class MainWindowController: NSObject, NSWindowDelegate {
     private func narrow(to scope: Narrowing) {
         narrowed = scope
         if searchField.stringValue.trimmingCharacters(in: .whitespaces).isEmpty {
-            window?.makeFirstResponder(searchField)
+            focusSearch()
             return
         }
         runSearch()
@@ -429,5 +455,38 @@ final class MainWindowController: NSObject, NSWindowDelegate {
         _ = sift_set_window_present(UnsafeMutablePointer(app), 0)
         window = nil
         onClose?()
+    }
+}
+
+// MARK: - The toolbar (#235)
+
+extension MainWindowController: NSToolbarDelegate {
+    fileprivate static let searchItem = NSToolbarItem.Identifier("net.justinchung.sift.search")
+
+    func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
+        [.flexibleSpace, MainWindowController.searchItem]
+    }
+
+    func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
+        toolbarDefaultItemIdentifiers(toolbar)
+    }
+
+    func toolbar(
+        _ toolbar: NSToolbar, itemForItemIdentifier identifier: NSToolbarItem.Identifier,
+        willBeInsertedIntoToolbar flag: Bool
+    ) -> NSToolbarItem? {
+        guard identifier == MainWindowController.searchItem else { return nil }
+        let item = NSSearchToolbarItem(itemIdentifier: identifier)
+        // The window's one field, configured above — its target, its action, and searching
+        // on Return rather than per keystroke all come with it.
+        item.searchField = searchField
+        // Asserted again after the hand-over, so nothing the item does to a field it adopts
+        // turns FR-19's search-on-Return into a search per keystroke or drops the target.
+        searchField.target = self
+        searchField.action = #selector(runSearch)
+        searchField.sendsSearchStringImmediately = false
+        item.label = "Search"
+        item.preferredWidthForSearchField = 320
+        return item
     }
 }
