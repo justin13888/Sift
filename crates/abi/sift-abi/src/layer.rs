@@ -268,6 +268,9 @@ pub(crate) struct Layer {
     /// The server half of a search: what was asked, and what came back, between the call on
     /// the shell's loop, the worker that runs it, and the hop that delivers it.
     pub(crate) server_search: Mutex<ServerSearch>,
+    /// FR-1's sign-in by password, between the call that asks for it, the worker that asks the
+    /// server, and the hop that answers the shell (#248).
+    pub(crate) sign_in: Mutex<SignIn>,
     /// D-19's blocking pool, where a sync and a wheel fire's work run — #49.
     ///
     /// Set once, immediately after the layer is shared, because the thread holds a weak
@@ -412,6 +415,45 @@ pub(crate) enum Job {
     /// however fast a person types, and the one that runs asks the newest question. It also
     /// keeps the query out of the job's `Debug`, because a query is not retained.
     Search,
+    /// FR-1's check of a password sign-in against its server, and the add that follows it.
+    /// **Carries nothing**, for the reason [`Job::Search`] does: the sign-in — and the password
+    /// in it — is read from [`SignIn::request`], so it is in no job's `Debug` and the queue
+    /// holds at most one.
+    SignIn,
+}
+
+/// FR-1's sign-in by password, between the call, the worker and the hop (#248).
+///
+/// **One at a time.** A newer sign-in replaces an older one that has not been taken, and one
+/// already being checked is superseded: its answer is not delivered and — the point — its
+/// account is not added, because the person has moved on from the screen that asked.
+#[derive(Debug, Default)]
+pub(crate) struct SignIn {
+    /// The current sign-in. Every request and every cancellation takes the next value.
+    pub(crate) generation: u64,
+    /// The newest sign-in not yet taken by the worker, with its generation.
+    pub(crate) request: Option<(u64, sift_app::signin::PasswordSignIn)>,
+    /// Where the answer to the current sign-in goes. Cleared by a cancellation.
+    pub(crate) sink: Option<SignInSink>,
+    /// The answer computed on the worker, waiting for the main-loop hop.
+    pub(crate) done: Option<(u64, SignInAnswer)>,
+}
+
+/// The shell's callback for one sign-in, and the context it is handed back.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct SignInSink {
+    pub(crate) generation: u64,
+    pub(crate) callback: crate::entry::SiftSignInCallback,
+    pub(crate) context: usize,
+}
+
+/// What a sign-in came to: one of the `SIFT_SIGN_IN_*` outcomes, the account where one was
+/// added, and the mailbox address the server stated, where it stated one.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct SignInAnswer {
+    pub(crate) outcome: u32,
+    pub(crate) account: u128,
+    pub(crate) address: String,
 }
 
 /// FR-21's server half, between the call that asks for it and the delivery that answers it.
@@ -562,6 +604,8 @@ pub(crate) enum Task {
     Tick { layer: usize },
     /// A server-half search finished on the worker. Deliver it, if it is still wanted.
     Searched { layer: usize },
+    /// A password sign-in's check finished on the worker. Answer it, if it is still wanted.
+    SignedIn { layer: usize },
 }
 
 struct Slab {
@@ -693,9 +737,10 @@ pub(crate) fn abandon_all(layer: &Layer) {
 fn abandon_for(this: usize) {
     if let Ok(mut slab) = slab().lock() {
         slab.tasks.retain(|_, task| match task {
-            Task::Deliver { layer } | Task::Tick { layer } | Task::Searched { layer } => {
-                *layer != this
-            }
+            Task::Deliver { layer }
+            | Task::Tick { layer }
+            | Task::Searched { layer }
+            | Task::SignedIn { layer } => *layer != this,
         });
     }
 }

@@ -63,9 +63,9 @@ already configured and lets the user decide, which is the same posture FR-3 abov
 **What "appears to be" is measured against.** At sign-in each adapter asks its provider which mailbox the
 new credential reaches, and that address is recorded with the account — as corroboration, never as a key.
 The warning comes at the end of the sign-in, after the account is added, and offers to keep both or to
-remove the other through FR-4's own confirmation. **An account added by password is the exception**: its
-add makes no request, so its address is read at its first sync that succeeds and recorded then. A duplicate
-learned that way is **not announced** — the add has finished, and a warning that arrives unasked minutes
+remove the other through FR-4's own confirmation. An account added by password reads it from the session
+its add discovers before saving anything. **Where that session states none, the address is read at the
+first sync that succeeds** and recorded then. A duplicate learned that way is **not announced** — the add has finished, and a warning that arrives unasked minutes
 later is about an action the person has stopped thinking of — but from then on it is matched like any other
 recorded address, so the next sign-in to the same mailbox is warned about. A provider that cannot say, a request that fails, and
 an account added before the address was recorded all leave it **unknown**, and an unknown address raises
