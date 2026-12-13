@@ -26,6 +26,12 @@
 //! body somebody opened when the budget binds, and the open that reads it is what sets the
 //! time. A message an open cached while the fetch was out is left as the open left it.
 //!
+//! **And FR-28's verdict, where it is still to be read** (#269): a cached body opens with no
+//! provider asked, so a body kept without its verdict would open under a null origin and out
+//! of reach of the sender's durable allowance. It is read as the first open of an uncached body
+//! reads it — once, beside the body, through [`ErasedAdapter::authentication`] — and stored as
+//! that open stores it.
+//!
 //! # What it writes to the log
 //!
 //! One NFR-55 line per run that began: how many bodies, how many bytes, and why it stopped, by
@@ -117,7 +123,7 @@ pub(crate) fn after_sync<L: Locked + ?Sized>(
     adapter: &dyn ErasedAdapter,
 ) -> Option<Prefetched> {
     let started = std::time::Instant::now();
-    let candidates = lock
+    let candidates: Vec<Candidate> = lock
         .with(|app| match app.prefetch_gate(id) {
             Some(_) => Vec::new(),
             None => app.prefetch_candidates(id),
@@ -132,7 +138,12 @@ pub(crate) fn after_sync<L: Locked + ?Sized>(
         bytes: 0,
         stopped: Stopped::Done,
     };
-    for (message, remote) in candidates {
+    for Candidate {
+        message,
+        remote,
+        verdict,
+    } in candidates
+    {
         // **A person's open first** (#258): one waiting for this account — or any other — is
         // served before the next prefetch round trip, through the adapter this run holds, so a
         // click waits for at most the fetch in flight and never for the run.
@@ -158,7 +169,8 @@ pub(crate) fn after_sync<L: Locked + ?Sized>(
             Some(Ok(false)) => continue,
             Some(Ok(true)) => {}
         }
-        let (structure, parts) = match fetch(adapter, remote) {
+        let remote = RemoteMessageId(remote);
+        let (structure, parts) = match fetch(adapter, &remote) {
             Ok(Some(body)) => body,
             Ok(None) => continue,
             Err(failure) => match Stopped::of(failure) {
@@ -169,7 +181,23 @@ pub(crate) fn after_sync<L: Locked + ?Sized>(
                 None => continue,
             },
         };
-        match lock.with(|app| app.keep_prefetched(id, message, &structure, &parts)) {
+        // The verdict, as the open path reads it: a read that failed stores nothing and the
+        // body is kept regardless — the cached open reads it again — but a failure that ends a
+        // run ends this one, after the body it already has is kept.
+        let mut after_keep = None;
+        let report = if verdict {
+            match adapter.authentication(&remote) {
+                Ok(report) => Some(report),
+                Err(e) => {
+                    after_keep = Stopped::of(e.failure);
+                    None
+                }
+            }
+        } else {
+            None
+        };
+        match lock.with(|app| app.keep_prefetched(id, message, &structure, &parts, report.as_ref()))
+        {
             None => {
                 run.stopped = Stopped::Gone;
                 break;
@@ -180,6 +208,10 @@ pub(crate) fn after_sync<L: Locked + ?Sized>(
             }
             // The message went, or an open got there first: nothing to keep.
             Some(None) => {}
+        }
+        if let Some(stopped) = after_keep {
+            run.stopped = stopped;
+            break;
         }
     }
     let elapsed = started.elapsed();
@@ -195,14 +227,13 @@ pub(crate) fn after_sync<L: Locked + ?Sized>(
 #[allow(clippy::type_complexity)]
 fn fetch(
     adapter: &dyn ErasedAdapter,
-    remote: String,
+    remote: &RemoteMessageId,
 ) -> Result<Option<(Vec<PartDescriptor>, Vec<(String, Vec<u8>)>)>, Failure> {
-    let remote = RemoteMessageId(remote);
-    let structure = adapter.structure(&remote).map_err(|e| e.failure)?;
+    let structure = adapter.structure(remote).map_err(|e| e.failure)?;
     let mut parts: Vec<(String, Vec<u8>)> = Vec::new();
     let mut failed = None;
     let selected = crate::document::select_or_seal(&structure, |part| {
-        match adapter.fetch_part(&remote, part) {
+        match adapter.fetch_part(remote, part) {
             Ok(bytes) => {
                 parts.push((part.to_owned(), bytes.clone()));
                 Ok(bytes)
@@ -217,6 +248,14 @@ fn fetch(
         return Err(failure);
     }
     Ok(selected.is_ok().then_some((structure, parts)))
+}
+
+/// One message prefetch may fetch: its identities, and whether its FR-28 verdict is still to be
+/// read.
+struct Candidate {
+    message: LocalId,
+    remote: String,
+    verdict: bool,
 }
 
 fn event(id: AccountId, run: &Prefetched, elapsed: std::time::Duration) -> Event {
@@ -261,7 +300,7 @@ impl App {
     ///
     /// A message a queued intent names is left out: the intent — a read, a move — is about to
     /// make it something prefetch would not choose.
-    fn prefetch_candidates(&mut self, id: AccountId) -> Vec<(LocalId, String)> {
+    fn prefetch_candidates(&mut self, id: AccountId) -> Vec<Candidate> {
         let Some(account) = self.by_id(id) else {
             return Vec::new();
         };
@@ -275,7 +314,9 @@ impl App {
         let cap = usize::try_from(L38_PREFETCH_BODIES_PER_SYNC).unwrap_or(usize::MAX);
         let limit = i64::try_from(cap.saturating_add(queued.len())).unwrap_or(i64::MAX);
         let Ok(mut stmt) = account.store.store.prepare(
-            "SELECT m.id, m.remote_id FROM message m
+            "SELECT m.id, m.remote_id,
+                    NOT EXISTS (SELECT 1 FROM authentication_result a WHERE a.message_id = m.id)
+             FROM message m
              WHERE m.remote_id IS NOT NULL
                AND (m.flags & ?1) = 0
                AND EXISTS (SELECT 1 FROM message_location l JOIN folder f ON f.id = l.folder_id
@@ -289,16 +330,26 @@ impl App {
         let inbox = sift_sync::ingest::special_use_name(SpecialUse::Inbox);
         let Ok(rows) = stmt.query_map(
             rusqlite::params![sift_store::flags::READ, inbox, limit],
-            |r| Ok((r.get::<_, Vec<u8>>(0)?, r.get::<_, String>(1)?)),
+            |r| {
+                Ok((
+                    r.get::<_, Vec<u8>>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, bool>(2)?,
+                ))
+            },
         ) else {
             return Vec::new();
         };
         rows.filter_map(Result::ok)
-            .filter_map(|(key, remote)| {
+            .filter_map(|(key, remote, verdict)| {
                 let key = <[u8; 16]>::try_from(key.as_slice()).ok()?;
-                Some((LocalId::from_bytes(key), remote))
+                Some(Candidate {
+                    message: LocalId::from_bytes(key),
+                    remote,
+                    verdict,
+                })
             })
-            .filter(|(message, _)| !queued.contains(message))
+            .filter(|c| !queued.contains(&c.message))
             .take(cap)
             .collect()
     }
@@ -318,15 +369,33 @@ impl App {
         })
     }
 
-    /// Keep what a prefetch fetched, unopened. `None` where there was nothing to keep it for:
-    /// the account or the message went, or an open cached it while the fetch was out.
+    /// Keep what a prefetch fetched, unopened, and the verdict read beside it. `None` where
+    /// there was no body to keep: the account or the message went, or an open cached it while
+    /// the fetch was out.
+    ///
+    /// The verdict is stored as the open path stores it — a read that found nothing as a row
+    /// attesting nothing, one the adapter does not offer as nothing — and **only where none is
+    /// stored yet**, so an open or a sync that stored one while the read was out is not
+    /// overwritten.
     fn keep_prefetched(
         &mut self,
         id: AccountId,
         message: LocalId,
         structure: &[PartDescriptor],
         parts: &[(String, Vec<u8>)],
+        report: Option<&sift_provider::adapter::AuthenticationReport>,
     ) -> Option<u64> {
+        if let Some(report) = report
+            && let Some(account) = self.by_id(id)
+            && !sift_sync::ingest::holds_authentication(&account.store.store, message)
+                .unwrap_or(true)
+        {
+            let _ = sift_sync::ingest::store_opened_authentication(
+                &account.store.store,
+                message,
+                report,
+            );
+        }
         if self.prefetch_cached(id, message) {
             return None;
         }
@@ -345,12 +414,14 @@ mod tests {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    /// A provider whose every message is one short plain-text part, which counts the parts it
-    /// is asked for and throttles once it has answered `answers` of them.
+    /// A provider whose every message is one short plain-text part signed by `signer.test`,
+    /// which counts the parts and the verdicts it is asked for and throttles once it has
+    /// answered `answers` parts.
     struct Fake {
         capabilities: sift_provider::capability::Capabilities,
         fetched: Arc<AtomicUsize>,
         answers: usize,
+        verdicts: Arc<AtomicUsize>,
     }
 
     impl wire::Adapter for Fake {
@@ -394,6 +465,19 @@ mod tests {
                 });
             }
             Ok(b"hello".to_vec())
+        }
+        fn authentication(
+            &self,
+            _: &wire::RemoteMessageId,
+        ) -> Result<wire::AuthenticationReport, Self::Error> {
+            self.verdicts.fetch_add(1, Ordering::Relaxed);
+            Ok(wire::AuthenticationReport::Reported(Some(
+                sift_provider::authres::Verdict {
+                    signing_domain: Some("signer.test".into()),
+                    sender_policy_pass: None,
+                    alignment_pass: None,
+                },
+            )))
         }
         fn apply(
             &self,
@@ -452,15 +536,77 @@ mod tests {
     }
 
     fn run(app: &mut App, answers: usize) -> (Option<Prefetched>, usize) {
+        let (ran, fetched, _) = run_counting(app, answers);
+        (ran, fetched)
+    }
+
+    /// As [`run`], with how many verdicts were asked for too.
+    fn run_counting(app: &mut App, answers: usize) -> (Option<Prefetched>, usize, usize) {
         let fetched = Arc::new(AtomicUsize::new(0));
+        let verdicts = Arc::new(AtomicUsize::new(0));
         let fake = Fake {
             capabilities: crate::shape_named("rich").expect("shape"),
             fetched: Arc::clone(&fetched),
             answers,
+            verdicts: Arc::clone(&verdicts),
         };
         let id = app.account("mail").expect("open").id;
         let ran = after_sync(app, id, &fake);
-        (ran, fetched.load(Ordering::Relaxed))
+        (
+            ran,
+            fetched.load(Ordering::Relaxed),
+            verdicts.load(Ordering::Relaxed),
+        )
+    }
+
+    /// #269 — prefetch reads FR-28's verdict beside each body where none is stored, and stores
+    /// it as the first open would, so the cached open that follows is attested with nothing
+    /// asked of anyone and no read queued. A message whose verdict is stored is not asked
+    /// again, and its verdict is left as it was.
+    #[test]
+    fn prefetch_reads_and_stores_the_verdict_beside_the_body() {
+        use sift_block::origin::{Confidence, Origin};
+        let (mut app, ids) = inbox(3);
+        let held = ids[0];
+        let store = &app.account("mail").expect("open").store.store;
+        sift_sync::ingest::store_opened_authentication(
+            store,
+            held,
+            &wire::AuthenticationReport::Reported(None),
+        )
+        .expect("stored");
+
+        let (ran, fetched, verdicts) = run_counting(&mut app, usize::MAX);
+        assert_eq!(ran.expect("it ran").bodies, 3);
+        assert_eq!(fetched, 3);
+        assert_eq!(verdicts, 2, "a stored verdict was asked for again");
+        assert_eq!(
+            app.origin_of_stored(held),
+            Origin::Null,
+            "it was overwritten"
+        );
+        let attested = Origin::Synthetic {
+            domain: "signer.test".to_owned(),
+            confidence: Confidence::Attested,
+        };
+        for &id in &ids[1..] {
+            assert_eq!(app.origin_of_stored(id), attested);
+        }
+
+        let queued = app.request_body(crate::body::Request {
+            ticket: 1,
+            message: ids[2],
+            kind: crate::body::Kind::Document {
+                dark: false,
+                increased_contrast: false,
+            },
+        });
+        assert!(!queued, "the prefetched body's open queued a read");
+        let answered = app.take_answered();
+        let Ok(crate::body::Answer::Document(document)) = &answered[0].result else {
+            panic!("{:?}", answered[0].result);
+        };
+        assert!(document.may_always_allow && !document.verifying);
     }
 
     /// `(message, opened_millis)` for every entry, in message order.

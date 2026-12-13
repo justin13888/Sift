@@ -56,6 +56,18 @@ asked again at the next open. An envelope that **did not ask** is not one that r
 refetch of it — a flag change, a search hit — leaves the stored verdict as it is, where an envelope that
 asked and found none clears it.
 
+**Amended (#269): wherever the body is fetched, and behind a cached open.** An open answered from the
+body cache asks no provider, so a body fetched before its verdict was read would otherwise open under a
+null origin, out of reach of the sender's durable allowance. So the verdict is read **wherever a body is
+fetched without one** — at first open, and by opportunistic prefetch beside the body it keeps — and stored
+the same way. Where an open from the cache still finds none, the body renders **at once** under a null
+origin rather than waiting, and **one** read of the verdict is queued behind whoever has the account. When
+it arrives, the open document is judged by it from then on — a document drawn under null takes the
+attested origin, and no attested origin is ever replaced by another — and the reader is told what it
+changes: whether the sender can now carry a durable allowance, and whether the verdict permits content
+the document withheld. The body is opened again **only in that second case**, because only a new
+document can load what the body view was already refused.
+
 **Whose verdict is stored.** Sift verifies no signature itself: the account's own server did, on delivery,
 and wrote its conclusion into the `Authentication-Results` header (RFC 8601). Anybody can write that header,
 so an adapter reports it only where it is the **topmost** one in the message and carries an authserv-id the

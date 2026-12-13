@@ -24,6 +24,16 @@
 //! [`App::request_body`] answers it at once; a miss is fetched by whoever has the account, and
 //! what the fetch brought back is kept.
 //!
+//! # A cached body's verdict, read behind it
+//!
+//! A cache hit asks no provider, so a body opened from the cache before its message's FR-28
+//! verdict was stored is drawn under a null origin (#269). It is not held back for the verdict:
+//! the hit answers at once, and **one** read of the verdict is queued here like any other
+//! request — [`Kind::Verdict`], under [`UNASKED`] until a reader asks to hear what it changes.
+//! The answer, [`Reconsidered`], says whether the sender can now carry a durable allowance and
+//! whether the body should be opened again; the documents drawn under null are attested in
+//! place, so only content the verdict newly permits costs a reload.
+//!
 //! # Bounded
 //!
 //! Every waiting request is one a shell asked for, and the boundary lets a shell have one of
@@ -56,6 +66,27 @@ pub enum Kind {
     /// NFR-53's save: one part fetched and written to the path its plan showed (#262). The
     /// plan travels beside the request, through [`App::request_save`].
     Save,
+    /// FR-28's verdict, for a message whose body opened from the cache before the verdict was
+    /// stored (#269): read in the background and answered with what it changes. Answered at
+    /// once where the verdict is stored already, or there is nobody to ask.
+    Verdict,
+}
+
+/// The ticket of a request nobody is waiting to be answered — the verdict read a cache hit
+/// queues on its own (#269). The boundary issues tickets from one, so this is never a reader's,
+/// and a reader's request for the same message takes the read over rather than adding one.
+pub const UNASKED: u64 = 0;
+
+/// What a verdict read after a cached open changes for the reader (#269).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Reconsidered {
+    /// Whether "always load from this sender" now has an attested sender to key on — the
+    /// bar's button and D-98's menu item, which are present exactly where this is true.
+    pub may_always_allow: bool,
+    /// Whether a document of the message drawn under null now withholds fewer positions than
+    /// it was drawn withholding: the one case the reader opens the body again, because only a
+    /// new document can load what the body view was already refused.
+    pub permits_more: bool,
 }
 
 /// One request, as a shell made it.
@@ -118,6 +149,8 @@ pub enum Answer {
         written: u64,
         warning: crate::attachment::Warning,
     },
+    /// What FR-28's verdict changes — [`Kind::Verdict`]'s answer.
+    Reconsidered(Reconsidered),
 }
 
 /// One request's answer, waiting for the hop that hands it to the shell.
@@ -139,6 +172,14 @@ pub struct Bodies {
     saves: BTreeMap<u64, SavePlan>,
 }
 
+impl Bodies {
+    /// Every request waiting for a provider, oldest first.
+    #[cfg(test)]
+    pub(crate) fn pending(&self) -> impl Iterator<Item = &Request> {
+        self.pending.iter()
+    }
+}
+
 /// What stage 2 left of a message, from a fetch or from NFR-14's body cache: the structure, the
 /// part the open chose, and D-39's state — everything stages 3 to 7 need.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -154,12 +195,17 @@ enum Ask {
     Source(BodyTarget),
     Attachments(BodyTarget),
     Save(BodyTarget, Box<SavePlan>),
+    Verdict(BodyTarget),
 }
 
 impl Ask {
     const fn target(&self) -> &BodyTarget {
         match self {
-            Self::Document(t) | Self::Source(t) | Self::Attachments(t) | Self::Save(t, _) => t,
+            Self::Document(t)
+            | Self::Source(t)
+            | Self::Attachments(t)
+            | Self::Save(t, _)
+            | Self::Verdict(t) => t,
         }
     }
 }
@@ -173,6 +219,8 @@ enum Got {
         written: u64,
         warning: crate::attachment::Warning,
     },
+    /// FR-28's read, where it answered.
+    Verdict(Option<sift_provider::adapter::AuthenticationReport>),
 }
 
 /// Whose adapter a served request is asked through.
@@ -206,6 +254,10 @@ impl App {
     /// account holds — and queued otherwise. Returns whether it was queued, which is whether
     /// somebody now has to serve it ([`App::serve_bodies_held`]). Nothing here reaches a
     /// provider, and no adapter is lent.
+    ///
+    /// **A cached body whose verdict is still to be read** is answered at once all the same,
+    /// and queues that read — once per message, however often it is opened — so this returns
+    /// true for it too: somebody has the read to serve (#269).
     pub fn request_body(&mut self, request: Request) -> bool {
         let answered = match request.kind {
             Kind::Document {
@@ -221,6 +273,9 @@ impl App {
             Kind::Attachments => self
                 .opened_structure(request.message)
                 .map(|parts| Ok(Answer::Attachments(crate::attachment::listed(parts)))),
+            Kind::Verdict => self
+                .verdict_settled(request.message)
+                .then(|| Ok(Answer::Reconsidered(self.reconsider(request.message)))),
             // D-126: a source is never kept, so it is always asked for; and a save's bytes are
             // the provider's, fetched when the person confirmed the path.
             Kind::Source | Kind::Save => None,
@@ -232,14 +287,53 @@ impl App {
         });
         match answered {
             Some(result) => {
+                let verifying = matches!(&result, Ok(Answer::Document(d)) if d.verifying);
                 self.answer_body(request, result);
-                false
+                verifying && self.queue_verdict(request.message, UNASKED)
+            }
+            None if request.kind == Kind::Verdict => {
+                self.queue_verdict(request.message, request.ticket)
             }
             None => {
                 self.bodies.pending.push_back(request);
                 true
             }
         }
+    }
+
+    /// Whether a verdict request for `message` needs no read: the verdict is stored, or nobody
+    /// could be asked for it (#269).
+    fn verdict_settled(&self, message: LocalId) -> bool {
+        self.owner_of_stored(message)
+            .is_some_and(|owner| !self.verdict_to_read(&owner, message))
+    }
+
+    /// Queue FR-28's read for `message` under `ticket` — **one per message**: a read already
+    /// waiting that nobody asked to hear is taken over by a reader's ticket, and one a reader
+    /// is waiting on already serves an [`UNASKED`] one too. A second reader's request waits
+    /// behind the first and is answered from the verdict the first stored. Returns true:
+    /// somebody has a read to serve.
+    fn queue_verdict(&mut self, message: LocalId, ticket: u64) -> bool {
+        if let Some(waiting) = self
+            .bodies
+            .pending
+            .iter_mut()
+            .find(|r| r.kind == Kind::Verdict && r.message == message)
+        {
+            if waiting.ticket == UNASKED {
+                waiting.ticket = ticket;
+                return true;
+            }
+            if ticket == UNASKED {
+                return true;
+            }
+        }
+        self.bodies.pending.push_back(Request {
+            ticket,
+            message,
+            kind: Kind::Verdict,
+        });
+        true
     }
 
     /// Ask for one attachment to be fetched and written where `plan` said — NFR-53's save,
@@ -404,6 +498,14 @@ impl App {
                 );
                 continue;
             };
+            // A verdict another read stored meanwhile, or that nobody can be asked for now, is
+            // answered from what is stored — no lend, and never a reconnect (#269).
+            if request.kind == Kind::Verdict && self.verdict_settled(request.message) {
+                self.bodies.pending.remove(at);
+                let reconsidered = self.reconsider(request.message);
+                self.answer_body(request, Ok(Answer::Reconsidered(reconsidered)));
+                continue;
+            }
             let Some(open) = self.accounts.get(&owner) else {
                 at += 1;
                 continue;
@@ -420,7 +522,9 @@ impl App {
                 return Some(Next::Reconnect(owner));
             }
             let target = match request.kind {
-                Kind::Document { .. } | Kind::Attachments => self.body_target(request.message),
+                Kind::Document { .. } | Kind::Attachments | Kind::Verdict => {
+                    self.body_target(request.message)
+                }
                 Kind::Source => self.source_target(request.message),
                 Kind::Save => self.save_target(request.message),
             };
@@ -453,6 +557,7 @@ impl App {
                 Kind::Document { .. } => Ask::Document(target),
                 Kind::Source => Ask::Source(target),
                 Kind::Attachments => Ask::Attachments(target),
+                Kind::Verdict => Ask::Verdict(target),
                 Kind::Save => match self.bodies.saves.remove(&request.ticket) {
                     Some(plan) => Ask::Save(target, Box::new(plan)),
                     None => {
@@ -507,6 +612,18 @@ impl App {
                 Ok(Answer::Attachments(crate::attachment::listed(&parts)))
             }
             (Got::Saved { written, warning }, _) => Ok(Answer::Saved { written, warning }),
+            (Got::Verdict(report), _) => {
+                // Stored as the open path stores it: a read that found nothing is held, one
+                // that failed or was not offered is not, and the next cached open asks again.
+                if let (Some(report), Ok(account)) = (report, self.account(owner)) {
+                    let _ = sift_sync::ingest::store_opened_authentication(
+                        &account.store.store,
+                        request.message,
+                        &report,
+                    );
+                }
+                Ok(Answer::Reconsidered(self.reconsider(request.message)))
+            }
             (Got::Document(_), _) => Err(Failure::Failed("an answer of the wrong kind".to_owned())),
         });
         self.answer_body(request, result);
@@ -535,6 +652,9 @@ fn ask_provider(adapter: &dyn ErasedAdapter, ask: &Ask) -> Result<Got, Failure> 
                 .map(|(written, warning)| Got::Saved { written, warning })
                 .map_err(Failure::Failed)
         }
+        // A read that failed withholds nothing — the document is already on screen — so it is
+        // an answer that changes nothing rather than a failure.
+        Ask::Verdict(target) => Ok(Got::Verdict(adapter.authentication(&target.remote).ok())),
     }
 }
 
@@ -578,8 +698,11 @@ mod tests {
         account.lent = true;
         let adapter = account.adapter.take();
 
+        // Answered at once; what is queued is FR-28's read alone, which the corpus's envelopes
+        // did not carry (#269) — and nothing was lent for it.
+        app.request_body(document(1, id));
         assert!(
-            !app.request_body(document(1, id)),
+            app.bodies.pending().all(|r| r.kind == Kind::Verdict),
             "a cached body was queued for a provider"
         );
         let answered = app.take_answered();

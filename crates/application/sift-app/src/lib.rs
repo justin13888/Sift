@@ -677,6 +677,13 @@ pub struct App {
     /// **Not a cache**: bounded by the live documents as `document_owners` is, and gone with
     /// the token that names it.
     structures: BTreeMap<String, (LocalId, Vec<sift_mime::select::PartDescriptor>)>,
+    /// Each live document drawn from the body cache before its message's FR-28 verdict was
+    /// stored, by token, with how many positions it was drawn withholding — what a verdict
+    /// read in the background is compared against (#269).
+    ///
+    /// **Not a cache**: bounded by the live documents as `structures` is, and gone with the
+    /// token that names it.
+    unverified: BTreeMap<String, usize>,
     /// Bodies, sources and attachment lists asked for and not yet handed over (#258).
     bodies: body::Bodies,
     /// D-52's mark-read dwell, per message a reader has in front of it — #261.
@@ -832,6 +839,7 @@ impl App {
             allowed_once_message: None,
             document_owners: BTreeMap::new(),
             structures: BTreeMap::new(),
+            unverified: BTreeMap::new(),
             bodies: body::Bodies::default(),
             attention: attention::Attention::default(),
             body_cache: body_cache::Counters::default(),

@@ -649,6 +649,17 @@ final class ReaderViewController: NSViewController {
         let hasUnsubscribe: Bool
         let sealed: UInt32
         let scheme: UInt32
+        /// Drawn from the cache before the sender's verdict was stored, and the verdict is being
+        /// read behind it (#269).
+        let verifying: Bool
+
+        /// The same document, with the bar's *Always Load From This Sender* decided again.
+        func allowing(_ mayAlwaysAllow: Bool) -> Opened {
+            Opened(
+                message: message, html: html, token: token, blocked: blocked,
+                mayAlwaysAllow: mayAlwaysAllow, hasUnsubscribe: hasUnsubscribe, sealed: sealed,
+                scheme: scheme, verifying: false)
+        }
     }
 
     /// Ask the layer for `row`'s body, and show that it is being fetched (#258).
@@ -713,7 +724,8 @@ final class ReaderViewController: NSViewController {
             mayAlwaysAllow: document.may_always_allow != 0,
             hasUnsubscribe: document.has_unsubscribe != 0,
             sealed: document.sealed,
-            scheme: document.scheme)
+            scheme: document.scheme,
+            verifying: document.verifying != 0)
     }
 
     /// The answer to `requestDocument`, on the main loop.
@@ -741,6 +753,61 @@ final class ReaderViewController: NSViewController {
         opened = document
         present(document, row: row, app: app)
         announce("Message loaded", priority: .low, from: view)
+        if document.verifying { requestVerdict(document, app: app) }
+    }
+
+    /// The verdict asked about and not yet answered, by ticket (#269).
+    private var verdictTicket: UInt64?
+
+    /// Ask what the sender's verdict, read behind a body drawn from the cache, changes (#269).
+    /// The layer already queued the read; this asks to hear its answer.
+    private func requestVerdict(_ document: Opened, app: OpaquePointer) {
+        let context = Unmanaged.passRetained(self).toOpaque()
+        var ticket: UInt64 = 0
+        let status = sift_request_verdict(
+            UnsafeMutablePointer(app), document.message,
+            { context, ticket, status, _, reconsidered in
+                guard let context else { return }
+                let me = Unmanaged<ReaderViewController>.fromOpaque(context).takeRetainedValue()
+                // Receive, record, return — D-48.
+                let answer = status == Ok ? reconsidered.map { $0.pointee } : nil
+                me.verdictArrived(
+                    ticket: ticket,
+                    mayAlwaysAllow: answer.map { $0.may_always_allow != 0 },
+                    permitsMore: answer.map { $0.permits_more != 0 } ?? false)
+            },
+            context, &ticket)
+        guard status == Ok else {
+            Unmanaged<ReaderViewController>.fromOpaque(context).release()
+            verdictTicket = nil
+            return
+        }
+        verdictTicket = ticket
+    }
+
+    /// The answer to `requestVerdict`, for the document still on screen only.
+    ///
+    /// **The body is opened again only where the verdict permits content it withheld** — an
+    /// allowed sender's images, which only a new document can load. Otherwise the bar is
+    /// redrawn where the verdict changed whether the sender can be always allowed, and nothing
+    /// else moves: the layer already judges the document on screen by the verdict.
+    private func verdictArrived(ticket: UInt64, mayAlwaysAllow: Bool?, permitsMore: Bool) {
+        guard ticket == verdictTicket else { return }
+        verdictTicket = nil
+        guard let mayAlwaysAllow, let row = showing, let app = openApp, let opened,
+            opened.message.same(as: row.id), opened.token == openToken
+        else { return }
+        if permitsMore {
+            render(row, app: app)
+            return
+        }
+        guard mayAlwaysAllow != opened.mayAlwaysAllow else { return }
+        self.opened = opened.allowing(mayAlwaysAllow)
+        // The bar is drawn only over the rendered view; the plain, raw and sealed views hide it,
+        // and leaving them opens the body again, under the verdict now stored.
+        guard !raw, !plain, !blockedBar.isHidden else { return }
+        blockedBar.show(
+            app: app, token: opened.token, blocked: opened.blocked, mayAlwaysAllow: mayAlwaysAllow)
     }
 
     /// The provider asked Sift to wait (#258): say so, and ask again after the delay it named
