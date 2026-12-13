@@ -4,7 +4,7 @@ use core::cell::RefCell;
 use sift_foundation::limits::{L26_BACKFILL_PAGE, L32_SERVER_SEARCH_HITS, L36_RAW_SOURCE_BYTES};
 use sift_provider::adapter::{
     Adapter, Change, Cursor, Delta, Envelope, Failure, MutationOutcome, Operation, PartDescriptor,
-    RemoteFolder, RemoteFolderId, RemoteMessageId, SearchTerm, WireMutation,
+    Reason, RemoteFolder, RemoteFolderId, RemoteMessageId, SearchTerm, WireMutation,
 };
 use sift_provider::capability::Capabilities;
 use sift_provider::transport::{Request, Response, Transport, TransportError};
@@ -551,7 +551,12 @@ impl<T: Transport> Adapter for Gmail<T> {
                     retry_after_millis: *retry_after_millis,
                 }
             }
-            Self::Error::Transport(TransportError::Transient) => Failure::Transient,
+            Self::Error::Transport(
+                TransportError::Transient
+                | TransportError::Unresolved
+                | TransportError::Unreachable
+                | TransportError::ServerError { .. },
+            ) => Failure::Transient,
             Self::Error::Transport(TransportError::Unknown) => Failure::Unknown,
             // An answer that did not parse says nothing about the account and everything
             // about what answered. A captive portal's sign-in page arrives here, and
@@ -561,9 +566,22 @@ impl<T: Transport> Adapter for Gmail<T> {
             Self::Error::Refusal(Refusal::Malformed(_)) => Failure::Transient,
             Self::Error::Transport(TransportError::NoFixture(_))
             | Self::Error::Transport(TransportError::TooLarge { .. })
-            | Self::Error::Transport(TransportError::Refused(_))
+            | Self::Error::Transport(
+                TransportError::Refused(_) | TransportError::Inadmissible(_),
+            )
             | Self::Error::Refusal(Refusal::Denied { .. })
             | Self::Error::Unsupported(_) => Failure::Permanent,
+        }
+    }
+
+    fn reason(&self, error: &Self::Error) -> Reason {
+        match error {
+            Self::Error::Transport(e) => e.reason(),
+            Self::Error::TokenRejected => Reason::CredentialRejected,
+            Self::Error::Refusal(Refusal::CursorInvalidated) => Reason::CursorInvalidated,
+            Self::Error::Refusal(Refusal::Malformed(_)) => Reason::Malformed,
+            Self::Error::Refusal(Refusal::Denied { status, .. }) => Reason::Status(*status),
+            Self::Error::Unsupported(_) => Reason::Unsupported,
         }
     }
 }

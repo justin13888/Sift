@@ -116,6 +116,7 @@ fn classify_transport(error: &TransportError) -> FailureKind {
     match error {
         TransportError::Throttled { .. } => FailureKind::Throttled,
         TransportError::Unknown => FailureKind::Timeout,
+        TransportError::ServerError { .. } => FailureKind::ServerError,
         _ => FailureKind::Transport,
     }
 }

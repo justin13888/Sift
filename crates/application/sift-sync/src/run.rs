@@ -20,7 +20,7 @@
 
 use crate::ingest::{self, IngestError, MoveWindow, PageReport};
 use sift_foundation::identity::LocalIdGenerator;
-use sift_provider::adapter::{Adapter, Change, Failure, RemoteFolderId, RemoteMessageId};
+use sift_provider::adapter::{Adapter, Change, Failure, Reason, RemoteFolderId, RemoteMessageId};
 use sift_store::account::Account;
 
 /// How the driver reaches the account's store — D-122.
@@ -64,6 +64,8 @@ pub enum RunError {
     /// The provider failed, classified by the adapter that produced it.
     Provider {
         failure: Failure,
+        /// The kind, by name, for NFR-55's log. Nothing here branches on it.
+        reason: Reason,
         said: String,
     },
     Store(IngestError),
@@ -80,7 +82,7 @@ impl From<IngestError> for RunError {
 impl core::fmt::Display for RunError {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
-            Self::Provider { failure, said } => write!(f, "{said} ({failure:?})"),
+            Self::Provider { failure, said, .. } => write!(f, "{said} ({failure:?})"),
             Self::Store(e) => write!(f, "{e}"),
             Self::Gone => write!(f, "the account was removed while it was syncing"),
         }
@@ -93,6 +95,7 @@ where
 {
     RunError::Provider {
         failure: adapter.classify(&error),
+        reason: adapter.reason(&error),
         said: error.to_string(),
     }
 }
@@ -211,6 +214,7 @@ where
             if let RunError::Provider {
                 failure: Failure::Permanent,
                 said,
+                ..
             } = &error
             {
                 // NFR-29: surfaced with its reason, never hidden.

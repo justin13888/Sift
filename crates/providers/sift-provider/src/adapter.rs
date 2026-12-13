@@ -184,6 +184,16 @@ pub trait Adapter {
     /// the special-casing the capability model exists to remove.
     fn classify(&self, error: &Self::Error) -> Failure;
 
+    /// Name the kind of a failure this adapter produced, for NFR-55's log.
+    ///
+    /// **Not a second classification.** Nothing above the adapters may branch on it; it
+    /// exists so that two failures of one [`Failure`] class — a name that did not resolve and
+    /// a server error, say — can be told apart by someone reading the log. Defaulted, because
+    /// the honest answer from an adapter that has not been taught is [`Reason::Unstated`].
+    fn reason(&self, _error: &Self::Error) -> Reason {
+        Reason::Unstated
+    }
+
     /// Present a different credential from now on.
     ///
     /// **Not a seventh responsibility.** The six are what an adapter *does*; this is the
@@ -275,6 +285,158 @@ pub enum Failure {
     Unknown,
     /// Settled. Retrying changes nothing, and NFR-29 requires the reason be surfaced.
     Permanent,
+}
+
+/// Why a failure happened, by kind — the reason class NFR-55's log records beside the
+/// [`Failure`].
+///
+/// [`Failure`] is what the layers above may branch on; this is only what a person reading a
+/// diagnostic log needs to tell two failures of one class apart. **Every variant is a fixed
+/// name**, and what one carries is a number or a `'static` name an adapter chose from a closed
+/// table — never what the far end said, which quotes addresses and folder names back. That is
+/// what lets it be logged at all.
+///
+/// Provider-neutral, as everything above the adapters is (D-12): a protocol's own error
+/// vocabulary reaches here only as [`Reason::Method`]'s name, which nothing branches on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Reason {
+    /// The adapter did not say. The default, so an adapter that predates the reason class —
+    /// or a test double — still compiles and logs something honest.
+    Unstated,
+    /// The host name did not resolve.
+    NameUnresolved,
+    /// The name resolved only to addresses this transport may not dial — the network policy
+    /// that keeps a sender from aiming the reader's machine at their own network.
+    AddressRefused,
+    /// The name resolved and no address accepted a connection.
+    Unreachable,
+    /// The transport failed in a way it says is worth retrying and says nothing more about.
+    Retryable,
+    /// The transport refused before or while setting up the exchange — the TLS session, a
+    /// host name it cannot carry, a content coding it does not accept.
+    TransportRefused,
+    /// The request went out and no usable answer came back: the connection closed, reset or
+    /// timed out mid-exchange, or what came back was not HTTP.
+    NoAnswer,
+    /// The answer exceeded the fetch ceiling.
+    TooLarge,
+    /// No fixture covers the exchange. Only reachable under replay.
+    NoFixture,
+    /// The provider asked for a delay.
+    Throttled,
+    /// The credential presented was refused.
+    CredentialRejected,
+    /// The provider answered with an HTTP status that is neither a success nor one of the
+    /// statuses above. The number is the status, which says nothing about the mailbox.
+    Status(u16),
+    /// The answer did not have the shape the protocol gives it.
+    Malformed,
+    /// A method call answered with an error of its own, which the adapter matched against
+    /// [`MethodError`]'s closed table.
+    Method(MethodError),
+    /// The stored cursor is no longer accepted.
+    CursorInvalidated,
+    /// The provider named somewhere other than the origin the account was added at.
+    CrossOrigin,
+    /// The provider offers no mail to this credential.
+    NotMail,
+    /// Something this adapter will not do.
+    Unsupported,
+}
+
+/// The kind of a method-level error, for a provider whose requests carry several method calls
+/// and answer each with its own error.
+///
+/// **A closed table, matched rather than copied.** The provider's error type is text it
+/// chose; what crosses here is one of these, or [`MethodError::Other`], so nothing the far end
+/// wrote can reach a log. The names are the request-and-response protocol's own general
+/// method errors and the errors of its standard get, changes, query and set methods — not a
+/// provider's name, and nothing above the adapters branches on them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MethodError {
+    ServerUnavailable,
+    ServerFail,
+    ServerPartialFail,
+    UnknownMethod,
+    InvalidArguments,
+    InvalidResultReference,
+    Forbidden,
+    AccountNotFound,
+    AccountNotSupported,
+    AccountReadOnly,
+    RequestTooLarge,
+    CannotCalculateChanges,
+    StateMismatch,
+    AnchorNotFound,
+    UnsupportedSort,
+    UnsupportedFilter,
+    TooManyChanges,
+    /// A type the table does not hold.
+    Other,
+}
+
+impl MethodError {
+    /// The kind's name, as the log writes it.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::ServerUnavailable => "server_unavailable",
+            Self::ServerFail => "server_fail",
+            Self::ServerPartialFail => "server_partial_fail",
+            Self::UnknownMethod => "unknown_method",
+            Self::InvalidArguments => "invalid_arguments",
+            Self::InvalidResultReference => "invalid_result_reference",
+            Self::Forbidden => "forbidden",
+            Self::AccountNotFound => "account_not_found",
+            Self::AccountNotSupported => "account_not_supported",
+            Self::AccountReadOnly => "account_read_only",
+            Self::RequestTooLarge => "request_too_large",
+            Self::CannotCalculateChanges => "cannot_calculate_changes",
+            Self::StateMismatch => "state_mismatch",
+            Self::AnchorNotFound => "anchor_not_found",
+            Self::UnsupportedSort => "unsupported_sort",
+            Self::UnsupportedFilter => "unsupported_filter",
+            Self::TooManyChanges => "too_many_changes",
+            Self::Other => "other",
+        }
+    }
+}
+
+impl Reason {
+    /// The reason's name, as the log writes it: lowercase ASCII letters, digits and `_`.
+    ///
+    /// A status is written by its class here and by its number beside it, so a reader can
+    /// group by the one and still see the other.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Unstated => "unstated",
+            Self::NameUnresolved => "name_unresolved",
+            Self::AddressRefused => "address_refused",
+            Self::Unreachable => "unreachable",
+            Self::Retryable => "retryable",
+            Self::TransportRefused => "transport_refused",
+            Self::NoAnswer => "no_answer",
+            Self::TooLarge => "too_large",
+            Self::NoFixture => "no_fixture",
+            Self::Throttled => "throttled",
+            Self::CredentialRejected => "credential_rejected",
+            Self::Status(status) => match status / 100 {
+                1 => "http_1xx",
+                2 => "http_2xx",
+                3 => "http_3xx",
+                4 => "http_4xx",
+                5 => "http_5xx",
+                _ => "http_status",
+            },
+            Self::Malformed => "malformed",
+            Self::Method(_) => "method_error",
+            Self::CursorInvalidated => "cursor_invalidated",
+            Self::CrossOrigin => "cross_origin",
+            Self::NotMail => "not_mail",
+            Self::Unsupported => "unsupported",
+        }
+    }
 }
 
 /// A provider's own folder identifier. An **attribute** of a folder, never its key: D-83
@@ -478,4 +640,100 @@ pub enum MutationOutcome {
     /// *Reconciling*, and the adapter establishes server state before retrying rather than
     /// blindly replaying — which is what NFR-17 means by exactly-once *observable*.
     Unknown,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// One of every variant, with whatever each carries chosen to cover its arms.
+    const EVERY: &[Reason] = &[
+        Reason::Unstated,
+        Reason::NameUnresolved,
+        Reason::AddressRefused,
+        Reason::Unreachable,
+        Reason::Retryable,
+        Reason::TransportRefused,
+        Reason::NoAnswer,
+        Reason::TooLarge,
+        Reason::NoFixture,
+        Reason::Throttled,
+        Reason::CredentialRejected,
+        Reason::Status(408),
+        Reason::Status(502),
+        Reason::Status(302),
+        Reason::Status(999),
+        Reason::Malformed,
+        Reason::Method(MethodError::Other),
+        Reason::CursorInvalidated,
+        Reason::CrossOrigin,
+        Reason::NotMail,
+        Reason::Unsupported,
+    ];
+
+    #[test]
+    fn every_reason_is_named_in_the_logs_alphabet() {
+        // NFR-55: the log accepts lowercase ASCII, digits and `_`, at most 32 bytes. A name
+        // outside that would be refused at the sink, and the line lost.
+        for reason in EVERY {
+            let name = reason.name();
+            assert!(
+                !name.is_empty()
+                    && name.len() <= 32
+                    && name
+                        .bytes()
+                        .all(|b| matches!(b, b'a'..=b'z' | b'0'..=b'9' | b'_')),
+                "{reason:?} is named `{name}`"
+            );
+        }
+    }
+
+    #[test]
+    fn every_method_error_is_named_in_the_logs_alphabet() {
+        use MethodError::*;
+        for kind in [
+            ServerUnavailable,
+            ServerFail,
+            ServerPartialFail,
+            UnknownMethod,
+            InvalidArguments,
+            InvalidResultReference,
+            Forbidden,
+            AccountNotFound,
+            AccountNotSupported,
+            AccountReadOnly,
+            RequestTooLarge,
+            CannotCalculateChanges,
+            StateMismatch,
+            AnchorNotFound,
+            UnsupportedSort,
+            UnsupportedFilter,
+            TooManyChanges,
+            Other,
+        ] {
+            let name = kind.name();
+            assert!(
+                !name.is_empty()
+                    && name.len() <= 32
+                    && name
+                        .bytes()
+                        .all(|b| matches!(b, b'a'..=b'z' | b'0'..=b'9' | b'_')),
+                "{kind:?} is named `{name}`"
+            );
+        }
+    }
+
+    #[test]
+    fn a_reason_is_small_enough_to_travel_with_every_error() {
+        // It rides in every provider error a flush or a sync returns.
+        assert!(core::mem::size_of::<Reason>() <= 4);
+    }
+
+    #[test]
+    fn a_status_is_named_by_its_class() {
+        assert_eq!(Reason::Status(408).name(), "http_4xx");
+        assert_eq!(Reason::Status(502).name(), "http_5xx");
+        assert_eq!(Reason::Status(302).name(), "http_3xx");
+        assert_eq!(Reason::Status(42).name(), "http_status");
+    }
 }

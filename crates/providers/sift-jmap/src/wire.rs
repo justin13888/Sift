@@ -12,8 +12,8 @@
 
 use serde_json::{Value, json};
 use sift_provider::adapter::{
-    AuthenticationReport, Envelope, PartDescriptor, RemoteFolderId, RemoteMessageId, SearchTerm,
-    SpecialUse,
+    AuthenticationReport, Envelope, MethodError, PartDescriptor, RemoteFolderId, RemoteMessageId,
+    SearchTerm, SpecialUse,
 };
 use sift_provider::authres;
 use sift_provider::transport::{Replay, Request, Response, Transport, TransportError};
@@ -317,6 +317,37 @@ pub fn refusal(status: u16, body: &[u8]) -> Refusal {
         })
         .unwrap_or_else(|| format!("status {status}"));
     Refusal::Denied { status, message }
+}
+
+/// A method error's type as NFR-55's log may name it: matched against [`MethodError`]'s
+/// closed table, and [`MethodError::Other`] for any type the table does not hold.
+///
+/// **The server's text is matched, never copied**, so nothing the far end chose reaches the
+/// log.
+#[must_use]
+pub fn method_error(kind: &str) -> MethodError {
+    match kind {
+        // RFC 8620 §3.6.2, the method-level errors any method may answer with.
+        "serverUnavailable" => MethodError::ServerUnavailable,
+        "serverFail" => MethodError::ServerFail,
+        "serverPartialFail" => MethodError::ServerPartialFail,
+        "unknownMethod" => MethodError::UnknownMethod,
+        "invalidArguments" => MethodError::InvalidArguments,
+        "invalidResultReference" => MethodError::InvalidResultReference,
+        "forbidden" => MethodError::Forbidden,
+        "accountNotFound" => MethodError::AccountNotFound,
+        "accountNotSupportedByMethod" => MethodError::AccountNotSupported,
+        "accountReadOnly" => MethodError::AccountReadOnly,
+        // The errors of the standard methods this adapter calls (RFC 8620 §5).
+        "requestTooLarge" => MethodError::RequestTooLarge,
+        "cannotCalculateChanges" => MethodError::CannotCalculateChanges,
+        "stateMismatch" => MethodError::StateMismatch,
+        "anchorNotFound" => MethodError::AnchorNotFound,
+        "unsupportedSort" => MethodError::UnsupportedSort,
+        "unsupportedFilter" => MethodError::UnsupportedFilter,
+        "tooManyChanges" => MethodError::TooManyChanges,
+        _ => MethodError::Other,
+    }
 }
 
 /// One method call: its name, its arguments, and the tag its answer comes back under.

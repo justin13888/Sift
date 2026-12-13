@@ -261,7 +261,7 @@ impl Https {
         let tcp = addresses
             .iter()
             .find_map(|address| TcpStream::connect_timeout(address, IO_TIMEOUT).ok())
-            .ok_or(TransportError::Transient)?;
+            .ok_or(TransportError::Unreachable)?;
         tcp.set_read_timeout(Some(IO_TIMEOUT))
             .and_then(|()| tcp.set_write_timeout(Some(IO_TIMEOUT)))
             .and_then(|()| tcp.set_nodelay(true))
@@ -348,7 +348,8 @@ impl Https {
     /// caller decides what a non-success status means for it.
     ///
     /// # Errors
-    /// [`TransportError::Transient`] where no connection could be made, and
+    /// [`TransportError::Unresolved`] or [`TransportError::Unreachable`] where no connection
+    /// could be made, [`TransportError::Inadmissible`] where the address may not be dialled, and
     /// [`TransportError::Refused`] or [`TransportError::Unknown`] where the far end's answer
     /// could not be read or used.
     pub fn get_streaming(
@@ -392,7 +393,7 @@ fn answer(head: wire::Head, body: Vec<u8>) -> Result<Response, TransportError> {
             retry_after_millis: head.retry_after_millis().unwrap_or(0),
         }),
         // The provider's own trouble, not the account's.
-        500..=599 => Err(TransportError::Transient),
+        status @ 500..=599 => Err(TransportError::ServerError { status }),
         _ => Ok(Response {
             status: head.status,
             headers: head.headers,
@@ -619,7 +620,7 @@ mod tests {
             let mut https = resolving_to(&[private]);
             let got = https.get_streaming("/x.png", &[]);
             assert!(
-                matches!(got, Err(TransportError::Refused(_))),
+                matches!(got, Err(TransportError::Inadmissible(_))),
                 "{private}: {got:?}"
             );
             assert!(!https.is_connected());
@@ -638,7 +639,10 @@ mod tests {
             headers: vec![],
             body: b"",
         });
-        assert!(matches!(got, Err(TransportError::Refused(_))), "{got:?}");
+        assert!(
+            matches!(got, Err(TransportError::Inadmissible(_))),
+            "{got:?}"
+        );
     }
 
     #[test]
@@ -652,13 +656,25 @@ mod tests {
         let got = named.exchange(&Request::new("GET", "/.well-known/jmap"));
         assert_eq!(
             got,
-            Err(TransportError::Transient),
+            Err(TransportError::Unreachable),
             "the address was refused"
         );
 
         let mut message_named = resolving_to(&["127.0.0.1"]);
         let got = message_named.exchange(&Request::new("GET", "/.well-known/jmap"));
-        assert!(matches!(got, Err(TransportError::Refused(_))), "{got:?}");
+        assert!(
+            matches!(got, Err(TransportError::Inadmissible(_))),
+            "{got:?}"
+        );
+    }
+
+    #[test]
+    fn a_server_error_keeps_its_status_for_the_log() {
+        let head = wire::parse_head(b"HTTP/1.1 502 Bad Gateway\r\n\r\n").unwrap();
+        assert_eq!(
+            answer(head, vec![]),
+            Err(TransportError::ServerError { status: 502 })
+        );
     }
 
     #[test]

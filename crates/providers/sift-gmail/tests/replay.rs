@@ -1384,3 +1384,55 @@ fn an_empty_search_asks_for_nothing() {
     assert!(g.search(&[], 50).unwrap().is_empty());
     assert!(replay_of(&g).performed.is_empty());
 }
+
+#[test]
+fn every_failure_names_its_reason_and_keeps_its_class() {
+    // #237: an account that failed every poll in milliseconds left only `transient` in the
+    // log. Each kind that class covers now names itself.
+    use sift_gmail::wire::Refusal;
+    use sift_provider::adapter::{Failure, Reason};
+    let g = gmail(Replay::new());
+    for (error, failure, reason) in [
+        (
+            GmailError::Transport(TransportError::Unresolved),
+            Failure::Transient,
+            Reason::NameUnresolved,
+        ),
+        (
+            GmailError::Transport(TransportError::Unreachable),
+            Failure::Transient,
+            Reason::Unreachable,
+        ),
+        (
+            GmailError::Transport(TransportError::ServerError { status: 500 }),
+            Failure::Transient,
+            Reason::Status(500),
+        ),
+        (
+            GmailError::Refusal(Refusal::Malformed("a captive portal")),
+            Failure::Transient,
+            Reason::Malformed,
+        ),
+        (
+            GmailError::Transport(TransportError::Inadmissible("a private address".into())),
+            Failure::Permanent,
+            Reason::AddressRefused,
+        ),
+        (
+            GmailError::TokenRejected,
+            Failure::CredentialRefused,
+            Reason::CredentialRejected,
+        ),
+        (
+            GmailError::Refusal(Refusal::Denied {
+                status: 403,
+                message: "whatever the provider said".into(),
+            }),
+            Failure::Permanent,
+            Reason::Status(403),
+        ),
+    ] {
+        assert_eq!(g.classify(&error), failure, "{error:?}");
+        assert_eq!(g.reason(&error), reason, "{error:?}");
+    }
+}

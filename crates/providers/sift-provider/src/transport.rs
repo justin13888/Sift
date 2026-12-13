@@ -131,6 +131,17 @@ pub enum TransportError {
     /// than an instruction, because the wheel coalesces and a throttled account resumes on
     /// the first tick at or after the instant.
     Throttled { retry_after_millis: u64 },
+    /// The host name did not resolve. Retryable, as [`Self::Transient`] is: it may be the
+    /// network rather than the name. Kept apart from it so a log can say which (NFR-55).
+    Unresolved,
+    /// The name resolved and no address it named accepted a connection. Retryable.
+    Unreachable,
+    /// The far end answered with a server error that states no delay. Retryable — the
+    /// provider's own trouble, not the account's — with the status kept for the log.
+    ServerError { status: u16 },
+    /// The name resolved only to addresses this transport may not dial: the network policy
+    /// that keeps a sender from aiming the reader's machine at their own network.
+    Inadmissible(String),
     /// The provider refused, in its own well-formed terms.
     Refused(String),
     /// The request went out and no answer came back.
@@ -146,6 +157,28 @@ pub enum TransportError {
     TooLarge { limit_bytes: u64 },
     /// No fixture covers this exchange. Only reachable under replay.
     NoFixture(Exchange),
+}
+
+impl TransportError {
+    /// The failure's kind, for NFR-55's log. The text a variant carries is not consulted.
+    #[must_use]
+    pub const fn reason(&self) -> crate::adapter::Reason {
+        use crate::adapter::Reason;
+        match self {
+            // Retryable at the scheduler's discretion and saying nothing more specific: a
+            // socket that could not be configured, or a replayed fault.
+            Self::Transient => Reason::Retryable,
+            Self::Unresolved => Reason::NameUnresolved,
+            Self::Unreachable => Reason::Unreachable,
+            Self::ServerError { status } => Reason::Status(*status),
+            Self::Throttled { .. } => Reason::Throttled,
+            Self::Inadmissible(_) => Reason::AddressRefused,
+            Self::Refused(_) => Reason::TransportRefused,
+            Self::Unknown => Reason::NoAnswer,
+            Self::TooLarge { .. } => Reason::TooLarge,
+            Self::NoFixture(_) => Reason::NoFixture,
+        }
+    }
 }
 
 /// What an adapter uses to reach a provider.
@@ -339,6 +372,34 @@ pub const fn a_stated_delay_is_slept_on() -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_transport_failure_names_its_kind_without_reading_its_text() {
+        use crate::adapter::Reason;
+        assert_eq!(TransportError::Unresolved.reason(), Reason::NameUnresolved);
+        assert_eq!(TransportError::Unreachable.reason(), Reason::Unreachable);
+        assert_eq!(
+            TransportError::Inadmissible("a private address".into()).reason(),
+            Reason::AddressRefused
+        );
+        assert_eq!(
+            TransportError::ServerError { status: 502 }.reason(),
+            Reason::Status(502)
+        );
+        assert_eq!(
+            TransportError::Refused("a content coding".into()).reason(),
+            Reason::TransportRefused
+        );
+        assert_eq!(TransportError::Unknown.reason(), Reason::NoAnswer);
+        assert_eq!(TransportError::Transient.reason(), Reason::Retryable);
+        assert_eq!(
+            TransportError::Throttled {
+                retry_after_millis: 1
+            }
+            .reason(),
+            Reason::Throttled
+        );
+    }
+
     use super::*;
 
     #[test]

@@ -1643,6 +1643,8 @@ impl App {
             let pair = match self.broker.refresh(&mut transport, &registration, id) {
                 Ok(pair) => pair,
                 Err(error) => {
+                    // NFR-55: by kind, before anything else is decided about it.
+                    self.diagnose(&diagnostics::refresh_event(id.as_u128(), &error));
                     // **Only a well-formed denial latches.** D-88 makes every other outcome
                     // transient, and NFR-34's cascade is what that rule defends: a captive
                     // portal answering with a login page is unparseable, not a denial, and

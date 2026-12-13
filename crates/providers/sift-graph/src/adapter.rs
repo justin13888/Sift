@@ -7,7 +7,7 @@ use sift_foundation::limits::{
 };
 use sift_provider::adapter::{
     Adapter, AuthenticationReport, Cursor, Delta, Envelope, Failure, MutationOutcome, Operation,
-    PartDescriptor, RemoteFolder, RemoteFolderId, RemoteMessageId, SearchTerm, SpecialUse,
+    PartDescriptor, Reason, RemoteFolder, RemoteFolderId, RemoteMessageId, SearchTerm, SpecialUse,
     WireMutation,
 };
 use sift_provider::capability::Capabilities;
@@ -522,7 +522,7 @@ impl<T: Transport> Adapter for Graph<T> {
             // An element the answer did not carry leaves a message with no envelope, which
             // the store would record as present-and-empty. Failing the page instead means it
             // is asked again, which is safe because reapplication is.
-            let item = item.ok_or(TransportError::Transient)?;
+            let item = item.ok_or(Refusal::Malformed("the batch answer omitted an element"))?;
             match item.status {
                 200..=299 => {}
                 // Vanished between the delta and the fetch — ordinary, and the delta that
@@ -536,7 +536,9 @@ impl<T: Transport> Adapter for Graph<T> {
                     }
                     .into());
                 }
-                500..=599 => return Err(TransportError::Transient.into()),
+                status @ 500..=599 => {
+                    return Err(TransportError::ServerError { status }.into());
+                }
                 _ => continue,
             }
             let Ok(envelope) = wire::parse_envelope(&item.body) else {
@@ -765,7 +767,12 @@ impl<T: Transport> Adapter for Graph<T> {
                     retry_after_millis: *retry_after_millis,
                 }
             }
-            Self::Error::Transport(TransportError::Transient) => Failure::Transient,
+            Self::Error::Transport(
+                TransportError::Transient
+                | TransportError::Unresolved
+                | TransportError::Unreachable
+                | TransportError::ServerError { .. },
+            ) => Failure::Transient,
             Self::Error::Transport(TransportError::Unknown) => Failure::Unknown,
             // An answer that did not parse says nothing about the account and everything about
             // what answered. A captive portal's sign-in page arrives here, and treating it as
@@ -773,9 +780,22 @@ impl<T: Transport> Adapter for Graph<T> {
             Self::Error::Refusal(Refusal::Malformed(_)) => Failure::Transient,
             Self::Error::Transport(TransportError::NoFixture(_))
             | Self::Error::Transport(TransportError::TooLarge { .. })
-            | Self::Error::Transport(TransportError::Refused(_))
+            | Self::Error::Transport(
+                TransportError::Refused(_) | TransportError::Inadmissible(_),
+            )
             | Self::Error::Refusal(Refusal::Denied { .. })
             | Self::Error::Unsupported(_) => Failure::Permanent,
+        }
+    }
+
+    fn reason(&self, error: &Self::Error) -> Reason {
+        match error {
+            Self::Error::Transport(e) => e.reason(),
+            Self::Error::TokenRejected => Reason::CredentialRejected,
+            Self::Error::Refusal(Refusal::CursorInvalidated) => Reason::CursorInvalidated,
+            Self::Error::Refusal(Refusal::Malformed(_)) => Reason::Malformed,
+            Self::Error::Refusal(Refusal::Denied { status, .. }) => Reason::Status(*status),
+            Self::Error::Unsupported(_) => Reason::Unsupported,
         }
     }
 }

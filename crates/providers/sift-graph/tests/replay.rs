@@ -1790,3 +1790,41 @@ fn a_captive_portals_page_is_not_read_as_an_address() {
     let refused = g.mailbox_address().unwrap_err();
     assert_eq!(g.classify(&refused), Failure::Transient);
 }
+
+#[test]
+fn every_failure_names_its_reason_and_keeps_its_class() {
+    use sift_graph::GraphError;
+    use sift_graph::wire::Refusal;
+    use sift_provider::adapter::Reason;
+    let g = graph(Replay::new());
+    for (error, failure, reason) in [
+        (
+            GraphError::Transport(TransportError::Unresolved),
+            Failure::Transient,
+            Reason::NameUnresolved,
+        ),
+        (
+            GraphError::Transport(TransportError::ServerError { status: 503 }),
+            Failure::Transient,
+            Reason::Status(503),
+        ),
+        (
+            GraphError::Transport(TransportError::Inadmissible("a private address".into())),
+            Failure::Permanent,
+            Reason::AddressRefused,
+        ),
+        (
+            GraphError::Refusal(Refusal::Malformed("a captive portal")),
+            Failure::Transient,
+            Reason::Malformed,
+        ),
+        (
+            GraphError::TokenRejected,
+            Failure::CredentialRefused,
+            Reason::CredentialRejected,
+        ),
+    ] {
+        assert_eq!(g.classify(&error), failure, "{error:?}");
+        assert_eq!(g.reason(&error), reason, "{error:?}");
+    }
+}

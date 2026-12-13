@@ -137,8 +137,8 @@ pub fn is_unicast_host(addr: IpAddr) -> bool {
 /// order.
 ///
 /// # Errors
-/// [`TransportError::Transient`] where the name did not resolve, which may be the network
-/// rather than the name; [`TransportError::Refused`] where it resolved and every address it
+/// [`TransportError::Unresolved`] where the name did not resolve, which may be the network
+/// rather than the name; [`TransportError::Inadmissible`] where it resolved and every address it
 /// named is on the reader's own machine or network.
 pub fn admissible(
     resolver: &dyn Resolve,
@@ -161,9 +161,9 @@ pub fn admissible_for(
 ) -> Result<Vec<SocketAddr>, TransportError> {
     let resolved = resolver
         .resolve(host, port)
-        .map_err(|_| TransportError::Transient)?;
+        .map_err(|_| TransportError::Unresolved)?;
     if resolved.is_empty() {
-        return Err(TransportError::Transient);
+        return Err(TransportError::Unresolved);
     }
     let admits = |a: &SocketAddr| match reach {
         Reach::Public => is_public(a.ip()),
@@ -171,7 +171,7 @@ pub fn admissible_for(
     };
     let kept: Vec<SocketAddr> = resolved.into_iter().filter(admits).collect();
     if kept.is_empty() {
-        return Err(TransportError::Refused(match reach {
+        return Err(TransportError::Inadmissible(match reach {
             Reach::Public => {
                 format!("`{host}` names only addresses on this machine or its local network")
             }
@@ -248,7 +248,10 @@ mod tests {
     #[test]
     fn a_name_that_resolves_only_to_a_private_address_is_refused() {
         let got = admissible(&Fixed(vec![ip("192.168.1.1")]), "images.example.com", 443);
-        assert!(matches!(got, Err(TransportError::Refused(_))), "{got:?}");
+        assert!(
+            matches!(got, Err(TransportError::Inadmissible(_))),
+            "{got:?}"
+        );
     }
 
     #[test]
@@ -258,7 +261,10 @@ mod tests {
             "images.example.com",
             443,
         );
-        assert!(matches!(got, Err(TransportError::Refused(_))), "{got:?}");
+        assert!(
+            matches!(got, Err(TransportError::Inadmissible(_))),
+            "{got:?}"
+        );
     }
 
     #[test]
@@ -320,7 +326,10 @@ mod tests {
             443,
             Reach::default(),
         );
-        assert!(matches!(got, Err(TransportError::Refused(_))), "{got:?}");
+        assert!(
+            matches!(got, Err(TransportError::Inadmissible(_))),
+            "{got:?}"
+        );
     }
 
     #[test]
@@ -340,17 +349,17 @@ mod tests {
                 Reach::NamedByTheUser,
             );
             assert!(
-                matches!(got, Err(TransportError::Refused(_))),
+                matches!(got, Err(TransportError::Inadmissible(_))),
                 "{nowhere}: {got:?}"
             );
         }
     }
 
     #[test]
-    fn a_name_that_resolves_to_nothing_is_transient_rather_than_refused() {
+    fn a_name_that_resolves_to_nothing_is_unresolved_rather_than_refused() {
         assert_eq!(
             admissible(&Fixed(vec![]), "images.example.com", 443),
-            Err(TransportError::Transient)
+            Err(TransportError::Unresolved)
         );
     }
 }
