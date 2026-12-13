@@ -20,12 +20,38 @@ They were previously described as retained *indefinitely*, and that was the one 
 set contradicted its own hard constraint. See NFR-52.
 
 **Bodies and attachments are bounded.** Default budget: 90 days or 2 GB, whichever binds first, evicted
-least-recently-used. The budget is user-configurable.
+retired-first and then least-recently-opened under D-102. The budget is user-configurable.
 
 The ninety days is wall-clock age and the last-use ordering is recorded on the same clock, so that the two
 halves of one policy cannot disagree after a time correction. This is the opposite choice from the
 [timing wheel](../runtime/scheduling.md), and deliberately: a retention policy is about calendar time,
 while a deadline is about elapsed time.
+
+## The body cache
+
+**What an open fetches is kept, and nothing else.** A body is cached because somebody read it (D-73): the
+entry holds the provider's description of the message's parts and the bytes of the parts the open
+actually asked for — the chosen body, and the wrapper part a sealed message needs told apart. Never an
+attachment, which is fetched only when asked for. The next open of the message reads the entry and asks the
+provider nothing, which is what makes FR-12's offline read true for a message once opened. An entry that
+cannot be read back is a miss and is dropped, because the cache may discard anything.
+
+**Each entry carries a last-opened time and a retired mark.** The time is wall-clock, the clock the ninety
+days is measured on. The mark says the message is held only in Archive or Trash, or in no folder at all —
+mail the person has put away — and it is recomputed from where the message is after every sync.
+
+**Bodies are inlined in the account database rather than written to the blob store.** A body part is
+bounded by [L-1](../limits.md), which is the small-part case the blob store's own description inlines; the
+account database is already sealed page by page under [D-76](encryption.md), so a cached body is encrypted
+at rest exactly as the envelope beside it is. Inside that database the bodies are kept apart from the
+message rows, so the envelope reads that list scrolling makes never pass over one, and they go with their
+message when NFR-52 evicts it. Attachments, which L-1 does not bound, remain the blob store's.
+
+**The cache reports itself** — live bytes, entries, budget, hits, misses and evictions — in the same
+report every declared cache gives, read by the runtime panel and the harness. **It has nothing for the
+[pressure governor](../runtime/memory-pressure.md) to shed**: its entries are on disk and none is held in
+memory beyond the open that read it. Its figure is a disk figure for the same reason, and is not counted in
+the memory residual.
 
 ## Blob store
 
@@ -206,12 +232,15 @@ in its own table, which they were previously absent from.
 ## D-102 — Eviction spares what is live, and a fetch is staged before it is addressed
 
 **Chosen:** eviction skips any message carrying a pending overlay or a queued intent, and any message
-currently open; it runs in batches down to a low-water mark rather than per insertion; a thread's
+currently open; among the rest it takes **retired** messages — held only in Archive or Trash, or in no
+folder — before anything else, and then the least recently opened; it runs in batches down to a low-water
+mark rather than per insertion, after every sync's store step and after a write that takes the cache past
+its budget; a thread's
 aggregate figures describe the messages still held, and a thread with none is retired. A fetch is staged
 outside the content-addressed store and enters it only when complete; concurrent requests for the same
 content coalesce; and a transfer is checked against its declared length.
-**Rejected:** evicting purely by age and budget; evicting one row per insertion; writing partial content
-into the store under a provisional address.
+**Rejected:** evicting purely by age and budget; least-recently-opened alone, blind to where a message is;
+evicting one row per insertion; writing partial content into the store under a provisional address.
 
 **Why eviction has to see live state.** NFR-52 below evicts envelopes *"oldest-first"*, which is correct
 about ordering and silent about exceptions — and two of them are load-bearing. A message with a queued
@@ -225,11 +254,21 @@ user is reading is the second: evicting it while it is on screen is a defect a u
 [L-17](../limits.md) and an open message is one per window, so the spared set is small and self-draining
 — unlike a general pinning mechanism, which is why there is not one.
 
+**Why retired mail goes first.** Least-recently-opened alone treats a message the person archived an
+hour ago as more worth keeping than one in their inbox they opened yesterday, which is backwards: putting
+mail in Archive or Trash is the person saying they are done with it, and it is the one signal about future
+reads the store already holds. A retired body that is wanted again is an ordinary FR-12 fetch, not a loss.
+Within the retired set, and then within the rest, the order is least recently opened.
+
 **Why batches and a low-water mark.** NFR-52 says eviction is *"driven by the budget rather than by a
 periodic sweep"*, which taken literally means a store at its cap evicts on every insert — during
 [D-53](../mail/sync-engine.md)'s backfill, that is an eviction per envelope for as long as the backfill
 runs. Evicting in batches down below the cap gives the same bound with a fraction of the work, and it is
-the same hysteresis argument [D-93](../runtime/memory-pressure.md) makes for shed tiers.
+the same hysteresis argument [D-93](../runtime/memory-pressure.md) makes for shed tiers. For the body cache
+the low-water mark is 90% of the budget, a hypothesis like every number here. A pass runs after every
+sync's store step, which is when retired marks change; and after a write that takes the cache over its
+budget, so the cap holds while sync is paused or the network is gone — the low-water mark is what keeps
+that second trigger from becoming a pass per open.
 
 **A thread describes what is held.** [Data model](data-model.md) gives a thread a message count and a
 last activity, and eviction changes both. They describe the messages the account still holds, and a
@@ -249,6 +288,11 @@ D-77 says there is one. Staging outside the store and moving in on completion ke
 invariant — every file in it is complete and named by what it contains — and makes an interrupted fetch
 leave nothing the store has to reason about. Interrupted stages are collected by the same pass that
 collects orphans under D-77.
+
+**A body enters the cache only once its open has fetched it whole**, which is the staging rule applied to
+the body cache: an open that fails part-way writes no entry, so there is never a partial body to read back.
+Two concurrent opens of one message write the same entry twice rather than coalescing, which costs a
+duplicate transfer and never a damaged entry, because the write replaces rather than appends.
 
 **Concurrent requests for the same content coalesce**, because two accounts holding the same attachment
 is the case [D-22](encryption.md)'s deduplication exists for and is exactly when both are likely to want
@@ -290,6 +334,10 @@ product, quietly, as a side effect of a storage-efficiency decision.
 **This is implementable only because an account is two files.** Backup exclusion operates on files, so
 "exclude the store and not the queue" is not an operation that exists while both live in one database.
 [D-74](data-model.md) splits them, and this decision is what forced the split.
+
+**Cached bodies are inside the excluded half.** The body cache lives in the account's store file, the
+discardable one, so the store's exclusion covers it and it adds no third scope. A restore therefore brings
+back an account with no cached bodies, which is the state this decision already describes.
 
 **What it costs:** two exclusion scopes rather than one, and a restore that produces an account with
 pending mutations and no cached bodies — a state that must be correct, and which the cache-is-not-the-
@@ -389,7 +437,10 @@ cache undiscardable, which is the property the rest of the design spends.
 ## NFR-14, NFR-52 — Two budgets, and together they are the whole of disk
 
 **NFR-14.** Bodies, attachments and the blob store MUST stay within the user-configured cache budget to
-within 5%, and the cap MUST be **enforced, never advisory**. A cache that grows forever is not a cache.
+within 5%, and the cap MUST be **enforced, never advisory**. A cache that grows forever is not a cache. The
+budget is per installation, across every account, in bytes and in days since last opened, whichever binds
+first; eviction follows D-102's order, and the cache MUST report its live size. The only excess permitted is
+D-102's spared set, and it is reported rather than hidden.
 
 **NFR-52.** Envelopes, the message rows carrying them, and their
 [full-text index](search.md) entries MUST stay within a second declared, user-configurable budget,

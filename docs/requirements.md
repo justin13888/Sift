@@ -86,7 +86,7 @@ two homes and one of them would go stale.
 | NFR-11 | At most 2 wakeups per minute per account at idle, timer fires and socket wakes alike | [runtime/scheduling](runtime/scheduling.md) |
 | NFR-12 | Footprint growth at or under 5% over 14 days: no ratchet | [runtime/memory-pressure](runtime/memory-pressure.md) |
 | NFR-13 | L2 shed **issued** within 500 ms of signal, L3 within 1 second; reclaim itself is timed by NFR-46. L3 sheds in-process and terminates nothing | [runtime/memory-pressure](runtime/memory-pressure.md) |
-| NFR-14 | Bodies, attachments and blobs bounded by the configured cache budget, hard-capped | [storage/cache-and-blobs](storage/cache-and-blobs.md) |
+| NFR-14 | Bodies, attachments and blobs bounded by the configured cache budget — bytes or days since last opened, whichever binds first, across every account — hard-capped, with the live size reported | [storage/cache-and-blobs](storage/cache-and-blobs.md) |
 | NFR-15 | Network at idle at or under 1 KB per minute per account | [runtime/scheduling](runtime/scheduling.md) |
 | NFR-42 | Filter engine memory at or under 40 MB with standard lists loaded, in every build whether bundled or imported as custom rules; bound to window lifetime, dropped at L1 | [rendering/content-blocking](rendering/content-blocking.md) |
 | NFR-44 | Allocation-attribution overhead at or under 2% in release | [runtime/observability](runtime/observability.md) |

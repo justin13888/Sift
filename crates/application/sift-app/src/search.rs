@@ -1344,7 +1344,7 @@ mod tests {
             .unwrap()
             .store
             .store
-            .execute("UPDATE message SET body_blob = NULL", [])
+            .execute("DELETE FROM body_cache", [])
             .unwrap();
         assert_eq!(found(&mut app, "\"tapas place\"", 10), vec![id]);
 

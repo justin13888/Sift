@@ -295,9 +295,18 @@ impl App {
         let owner = self
             .owner_of_stored(id)
             .ok_or("no account holds this message")?;
-        let account = self.account(&owner)?;
-        account.may_send(&owner)?;
-        let remote: String = account
+        // NFR-14's body cache first: a message opened before is read from the store and asks
+        // the provider nothing — FR-12's offline read. A miss fetches, and what it fetched is
+        // kept below.
+        let now = self.clock.wall_millis();
+        let cached = self
+            .accounts
+            .get(&owner)
+            .and_then(|a| crate::body_cache::get(&a.store.store, id, now));
+        self.count_lookup(cached.is_some());
+        let hit = cached.is_some();
+        let account: &crate::OpenAccount = self.account(&owner)?;
+        let remote: Option<String> = account
             .store
             .store
             .query_row(
@@ -306,29 +315,53 @@ impl App {
                 |r| r.get::<_, Option<String>>(0),
             )
             .ok()
-            .flatten()
-            .ok_or("this message has no remote identifier yet — sync first")?;
-        let adapter = account
-            .adapter
-            .as_ref()
-            .ok_or("this account has no provider behind it")?;
+            .flatten();
+        // Everything that talks to the provider asks this first, so a cache hit — which talks
+        // to nobody — is the one open a refused password does not stop.
+        let provider = || -> Result<_, String> {
+            account.may_send(&owner)?;
+            let remote = remote
+                .clone()
+                .ok_or("this message has no remote identifier yet — sync first")?;
+            let adapter = account
+                .adapter
+                .as_ref()
+                .ok_or("this account has no provider behind it")?;
+            Ok((adapter, sift_provider::adapter::RemoteMessageId(remote)))
+        };
 
-        let remote_id = sift_provider::adapter::RemoteMessageId(remote);
-        let parts = adapter.structure(&remote_id).map_err(|e| e.to_string())?;
+        let (parts, mut kept) = match cached {
+            Some(body) => (body.structure, body.parts),
+            None => {
+                let (adapter, remote_id) = provider()?;
+                let parts = adapter.structure(&remote_id).map_err(|e| e.to_string())?;
+                (parts, Vec::new())
+            }
+        };
+        let held = kept.len();
         let (selected, sealed) = select_or_seal(&parts, |part| {
-            adapter
+            if let Some((_, bytes)) = kept.iter().find(|(p, _)| p == part) {
+                return Ok(bytes.clone());
+            }
+            let (adapter, remote_id) = provider()?;
+            let bytes = adapter
                 .fetch_part(&remote_id, part)
-                .map_err(|e| e.to_string())
+                .map_err(|e| e.to_string())?;
+            kept.push((part.to_owned(), bytes.clone()));
+            Ok(bytes)
         })?;
+        let fetched = !hit || kept.len() != held;
 
         // FR-28, read here where the envelope fetch did not carry it: **once**, for a message
         // with no stored row. An adapter that does not offer the read answers `Unasked`, and
         // that answer stores nothing. A read that found nothing is
         // stored as a row attesting nothing, so it is not asked again; a read that failed is
         // stored as nothing, so the origin is null now and the next open asks again. Neither
-        // withholds the message from the person who asked to read it.
+        // withholds the message from the person who asked to read it — and a cached body read
+        // where the provider cannot be asked opens all the same.
         let store = &account.store.store;
         if !sift_sync::ingest::holds_authentication(store, id).unwrap_or(true)
+            && let Ok((adapter, remote_id)) = provider()
             && let Ok(report) = adapter.authentication(&remote_id)
         {
             let _ = sift_sync::ingest::store_opened_authentication(store, id, &report);
@@ -360,6 +393,11 @@ impl App {
         let names: Vec<&str> = parts.iter().filter_map(|p| p.filename.as_deref()).collect();
         if let Some(account) = self.accounts.get(&owner) {
             let _ = index_body(account, id, &rendered.text, &names);
+        }
+        // NFR-14: what this open fetched is kept, under the budget. A write that fails leaves
+        // the message uncached — an FR-12 state, never a reason to withhold it.
+        if fetched {
+            let _ = self.cache_body(id, &parts, &kept);
         }
 
         // Nothing keys a durable allowance unless the origin is attested, so the control that

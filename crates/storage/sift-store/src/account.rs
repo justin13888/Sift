@@ -816,6 +816,41 @@ mod tests {
     }
 
     #[test]
+    fn a_version_four_account_gains_a_body_cache_that_goes_with_its_messages() {
+        // NFR-48: the step to version 5 keeps the mail already held, and NFR-52's eviction of
+        // an envelope takes its cached body with it rather than leaving bytes nothing names.
+        let s = Scratch::new("v4-to-body-cache");
+        let p = s.paths();
+        {
+            let store = Connection::open(&p.store).expect("store");
+            let journal = Connection::open(&p.journal).expect("journal");
+            schema::create(&store, STORE_SCHEMA_V1, 1).expect("v1 store");
+            schema::create(&journal, JOURNAL_SCHEMA_V1, 1).expect("v1 journal");
+            crate::text::register(&store).expect("tokenizer");
+            schema::migrate_to(&store, &journal, 1, 4).expect("v4");
+            insert(&store, 1, "old", "Kept across the step", "");
+        }
+        let a = Account::open(&p, AccountId::from_u128(1)).expect("migrate");
+        assert_eq!(schema::version_of(&a.store).expect("version"), 5);
+        a.store
+            .execute(
+                "INSERT INTO body_cache (message_id, bytes, stored_millis, opened_millis,
+                                         structure, parts)
+                 VALUES (?1, 3, 0, 0, X'01', X'01')",
+                [vec![1u8; 16]],
+            )
+            .expect("a cached body for the migrated message");
+        a.store
+            .execute("DELETE FROM message WHERE remote_id = 'old'", [])
+            .expect("evicted");
+        let left: i64 = a
+            .store
+            .query_row("SELECT count(*) FROM body_cache", [], |r| r.get(0))
+            .expect("count");
+        assert_eq!(left, 0, "a body outlived its message");
+    }
+
+    #[test]
     fn a_fresh_account_and_a_migrated_one_have_the_same_schema() {
         let objects = |conn: &Connection| -> Vec<String> {
             let mut stmt = conn
