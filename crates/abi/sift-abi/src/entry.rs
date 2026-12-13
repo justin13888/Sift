@@ -21,7 +21,7 @@
 //! This boundary is **not a trust boundary**. Both sides ship in one binary, which is why
 //! D-66 can make an unknown discriminant a build failure rather than a runtime case.
 
-use crate::barrier::{guard, guard_out};
+use crate::barrier::{Refused, guard, guard_out};
 use crate::host::SiftHostCallbacks;
 use crate::layer::{Layer, OpenAttachments, OpenDocument, SiftInit, Sink, Task};
 use crate::repr::{Generation, SiftId, SiftObservation, SiftRows, SiftStatus, SiftStr};
@@ -179,7 +179,7 @@ pub unsafe extern "C" fn sift_initialize(
             // running job holds another; whichever is dropped last frees it.
             let layer = std::sync::Arc::new(Layer {
                 session: std::sync::Mutex::new(Session::new(app)),
-                returned: std::sync::Condvar::new(),
+                refused: std::sync::Mutex::new(std::collections::BTreeMap::new()),
                 host: callbacks,
                 schedule: init.schedule,
                 schedule_context: init.schedule_context as usize,
@@ -785,10 +785,10 @@ pub struct SiftFlush {
 /// an out-parameter for a call that has already returned. The flush a person never asked for —
 /// the wheel's, once a minute — runs on the worker (#49); this is the panel's deliberate one.
 ///
-/// It waits first for any job the worker has in flight — a sync's whole turn, not only its
-/// current round trip — so that it finds its account's
-/// adapter home rather than lent, and then holds the session only across the queue work — its
-/// own round trip is made with the session released (D-122).
+/// **Refused as [`SiftStatus::Busy`] where a job has the account's adapter out**, rather than
+/// waiting on the shell's loop for that job's whole turn; the `account_returned` host callback
+/// says when to ask again. Otherwise it holds the session only across the queue work — its own
+/// round trip is made with the session released (D-122).
 ///
 /// # Safety
 /// `app` and `out` must be valid; `label` must point to `label_len` bytes of UTF-8.
@@ -800,12 +800,17 @@ pub unsafe extern "C" fn sift_flush_account(
     out: *mut SiftFlush,
 ) -> SiftStatus {
     unsafe {
-        guard_out(out, || {
+        crate::barrier::guard_out_or_busy(out, || {
             let name = borrowed(label, label_len)?;
             let layer = layer(app).ok_or(())?;
-            let flushed =
-                sift_app::App::flush_held(&mut crate::layer::Held::after_settling(layer), name)
-                    .map_err(|_| ())?;
+            let mut held = crate::layer::Held::refusing_lent(layer, name);
+            let flushed = sift_app::App::flush_held(&mut held, name).map_err(|_| {
+                if held.busy {
+                    Refused::Busy
+                } else {
+                    Refused::Failed
+                }
+            })?;
             // The list is an observation, and a settled intent removes the overlay row that was
             // hiding a message. Posted rather than run: running it here would hand the shell a
             // callback from inside the call that caused it, which is D-48's reentrancy.
@@ -2430,6 +2435,8 @@ pub extern "C" fn sift_run_scheduled(ticket: u64) {
                 }
                 // SAFETY: as above.
                 let layer = unsafe { &*(layer as *const Layer) };
+                // A server search lends adapters too, and this is its hop.
+                announce_returned(layer);
                 deliver_search(layer);
                 Ok(())
             }
@@ -2797,10 +2804,47 @@ fn announce_new_mail(layer: &Layer) {
     }
 }
 
+/// Tell the shell which accounts a refused call may now be asked again for — D-122.
+///
+/// Run on the main-loop hop a job posts once it has given its adapters back, so an account
+/// refused as busy is announced on the first hop that finds it home. One still out stays
+/// remembered for a later hop; one removed meanwhile is forgotten, since there is nothing to
+/// ask again. Called with no lock held, because a shell may call back on its next turn.
+fn announce_returned(layer: &Layer) {
+    let back: Vec<u128> = {
+        // Nothing refused is the common case, and costs no hold of the session.
+        if layer.refused.lock().map_or(true, |r| r.is_empty()) {
+            return;
+        }
+        // The session first, then the refusals: the order a refusal itself takes them in.
+        let Ok(session) = layer.session.lock() else {
+            return;
+        };
+        let Ok(mut refused) = layer.refused.lock() else {
+            return;
+        };
+        let app = session.app();
+        let mut back = Vec::new();
+        refused.retain(|name, id| match app.accounts().find(|(n, _)| *n == name) {
+            Some((_, open)) if open.lent => true,
+            Some(_) => {
+                back.push(*id);
+                false
+            }
+            None => false,
+        });
+        back
+    };
+    for id in back {
+        (layer.host.account_returned)(layer.host.context, SiftId::from_u128(id));
+    }
+}
+
 /// Compute what changed and hand each batch to the observation that asked for it.
 fn deliver(layer: &Layer) {
     announce_conditions(layer);
     announce_new_mail(layer);
+    announce_returned(layer);
     let Ok(mut session) = layer.session.lock() else {
         return;
     };
@@ -3238,6 +3282,25 @@ pub unsafe extern "C" fn sift_thread_rows(
     }
 }
 
+/// The session, unless the account holding `message` has its adapter out with a job — D-122.
+///
+/// **Refused, never waited for.** Every caller is on the shell's loop and needs the provider,
+/// and the job holding the account may hold it for a sync's whole turn: waiting here is what
+/// froze the window for the length of a sync. The check and the call that follows it are made
+/// under one hold, so the account cannot be lent in between. A message no account holds is
+/// not refused; the call goes on and fails as it would have.
+fn unless_lent(
+    layer: &Layer,
+    message: sift_foundation::identity::LocalId,
+) -> Result<std::sync::MutexGuard<'_, Session>, Refused> {
+    let session = layer.session.lock().map_err(|_| Refused::Failed)?;
+    let owner = session.app().owner_of_stored(message);
+    if owner.is_some_and(|owner| layer.refuse_if_lent(session.app(), &owner)) {
+        return Err(Refused::Busy);
+    }
+    Ok(session)
+}
+
 /// Open a message's body: fetch its chosen part and run the seven stages over it.
 ///
 /// The document stays open until [`sift_close_document`] revokes its token, because the body
@@ -3259,16 +3322,15 @@ pub unsafe extern "C" fn sift_open_document(
     out: *mut SiftDocument<'static>,
 ) -> SiftStatus {
     unsafe {
-        guard_out(out, || {
+        crate::barrier::guard_out_or_busy(out, || {
             let Some(layer) = layer(app) else {
-                return Err(());
+                return Err(Refused::Failed);
             };
             let id = sift_foundation::identity::LocalId::from_u128(message.to_u128());
             let document = {
-                // The body comes from the provider, so this waits for the job the worker has in
-                // flight — its whole walk, not one round trip — rather than finding the
-                // account's adapter out — D-122.
-                let mut session = layer.session_settled()?;
+                // The body comes from the provider, and the account's adapter may be out with
+                // the worker for a sync's whole turn: refused, not waited for — D-122.
+                let mut session = unless_lent(layer, id)?;
                 let document = session
                     .app_mut()
                     .open_document(id, dark != 0, increased_contrast != 0)
@@ -3597,12 +3659,12 @@ pub unsafe extern "C" fn sift_message_source(
     out: *mut SiftStr<'static>,
 ) -> SiftStatus {
     unsafe {
-        guard_out(out, || {
+        crate::barrier::guard_out_or_busy(out, || {
             let layer = layer(app).ok_or(())?;
             let id = sift_foundation::identity::LocalId::from_u128(message.to_u128());
             let fetched = {
                 // The source comes from the provider — see `sift_open_document` (D-122).
-                let mut session = layer.session_settled()?;
+                let mut session = unless_lent(layer, id)?;
                 session.app_mut().raw_source(id)
             };
             let mut held = layer.source.lock().map_err(|_| ())?;
@@ -3611,7 +3673,7 @@ pub unsafe extern "C" fn sift_message_source(
             // Assigned rather than cleared, so the previous source's allocation goes with it.
             let Ok(source) = fetched else {
                 *held = String::new();
-                return Err(());
+                return Err(Refused::Failed);
             };
             *held = source;
             // SAFETY: the text lives in `layer.source`, which only the next call to this
@@ -3635,11 +3697,14 @@ pub unsafe extern "C" fn sift_message_attachments(
     out: *mut SiftRows<'static, SiftAttachment<'static>>,
 ) -> SiftStatus {
     unsafe {
-        guard_out(out, || {
+        crate::barrier::guard_out_or_busy(out, || {
             let layer = layer(app).ok_or(())?;
             let listed = {
                 // The structure comes from the provider — see `sift_open_document` (D-122).
-                let mut session = layer.session_settled()?;
+                let mut session = unless_lent(
+                    layer,
+                    sift_foundation::identity::LocalId::from_u128(message.to_u128()),
+                )?;
                 session
                     .app_mut()
                     .attachments(sift_foundation::identity::LocalId::from_u128(
@@ -3765,16 +3830,26 @@ pub unsafe extern "C" fn sift_write_attachment(
     out: *mut SiftSaveOutcome,
 ) -> SiftStatus {
     unsafe {
-        guard_out(out, || {
+        crate::barrier::guard_out_or_busy(out, || {
             let layer = layer(app).ok_or(())?;
+            let handle = plan;
             let plan = layer
                 .plans
                 .lock()
                 .map_err(|_| ())?
-                .remove(&plan)
+                .remove(&handle)
                 .ok_or(())?;
-            // The bytes come from the provider — see `sift_open_document` (D-122).
-            let mut session = layer.session_settled()?;
+            // The bytes come from the provider — see `sift_open_document` (D-122). A refused
+            // write keeps its plan, so asking again writes the path that was shown.
+            let mut session = match unless_lent(layer, plan.message) {
+                Ok(session) => session,
+                Err(refused) => {
+                    if let Ok(mut plans) = layer.plans.lock() {
+                        plans.insert(handle, plan);
+                    }
+                    return Err(refused);
+                }
+            };
             let (written, warning) = session.app_mut().write_attachment(&plan).map_err(|_| ())?;
             Ok(SiftSaveOutcome {
                 written,
@@ -4186,6 +4261,7 @@ mod tests {
             account_condition_changed: noop_condition,
             authorization_callback: noop_url,
             new_mail: noop_new_mail,
+            account_returned: noop_account,
         }
     }
 
@@ -7675,41 +7751,122 @@ mod tests {
         );
     }
 
-    /// D-122 — while a job has an account's adapter out, a call that needs no provider takes
-    /// the session at once, and a call that needs one waits for the adapter to come back and
-    /// no longer.
+    /// The accounts `account_returned` named, in order, for the test that reads them.
+    type Returned = std::sync::Mutex<Vec<u128>>;
+
+    /// One entry point, driven with the message and the save plan it may need.
+    type Call = fn(*mut SiftApp, SiftId, u64) -> SiftStatus;
+
+    extern "C" fn record_returned(context: *mut c_void, account: SiftId) {
+        // SAFETY: the context is the test's own `Returned`, which is leaked and outlives the
+        // layer.
+        let returned = unsafe { &*context.cast::<Returned>() };
+        returned.lock().expect("returned").push(account.to_u128());
+    }
+
+    /// #233, D-122 — while a job has an account's adapter out, no call the shell makes on its
+    /// loop waits for it. Each of the five that need the provider is refused as busy at once;
+    /// a call that needs no provider goes ahead; and once the adapter is back, the hop that
+    /// follows names the account through `account_returned`, once, and asking again succeeds.
     #[test]
-    fn a_call_that_needs_the_provider_waits_only_for_the_adapter_that_is_out() {
-        let asked: &'static Asked = Box::leak(Box::default());
-        let app = start_asking(asked);
-        let name = "mail";
-        let mut account = SiftId::from_u128(0);
+    fn no_call_on_the_shells_loop_waits_for_an_account_that_is_lent() {
+        ephemeral();
+        let returned: &'static Returned = Box::leak(Box::default());
+        let mut app: *mut SiftApp = core::ptr::null_mut();
+        let host = SiftHostCallbacks {
+            context: core::ptr::from_ref(returned).cast_mut().cast(),
+            account_returned: record_returned,
+            ..callbacks()
+        };
+        let init = SiftInit {
+            container_root: SiftStr::new(ignored_root()),
+            schedule: run_inline,
+            schedule_context: core::ptr::null_mut(),
+            arm_timer: never_fires,
+            oauth_clients: SiftStr::new(""),
+            registered_schemes: SiftStr::new(""),
+            core_dumps_disabled: 1,
+        };
         assert_eq!(
-            unsafe { sift_add_replayed_account(app, name.as_ptr(), name.len(), &raw mut account) },
+            unsafe { sift_initialize(host, init, &raw mut app) },
             SiftStatus::Ok
         );
+        let message = ordinary_message(app);
+        let name = "mail";
         let layer = unsafe { layer(app) }.expect("a live layer");
+        let account = {
+            let session = layer.session.lock().expect("session");
+            let (_, open) = session
+                .app()
+                .accounts()
+                .find(|(n, _)| *n == name)
+                .expect("the account");
+            open.id.as_u128()
+        };
 
-        // What a job's first held step leaves behind while it talks to the provider.
+        // What a job's first held step leaves behind while it talks to the provider — for a
+        // sync, its whole turn.
         let adapter = {
             let mut session = layer.session.lock().expect("session");
             let open = session.app_mut().account(name).expect("open");
             open.lent = true;
             open.adapter.take().expect("an adapter")
         };
+        // A plan resolved before the job began, so the write below has one to consume.
+        let plan = 4_000_000_001_u64;
+        layer.plans.lock().expect("plans").insert(
+            plan,
+            sift_app::attachment::SavePlan {
+                message: sift_foundation::identity::LocalId::from_u128(message.to_u128()),
+                part: "2".to_owned(),
+                media_type: "application/pdf".to_owned(),
+                file_name: "never-written.pdf".to_owned(),
+                final_path: std::path::PathBuf::from("/nonexistent/never-written.pdf"),
+                renamed: false,
+                declared_size: 1,
+            },
+        );
 
         let handle = app as usize;
-        let (settled, waited) = std::sync::mpsc::channel();
-        std::thread::spawn(move || {
-            let live = unsafe { super::layer(handle as *mut SiftApp) }.expect("a live layer");
-            let session = live.session_settled().expect("settled");
-            let _ = settled.send(session.app().any_lent());
-        });
+        let calls: [(&str, Call); 5] = [
+            ("sift_open_document", |app, message, _| {
+                let mut out = core::mem::MaybeUninit::<SiftDocument<'static>>::uninit();
+                unsafe { sift_open_document(app, message, 0, 0, out.as_mut_ptr()) }
+            }),
+            ("sift_message_source", |app, message, _| {
+                let mut out = SiftStr::null();
+                unsafe { sift_message_source(app, message, &raw mut out) }
+            }),
+            ("sift_message_attachments", |app, message, _| {
+                let mut out = core::mem::MaybeUninit::uninit();
+                unsafe { sift_message_attachments(app, message, out.as_mut_ptr()) }
+            }),
+            ("sift_write_attachment", |app, _, plan| {
+                let mut out = SiftSaveOutcome {
+                    written: 0,
+                    warning: 0,
+                };
+                unsafe { sift_write_attachment(app, plan, &raw mut out) }
+            }),
+            ("sift_flush_account", |app, _, _| {
+                let name = "mail";
+                let mut out = core::mem::MaybeUninit::uninit();
+                unsafe { sift_flush_account(app, name.as_ptr(), name.len(), out.as_mut_ptr()) }
+            }),
+        ];
+        for (entry, call) in calls {
+            let (answered, answer) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                let _ = answered.send(call(handle as *mut SiftApp, message, plan));
+            });
+            let status = answer
+                .recv_timeout(std::time::Duration::from_secs(1))
+                .unwrap_or_else(|_| panic!("{entry} waited for the account that is lent"));
+            assert_eq!(status, SiftStatus::Busy, "{entry} was not refused as busy");
+        }
         assert!(
-            waited
-                .recv_timeout(std::time::Duration::from_millis(200))
-                .is_err(),
-            "a call that needs the provider went ahead with the account's adapter out"
+            layer.plans.lock().expect("plans").contains_key(&plan),
+            "a refused write consumed its plan, so asking again would have nothing to write"
         );
         assert!(
             returns_promptly(move || {
@@ -7719,17 +7876,31 @@ mod tests {
             "a gesture that needs no provider waited behind the adapter that is out"
         );
 
-        // The job's last held step gives the adapter back, and the waiter goes ahead.
+        // A hop while the job still has the account says nothing.
+        deliver(layer);
+        assert!(
+            returned.lock().expect("returned").is_empty(),
+            "the shell was told to ask again while the account was still lent"
+        );
+
+        // The job's last held step gives the adapter back, and the hop after it says so, once.
         sift_app::Locked::with(&mut crate::layer::Held::new(layer), |app| {
             let open = app.account(name).expect("open");
             open.adapter = Some(adapter);
             open.lent = false;
         })
         .expect("the session");
-        let lent = waited
-            .recv_timeout(std::time::Duration::from_secs(10))
-            .expect("the waiter was not woken when the adapter came back");
-        assert!(!lent);
+        deliver(layer);
+        deliver(layer);
+        assert_eq!(
+            *returned.lock().expect("returned"),
+            vec![account],
+            "the account that came back was not named exactly once"
+        );
+
+        // And asking again is answered.
+        let document = open(app, message);
+        assert!(!unsafe { document.html.as_str() }.expect("html").is_empty());
 
         assert_eq!(unsafe { sift_shutdown(app) }, SiftStatus::Ok);
     }

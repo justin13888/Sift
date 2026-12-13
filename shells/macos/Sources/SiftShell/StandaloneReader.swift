@@ -34,6 +34,11 @@ final class StandaloneReader: NSWindowController {
         reader.show(row, app: app)
     }
 
+    /// D-122 — an account a call was refused for is back; this window's reader asks again.
+    func accountReturned(_ account: SiftId) {
+        reader.accountReturned(account)
+    }
+
     /// `read.find-in-message` — FR-24, in this window's own reader (D-116).
     func findInMessage() {
         reader.beginFind()

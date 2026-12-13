@@ -1835,9 +1835,8 @@ impl App {
         }
     }
 
-    /// Whether any account's adapter is out — what a caller that needs a provider waits on
-    /// before it starts, so that it waits for the job in flight — its whole walk, not one round
-    /// trip — rather than being refused.
+    /// Whether any account's adapter is out to a job — D-122. Nothing on the shell's loop
+    /// waits for this to clear: a call there that needs a lent account is refused as busy.
     #[must_use]
     pub fn any_lent(&self) -> bool {
         self.accounts.values().any(|a| a.lent)

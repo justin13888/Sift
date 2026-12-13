@@ -75,6 +75,44 @@ where
     status
 }
 
+/// Why a call that may be refused did not answer — D-122.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Refused {
+    /// [`SiftStatus::Failed`].
+    Failed,
+    /// [`SiftStatus::Busy`]: the account the call needs is lent to a job.
+    Busy,
+}
+
+impl From<()> for Refused {
+    fn from((): ()) -> Self {
+        Self::Failed
+    }
+}
+
+/// [`guard_out`], for an entry point that may be refused as busy rather than failing.
+///
+/// # Safety
+///
+/// As [`guard_out`].
+pub unsafe fn guard_out_or_busy<T, F>(out: *mut T, body: F) -> SiftStatus
+where
+    F: FnOnce() -> Result<T, Refused>,
+{
+    let mut busy = false;
+    // SAFETY: the caller's obligation, passed through.
+    let status = unsafe {
+        guard_out(out, || {
+            body().map_err(|refused| busy = refused == Refused::Busy)
+        })
+    };
+    if status == SiftStatus::Failed && busy {
+        SiftStatus::Busy
+    } else {
+        status
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -113,6 +151,18 @@ mod tests {
         // from a defect somebody has to see.
         let panicked = quietly(|| guard(|| panic!()));
         assert_ne!(panicked, guard(|| Err(())));
+    }
+
+    #[test]
+    fn a_refusal_is_busy_and_writes_nothing() {
+        let mut out: u32 = 7;
+        let busy = unsafe { guard_out_or_busy(&raw mut out, || Err::<u32, _>(Refused::Busy)) };
+        assert_eq!(busy, SiftStatus::Busy);
+        assert_eq!(out, 7, "a refused call wrote its out-parameter");
+        let failed = unsafe { guard_out_or_busy(&raw mut out, || Err::<u32, _>(Refused::Failed)) };
+        assert_eq!(failed, SiftStatus::Failed);
+        let ok = unsafe { guard_out_or_busy(&raw mut out, || Ok::<u32, Refused>(9)) };
+        assert_eq!((ok, out), (SiftStatus::Ok, 9));
     }
 
     #[test]

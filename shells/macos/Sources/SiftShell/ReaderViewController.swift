@@ -503,6 +503,16 @@ final class ReaderViewController: NSViewController {
     /// The token of the document on screen, for the consent calls above.
     private var openToken: String?
 
+    /// D-122 — `account` is back from the job a call was refused for (#233). A message of that
+    /// account whose body could not be opened is asked for again; a body on screen is left
+    /// alone, so this never re-renders what is already showing.
+    func accountReturned(_ account: SiftId) {
+        _ = view
+        guard let showing, showing.account.same(as: account), let openApp, openToken == nil
+        else { return }
+        show(showing, app: openApp)
+    }
+
     /// The list's selection, handed to the reader — every time the list delivers, not only
     /// when the person picks a row.
     ///

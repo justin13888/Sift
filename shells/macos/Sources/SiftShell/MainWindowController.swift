@@ -354,6 +354,11 @@ final class MainWindowController: NSObject, NSWindowDelegate {
         reader.toggleDarkTransform(app: app)
     }
 
+    /// D-122 — an account a call was refused for is back; the reader asks again (#233).
+    func accountReturned(_ account: SiftId) {
+        reader.accountReturned(account)
+    }
+
     /// `read.find-in-message` — FR-24, in this window's reader (D-116).
     func findInMessage() {
         reader.beginFind()
