@@ -11,6 +11,56 @@ is the specification, and an issue number is where a limitation is tracked.
 
 ---
 
+## 0.1.2 — alpha
+
+More fixes from the maintainer's first real use. Still an **alpha** for its maintainer.
+
+### Where it runs
+
+Unchanged: macOS 13 or later, one universal app, signed, notarized and stapled. JMAP and Gmail
+are offered. Microsoft is not, because this build has no Microsoft OAuth client.
+
+### What changed
+
+- **Gmail accounts keep syncing after Sift restarts.** A sign-in stored its tokens under a
+  different account identity than the account itself, so after a relaunch the account was skipped
+  without a word (#252). **A Gmail account added with 0.1.0 or 0.1.1 shows Needs sign-in. Remove it
+  and add it again.**
+- **Adding a JMAP account checks the server first.** The window stays open until the server
+  answers, and says why it failed: the name doesn't resolve (for example, a VPN is off), the
+  connection failed, the certificate isn't trusted, it isn't a JMAP server, or the password was
+  refused. On success it shows the mailbox address (#248).
+- **Each account shows its status in the sidebar:** online and when it last synced, syncing,
+  offline, paused, needs sign-in, or **server unreachable** with the reason. That last one is new.
+  It appears after two failed attempts while the network is up, for example when a server is only
+  reachable over a VPN that is off (#250).
+- **Choosing an account or folder in the sidebar always shows it**, including one with no mail yet.
+  Before, an empty mailbox left the previous one on screen, so the click looked broken (#249).
+- **Search completes as you type.** Tab completes an operator (`from:`, `is:`, `in:` and the rest),
+  and also a value such as a folder name. A mistyped operator is pointed out, with a suggestion.
+  Results, their source and any server failure appear in a strip above the list, with *Try Again*
+  and a clear button, instead of text floating over the inbox (#253).
+- **Every sync that doesn't start is logged with its reason**, and the account's status changes
+  to match (#252).
+
+### Security
+
+None.
+
+### Known limitations
+
+Everything listed for 0.1.1 still applies, and also:
+
+- **"Syncing" rarely shows for automatic checks.** It appears mostly for syncs you start (#250).
+- **A paused account logs a line about once a minute** (#252).
+
+### Before you install
+
+Quit Sift from its menu-bar icon, then replace the app. JMAP accounts carry over. Re-add Gmail as
+described above.
+
+---
+
 ## 0.1.1 — alpha
 
 Fixes for what made 0.1.0 close to unusable on real mailboxes. Still an **alpha** for its maintainer.
