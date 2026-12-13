@@ -201,6 +201,8 @@ pub unsafe extern "C" fn sift_initialize(
                 account_names: std::sync::Mutex::new(Vec::new()),
                 folder_rows: std::sync::Mutex::new(Vec::new()),
                 folder_names: std::sync::Mutex::new(Vec::new()),
+                query_operators: std::sync::Mutex::new((Vec::new(), Vec::new())),
+                query_check: std::sync::Mutex::new(Vec::new()),
                 provider_rows: std::sync::Mutex::new(Vec::new()),
                 account_setting_value: std::sync::Mutex::new(String::new()),
                 same_mailbox: std::sync::Mutex::new(String::new()),
@@ -1447,6 +1449,7 @@ impl crate::layer::SearchResult {
         self.interpretation = report.interpretation.join("; ");
         self.caveats = report.caveats.join("\n");
         self.delegable = u32::try_from(report.delegable_accounts).unwrap_or(u32::MAX);
+        self.failed = u32::try_from(report.failed_accounts).unwrap_or(u32::MAX);
         self.sources = report
             .hits
             .iter()
@@ -1475,6 +1478,7 @@ impl crate::layer::SearchResult {
             caveats: SiftStr::new(&self.caveats),
             delegable_accounts: self.delegable,
             sources: SiftRows::new(&self.sources),
+            failed_accounts: self.failed,
         }
     }
 }
@@ -1508,6 +1512,167 @@ pub struct SiftSearch<'a> {
     /// with `rows`. Beside them rather than in them, so a result row stays byte-identical to a
     /// list row and a shell draws both with one code path.
     pub sources: SiftRows<'a, u32>,
+    /// How many accounts' servers were asked and did not answer. Always zero from
+    /// [`sift_search`]. Non-zero is the shell's cue to offer asking again: the caveats say
+    /// which, and why, and this says that asking again is worth offering.
+    pub failed_accounts: u32,
+}
+
+/// An operator whose value is any text — a name, an address, a word.
+pub const SIFT_QUERY_VALUES_TEXT: u32 = 0;
+/// An operator whose value is one of the words in its `choices`, and nothing else.
+pub const SIFT_QUERY_VALUES_ONE_OF: u32 = 1;
+/// An operator whose value is a date, written `YYYY-MM-DD`.
+pub const SIFT_QUERY_VALUES_DATE: u32 = 2;
+/// An operator whose value is a folder: its role (`inbox`) or its name, quoted where it has
+/// spaces — the names [`sift_folders`] lists.
+pub const SIFT_QUERY_VALUES_FOLDER: u32 = 3;
+
+/// One operator name FR-20's grammar accepts.
+///
+/// These are words of the query language, not of prose: the same in every locale, and what
+/// the parser itself matches against, so a shell that completes from them cannot offer one the
+/// search would read as text. Describing an operator to a person is the shell's job (D-56).
+#[derive(Debug)]
+#[repr(C)]
+pub struct SiftQueryOperator<'a> {
+    /// The name, without its colon.
+    pub name: SiftStr<'a>,
+    /// What its value is drawn from — one of the `SIFT_QUERY_VALUES_*` constants.
+    pub values: u32,
+    /// For [`SIFT_QUERY_VALUES_ONE_OF`], every accepted value, one per line; empty otherwise.
+    pub choices: SiftStr<'a>,
+    /// Non-zero for the name to offer. An alias (`sender` for `from`) is accepted where typed
+    /// and not worth offering beside the name it duplicates.
+    pub canonical: u8,
+}
+
+/// A word, searched for everywhere.
+pub const SIFT_TOKEN_TEXT: u32 = 0;
+/// A quoted phrase.
+pub const SIFT_TOKEN_PHRASE: u32 = 1;
+/// An operator and a value it accepts.
+pub const SIFT_TOKEN_OPERATOR: u32 = 2;
+/// An operator with nothing after its colon — a query still being typed, searched as the word.
+pub const SIFT_TOKEN_NEEDS_VALUE: u32 = 3;
+/// `name:value` where `name` is no operator: searched as text.
+pub const SIFT_TOKEN_UNKNOWN_OPERATOR: u32 = 4;
+/// An operator with a value it does not accept (`is:flagged`, `before:yesterday`): searched
+/// as text.
+pub const SIFT_TOKEN_UNACCEPTED_VALUE: u32 = 5;
+/// An opening quote with no closing one: the words after it are searched as words.
+pub const SIFT_TOKEN_UNCLOSED_QUOTE: u32 = 6;
+
+/// One token of a query, and how the search will read it.
+#[derive(Debug)]
+#[repr(C)]
+pub struct SiftQueryToken<'a> {
+    /// Byte offset of the token in the UTF-8 query the shell passed.
+    pub start: usize,
+    /// Its length in bytes.
+    pub len: usize,
+    /// One of the `SIFT_TOKEN_*` constants.
+    pub reading: u32,
+    /// For an unknown operator, the operator name it is probably a typo of; for an unaccepted
+    /// value, the accepted value it is probably a typo of; empty where nothing is close. A word
+    /// of the grammar, so a shell may show it as it is.
+    pub suggestion: SiftStr<'a>,
+}
+
+/// FR-20's vocabulary — every operator name the search accepts, canonical names first.
+///
+/// Does not take the session, so it never waits on a sync or a server search. The rows are
+/// borrowed like every other row array here, and live in the layer until the next call.
+///
+/// # Safety
+/// `app` and `out` must be valid.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sift_query_operators(
+    app: *mut SiftApp,
+    out: *mut SiftRows<'static, SiftQueryOperator<'static>>,
+) -> SiftStatus {
+    use sift_app::search::{OPERATORS, Values};
+    unsafe {
+        guard_out(out, || {
+            let layer = layer(app).ok_or(())?;
+            let mut held = layer.query_operators.lock().map_err(|_| ())?;
+            let (rows, choices) = &mut *held;
+            rows.clear();
+            *choices = OPERATORS
+                .iter()
+                .map(|o| match o.field.values() {
+                    Values::OneOf(words) => words.join("\n"),
+                    _ => String::new(),
+                })
+                .collect();
+            *rows = OPERATORS
+                .iter()
+                .zip(choices.iter())
+                .map(|(o, words)| SiftQueryOperator {
+                    name: SiftStr::new(o.name),
+                    values: match o.field.values() {
+                        Values::Text => SIFT_QUERY_VALUES_TEXT,
+                        Values::OneOf(_) => SIFT_QUERY_VALUES_ONE_OF,
+                        Values::Date => SIFT_QUERY_VALUES_DATE,
+                        Values::Folder => SIFT_QUERY_VALUES_FOLDER,
+                    },
+                    // SAFETY: the text lives in `choices`, beside these records, and both are
+                    // replaced only by the next call.
+                    choices: SiftStr::new(extend(words)),
+                    canonical: u8::from(o.canonical),
+                })
+                .collect();
+            Ok(SiftRows::new(extend_rows(rows)))
+        })
+    }
+}
+
+/// FR-20 — how each token of a query will be read, before it is run.
+///
+/// [`sift_search`] never rejects a query: a term it does not understand is searched as text,
+/// which is right for the results and wrong for the person typing, because `form:alice` read
+/// as a word looks exactly like a search that found nothing. This is the other half, cheap
+/// enough for every keystroke — it parses and nothing else, and does not take the session, so
+/// it never waits on a sync or a server search.
+///
+/// The rows are borrowed like every other row array here and live in the layer until the next
+/// call. The offsets are into the bytes passed.
+///
+/// # Safety
+/// `app` and `out` must be valid; the query must point to its length in UTF-8.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sift_check_query(
+    app: *mut SiftApp,
+    query: *const u8,
+    query_len: usize,
+    out: *mut SiftRows<'static, SiftQueryToken<'static>>,
+) -> SiftStatus {
+    use sift_app::search::Reading;
+    unsafe {
+        guard_out(out, || {
+            let query = borrowed(query, query_len)?;
+            let layer = layer(app).ok_or(())?;
+            let mut held = layer.query_check.lock().map_err(|_| ())?;
+            *held = sift_app::search::check(query)
+                .into_iter()
+                .map(|t| SiftQueryToken {
+                    start: t.start,
+                    len: t.len,
+                    reading: match t.reading {
+                        Reading::Text => SIFT_TOKEN_TEXT,
+                        Reading::Phrase => SIFT_TOKEN_PHRASE,
+                        Reading::Operator => SIFT_TOKEN_OPERATOR,
+                        Reading::NeedsValue => SIFT_TOKEN_NEEDS_VALUE,
+                        Reading::UnknownOperator => SIFT_TOKEN_UNKNOWN_OPERATOR,
+                        Reading::UnacceptedValue => SIFT_TOKEN_UNACCEPTED_VALUE,
+                        Reading::UnclosedQuote => SIFT_TOKEN_UNCLOSED_QUOTE,
+                    },
+                    suggestion: t.suggestion.map_or_else(SiftStr::null, SiftStr::new),
+                })
+                .collect();
+            Ok(SiftRows::new(extend_rows(&held)))
+        })
+    }
 }
 
 /// D-14's report: what the platform's path monitor observed, as the shell read it.
@@ -6025,6 +6190,7 @@ mod tests {
             caveats: SiftStr::null(),
             delegable_accounts: 0,
             sources: SiftRows::empty(),
+            failed_accounts: 0,
         };
         assert_eq!(
             unsafe {
@@ -6068,6 +6234,7 @@ mod tests {
             caveats: SiftStr::null(),
             delegable_accounts: 0,
             sources: SiftRows::empty(),
+            failed_accounts: 0,
         };
         let _ = unsafe {
             sift_search(
@@ -6099,6 +6266,7 @@ mod tests {
             caveats: SiftStr::null(),
             delegable_accounts: 0,
             sources: SiftRows::empty(),
+            failed_accounts: 0,
         };
         let _ = unsafe {
             sift_search(
@@ -6128,6 +6296,7 @@ mod tests {
         rows: usize,
         caveats: String,
         delegable: u32,
+        failed: u32,
     }
 
     type Answers = std::sync::Mutex<Vec<Answered>>;
@@ -6148,6 +6317,7 @@ mod tests {
             rows: result.rows.len(),
             caveats: text(result.caveats),
             delegable: result.delegable_accounts,
+            failed: result.failed_accounts,
         });
     }
 
@@ -6203,6 +6373,122 @@ mod tests {
             "nothing was labelled as the server's: {answer:?}"
         );
         assert_eq!(answer.delegable, 0, "the second half asked to be run again");
+        assert_eq!(
+            answer.failed, 0,
+            "a server that answered was counted as failing"
+        );
+        let _ = unsafe { sift_shutdown(app) };
+    }
+
+    /// A provider with no answer is counted, so a shell can offer to ask again without
+    /// reading the caveat's sentence for it.
+    #[test]
+    fn a_server_that_did_not_answer_is_counted_for_the_shell_to_offer_again() {
+        let app = start(run_inline, ignored_root());
+        let _ = hostile_message(app);
+        let answers: &'static Answers = Box::leak(Box::default());
+
+        let _ = ask_server(app, "receipt", answers);
+        settle(app);
+
+        let answers = answers.lock().expect("answers");
+        assert_eq!(answers.len(), 1, "{answers:?}");
+        assert_eq!(answers[0].status, SiftStatus::Ok, "{answers:?}");
+        assert_eq!(answers[0].failed, 1, "{answers:?}");
+        assert!(
+            answers[0].caveats.contains("did not complete"),
+            "{answers:?}"
+        );
+        let _ = unsafe { sift_shutdown(app) };
+    }
+
+    /// FR-20's vocabulary crosses as the grammar's own words, and every one the shell is
+    /// offered is one the search reads as an operator.
+    #[test]
+    fn the_vocabulary_is_the_grammar_and_offers_only_what_parses() {
+        let app = start(run_inline, ignored_root());
+        let mut rows = SiftRows::empty();
+        assert_eq!(
+            unsafe { sift_query_operators(app, &raw mut rows) },
+            SiftStatus::Ok
+        );
+        let listed: Vec<(String, u32, String, u8)> = unsafe { rows.as_slice() }
+            .iter()
+            .map(|o| (text(o.name), o.values, text(o.choices), o.canonical))
+            .collect();
+        let find = |name: &str| listed.iter().find(|o| o.0 == name).cloned().unwrap();
+        assert_eq!(find("from").1, SIFT_QUERY_VALUES_TEXT);
+        assert_eq!(
+            find("is"),
+            (
+                "is".into(),
+                SIFT_QUERY_VALUES_ONE_OF,
+                "unread\nread".into(),
+                1
+            )
+        );
+        assert_eq!(find("has").2, "attachment");
+        assert_eq!(find("in").1, SIFT_QUERY_VALUES_FOLDER);
+        assert_eq!(find("before").1, SIFT_QUERY_VALUES_DATE);
+        assert_eq!(find("sender").3, 0, "an alias was offered as a name");
+
+        for (name, values, choices, _) in &listed {
+            let samples: Vec<String> = match *values {
+                SIFT_QUERY_VALUES_ONE_OF => choices.lines().map(str::to_owned).collect(),
+                SIFT_QUERY_VALUES_DATE => vec!["2026-01-01".into()],
+                _ => vec!["x".into()],
+            };
+            for value in samples {
+                let query = format!("{name}:{value}");
+                let mut read = SiftRows::empty();
+                assert_eq!(
+                    unsafe { sift_check_query(app, query.as_ptr(), query.len(), &raw mut read) },
+                    SiftStatus::Ok
+                );
+                let read = unsafe { read.as_slice() };
+                assert_eq!(read.len(), 1, "{query}");
+                assert_eq!(read[0].reading, SIFT_TOKEN_OPERATOR, "{query}");
+            }
+        }
+        let _ = unsafe { sift_shutdown(app) };
+    }
+
+    /// The check says where each token is and how it will be read, so a typo can be named
+    /// beside the field before anything is run.
+    #[test]
+    fn a_checked_query_names_its_typos_where_they_are() {
+        let app = start(run_inline, ignored_root());
+        let query = "form:alice is:flagged invoice";
+        let mut rows = SiftRows::empty();
+        assert_eq!(
+            unsafe { sift_check_query(app, query.as_ptr(), query.len(), &raw mut rows) },
+            SiftStatus::Ok
+        );
+        let read: Vec<(&str, u32, String)> = unsafe { rows.as_slice() }
+            .iter()
+            .map(|t| {
+                (
+                    &query[t.start..t.start + t.len],
+                    t.reading,
+                    text(t.suggestion),
+                )
+            })
+            .collect();
+        assert_eq!(
+            read,
+            vec![
+                ("form:alice", SIFT_TOKEN_UNKNOWN_OPERATOR, "from".to_owned()),
+                ("is:flagged", SIFT_TOKEN_UNACCEPTED_VALUE, String::new()),
+                ("invoice", SIFT_TOKEN_TEXT, String::new()),
+            ]
+        );
+
+        // Not UTF-8 is refused rather than guessed at.
+        let bad = [0xFF_u8, 0xFE];
+        assert_ne!(
+            unsafe { sift_check_query(app, bad.as_ptr(), bad.len(), &raw mut rows) },
+            SiftStatus::Ok
+        );
         let _ = unsafe { sift_shutdown(app) };
     }
 
@@ -6320,6 +6606,7 @@ mod tests {
             caveats: SiftStr::null(),
             delegable_accounts: 0,
             sources: SiftRows::empty(),
+            failed_accounts: 0,
         };
         assert_eq!(
             unsafe {
@@ -6427,6 +6714,7 @@ mod tests {
             caveats: SiftStr::null(),
             delegable_accounts: 0,
             sources: SiftRows::empty(),
+            failed_accounts: 0,
         };
         assert_eq!(
             unsafe {
@@ -6666,6 +6954,7 @@ mod tests {
                 caveats: SiftStr::null(),
                 delegable_accounts: 0,
                 sources: SiftRows::empty(),
+                failed_accounts: 0,
             };
             unsafe {
                 sift_search(

@@ -60,7 +60,11 @@ use sift_provider::adapter::{Failure, SearchTerm};
 use sift_provider::erased::ErasedAdapter;
 
 use crate::rows::MessageRow;
+
 use crate::{App, Locked, OpenAccount, UNREACHABLE};
+/// FR-20's vocabulary and the per-token reading a shell shows as a query is typed, re-exported
+/// so the boundary reaches the grammar through the application rather than around it.
+pub use sift_index::query::{Field, OPERATORS, Operator, Reading, TokenCheck, Values, check};
 
 /// Where a result came from — FR-21.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -103,6 +107,13 @@ pub struct Report {
     /// add, which is how a shell knows to ask for the second half — and zero from the second
     /// half itself, which asked every one of them.
     pub delegable_accounts: usize,
+    /// How many accounts' servers were asked and did not answer — a provider's failure, the
+    /// connection dropping, a busy adapter. Always zero from [`App::search`].
+    ///
+    /// Counted apart from the caveats because it is the one thing a person can act on from
+    /// the search itself: asking again may succeed, where an account that was held back by
+    /// the network policy or a pause will be held back again.
+    pub failed_accounts: usize,
 }
 
 /// Whether, and how, one account's server is asked about one query.
@@ -272,6 +283,7 @@ impl App {
         let local: BTreeSet<u128> = candidates.iter().map(|c| c.message).collect();
 
         let mut notes = Vec::new();
+        let mut failed = 0;
         let mut coverage = Coverage {
             bodies: true,
             attachments: true,
@@ -297,6 +309,7 @@ impl App {
                 Ok(found) => found,
                 Err(note) => {
                     coverage = Coverage::default();
+                    failed += 1;
                     notes.push(note);
                     continue;
                 }
@@ -350,6 +363,7 @@ impl App {
         report.caveats = caveats(&query, coverage);
         report.caveats.extend(notes);
         report.delegable_accounts = 0;
+        report.failed_accounts = failed;
         Ok(report)
     }
 
@@ -456,6 +470,7 @@ impl App {
             interpretation: query.terms.iter().map(describe).collect(),
             caveats: Vec::new(),
             delegable_accounts: 0,
+            failed_accounts: 0,
         })
     }
 
@@ -2084,6 +2099,9 @@ mod tests {
             "{:?}",
             report.caveats
         );
+        // Counted, so a shell can offer to ask again rather than parse the sentence.
+        assert_eq!(report.failed_accounts, 1);
+        assert_eq!(local.failed_accounts, 0);
     }
 
     #[test]

@@ -210,6 +210,11 @@ pub(crate) struct Layer {
     pub(crate) folder_rows: Mutex<Vec<crate::entry::SiftFolder<'static>>>,
     /// Each folder's name and role, paired for the reason the account list's are.
     pub(crate) folder_names: Mutex<Vec<(String, String)>>,
+    /// FR-20's vocabulary as last listed, and the joined value words its records borrow.
+    pub(crate) query_operators: Mutex<(Vec<crate::entry::SiftQueryOperator<'static>>, Vec<String>)>,
+    /// How the last query checked was read, token by token. Its text is the grammar's own
+    /// `'static` words, so only the records need holding.
+    pub(crate) query_check: Mutex<Vec<crate::entry::SiftQueryToken<'static>>>,
     /// The add-account choices last listed. The text they borrow is the register's own and
     /// lives for the process; the rows are held here for the same reason every other table is.
     pub(crate) provider_rows: Mutex<Vec<crate::entry::SiftProvider<'static>>>,
@@ -469,6 +474,7 @@ pub(crate) struct SearchResult {
     pub(crate) interpretation: String,
     pub(crate) caveats: String,
     pub(crate) delegable: u32,
+    pub(crate) failed: u32,
 }
 
 /// One authorization in progress. Empty means none.
