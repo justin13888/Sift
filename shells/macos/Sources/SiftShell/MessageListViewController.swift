@@ -257,10 +257,32 @@ final class MessageListViewController: NSViewController {
             &handle
         )
         if status == Ok { observation = handle }
+
+        // **The rows on screen belong to the observation just cancelled (#249).** The layer's
+        // first delivery is a diff against an empty window, and an empty diff is not delivered
+        // — so an account with nothing synced yet, or a folder with nothing in it, delivers
+        // nothing at all, and a list that kept its rows went on showing the last mailbox as if
+        // the sidebar click had done nothing.
+        //
+        // Emptied after the first delivery's turn rather than now: the hop that carries it was
+        // posted to this loop inside the call above, so a scope that has rows replaces the list
+        // in one step instead of blanking it for a frame first.
+        awaitingFirst = true
+        let registered = observation
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.awaitingFirst, self.observation == registered else { return }
+            self.received([])
+        }
     }
+
+    /// Whether the current observation has yet to deliver. Its first delivery is a whole
+    /// mailbox replacing another, not an update to the one on screen.
+    private var awaitingFirst = false
 
     /// D-48's synchronous cancellation: when this returns, nothing further arrives, ever.
     func cancel() {
+        // Nothing is coming for an observation that no longer exists, so nothing is awaited.
+        awaitingFirst = false
         guard let app, observation.rawValue != SiftObservation_NONE else { return }
         _ = sift_cancel_observation(UnsafeMutablePointer(app), observation)
         observation = SiftObservation(SiftObservation_NONE)
@@ -286,10 +308,20 @@ final class MessageListViewController: NSViewController {
     private func received(_ incoming: [MessageRow]) {
         let previous = selectedRow()
         let wasEmpty = rows.isEmpty
+        let replacing = awaitingFirst
+        awaitingFirst = false
         base = incoming
         rebuild()
         table.reloadData()
         restore(previous)
+        // Another mailbox: a message it does not hold is not selected in it. Left alone, the
+        // table keeps the old index, which now names some other message while the reader goes
+        // on showing the old one. Cleared first so the reader is told even where the new first
+        // row sits at the index the old selection had.
+        if replacing, let previous, !rows.contains(where: { $0 == previous }) {
+            table.deselectAll(nil)
+            if !rows.isEmpty { table.selectRowIndexes([0], byExtendingSelection: false) }
+        }
         // An open thread's messages may have changed with the list — read, archived, or
         // joined by a reply. Asked again on the next turn of the loop, because asking from
         // inside a delivery is what D-48 forbids.
