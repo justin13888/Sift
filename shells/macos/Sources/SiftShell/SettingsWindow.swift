@@ -278,6 +278,9 @@ final class SettingsWindow: NSWindowController {
             let toggle = NSButton(
                 checkboxWithTitle: "", target: self, action: #selector(toggled(_:)))
             toggle.state = (value == "true") ? .on : .off
+            // The checkbox has no title of its own; the row's words are its name.
+            toggle.setAccessibilityLabel(title.stringValue)
+            toggle.toolTip = title.stringValue
             edits[ObjectIdentifier(toggle)] = (account, key)
             control = toggle
         } else {
@@ -285,6 +288,7 @@ final class SettingsWindow: NSWindowController {
             field.target = self
             field.action = #selector(edited(_:))
             field.widthAnchor.constraint(equalToConstant: 180).isActive = true
+            field.setAccessibilityLabel(title.stringValue)
             edits[ObjectIdentifier(field)] = (account, key)
             control = field
         }

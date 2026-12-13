@@ -397,7 +397,10 @@ private final class SuggestionPopup: NSObject, NSTableViewDataSource, NSTableVie
         items.first { $0.insert != nil }
     }
 
-    private static let rowHeight: CGFloat = 24
+    /// From the body style, so larger text grows the row rather than clipping it.
+    private static var rowHeight: CGFloat {
+        max(24, NSFont.preferredFont(forTextStyle: .body).boundingRectForFont.height + 8)
+    }
 
     private func makePanel() -> NSPanel {
         let panel = NSPanel(
@@ -562,7 +565,8 @@ private final class SuggestionPopup: NSObject, NSTableViewDataSource, NSTableVie
             string: item.label,
             attributes: [
                 .font: NSFont.monospacedSystemFont(
-                    ofSize: NSFont.systemFontSize, weight: item.insert == nil ? .regular : .medium),
+                    ofSize: NSFont.preferredFont(forTextStyle: .body).pointSize,
+                    weight: item.insert == nil ? .regular : .medium),
                 .foregroundColor: item.insert == nil
                     ? NSColor.secondaryLabelColor : NSColor.labelColor,
             ])
@@ -571,7 +575,7 @@ private final class SuggestionPopup: NSObject, NSTableViewDataSource, NSTableVie
                 NSAttributedString(
                     string: "   \(item.detail)",
                     attributes: [
-                        .font: NSFont.systemFont(ofSize: NSFont.smallSystemFontSize),
+                        .font: NSFont.preferredFont(forTextStyle: .subheadline),
                         .foregroundColor: NSColor.secondaryLabelColor,
                     ]))
         }
