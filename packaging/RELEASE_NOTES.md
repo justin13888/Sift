@@ -11,6 +11,69 @@ is the specification, and an issue number is where a limitation is tracked.
 
 ---
 
+## 0.1.3 — alpha
+
+Reading, caching and responsiveness, from the maintainer's use of 0.1.2. Still an **alpha** for its
+maintainer.
+
+### Where it runs
+
+Unchanged: macOS 13 or later, one universal app, signed, notarized and stapled. JMAP and Gmail
+are offered. Microsoft is not, because this build has no Microsoft OAuth client.
+
+### What changed
+
+- **Opening a message no longer freezes the window or fails while a sync runs.** A body is
+  read from the local cache first. When it isn't cached, the request waits for the running sync
+  and is served between its steps, instead of being refused. A server that asks Sift to slow
+  down is retried after the delay it gives (#258).
+- **Bodies are cached, under a size budget.** A message you opened opens again without the
+  server. When the cache is full, mail that is only in Archive or Trash goes first, then the
+  least recently opened (#259).
+- **Recent unread mail is downloaded ahead of reading** after each sync, up to 25 messages, and
+  only on an unmetered network (#260).
+- **A message is marked read only after its whole body rendered** and you stayed on it for two
+  seconds with the window focused. A failed or partial load never marks it, and a message the
+  list selected on its own is never marked (#261).
+- **Nothing that waits on the network, the Keychain or the disk runs on the window's thread**:
+  search, saving attachments, sending queued changes, signing in, removing an account, changing
+  a password and opening at launch all report back when done (#262, #271).
+- **Accounts reopened after a restart act on what their server supports.** Until now, a
+  reopened account was treated as supporting everything. On Gmail, *Delete permanently* was
+  offered but never carried out, and a search naming a folder failed. Existing accounts are
+  repaired the first time they connect (#275).
+- **Gmail says why Google refused it.** An account Google refuses is no longer shown as healthy.
+  If the Gmail permission was left unticked at sign-in, it shows **Needs sign-in**. If the Gmail
+  API is turned off for the app, it shows **Access refused**. [`CONNECTING.md`](../CONNECTING.md)
+  covers both (#264).
+- **Search status sits beside the search field**, with details and *Try Again* in a popover there,
+  instead of a strip over the list (#263).
+- **Accessibility:** the status badge, command palette and controls are labelled and can be
+  used with VoiceOver. Status changes are announced, text follows the system size, and Tab
+  moves through sidebar, list, reader and search (#263).
+- **Images you allowed from a sender also load on cached and prefetched mail** (#269).
+
+### Security
+
+None.
+
+### Known limitations
+
+Everything listed for 0.1.2 still applies, and also:
+
+- **An account reopened after upgrading shows fewer actions until it first connects** (#275).
+- **None of this release was checked against a real mailbox or with VoiceOver before it
+  shipped.** It passed the automated tests and builds only.
+
+### Before you install
+
+Quit Sift from its menu-bar icon, then replace the app. Accounts carry over. A Gmail account
+showing **Access refused** needs the Gmail API enabled in its Google Cloud project; one showing
+**Needs sign-in** needs removing and adding again, with the Gmail box ticked on Google's consent
+screen.
+
+---
+
 ## 0.1.2 — alpha
 
 More fixes from the maintainer's first real use. Still an **alpha** for its maintainer.
