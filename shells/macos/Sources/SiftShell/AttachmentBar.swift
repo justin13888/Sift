@@ -175,9 +175,15 @@ final class AttachmentBar: NSView {
         alert.beginSheetModal(for: window) { response in
             guard response == .alertFirstButtonReturn else { return }
             var outcome = SiftSaveOutcome()
-            guard sift_write_attachment(UnsafeMutablePointer(app), handle, &outcome) == Ok else {
+            let status = sift_write_attachment(UnsafeMutablePointer(app), handle, &outcome)
+            guard status == Ok else {
+                // D-122: refused rather than waited for while a sync has the account's
+                // connection. The plan is kept, so saving again writes the path shown here.
                 AttachmentBar.report(
-                    "Sift could not write the file. Nothing was overwritten.", on: window)
+                    status == Busy
+                        ? "This account is syncing, so nothing was written. Save again when it finishes."
+                        : "Sift could not write the file. Nothing was overwritten.",
+                    on: window)
                 return
             }
             // NFR-49: checked and applied on every save, and an absence is said rather than

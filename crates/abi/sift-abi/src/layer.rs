@@ -8,7 +8,7 @@
 //! so a completion lands on an arbitrary worker. If the layer does not hop, both shells grow
 //! a hand-rolled marshal and the two will not be the same marshal.
 //!
-//! Nothing implemented it. `SiftHostCallbacks` carries seven callbacks and none of them is a
+//! Nothing implemented it. `SiftHostCallbacks` carries D-67's callbacks and none of them is a
 //! main-loop post, and there was no `pump`, `tick` or `drain` anywhere. A layer cannot hop
 //! onto a loop it has no handle to, so the shell supplies one — **once, at initialization**,
 //! beside the host callbacks it already supplies once.
@@ -26,7 +26,7 @@
 //! run twice or run after shutdown resolves to nothing instead of to freed memory.
 
 use std::collections::BTreeMap;
-use std::sync::{Condvar, Mutex, MutexGuard, OnceLock};
+use std::sync::{Mutex, OnceLock};
 
 use sift_session::Session;
 
@@ -130,12 +130,17 @@ pub struct SiftInit {
 /// The layer, as one process holds it.
 pub(crate) struct Layer {
     pub(crate) session: Mutex<Session>,
-    /// Signalled whenever a job lets go of the session — D-122.
+    /// The accounts a call from the shell's loop was refused for as busy, by name, each with
+    /// its identity — D-122.
     ///
-    /// A call that needs a provider waits on this, with the session released, until no
-    /// account's adapter is lent; see [`Layer::session_settled`].
-    pub(crate) returned: Condvar,
-    /// D-67's seven, registered **once** and unregistered only at shutdown.
+    /// **Why a refusal is remembered.** A call that needs an account's adapter while a job has
+    /// it out is refused at once rather than waiting on the shell's loop for the job, and the
+    /// shell asks again when told the account is back: the main-loop hop that follows a job
+    /// finds each entry here whose account is home, removes it, and invokes the
+    /// `account_returned` host callback. Bounded by the number of accounts, because an entry is
+    /// keyed on the account rather than appended per refusal.
+    pub(crate) refused: Mutex<BTreeMap<String, u128>>,
+    /// D-67's eight, registered **once** and unregistered only at shutdown.
     ///
     /// Held from initialization rather than at first use because a host callback has no
     /// observation and therefore no generation to discard by — there is nothing to register
@@ -276,9 +281,13 @@ pub(crate) struct Layer {
 /// a gesture on the shell's loop waits for a store write rather than for a provider.
 pub(crate) struct Held<'a> {
     layer: &'a Layer,
-    /// Whether the first step waits for every lent adapter to come back first — for a call on
-    /// the shell's loop that would otherwise find its account busy with the worker's job.
-    settle_first: bool,
+    /// For a call on the shell's loop: the account whose adapter it needs, checked in its first
+    /// step so that a lent one is refused rather than waited for.
+    refusing: Option<&'a str>,
+    /// Whether the first step found that account lent and refused it — [`SiftStatus::Busy`].
+    ///
+    /// [`SiftStatus::Busy`]: crate::repr::SiftStatus::Busy
+    pub(crate) busy: bool,
 }
 
 impl<'a> Held<'a> {
@@ -286,55 +295,57 @@ impl<'a> Held<'a> {
     pub(crate) fn new(layer: &'a Layer) -> Self {
         Self {
             layer,
-            settle_first: false,
+            refusing: None,
+            busy: false,
         }
     }
 
-    /// For a call that reaches a provider from the shell's loop: its first step waits, with the
-    /// session released, for the job in flight to end — [`Layer::session_settled`] — and the
-    /// rest take the lock as it is, because by then the adapter that is out is its own.
-    pub(crate) fn after_settling(layer: &'a Layer) -> Self {
+    /// For a call that reaches a provider from the shell's loop: its first step finds `account`
+    /// lent or not under the same hold that would lend it, and a lent one ends the call there —
+    /// with [`Held::busy`] set and the refusal remembered — instead of waiting for the job in
+    /// flight on the shell's loop.
+    pub(crate) fn refusing_lent(layer: &'a Layer, account: &'a str) -> Self {
         Self {
             layer,
-            settle_first: true,
+            refusing: Some(account),
+            busy: false,
         }
     }
 }
 
 impl sift_app::Locked for Held<'_> {
     fn with<R>(&mut self, step: impl FnOnce(&mut sift_app::App) -> R) -> Option<R> {
-        let out = {
-            let mut session = if std::mem::take(&mut self.settle_first) {
-                self.layer.session_settled().ok()?
-            } else {
-                self.layer.session.lock().ok()?
-            };
-            step(session.app_mut())
-        };
-        // After every step rather than only the last: a step is where an adapter comes back,
-        // and a waiter re-checks for itself.
-        self.layer.returned.notify_all();
-        Some(out)
+        let mut session = self.layer.session.lock().ok()?;
+        if let Some(account) = self.refusing.take()
+            && self.layer.refuse_if_lent(session.app(), account)
+        {
+            self.busy = true;
+            return None;
+        }
+        Some(step(session.app_mut()))
     }
 }
 
 impl Layer {
-    /// The session, once no account's adapter is out — for a call that needs a provider.
+    /// Whether `account` is lent to a job — and if it is, remember that a call was refused for
+    /// it, so the shell is told when to ask again (D-122). Called under the session, so the
+    /// answer cannot change before the caller acts on it.
     ///
-    /// **Waits for the job in flight, not only its current round trip.** A job borrows an
-    /// account's adapter for its whole length — a sync's turn, every page of every watched
-    /// folder up to its cap, or a flush's one batch — and lets go of the session for each round
-    /// trip, so a call that found the adapter out would otherwise have to be refused. This
-    /// waits with the session released, which is what lets the job reach its held steps and,
-    /// at its last, give the adapter back. The lend spans the job rather than one round trip
-    /// because a folder's cursor is read before a page is asked for and written after it, and
-    /// nothing else may move it in between (D-122). A call that needs no provider takes the session directly
-    /// and never waits here.
-    pub(crate) fn session_settled(&self) -> Result<MutexGuard<'_, Session>, ()> {
-        let session = self.session.lock().map_err(|_| ())?;
-        self.returned
-            .wait_while(session, |s| s.app().any_lent())
-            .map_err(|_| ())
+    /// **Never waits.** Every caller is on the shell's loop, and the job holding the account
+    /// may hold it for a sync's whole turn; waiting for it there is the freeze D-122 exists to
+    /// remove. An account that is not lent — or is not there — is not refused: the call goes on
+    /// and reports whatever it finds.
+    pub(crate) fn refuse_if_lent(&self, app: &sift_app::App, account: &str) -> bool {
+        let Some((name, open)) = app.accounts().find(|(name, _)| name.as_str() == account) else {
+            return false;
+        };
+        if !open.lent {
+            return false;
+        }
+        if let Ok(mut refused) = self.refused.lock() {
+            refused.insert(name.clone(), open.id.as_u128());
+        }
+        true
     }
 
     /// Run `call` — which reaches the shell — only if the layer has not been shut down, and

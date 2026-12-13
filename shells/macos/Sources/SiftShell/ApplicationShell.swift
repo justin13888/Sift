@@ -12,7 +12,7 @@ import ServiceManagement
 /// nothing* — then scroll at scale, then memory, which D-1 itself calls the weakest of the
 /// three and a hypothesis rather than a measurement.
 ///
-/// It owns the tray item, the application menu, notification delivery and D-67's seven host
+/// It owns the tray item, the application menu, notification delivery and D-67's eight host
 /// callbacks. It holds **no view hierarchy, no window, and nothing authoritative** — which is
 /// what makes L3 safe: destroying every window shell loses nothing only the network could
 /// restore.
@@ -1320,7 +1320,7 @@ final class ApplicationShell: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 }
 
-// MARK: - D-67's seven host callbacks
+// MARK: - D-67's eight host callbacks
 //
 // Registered once, at initialization. Not scoped to any view, not cancellable, and they
 // survive the destruction of every window — which is the whole reason they exist rather than
@@ -1384,6 +1384,12 @@ private func hostCallbacks() -> SiftHostCallbacks {
             DispatchQueue.main.async {
                 NewMailNotifier.shared.announce(account: account, delivered: delivered, newest: row)
             }
+        },
+        account_returned: { _, account in
+            // D-122 — the eighth. A call that needed this account's provider was refused while
+            // a sync had it, rather than freezing this loop for the sync's turn (#233). It is
+            // back, so every reader that could not open one of its messages asks again.
+            DispatchQueue.main.async { ApplicationShell.shared.accountReturned(account) }
         }
     )
 }
@@ -1692,6 +1698,13 @@ extension ApplicationShell {
     func refreshAnnunciator() {
         for window in windows { window.refreshChrome() }
         refreshStatusItem()
+    }
+
+    /// D-122 — `account` is back from the job a call was refused for. Every reader, in every
+    /// window kind, asks again for a message of it that it could not open.
+    func accountReturned(_ account: SiftId) {
+        for window in windows { window.accountReturned(account) }
+        for reader in standaloneReaders { reader.accountReturned(account) }
     }
 }
 

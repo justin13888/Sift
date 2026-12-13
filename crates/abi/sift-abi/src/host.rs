@@ -1,7 +1,7 @@
 //! D-67 — the boundary's second direction.
 //!
-//! Everything else on this boundary is the shell asking and the layer answering. These seven
-//! are the layer reaching the shell **on its own initiative**, and they exist because seven
+//! Everything else on this boundary is the shell asking and the layer answering. These eight
+//! are the layer reaching the shell **on its own initiative**, and they exist because eight
 //! requirements need something to happen when no view asked for it.
 //!
 //! # What makes them different from an observation
@@ -11,7 +11,7 @@
 //! any view, it is not cancellable, and it survives the destruction of every window.
 //!
 //! That last property is the whole point. Sift is resident with no window open, and four
-//! of the seven *must* work in exactly that state: the re-authentication prompt (FR-2 —
+//! of the eight *must* work in exactly that state: the re-authentication prompt (FR-2 —
 //! "the one condition that MUST reach the user with no window open"), the restart prompt
 //! when the bundle is replaced (FR-26), a quarantined intent needing attention, and new mail
 //! (FR-23), which exists *for* the case where nobody is looking. A window-scoped mechanism
@@ -23,10 +23,11 @@
 //!
 //! # The set is closed
 //!
-//! **An eighth host callback is an amendment to D-67's table**, not an addition to this
-//! struct — the seventh, new mail, was made exactly that way (#53). D-67 records its own
-//! weakness here — seven entries is enough that one general event channel with an
-//! identified payload would be a smaller surface than seven signatures — and the reason to
+//! **A ninth host callback is an amendment to D-67's table**, not an addition to this
+//! struct — the seventh, new mail, was made exactly that way (#53), and the eighth, an
+//! account back from a job (#233), after it. D-67 records its own weakness here — eight
+//! entries is enough that one general event channel with an identified payload would be a
+//! smaller surface than eight signatures — and the reason to
 //! keep them separate is that a general channel makes the table impossible to enumerate,
 //! which is what "closed" was for.
 //!
@@ -44,7 +45,7 @@ use core::ffi::c_void;
 /// callback. The layer never dereferences it.
 pub type HostContext = *mut c_void;
 
-/// The seven callbacks the shell registers, once, at initialization.
+/// The eight callbacks the shell registers, once, at initialization.
 ///
 /// Every field is required. There is no "optional callback": a shell that cannot destroy
 /// its windows cannot honour L3, and a shell that cannot raise re-authentication has an
@@ -131,6 +132,18 @@ pub struct SiftHostCallbacks {
         delivered: u32,
         newest: SiftRows<'_, SiftMessageRow<'_>>,
     ),
+
+    /// **An account a call was refused for is back** — D-122.
+    ///
+    /// A call that needs an account's provider — opening a body, its source, its attachments,
+    /// writing one, the runtime panel's flush — is refused with `SiftStatus::Busy` while a job
+    /// has that account's adapter out, rather than waiting for the job on the shell's loop.
+    /// This says when to ask again: once per account, on the main-loop hop after the job that
+    /// had it gives it back, and only where something was refused for it.
+    ///
+    /// Why this is not an observation: the calls it answers are not observations, and a
+    /// standalone reader that was refused has none to be told through.
+    pub account_returned: extern "C" fn(HostContext, account: SiftId),
 }
 
 impl core::fmt::Debug for SiftHostCallbacks {
@@ -150,6 +163,7 @@ pub const HOST_CALLBACKS: &[(&str, &str)] = &[
     ("account_condition_changed", "D-49"),
     ("authorization_callback", "D-36"),
     ("new_mail", "FR-23"),
+    ("account_returned", "D-122"),
 ];
 
 #[cfg(test)]
@@ -158,10 +172,10 @@ mod tests {
     use sift_foundation::condition::AccountCondition;
 
     #[test]
-    fn the_table_holds_seven_entries() {
-        // "An eighth host callback is an amendment to this table." Growing the struct
+    fn the_table_holds_eight_entries() {
+        // "A ninth host callback is an amendment to this table." Growing the struct
         // without amending D-67 is the change this notices.
-        assert_eq!(HOST_CALLBACKS.len(), 7);
+        assert_eq!(HOST_CALLBACKS.len(), 8);
     }
 
     #[test]
@@ -176,7 +190,7 @@ mod tests {
     #[test]
     fn the_struct_has_one_field_per_callback_plus_the_context() {
         // Function pointers and the context are all pointer-sized, so the size is a
-        // faithful count. An eighth callback changes this and has to change the table too.
+        // faithful count. A ninth callback changes this and has to change the table too.
         assert_eq!(
             size_of::<SiftHostCallbacks>(),
             size_of::<*const ()>() * (HOST_CALLBACKS.len() + 1)

@@ -176,7 +176,8 @@
  * and no unwind may cross this boundary, so the shell has to be able to tell "this failed
  * in a way the design anticipated" from "this failed in a way it did not". Collapsing
  * them would make every panic look like an ordinary parse failure, which D-47 forbids
- * explicitly.
+ * explicitly. A fourth, [`SiftStatus::Busy`], is a call refused rather than failed: the
+ * shell asks again, which it does not do after a failure.
  */
 typedef enum {
   /**
@@ -195,6 +196,16 @@ typedef enum {
    * as an ordinary failure.
    */
   Panicked = 2,
+  /**
+   * The account the call needs is talking to its provider on the worker's behalf, so
+   * nothing was done and out-parameters are not written — D-122.
+   *
+   * **Refused rather than waited for**, because every entry point that returns this is
+   * called from the shell's main loop, and the job holding the account may take a sync's
+   * whole turn. It is not a failure: asking again succeeds once the account is back, and
+   * the layer says when that is through the `account_returned` host callback (D-67).
+   */
+  Busy = 3,
 } SiftStatus;
 
 /**
@@ -304,7 +315,7 @@ typedef struct {
 } SiftRows_SiftMessageRow;
 
 /**
- * The seven callbacks the shell registers, once, at initialization.
+ * The eight callbacks the shell registers, once, at initialization.
  *
  * Every field is required. There is no "optional callback": a shell that cannot destroy
  * its windows cannot honour L3, and a shell that cannot raise re-authentication has an
@@ -394,6 +405,19 @@ typedef struct {
    * notification is the shell's to ask for.
    */
   void (*new_mail)(HostContext, SiftId account, uint32_t delivered, SiftRows_SiftMessageRow newest);
+  /**
+   * **An account a call was refused for is back** — D-122.
+   *
+   * A call that needs an account's provider — opening a body, its source, its attachments,
+   * writing one, the runtime panel's flush — is refused with `SiftStatus::Busy` while a job
+   * has that account's adapter out, rather than waiting for the job on the shell's loop.
+   * This says when to ask again: once per account, on the main-loop hop after the job that
+   * had it gives it back, and only where something was refused for it.
+   *
+   * Why this is not an observation: the calls it answers are not observations, and a
+   * standalone reader that was refused has none to be told through.
+   */
+  void (*account_returned)(HostContext, SiftId account);
 } SiftHostCallbacks;
 
 /**
@@ -1551,10 +1575,10 @@ SiftStatus sift_set_writes_enabled(SiftApp *app,
  * an out-parameter for a call that has already returned. The flush a person never asked for —
  * the wheel's, once a minute — runs on the worker (#49); this is the panel's deliberate one.
  *
- * It waits first for any job the worker has in flight — a sync's whole turn, not only its
- * current round trip — so that it finds its account's
- * adapter home rather than lent, and then holds the session only across the queue work — its
- * own round trip is made with the session released (D-122).
+ * **Refused as [`SiftStatus::Busy`] where a job has the account's adapter out**, rather than
+ * waiting on the shell's loop for that job's whole turn; the `account_returned` host callback
+ * says when to ask again. Otherwise it holds the session only across the queue work — its own
+ * round trip is made with the session released (D-122).
  *
  * # Safety
  * `app` and `out` must be valid; `label` must point to `label_len` bytes of UTF-8.

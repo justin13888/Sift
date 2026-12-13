@@ -256,11 +256,14 @@ final class RuntimePanel: NSWindowController {
     @objc private func send() {
         guard let chosen = selected() else { return }
         var flushed = SiftFlush()
-        let ok = SiftText.withBytes(chosen.name) { ptr, len in
-            sift_flush_account(UnsafeMutablePointer(app), ptr, len, &flushed) == Ok
+        let status = SiftText.withBytes(chosen.name) { ptr, len in
+            sift_flush_account(UnsafeMutablePointer(app), ptr, len, &flushed)
         }
-        guard ok else {
-            summary.stringValue = "Sift could not send anything for this account."
+        guard status == Ok else {
+            // D-122: refused rather than waited for while a sync has the account's connection.
+            summary.stringValue = status == Busy
+                ? "This account is syncing. Nothing was sent; try again when it finishes."
+                : "Sift could not send anything for this account."
             return
         }
         refresh()

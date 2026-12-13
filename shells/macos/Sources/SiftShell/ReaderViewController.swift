@@ -503,6 +503,16 @@ final class ReaderViewController: NSViewController {
     /// The token of the document on screen, for the consent calls above.
     private var openToken: String?
 
+    /// D-122 — `account` is back from the job a call was refused for (#233). A message of that
+    /// account whose body could not be opened is asked for again; a body on screen is left
+    /// alone, so this never re-renders what is already showing.
+    func accountReturned(_ account: SiftId) {
+        _ = view
+        guard let showing, showing.account.same(as: account), let openApp, openToken == nil
+        else { return }
+        show(showing, app: openApp)
+    }
+
     /// The list's selection, handed to the reader — every time the list delivers, not only
     /// when the person picks a row.
     ///
@@ -601,7 +611,11 @@ final class ReaderViewController: NSViewController {
             // FR-9: a body that cannot be rendered degrades to a stated absence rather than
             // to a blank pane, because a blank pane is indistinguishable from a bug.
             failure.isHidden = false
-            failure.stringValue = "This message could not be displayed."
+            // D-122: Busy is a refusal, not a failure. The account is mid-sync, and
+            // `accountReturned` opens the message again as soon as the job gives it back.
+            failure.stringValue = status == Busy
+                ? "Syncing this account. The message will appear in a moment."
+                : "This message could not be displayed."
             sealedNotice.isHidden = true
             // No text either: the failure stands in for every view, so the toggles are off.
             // The menu acts on an open message, and a body that failed to open is not one.

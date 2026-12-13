@@ -89,7 +89,7 @@ A thread-local last-error is the one worth naming, because it is conventional in
 thread — so a last-error is *nearly* safe, which is worse than either safe or unsafe. The convention that
 is correct only while a rule elsewhere holds is the convention that breaks when that rule is relaxed.
 
-**The status distinguishes three things, and the third is why this is a requirement rather than a
+**The status distinguishes three outcomes, and the third is why this is a requirement rather than a
 style.** An operation may succeed; it may fail in an identified way, in which case the failure is an
 identified state the shell renders — the section below says who owns those; or it may have been
 terminated by a caught panic. [D-47](overview.md) requires that a caught panic *"MUST NOT be silently
@@ -97,6 +97,11 @@ absorbed as an ordinary parse failure"* and that it be counted per subsystem —
 collapses it into the same status as an ordinary failure, the count is unobtainable at exactly the layer
 where a shell would otherwise report the defect. A caught panic is therefore its own status value,
 everywhere.
+
+**A fourth value is a refusal, not an outcome.** A call that needs an account's provider while a job has
+that account's adapter is refused as *busy* under [D-122](lifecycle.md): nothing was done, it is not a
+failure to render, and the shell asks again when the eighth host callback below says the account is
+back.
 
 ### Strings are UTF-8 with an explicit length, and are never NUL-terminated
 
@@ -228,7 +233,7 @@ reach a toolkit directly.
 
 **Why anything is needed at all.** The protocol as previously stated is entirely shell-initiated: the
 shells *"send intents and requests and receive prepared view models"*, and every callback answers an
-observation the shell registered. Seven things in this design are core-initiated and answer no observation,
+observation the shell registered. Eight things in this design are core-initiated and answer no observation,
 and each of them is a requirement rather than a convenience:
 
 | Event | Requirement | Why no observation can carry it |
@@ -240,6 +245,7 @@ and each of them is a requirement rather than a convenience:
 | The account condition changed | [D-49](../runtime/failure-model.md) | The annunciator must reach the user with no window open, by that decision's own rule |
 | An authorization callback arrived | [D-36](../security/credentials.md) | The platform delivers it to the process, not to a view |
 | New mail arrived | [FR-23](ui-shell.md) | The scheduler's tick brings it in with nobody looking, and a notification exists for exactly the state in which no window is open |
+| An account a gesture was refused for is back | [D-122](lifecycle.md) | The refused calls are not observations, and a standalone reader that was refused has none to be told through |
 
 **The seventh entry was added by amendment**, as this section requires. FR-23's notification had an
 activation half from the start and no delivery half: nothing could tell a shell that an account had
@@ -252,6 +258,12 @@ number of accounts rather than by how long the shell's loop was away. Activation
 from the platform carrying only identifiers, so the boundary also answers a message's list row by
 identity alone, which is what makes the reader addressable from a cold start.
 
+**The eighth entry was added by amendment** as well (#233). D-122 refuses a gesture that needs an
+account's provider while a job has that account's adapter out, rather than letting the shell's loop wait
+for the job; a refusal is only half an answer unless something says when to ask again. The entry carries
+the account, and is called once per refused account on the first main-loop hop that finds its adapter
+home — never for an account nothing was refused for, so it costs nothing at idle.
+
 **Why a closed registered set rather than a general channel.** Every one of these is a case where the
 core must reach the *application*, not a view, so the natural implementation is for the core to hold
 something toolkit-shaped — and that is the one thing [presentation layer](presentation-layer.md) forbids,
@@ -260,7 +272,7 @@ two-shell economics rests on. Registering callbacks inverts it: the shell hands 
 pointers, the layer knows nothing about what they do, and the toolkit stays entirely above the boundary.
 
 Keeping the set **closed and enumerated here** is what stops it becoming the general escape hatch that
-dissolves the command-and-view-model shape. An eighth host callback is an amendment to this table, which
+dissolves the command-and-view-model shape. A ninth host callback is an amendment to this table, which
 is the same discipline [mutations](../mail/mutations.md) applies to FR-13's intent set.
 
 **They are delivered under D-48's rules like everything else** — on the main loop, non-reentrant — with
@@ -272,10 +284,10 @@ shutdown. This is why they are not cancellable, and why cancellability would be 
 **What it costs:** a second shape on a boundary D-17 wants narrow, and a set that will be under pressure
 to grow every time something in the core wants to tell somebody.
 
-**Contestable because:** seven entries is enough that a general event channel with an identified payload
-would be a smaller surface than seven signatures, and would fold neatly into the
+**Contestable because:** eight entries is enough that a general event channel with an identified payload
+would be a smaller surface than eight signatures, and would fold neatly into the
 [state register](state-register.md)'s identified-and-parameterized shape. That design is
-better if the set grows and worse while it is small, because it replaces seven checked signatures with one
+better if the set grows and worse while it is small, because it replaces eight checked signatures with one
 that carries a discriminant — reintroducing exactly the runtime dispatch D-66 refused.
 
 ## Ownership
