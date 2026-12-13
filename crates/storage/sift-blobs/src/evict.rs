@@ -24,6 +24,12 @@ pub struct Entry {
     pub message: u128,
     pub bytes: u64,
     pub last_used_millis: u64,
+    /// The message is held only in Archive or Trash, or in no folder at all.
+    ///
+    /// D-102 evicts these **before** anything least-recently-used: mail a person has put
+    /// away is the mail they are least likely to open again, and when they do, it is an
+    /// ordinary FR-12 "not cached" fetch rather than a loss.
+    pub retired: bool,
     /// D-102 spares these. **The cache must not evict what the queue still refers to** —
     /// the queue is the one thing in an account that outlives the cache, and a compensation
     /// that cannot find its message is an undo that silently does nothing.
@@ -80,9 +86,9 @@ pub fn evict_to_budget(entries: &[Entry], budget: u64, low_water: f64) -> Pass {
         return pass;
     }
 
-    // Least-recently-used, among what may be evicted at all.
+    // Retired first, then least-recently-used, among what may be evicted at all.
     let mut candidates: Vec<&Entry> = entries.iter().filter(|e| !e.is_spared()).collect();
-    candidates.sort_by_key(|e| e.last_used_millis);
+    candidates.sort_by_key(|e| (!e.retired, e.last_used_millis));
 
     let mut remaining = total;
     for e in candidates {
@@ -100,6 +106,24 @@ pub fn evict_to_budget(entries: &[Entry], budget: u64, low_water: f64) -> Pass {
         pass.over_budget_by == 0 || spared > 0,
         "over budget with nothing spared means the pass did not run"
     );
+    pass
+}
+
+/// NFR-14's other half: everything last used before `cutoff_millis`, whatever the budget.
+///
+/// The budget is "90 days or 2 GB, **whichever binds first**", so age evicts on its own and
+/// does not wait for the byte budget to be reached. The spared set is spared here too: an
+/// intent or an open reader outranks the calendar exactly as it outranks the byte count.
+#[must_use]
+pub fn evict_expired(entries: &[Entry], cutoff_millis: u64) -> Pass {
+    let mut pass = Pass::default();
+    for e in entries
+        .iter()
+        .filter(|e| !e.is_spared() && e.last_used_millis < cutoff_millis)
+    {
+        pass.evicted.push(e.message);
+        pass.freed_bytes += e.bytes;
+    }
     pass
 }
 
@@ -170,6 +194,7 @@ mod tests {
             message,
             bytes,
             last_used_millis: last_used,
+            retired: false,
             has_queued_intent: false,
             is_open_in_a_reader: false,
         }
@@ -190,6 +215,29 @@ mod tests {
             Some(&2),
             "the oldest was not evicted first"
         );
+    }
+
+    #[test]
+    fn a_retired_message_goes_before_a_less_recently_used_one() {
+        // D-102: mail held only in Archive or Trash is the mail least likely to be read again,
+        // so it is taken first even where something else was opened longer ago.
+        let mut retired = entry(1, 50, 900);
+        retired.retired = true;
+        let entries = [retired, entry(2, 50, 100), entry(3, 50, 200)];
+        let pass = evict_to_budget(&entries, 100, 0.8);
+        assert_eq!(pass.evicted.first(), Some(&1), "{pass:?}");
+        assert_eq!(pass.evicted.get(1), Some(&2), "then least recently used");
+    }
+
+    #[test]
+    fn age_evicts_whatever_the_budget_and_spares_what_is_live() {
+        // "Whichever binds first": far under the byte budget, ninety days still binds.
+        let mut open = entry(3, 10, 5);
+        open.is_open_in_a_reader = true;
+        let entries = [entry(1, 10, 5), entry(2, 10, 500), open];
+        let pass = evict_expired(&entries, 100);
+        assert_eq!(pass.evicted, vec![1]);
+        assert_eq!(pass.freed_bytes, 10);
     }
 
     #[test]
