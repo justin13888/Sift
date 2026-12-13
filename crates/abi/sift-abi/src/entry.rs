@@ -9376,6 +9376,16 @@ mod tests {
                 1
             );
             assert_eq!(session.app().resources.live_documents(), 1);
+            // The fetch kept the body; forgotten here so the newer request waits for the job as
+            // the older did, rather than being answered from the cache at once.
+            session
+                .app_mut()
+                .account("mail")
+                .expect("open")
+                .store
+                .store
+                .execute("DELETE FROM body_cache", [])
+                .expect("forgotten");
         }
         assert_eq!(heard.count(), 0);
 
