@@ -213,6 +213,7 @@ pub unsafe extern "C" fn sift_initialize(
                 search: std::sync::Mutex::new(crate::layer::SearchResult::default()),
                 search_generation: std::sync::atomic::AtomicU64::new(0),
                 server_search: std::sync::Mutex::new(crate::layer::ServerSearch::default()),
+                sign_in: std::sync::Mutex::new(crate::layer::SignIn::default()),
                 worker: std::sync::OnceLock::new(),
                 live: std::sync::Mutex::new(true),
             });
@@ -1116,23 +1117,32 @@ pub unsafe extern "C" fn sift_complete_authorization(
 }
 
 /// FR-1 — add an account of a kind reached at a server the person names, as a user name with a
-/// password.
+/// password, **once the server has accepted them** (#248).
 ///
 /// `kind` is one a [`sift_providers`] row handed out with `takes_password` set. The server
 /// address is what the person typed: an HTTPS address with a host and at most a port, which
-/// the layer normalises — a plain `http` address is refused. The password goes to the
-/// credential store and nowhere else (NFR-23), and the account starts read-only (D-110).
+/// the layer normalises — a plain `http` address is refused.
 ///
-/// **It returns without touching the network**, so the main thread never waits on a server.
-/// Nothing is sent until the account is synced — ask for that with [`sift_sync_account`],
-/// which runs on the worker — and a password the server refuses then arrives as *needs
-/// authentication*, through D-48's hop like every other condition.
+/// **Two answers.** The return is about what was typed: `Ok` means it was usable and the
+/// server is being asked; `Failed` means the kind is not added by password, the address, user
+/// name or password is unusable, or the label is taken — nothing is sent and nothing is
+/// stored. The server's answer arrives later through `callback`, on the shell's main loop
+/// (D-48), with one of the `SIFT_SIGN_IN_*` outcomes: the main loop never waits on the
+/// network for it.
 ///
-/// `Failed` where the kind is not added by password, the address, user name or password is
-/// unusable, the label is taken, or the account could not be stored.
+/// **On the worker, the server is asked first** — its session discovered as this user, with
+/// the application released (D-122) — and only once it has accepted the sign-in is the
+/// account created and the password written to the credential store (D-88, NFR-23). A sign-in
+/// the server did not accept adds nothing and stores nothing. The account starts read-only
+/// (D-110); ask for its first sync with [`sift_sync_account`] once the answer says it was
+/// added.
+///
+/// One sign-in at a time: a newer call, or [`sift_cancel_sign_in`], supersedes one still being
+/// checked, and a superseded sign-in neither answers nor adds its account.
 ///
 /// # Safety
-/// `app` and `out` must be valid; every string must point to its length in UTF-8.
+/// `app` must be valid; every string must point to its length in UTF-8. `context` must stay
+/// valid until the answer arrives or [`sift_cancel_sign_in`] returns.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn sift_add_password_account(
     app: *mut SiftApp,
@@ -1146,27 +1156,113 @@ pub unsafe extern "C" fn sift_add_password_account(
     password_len: usize,
     display_name: *const u8,
     display_name_len: usize,
-    out: *mut SiftId,
+    callback: SiftSignInCallback,
+    context: *mut c_void,
 ) -> SiftStatus {
-    unsafe {
-        guard_out(out, || {
-            let kind = sift_app::authorize::kind(borrowed(kind, kind_len)?).ok_or(())?;
-            let server = borrowed(server, server_len)?;
-            let username = borrowed(username, username_len)?;
-            let password = borrowed(password, password_len)?;
-            let display_name = borrowed(display_name, display_name_len)?;
-            let layer = layer(app).ok_or(())?;
-            // Scoped, because `rearm_accounts` takes this same lock.
-            let id = {
-                let mut session = layer.session.lock().map_err(|_| ())?;
-                session
-                    .app_mut()
-                    .add_password_account(display_name, kind, server, username, password)
-                    .map_err(|_| ())?
-            };
-            rearm_accounts(layer);
-            Ok(SiftId::from_u128(id.as_u128()))
-        })
+    guard(|| {
+        // SAFETY: the caller's obligation, for every string here.
+        let (kind, server, username, password, display_name) = unsafe {
+            (
+                sift_app::authorize::kind(borrowed(kind, kind_len)?).ok_or(())?,
+                borrowed(server, server_len)?,
+                borrowed(username, username_len)?,
+                borrowed(password, password_len)?,
+                borrowed(display_name, display_name_len)?,
+            )
+        };
+        // SAFETY: as above.
+        let layer = (unsafe { layer(app) }).ok_or(())?;
+        // Read and refused under the session, which is store work and no round trip.
+        let sign_in = {
+            let session = layer.session.lock().map_err(|_| ())?;
+            session
+                .app()
+                .prepare_password_account(display_name, kind, server, username, password)
+                .map_err(|_| ())?
+        };
+        {
+            let mut pending = layer.sign_in.lock().map_err(|_| ())?;
+            pending.generation += 1;
+            let generation = pending.generation;
+            pending.request = Some((generation, sign_in));
+            pending.sink = Some(crate::layer::SignInSink {
+                generation,
+                callback,
+                context: context as usize,
+            });
+            pending.done = None;
+        }
+        if layer.dispatch(crate::layer::Job::SignIn) {
+            Ok(())
+        } else {
+            Err(())
+        }
+    })
+}
+
+/// Stop waiting for a password sign-in — the add window closed, or the person went back.
+///
+/// After this returns no answer is delivered, so a shell may free the context it handed
+/// [`sift_add_password_account`]; and a sign-in whose server has not yet answered **adds no
+/// account** when it does. A sign-in already added before this call stays added — the
+/// account list says so. Synchronous for the reason [`sift_cancel_search`] is.
+///
+/// # Safety
+/// `app` must be valid.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sift_cancel_sign_in(app: *mut SiftApp) -> SiftStatus {
+    guard(|| {
+        // SAFETY: the caller's obligation.
+        let layer = (unsafe { layer(app) }).ok_or(())?;
+        let mut pending = layer.sign_in.lock().map_err(|_| ())?;
+        pending.generation += 1;
+        pending.request = None;
+        pending.sink = None;
+        pending.done = None;
+        Ok(())
+    })
+}
+
+/// The answer to [`sift_add_password_account`], delivered on the shell's main loop.
+///
+/// `outcome` is one of the `SIFT_SIGN_IN_*` values. `account` is the account added, zero
+/// unless the outcome is [`SIFT_SIGN_IN_ADDED`]. `address` is the mailbox address the server
+/// stated — empty where it stated none, which is not a failure. Valid for the callback only
+/// (D-66). D-48's rule holds inside: receive, record, return.
+pub type SiftSignInCallback =
+    extern "C" fn(context: *mut c_void, outcome: u32, account: SiftId, address: SiftStr<'_>);
+
+/// The server accepted the sign-in, and the account was added.
+pub const SIFT_SIGN_IN_ADDED: u32 = 0;
+/// The server's host name did not resolve — a typing mistake, or a name only a VPN or another
+/// network resolves.
+pub const SIFT_SIGN_IN_NAME_UNRESOLVED: u32 = 1;
+/// The name resolved and no connection could be made, or it ended before an answer.
+pub const SIFT_SIGN_IN_UNREACHABLE: u32 = 2;
+/// The server's certificate is not trusted by the platform (D-30).
+pub const SIFT_SIGN_IN_CERTIFICATE_UNTRUSTED: u32 = 3;
+/// Something answered, but not as a mail server of the kind chosen.
+pub const SIFT_SIGN_IN_NOT_A_SERVER: u32 = 4;
+/// The server refused the user name and password.
+pub const SIFT_SIGN_IN_PASSWORD_REFUSED: u32 = 5;
+/// The server answered with trouble of its own, or asked for time.
+pub const SIFT_SIGN_IN_SERVER_TROUBLE: u32 = 6;
+/// The server accepted the sign-in, and the account or its password could not be stored.
+pub const SIFT_SIGN_IN_NOT_STORED: u32 = 7;
+/// Anything else.
+pub const SIFT_SIGN_IN_FAILED: u32 = 8;
+
+/// The wire value of a failed check.
+const fn sign_in_outcome(check: sift_app::signin::ServerCheck) -> u32 {
+    use sift_app::signin::ServerCheck;
+    match check {
+        ServerCheck::NameUnresolved => SIFT_SIGN_IN_NAME_UNRESOLVED,
+        ServerCheck::Unreachable => SIFT_SIGN_IN_UNREACHABLE,
+        ServerCheck::CertificateUntrusted => SIFT_SIGN_IN_CERTIFICATE_UNTRUSTED,
+        ServerCheck::NotAServer => SIFT_SIGN_IN_NOT_A_SERVER,
+        ServerCheck::PasswordRefused => SIFT_SIGN_IN_PASSWORD_REFUSED,
+        ServerCheck::ServerTrouble => SIFT_SIGN_IN_SERVER_TROUBLE,
+        ServerCheck::Other => SIFT_SIGN_IN_FAILED,
     }
 }
 
@@ -2602,6 +2698,17 @@ pub extern "C" fn sift_run_scheduled(ticket: u64) {
                 deliver_search(layer);
                 Ok(())
             }
+            crate::layer::Task::SignedIn { layer } => {
+                if layer == 0 {
+                    return Ok(());
+                }
+                // SAFETY: as above.
+                let layer = unsafe { &*(layer as *const Layer) };
+                // An account added is a condition to announce before the answer that says so.
+                deliver(layer);
+                deliver_sign_in(layer);
+                Ok(())
+            }
         }
     });
 }
@@ -2663,6 +2770,100 @@ fn search_now(layer: &Layer) {
             },
         );
     });
+}
+
+/// FR-1's sign-in, on the worker: ask the server, add the account it accepted, and hop the
+/// answer to the shell's loop (#248).
+///
+/// **The round trip is made with the application released** — D-122 — so a gesture on the
+/// shell's loop meanwhile waits for nothing. The add that follows is store work, taken under
+/// the session and under the sign-in's own lock, so a cancellation either comes first and
+/// nothing is added, or comes after and finds the account already there.
+fn sign_in_now(layer: &Layer) {
+    let Some((generation, sign_in)) = layer
+        .sign_in
+        .lock()
+        .ok()
+        .and_then(|mut pending| pending.request.take())
+    else {
+        return;
+    };
+    let answer = match sign_in.check() {
+        Err(check) => crate::layer::SignInAnswer {
+            outcome: sign_in_outcome(check),
+            ..crate::layer::SignInAnswer::default()
+        },
+        Ok(checked) => {
+            let address = checked.address().unwrap_or_default().to_owned();
+            let added = {
+                let Ok(pending) = layer.sign_in.lock() else {
+                    return;
+                };
+                // Superseded or cancelled while the server was asked: the person has moved
+                // on, so nothing is added and nothing is stored.
+                if pending.generation != generation {
+                    return;
+                }
+                layer.session.lock().ok().and_then(|mut session| {
+                    session.app_mut().add_checked_password_account(checked).ok()
+                })
+            };
+            match added {
+                Some(id) => {
+                    // A real account is the one that most needs polling (see the sign-in by
+                    // browser). The wheel is armed through the shell, so only while it is here.
+                    layer.while_live(|| rearm_accounts(layer));
+                    crate::layer::SignInAnswer {
+                        outcome: SIFT_SIGN_IN_ADDED,
+                        account: id.as_u128(),
+                        address,
+                    }
+                }
+                None => crate::layer::SignInAnswer {
+                    outcome: SIFT_SIGN_IN_NOT_STORED,
+                    ..crate::layer::SignInAnswer::default()
+                },
+            }
+        }
+    };
+    if let Ok(mut pending) = layer.sign_in.lock() {
+        if pending.generation != generation {
+            return;
+        }
+        pending.done = Some((generation, answer));
+    }
+    layer.while_live(|| {
+        crate::layer::post(
+            layer,
+            Task::SignedIn {
+                layer: core::ptr::from_ref(layer) as usize,
+            },
+        );
+    });
+}
+
+/// Hand a sign-in's answer to the shell that asked, if it is still the current one. Taken
+/// whole and the lock released before the callback, for the reason [`deliver`] gives.
+fn deliver_sign_in(layer: &Layer) {
+    let (answer, sink) = {
+        let Ok(mut pending) = layer.sign_in.lock() else {
+            return;
+        };
+        let Some((generation, answer)) = pending.done.take() else {
+            return;
+        };
+        let Some(sink) = pending.sink.filter(|s| s.generation == generation) else {
+            return;
+        };
+        pending.sink = None;
+        (answer, sink)
+    };
+    (sink.callback)(
+        sink.context as *mut c_void,
+        answer.outcome,
+        SiftId::from_u128(answer.account),
+        SiftStr::new(&answer.address),
+    );
 }
 
 /// Hand the server half's answer to the shell that asked, if it is still the current search.
@@ -2747,6 +2948,10 @@ fn run_job(layer: &Layer, job: crate::layer::Job) {
         // server half is that machinery reaching further.
         crate::layer::Job::Search => {
             sift_alloc::tagged(Subsystem::Index, || search_now(layer));
+        }
+        // A sign-in is an adapter's conversation, as a revocation is.
+        crate::layer::Job::SignIn => {
+            sift_alloc::tagged(Subsystem::Adapters, || sign_in_now(layer));
         }
         // **Not under the session, and not reported.** It touches nothing the session holds —
         // the account is already gone — so taking the lock would only make a gesture wait on
@@ -4848,16 +5053,34 @@ mod tests {
             .collect()
     }
 
-    fn add_password_account(
+    /// Sign-in answers, copied out of the callback the way a shell copies them.
+    type SignIns = std::sync::Mutex<Vec<(u32, u128, String)>>;
+
+    extern "C" fn record_sign_in(
+        context: *mut c_void,
+        outcome: u32,
+        account: SiftId,
+        address: SiftStr<'_>,
+    ) {
+        // SAFETY: every test hands a leaked `SignIns` as the context.
+        let answers = unsafe { &*(context as *const SignIns) };
+        answers
+            .lock()
+            .expect("answers")
+            .push((outcome, account.to_u128(), text(address)));
+    }
+
+    /// Begin a password sign-in, answering into `answers`.
+    fn begin_password_account(
         app: *mut SiftApp,
         kind: &str,
         server: &str,
         username: &str,
         password: &str,
         label: &str,
-    ) -> Result<SiftId, SiftStatus> {
-        let mut id = SiftId::from_u128(0);
-        let status = unsafe {
+        answers: &'static SignIns,
+    ) -> SiftStatus {
+        unsafe {
             sift_add_password_account(
                 app,
                 kind.as_ptr(),
@@ -4870,14 +5093,50 @@ mod tests {
                 password.len(),
                 label.as_ptr(),
                 label.len(),
-                &raw mut id,
+                record_sign_in,
+                core::ptr::from_ref(answers).cast_mut().cast(),
             )
-        };
-        if status == SiftStatus::Ok {
-            Ok(id)
-        } else {
-            Err(status)
         }
+    }
+
+    /// Sign in, wait for the worker, and return the one answer — or the refusal of what was
+    /// typed, where nothing was asked.
+    fn add_password_account(
+        app: *mut SiftApp,
+        kind: &str,
+        server: &str,
+        username: &str,
+        password: &str,
+        label: &str,
+    ) -> Result<(u32, u128, String), SiftStatus> {
+        let answers: &'static SignIns = Box::leak(Box::default());
+        let status = begin_password_account(app, kind, server, username, password, label, answers);
+        if status != SiftStatus::Ok {
+            return Err(status);
+        }
+        settle(app);
+        let mut answers = answers.lock().expect("answers");
+        assert_eq!(answers.len(), 1, "{answers:?}");
+        Ok(answers.remove(0))
+    }
+
+    /// Put `connect` behind every server sign-in, where a test cannot reach a server.
+    fn connect_servers_with(app: *mut SiftApp, connect: sift_app::signin::ServerConnect) {
+        unsafe { layer(app) }
+            .expect("a live layer")
+            .session
+            .lock()
+            .expect("session")
+            .app_mut()
+            .connect_servers_with(connect);
+    }
+
+    /// A server that answers its session: the register's recorded one.
+    fn replayed_servers(app: *mut SiftApp) {
+        connect_servers_with(
+            app,
+            std::sync::Arc::new(|descriptor, _, _, _| Ok(descriptor.replayed())),
+        );
     }
 
     #[test]
@@ -4907,14 +5166,16 @@ mod tests {
 
     #[test]
     fn an_account_added_by_password_is_listed_read_only_and_takes_a_new_password() {
-        let app = start_configured("", "net.justinchung.sift");
+        let app = start(run_inline, ignored_root());
+        replayed_servers(app);
         let kind = password_providers(app)[0].0.clone();
 
-        // HTTPS only, and a browser kind or an invented one is not added this way.
+        // HTTPS only, and a browser kind or an invented one is not added this way. Refused at
+        // once, with nothing asked and no answer to come.
         for (kind, server) in [
-            (kind.as_str(), "http://mail.example.test"),
+            (kind.as_str(), "http://mail.example.com"),
             (kind.as_str(), ""),
-            ("not-a-kind", "mail.example.test"),
+            ("not-a-kind", "mail.example.com"),
         ] {
             assert_eq!(
                 add_password_account(app, kind, server, "someone", "a-password", "home"),
@@ -4924,7 +5185,7 @@ mod tests {
         }
         if let Some(browser) = kinds().first() {
             assert_eq!(
-                add_password_account(app, browser, "mail.example.test", "u", "p", "home"),
+                add_password_account(app, browser, "mail.example.com", "u", "p", "home"),
                 Err(SiftStatus::Failed)
             );
         }
@@ -4933,21 +5194,29 @@ mod tests {
             "a refused sign-in added an account"
         );
 
-        let id = add_password_account(
+        let (outcome, id, address) = add_password_account(
             app,
             &kind,
-            "mail.example.test",
+            "mail.example.com",
             "someone",
             "a-password",
             "home",
         )
-        .expect("added");
+        .expect("asked");
+        assert_eq!(outcome, SIFT_SIGN_IN_ADDED);
+        assert_ne!(id, 0);
+        assert_eq!(address, "", "the recorded session states no address");
         let listed = accounts(app);
         assert_eq!(listed.len(), 1);
         assert_eq!(listed[0].0, "home");
         assert_eq!(listed[0].1, kind);
         assert!(!listed[0].2, "D-110: it starts read-only");
-        assert_ne!(id.to_u128(), 0);
+
+        // The label is taken now, so a second sign-in under it is refused before asking.
+        assert_eq!(
+            add_password_account(app, &kind, "mail.example.com", "u", "p", "home"),
+            Err(SiftStatus::Failed)
+        );
 
         let password = "another-password";
         let set = |label: &str| unsafe {
@@ -4964,7 +5233,172 @@ mod tests {
         assert_eq!(unsafe { sift_shutdown(app) }, SiftStatus::Ok);
     }
 
-    /// Every account, as `(label, kind, writes_enabled)`.
+    /// A server whose every exchange fails as `reason`.
+    struct Failing(sift_provider::adapter::Reason);
+
+    #[derive(Debug)]
+    struct Fault;
+
+    impl core::fmt::Display for Fault {
+        fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+            f.write_str("fault")
+        }
+    }
+
+    impl sift_provider::adapter::Adapter for Failing {
+        type Error = Fault;
+        fn capabilities(&self) -> &sift_provider::capability::Capabilities {
+            static TABLE: std::sync::OnceLock<sift_provider::capability::Capabilities> =
+                std::sync::OnceLock::new();
+            TABLE.get_or_init(|| {
+                sift_app::authorize::password_kinds()
+                    .next()
+                    .expect("a password kind")
+                    .replayed()
+                    .capabilities()
+                    .clone()
+            })
+        }
+        fn enumerate_folders(&self) -> Result<Vec<sift_provider::adapter::RemoteFolder>, Fault> {
+            Err(Fault)
+        }
+        fn delta(
+            &self,
+            _: &sift_provider::adapter::RemoteFolderId,
+            _: Option<&sift_provider::adapter::Cursor>,
+        ) -> Result<sift_provider::adapter::Delta, Fault> {
+            Err(Fault)
+        }
+        fn fetch_envelopes(
+            &self,
+            _: &[sift_provider::adapter::RemoteMessageId],
+        ) -> Result<Vec<sift_provider::adapter::Envelope>, Fault> {
+            Err(Fault)
+        }
+        fn structure(
+            &self,
+            _: &sift_provider::adapter::RemoteMessageId,
+        ) -> Result<Vec<sift_provider::adapter::PartDescriptor>, Fault> {
+            Err(Fault)
+        }
+        fn fetch_part(
+            &self,
+            _: &sift_provider::adapter::RemoteMessageId,
+            _: &str,
+        ) -> Result<Vec<u8>, Fault> {
+            Err(Fault)
+        }
+        fn apply(
+            &self,
+            _: &[sift_provider::adapter::WireMutation],
+        ) -> Result<Vec<sift_provider::adapter::MutationOutcome>, Fault> {
+            Err(Fault)
+        }
+        fn watch(&self, _: &[sift_provider::adapter::RemoteFolderId]) -> Result<(), Fault> {
+            Err(Fault)
+        }
+        fn search(
+            &self,
+            _: &[sift_provider::adapter::SearchTerm],
+            _: usize,
+        ) -> Result<Vec<sift_provider::adapter::RemoteMessageId>, Fault> {
+            Err(Fault)
+        }
+        fn classify(&self, _: &Fault) -> sift_provider::adapter::Failure {
+            sift_provider::adapter::Failure::Transient
+        }
+        fn reason(&self, _: &Fault) -> sift_provider::adapter::Reason {
+            self.0
+        }
+        fn mailbox_address(&self) -> Result<Option<String>, Fault> {
+            Err(Fault)
+        }
+    }
+
+    /// #248: every way a server can fail a sign-in comes back through the callback as the
+    /// outcome the add window words, the account is not added, and no password is stored —
+    /// there is no account to store it under.
+    #[test]
+    fn a_sign_in_the_server_does_not_accept_answers_why_and_adds_nothing() {
+        use sift_provider::adapter::Reason;
+        let app = start(run_inline, ignored_root());
+        let kind = password_providers(app)[0].0.clone();
+        for (reason, outcome) in [
+            (Reason::NameUnresolved, SIFT_SIGN_IN_NAME_UNRESOLVED),
+            (Reason::Unreachable, SIFT_SIGN_IN_UNREACHABLE),
+            (Reason::NoAnswer, SIFT_SIGN_IN_UNREACHABLE),
+            (
+                Reason::CertificateUntrusted,
+                SIFT_SIGN_IN_CERTIFICATE_UNTRUSTED,
+            ),
+            (Reason::Status(404), SIFT_SIGN_IN_NOT_A_SERVER),
+            (Reason::Malformed, SIFT_SIGN_IN_NOT_A_SERVER),
+            (Reason::CredentialRejected, SIFT_SIGN_IN_PASSWORD_REFUSED),
+            (Reason::Status(502), SIFT_SIGN_IN_SERVER_TROUBLE),
+            (Reason::Unstated, SIFT_SIGN_IN_FAILED),
+        ] {
+            connect_servers_with(
+                app,
+                std::sync::Arc::new(move |_, _, _, _| Ok(Box::new(Failing(reason)))),
+            );
+            let answer = add_password_account(
+                app,
+                &kind,
+                "mail.example.com",
+                "someone",
+                "a-password",
+                "home",
+            )
+            .expect("what was typed is usable");
+            assert_eq!(answer, (outcome, 0, String::new()), "{reason:?}");
+            assert!(accounts(app).is_empty(), "{reason:?}: an account was added");
+        }
+        assert_eq!(unsafe { sift_shutdown(app) }, SiftStatus::Ok);
+    }
+
+    /// A sign-in cancelled while its server is being asked neither answers nor adds — the
+    /// person closed the window that asked.
+    #[test]
+    fn a_cancelled_sign_in_neither_answers_nor_adds() {
+        let app = start(run_inline, ignored_root());
+        let kind = password_providers(app)[0].0.clone();
+        // The server answers only once the test says so, so the cancel lands while it is
+        // being asked.
+        let (go, wait) = std::sync::mpsc::channel::<()>();
+        let wait = std::sync::Mutex::new(wait);
+        connect_servers_with(
+            app,
+            std::sync::Arc::new(move |descriptor, _, _, _| {
+                let _ = wait.lock().expect("wait").recv();
+                Ok(descriptor.replayed())
+            }),
+        );
+        let answers: &'static SignIns = Box::leak(Box::default());
+        let status = begin_password_account(
+            app,
+            &kind,
+            "mail.example.com",
+            "someone",
+            "a-password",
+            "home",
+            answers,
+        );
+        assert_eq!(status, SiftStatus::Ok);
+        assert_eq!(unsafe { sift_cancel_sign_in(app) }, SiftStatus::Ok);
+        go.send(()).expect("the worker is asking");
+        settle(app);
+
+        assert!(
+            answers.lock().expect("answers").is_empty(),
+            "a cancelled sign-in answered"
+        );
+        assert!(
+            accounts(app).is_empty(),
+            "a cancelled sign-in added its account"
+        );
+        assert_eq!(unsafe { sift_shutdown(app) }, SiftStatus::Ok);
+    }
+
     fn accounts(app: *mut SiftApp) -> Vec<(String, String, bool)> {
         let mut out = SiftRows::new(&[]);
         assert_eq!(unsafe { sift_accounts(app, &raw mut out) }, SiftStatus::Ok);

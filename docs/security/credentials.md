@@ -29,9 +29,15 @@ HTTPS only, verified through the OS trust store (D-30): a plain `http` address i
 upgraded. It is also the one host a connection may be made to on the person's own machine or network,
 because the person typed it rather than a sender choosing it ([D-123](../mail/providers/jmap.md)).
 
-**Adding such an account touches no network.** What was typed is recorded and the account starts
-read-only like every other (D-110); the first sync, off the main thread, is what reaches the server and
-presents the password.
+**Adding such an account asks the server first, and saves nothing until it answers yes.** What was typed
+is read and refused where it cannot be used; then, off the main thread, Sift discovers the server's session
+as that user. Only once the server has accepted the password is the account created and the password
+written to the credential store, so a sign-in that fails leaves no account and no stored password. The add
+screen waits for the answer and stays open on a failure, saying which of a small set it was — the name did
+not resolve, no connection could be made, the certificate is not trusted, what answered is not a server of
+the kind chosen, the password was refused — in the shell's words (D-56). An account added without asking
+looked added and then failed every poll in silence, which is the defect this exists to prevent. The account
+starts read-only like every other (D-110).
 
 **Where a provider offers OAuth over IMAP, Sift uses it rather than a password.**
 [D-7](../mail/providers/gmail.md)'s Gmail design needs exactly this — it holds an IMAP connection as a

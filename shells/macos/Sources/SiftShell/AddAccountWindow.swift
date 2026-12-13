@@ -78,6 +78,16 @@ final class AddAccountWindow: NSWindowController {
     private let serverField = NSTextField(string: "")
     private let userField = NSTextField(string: "")
     private let passwordField = NSSecureTextField(string: "")
+    /// Adds the account, and — once the server has accepted it — closes the screen.
+    private let addButton = NSButton(title: "Add Account", target: nil, action: nil)
+    /// Shown while the server is being asked (#248).
+    private let progress = NSProgressIndicator()
+    /// The sign-in the layer is asking the server about, by the label it will be added under.
+    /// While it is set the form is locked, and the flow must cancel it before it ends.
+    private var signingIn: String?
+    /// The label of the account the server accepted and the layer added. The flow has added
+    /// an account however it ends from here — Done, or the window's close button.
+    private var added: String?
 
     /// Sift's prose for a provider's display key — D-56 and D-68 keep it out of the core.
     ///
@@ -199,6 +209,13 @@ final class AddAccountWindow: NSWindowController {
         finished = true
         // The session is cancelled when it is released, and a flow that has ended holds none.
         session = nil
+        // A sign-in still being asked about is abandoned with the screen: after this returns
+        // the layer neither answers it nor adds its account, so the context this screen handed
+        // it is never used again.
+        if signingIn != nil {
+            signingIn = nil
+            sift_cancel_sign_in(UnsafeMutablePointer(app))
+        }
         if let window, let host = window.sheetParent {
             host.endSheet(window)
             window.orderOut(nil)
@@ -209,7 +226,13 @@ final class AddAccountWindow: NSWindowController {
         onDismissed()
     }
 
-    @objc private func dismissWithoutAdding() { finish(added: false) }
+    @objc private func dismissWithoutAdding() {
+        if let added {
+            finish(added: true, signedIn: added)
+        } else {
+            finish(added: false)
+        }
+    }
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { nil }
@@ -344,6 +367,9 @@ final class AddAccountWindow: NSWindowController {
         // A second click while a browser is open would begin a second flow, and the first
         // one's verifier would be discarded under it.
         guard session == nil else { return }
+        // Nor while a server is being asked, or once it has said yes: the screen is about that
+        // sign-in until it ends.
+        guard signingIn == nil, added == nil else { return }
         let choice = choices[sender.tag]
         if choice.takesPassword {
             showPasswordForm(for: choice)
@@ -473,11 +499,18 @@ final class AddAccountWindow: NSWindowController {
         note.textColor = .secondaryLabelColor
         note.preferredMaxLayoutWidth = 560
 
-        let add = NSButton(
-            title: "Add Account", target: self, action: #selector(addPasswordAccount))
-        add.bezelStyle = .rounded
+        addButton.target = self
+        addButton.action = #selector(addPasswordAccount)
+        addButton.bezelStyle = .rounded
+        progress.style = .spinning
+        progress.controlSize = .small
+        progress.isDisplayedWhenStopped = false
+        progress.setAccessibilityLabel("Connecting to the server")
+        let acting = NSStackView(views: [addButton, progress])
+        acting.orientation = .horizontal
+        acting.spacing = 8
 
-        passwordForm.setViews([grid, note, add], in: .leading)
+        passwordForm.setViews([grid, note, acting], in: .leading)
         passwordForm.orientation = .vertical
         passwordForm.alignment = .leading
         passwordForm.spacing = 10
@@ -492,11 +525,17 @@ final class AddAccountWindow: NSWindowController {
         window?.makeFirstResponder(serverField)
     }
 
-    /// Add the account. **Nothing here waits on the network**: the layer stores what was typed
-    /// and returns, and the first sync — on the layer's worker — is what reaches the server. A
-    /// password it refuses comes back as FR-2's prompt, which asks for it again.
+    /// Add the account — **once the server has accepted it** (#248).
+    ///
+    /// The layer asks the server on its worker and answers on this loop (D-48), so nothing
+    /// here waits on the network: the form is locked and a spinner says the server is being
+    /// asked. A failure leaves the screen open with the form as it was and the reason in plain
+    /// words; success says which mailbox was added and asks for its first sync. The password is
+    /// stored only by an add the server accepted (D-88).
     @objc private func addPasswordAccount() {
-        guard let choice = passwordChoice, !finished else { return }
+        guard let choice = passwordChoice, !finished, signingIn == nil, added == nil else {
+            return
+        }
         let server = serverField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
         let user = userField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
         let password = passwordField.stringValue
@@ -505,8 +544,8 @@ final class AddAccountWindow: NSWindowController {
             return
         }
         let name = chosenName()
-        var id = SiftId.zero
-        let added = SiftText.withBytes(choice.kind) { kindPtr, kindLen in
+        let context = Unmanaged.passUnretained(self).toOpaque()
+        let began = SiftText.withBytes(choice.kind) { kindPtr, kindLen in
             SiftText.withBytes(server) { serverPtr, serverLen in
                 SiftText.withBytes(user) { userPtr, userLen in
                     SiftText.withBytes(password) { passwordPtr, passwordLen in
@@ -514,13 +553,23 @@ final class AddAccountWindow: NSWindowController {
                             sift_add_password_account(
                                 UnsafeMutablePointer(app), kindPtr, kindLen, serverPtr,
                                 serverLen, userPtr, userLen, passwordPtr, passwordLen, namePtr,
-                                nameLen, &id) == Ok
+                                nameLen,
+                                { context, outcome, _, address in
+                                    guard let context else { return }
+                                    let me = Unmanaged<AddAccountWindow>
+                                        .fromOpaque(context).takeUnretainedValue()
+                                    // **Receive, record, return** — D-48. The address is
+                                    // borrowed for this call only, so it is copied here.
+                                    me.signInAnswered(
+                                        outcome: outcome, address: SiftText.string(address))
+                                },
+                                context) == Ok
                         }
                     }
                 }
             }
         }
-        guard added else {
+        guard began else {
             status.stringValue = """
                 Sift could not add this account. The server address must be an https address \
                 — a host name, with a port at most, and no path — and the user name cannot \
@@ -528,14 +577,113 @@ final class AddAccountWindow: NSWindowController {
                 """
             return
         }
+        signingIn = name
+        setFormLocked(true)
+        progress.startAnimation(nil)
+        status.stringValue = "Connecting to \(AddAccountWindow.host(of: server))\u{2026}"
+    }
+
+    /// The server's answer, on the main loop.
+    private func signInAnswered(outcome: UInt32, address: String) {
+        guard let name = signingIn, !finished else { return }
+        signingIn = nil
+        progress.stopAnimation(nil)
+        let server = serverField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        let user = userField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard outcome == UInt32(SIFT_SIGN_IN_ADDED) else {
+            setFormLocked(false)
+            status.stringValue = AddAccountWindow.signInFailure(
+                outcome, host: AddAccountWindow.host(of: server),
+                kind: passwordChoice.map { AddAccountWindow.label(for: $0.displayKey) } ?? "mail")
+            // Read out rather than only redrawn: the answer arrives while the person may be
+            // anywhere else on the screen.
+            NSAccessibility.post(
+                element: status, notification: .announcementRequested,
+                userInfo: [.announcement: status.stringValue, .priority: NSAccessibilityPriorityLevel.high.rawValue])
+            window?.makeFirstResponder(
+                outcome == UInt32(SIFT_SIGN_IN_PASSWORD_REFUSED) ? passwordField : serverField)
+            return
+        }
         // Not held by this screen any longer than it has to be.
         passwordField.stringValue = ""
-        status.stringValue = "Added. Fetching your mail…"
-        status.displayIfNeeded()
+        added = name
+        let mailbox = address.isEmpty ? user : address
+        status.stringValue = """
+            Connected. \u{201C}\(name)\u{201D} is \(mailbox) on \(AddAccountWindow.host(of: server)). \
+            Fetching your mail\u{2026}
+            """
+        NSAccessibility.post(
+            element: status, notification: .announcementRequested,
+            userInfo: [.announcement: status.stringValue, .priority: NSAccessibilityPriorityLevel.high.rawValue])
         _ = SiftText.withBytes(name) { ptr, len in
             sift_sync_account(UnsafeMutablePointer(app), ptr, len)
         }
-        finish(added: true, signedIn: name)
+        // The form has done its work; what is left is to say so and let the person go.
+        for field in [serverField, userField, passwordField] as [NSTextField] {
+            field.isEnabled = false
+        }
+        addButton.title = "Done"
+        addButton.action = #selector(dismissWithoutAdding)
+        addButton.isEnabled = true
+        addButton.keyEquivalent = "\r"
+        window?.makeFirstResponder(addButton)
+    }
+
+    /// Lock the form while the server is asked, so what is on screen is what is being asked.
+    private func setFormLocked(_ locked: Bool) {
+        for field in [serverField, userField, passwordField, nameField] as [NSTextField] {
+            field.isEnabled = !locked
+        }
+        addButton.isEnabled = !locked
+    }
+
+    /// The host a person typed, for a sentence — the address without its scheme or slash.
+    private static func host(of server: String) -> String {
+        var host = server
+        for prefix in ["https://", "http://"] where host.lowercased().hasPrefix(prefix) {
+            host = String(host.dropFirst(prefix.count))
+        }
+        while host.hasSuffix("/") { host.removeLast() }
+        return host.isEmpty ? "the server" : host
+    }
+
+    /// Sift's words for a sign-in the server did not accept — D-56 keeps them here, out of the
+    /// core, which says only which of its closed set of outcomes it was.
+    static func signInFailure(_ outcome: UInt32, host: String, kind: String) -> String {
+        switch outcome {
+        case UInt32(SIFT_SIGN_IN_NAME_UNRESOLVED):
+            return """
+                Sift could not find \(host). Check the address, or connect to the VPN or network \
+                that reaches it.
+                """
+        case UInt32(SIFT_SIGN_IN_UNREACHABLE):
+            return """
+                Sift found \(host) but could not connect to it. The server may be down, or only \
+                reachable from another network.
+                """
+        case UInt32(SIFT_SIGN_IN_CERTIFICATE_UNTRUSTED):
+            return """
+                The certificate \(host) presented is not trusted by this Mac, so Sift did not \
+                send your password. If the server uses its own certificate, trust it in \
+                Keychain Access first.
+                """
+        case UInt32(SIFT_SIGN_IN_NOT_A_SERVER):
+            return """
+                \(host) answered, but not as a \(kind) server. Check the address \u{2014} it is \
+                the server's own address, not a web page.
+                """
+        case UInt32(SIFT_SIGN_IN_PASSWORD_REFUSED):
+            return "\(host) refused that user name and password. Check them and try again."
+        case UInt32(SIFT_SIGN_IN_SERVER_TROUBLE):
+            return "\(host) is having trouble of its own right now. Try again in a few minutes."
+        case UInt32(SIFT_SIGN_IN_NOT_STORED):
+            return """
+                \(host) accepted the sign-in, but Sift could not save the account. Try again, \
+                or choose another name for it.
+                """
+        default:
+            return "Sift could not connect to \(host). Check the address and try again."
+        }
     }
 
     /// The callback, from the authentication session or from the registered URI scheme.
@@ -629,6 +777,10 @@ extension AddAccountWindow: NSWindowDelegate {
     /// The close button, in the window frame. Without this the controller would be held after
     /// its screen had gone, and the next `Add Account` would raise a window nobody can see.
     func windowWillClose(_ notification: Notification) {
-        finish(added: false)
+        if let added {
+            finish(added: true, signedIn: added)
+        } else {
+            finish(added: false)
+        }
     }
 }

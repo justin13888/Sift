@@ -40,12 +40,17 @@ because it connects over **HTTPS only**, with a certificate macOS trusts.
 
 What Sift does with these:
 
+- **It asks the server before adding anything.** *Add Account* fetches the JMAP session as you,
+  and the window waits for the answer. If the name doesn't resolve, nothing answers, the
+  certificate isn't trusted, the address isn't a JMAP server, or the password is refused, the
+  window stays open and says which. Nothing is saved, and the password isn't stored. When the
+  server accepts, the window shows the mailbox it added.
 - A server on your own network or VPN works. That exception applies only to the address you typed;
   every address a message names is still limited to the public internet ([D-123](docs/mail/providers/jmap.md)).
 - Session discovery follows a redirect only within the same origin, so the password is sent to that
   server and nowhere else. It is stored only in the Keychain ([D-88](docs/security/credentials.md)).
-- If the server refuses the password, the account shows *Needs authentication* and Sift asks for a
-  new one in place.
+- If the server later refuses the password, the account shows *Needs authentication* and Sift asks
+  for a new one in place.
 - New mail is checked for every 60 seconds (L-30). Push isn't built yet.
 
 ## Gmail

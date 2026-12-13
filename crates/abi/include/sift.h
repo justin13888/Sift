@@ -24,6 +24,52 @@
 #include <stdlib.h>
 
 /**
+ * The server accepted the sign-in, and the account was added.
+ */
+#define SIFT_SIGN_IN_ADDED 0
+
+/**
+ * The server's host name did not resolve — a typing mistake, or a name only a VPN or another
+ * network resolves.
+ */
+#define SIFT_SIGN_IN_NAME_UNRESOLVED 1
+
+/**
+ * The name resolved and no connection could be made, or it ended before an answer.
+ */
+#define SIFT_SIGN_IN_UNREACHABLE 2
+
+/**
+ * The server's certificate is not trusted by the platform (D-30).
+ */
+#define SIFT_SIGN_IN_CERTIFICATE_UNTRUSTED 3
+
+/**
+ * Something answered, but not as a mail server of the kind chosen.
+ */
+#define SIFT_SIGN_IN_NOT_A_SERVER 4
+
+/**
+ * The server refused the user name and password.
+ */
+#define SIFT_SIGN_IN_PASSWORD_REFUSED 5
+
+/**
+ * The server answered with trouble of its own, or asked for time.
+ */
+#define SIFT_SIGN_IN_SERVER_TROUBLE 6
+
+/**
+ * The server accepted the sign-in, and the account or its password could not be stored.
+ */
+#define SIFT_SIGN_IN_NOT_STORED 7
+
+/**
+ * Anything else.
+ */
+#define SIFT_SIGN_IN_FAILED 8
+
+/**
  * Sift's own store.
  */
 #define SIFT_SOURCE_LOCAL 0
@@ -890,6 +936,16 @@ typedef struct {
   const SiftProvider *ptr;
   size_t len;
 } SiftRows_SiftProvider;
+
+/**
+ * The answer to [`sift_add_password_account`], delivered on the shell's main loop.
+ *
+ * `outcome` is one of the `SIFT_SIGN_IN_*` values. `account` is the account added, zero
+ * unless the outcome is [`SIFT_SIGN_IN_ADDED`]. `address` is the mailbox address the server
+ * stated — empty where it stated none, which is not a failure. Valid for the callback only
+ * (D-66). D-48's rule holds inside: receive, record, return.
+ */
+typedef void (*SiftSignInCallback)(void *context, uint32_t outcome, SiftId account, SiftStr address);
 
 /**
  * A contiguous, borrowed array of fixed-layout records.
@@ -1835,23 +1891,32 @@ SiftStatus sift_complete_authorization(SiftApp *app,
 
 /**
  * FR-1 — add an account of a kind reached at a server the person names, as a user name with a
- * password.
+ * password, **once the server has accepted them** (#248).
  *
  * `kind` is one a [`sift_providers`] row handed out with `takes_password` set. The server
  * address is what the person typed: an HTTPS address with a host and at most a port, which
- * the layer normalises — a plain `http` address is refused. The password goes to the
- * credential store and nowhere else (NFR-23), and the account starts read-only (D-110).
+ * the layer normalises — a plain `http` address is refused.
  *
- * **It returns without touching the network**, so the main thread never waits on a server.
- * Nothing is sent until the account is synced — ask for that with [`sift_sync_account`],
- * which runs on the worker — and a password the server refuses then arrives as *needs
- * authentication*, through D-48's hop like every other condition.
+ * **Two answers.** The return is about what was typed: `Ok` means it was usable and the
+ * server is being asked; `Failed` means the kind is not added by password, the address, user
+ * name or password is unusable, or the label is taken — nothing is sent and nothing is
+ * stored. The server's answer arrives later through `callback`, on the shell's main loop
+ * (D-48), with one of the `SIFT_SIGN_IN_*` outcomes: the main loop never waits on the
+ * network for it.
  *
- * `Failed` where the kind is not added by password, the address, user name or password is
- * unusable, the label is taken, or the account could not be stored.
+ * **On the worker, the server is asked first** — its session discovered as this user, with
+ * the application released (D-122) — and only once it has accepted the sign-in is the
+ * account created and the password written to the credential store (D-88, NFR-23). A sign-in
+ * the server did not accept adds nothing and stores nothing. The account starts read-only
+ * (D-110); ask for its first sync with [`sift_sync_account`] once the answer says it was
+ * added.
+ *
+ * One sign-in at a time: a newer call, or [`sift_cancel_sign_in`], supersedes one still being
+ * checked, and a superseded sign-in neither answers nor adds its account.
  *
  * # Safety
- * `app` and `out` must be valid; every string must point to its length in UTF-8.
+ * `app` must be valid; every string must point to its length in UTF-8. `context` must stay
+ * valid until the answer arrives or [`sift_cancel_sign_in`] returns.
  */
 SiftStatus sift_add_password_account(SiftApp *app,
                                      const uint8_t *kind,
@@ -1864,7 +1929,21 @@ SiftStatus sift_add_password_account(SiftApp *app,
                                      size_t password_len,
                                      const uint8_t *display_name,
                                      size_t display_name_len,
-                                     SiftId *out);
+                                     SiftSignInCallback callback,
+                                     void *context);
+
+/**
+ * Stop waiting for a password sign-in — the add window closed, or the person went back.
+ *
+ * After this returns no answer is delivered, so a shell may free the context it handed
+ * [`sift_add_password_account`]; and a sign-in whose server has not yet answered **adds no
+ * account** when it does. A sign-in already added before this call stays added — the
+ * account list says so. Synchronous for the reason [`sift_cancel_search`] is.
+ *
+ * # Safety
+ * `app` must be valid.
+ */
+SiftStatus sift_cancel_sign_in(SiftApp *app);
 
 /**
  * FR-2 for an account added by password — enter a new one, for an account whose password its

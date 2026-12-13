@@ -771,7 +771,10 @@ impl<T: Transport> Adapter for Graph<T> {
                 TransportError::Transient
                 | TransportError::Unresolved
                 | TransportError::Unreachable
-                | TransportError::ServerError { .. },
+                | TransportError::ServerError { .. }
+                // A captive portal or an inspection proxy answers TLS with a certificate the
+                // trust store refuses; settling on it would degrade every account at once.
+                | TransportError::Untrusted,
             ) => Failure::Transient,
             Self::Error::Transport(TransportError::Unknown) => Failure::Unknown,
             // An answer that did not parse says nothing about the account and everything about
