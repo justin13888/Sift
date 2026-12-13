@@ -383,6 +383,39 @@ impl Https {
     }
 }
 
+/// The two calls [`quiet`] makes, so it can be tested over a socket pair rather than a
+/// listening socket, which NFR-24 does not permit even in a test.
+trait Probe {
+    fn set_nonblocking(&self, nonblocking: bool) -> std::io::Result<()>;
+    fn peek(&self, buf: &mut [u8]) -> std::io::Result<usize>;
+}
+
+impl Probe for TcpStream {
+    fn set_nonblocking(&self, nonblocking: bool) -> std::io::Result<()> {
+        Self::set_nonblocking(self, nonblocking)
+    }
+    fn peek(&self, buf: &mut [u8]) -> std::io::Result<usize> {
+        Self::peek(self, buf)
+    }
+}
+
+/// Whether an idle connection is still open and has nothing to say.
+///
+/// One non-blocking peek, which reads nothing: *would block* is the only answer that means
+/// the connection is fit to carry the next request. End of stream is a close; bytes are a
+/// TLS close alert, or an answer nobody asked for, and either way the next answer would not
+/// be this request's. A socket that cannot be switched to non-blocking and back is answered
+/// as closed, because a connection in an unknown mode is one a 30-second read could hang on.
+fn quiet(socket: &impl Probe) -> bool {
+    if socket.set_nonblocking(true).is_err() {
+        return false;
+    }
+    let mut byte = [0u8; 1];
+    let peeked = socket.peek(&mut byte);
+    let restored = socket.set_nonblocking(false).is_ok();
+    restored && matches!(peeked, Err(e) if e.kind() == std::io::ErrorKind::WouldBlock)
+}
+
 /// Translate a status into either an answer or one of D-87's and D-85's states.
 ///
 /// The split matters: a 404 is an **answer** the adapter reads, and a 429 is a schedule.
@@ -459,8 +492,17 @@ impl Transport for Https {
         // may not, because the answer to "did the server apply this?" is unknown and
         // guessing at it is precisely what NFR-17 forbids. An unknown POST becomes D-85's
         // *Reconciling*, where the adapter establishes server state before trying again.
+        //
+        // **What can be known before writing is checked before writing.** A server closes a
+        // connection it has kept idle past its own timeout — the JMAP server #237 was seen
+        // against did so within a minute, and the poll is a minute — and that close is
+        // already on the socket when the next poll comes round. Writing a POST into it failed
+        // every other poll as an unknown outcome, for a request the server never received.
+        // A connection that has anything to say while no request is outstanding has either
+        // closed or is out of step with this parser, and neither is one to send on.
         let idempotent = matches!(request.exchange.verb.as_str(), "GET" | "HEAD");
-        if let Some(pooled) = self.connection.take() {
+        let pooled = self.connection.take().filter(|tls| quiet(&tls.sock.inner));
+        if let Some(pooled) = pooled {
             match self.attempt(pooled, &bytes) {
                 Ok(response) => return Ok(response),
                 Err(e) if !idempotent || !matches!(e, TransportError::Unknown) => return Err(e),
@@ -666,6 +708,73 @@ mod tests {
             matches!(got, Err(TransportError::Inadmissible(_))),
             "{got:?}"
         );
+    }
+
+    /// A socket whose peek answers as told, and which remembers the mode it was left in.
+    struct Scripted {
+        peek: fn() -> std::io::Result<usize>,
+        switchable: bool,
+        nonblocking: core::cell::Cell<bool>,
+    }
+
+    impl Scripted {
+        fn answering(peek: fn() -> std::io::Result<usize>) -> Self {
+            Self {
+                peek,
+                switchable: true,
+                nonblocking: core::cell::Cell::new(false),
+            }
+        }
+    }
+
+    impl Probe for Scripted {
+        fn set_nonblocking(&self, nonblocking: bool) -> std::io::Result<()> {
+            if !self.switchable {
+                return Err(std::io::ErrorKind::Unsupported.into());
+            }
+            self.nonblocking.set(nonblocking);
+            Ok(())
+        }
+        fn peek(&self, _: &mut [u8]) -> std::io::Result<usize> {
+            assert!(self.nonblocking.get(), "peeked while blocking");
+            (self.peek)()
+        }
+    }
+
+    #[test]
+    fn an_idle_connection_with_nothing_to_say_is_reused() {
+        let socket = Scripted::answering(|| Err(std::io::ErrorKind::WouldBlock.into()));
+        assert!(quiet(&socket));
+        assert!(
+            !socket.nonblocking.get(),
+            "left non-blocking for a read that must wait"
+        );
+    }
+
+    #[test]
+    fn a_connection_the_far_end_closed_while_idle_is_not_reused() {
+        // #237: the server closed a connection it had kept idle, and the next poll's POST was
+        // written into it and failed as an unknown outcome.
+        let socket = Scripted::answering(|| Ok(0));
+        assert!(!quiet(&socket));
+        assert!(!socket.nonblocking.get());
+    }
+
+    #[test]
+    fn a_connection_that_speaks_unasked_is_not_reused() {
+        // A TLS close alert, or an answer to no request: either way the next answer read from
+        // it would not be the next request's.
+        assert!(!quiet(&Scripted::answering(|| Ok(1))));
+        assert!(!quiet(&Scripted::answering(|| Err(
+            std::io::ErrorKind::ConnectionReset.into()
+        ))));
+    }
+
+    #[test]
+    fn a_connection_whose_mode_cannot_be_switched_is_not_reused() {
+        let mut socket = Scripted::answering(|| Err(std::io::ErrorKind::WouldBlock.into()));
+        socket.switchable = false;
+        assert!(!quiet(&socket));
     }
 
     #[test]
