@@ -531,6 +531,43 @@ mod tests {
         );
     }
 
+    /// #258 — a person's read queued while the run has the account is served before the next
+    /// prefetch fetch, through the adapter the run holds: no second conversation, and the
+    /// run's lend untouched.
+    #[test]
+    fn a_read_queued_behind_the_run_is_served_through_its_adapter_before_the_next_fetch() {
+        let (mut app, ids) = inbox(2);
+        // As a sync leaves it: the account's adapter is out with the run.
+        let account = app.account("mail").expect("open");
+        account.lent = true;
+        let adapter = account.adapter.take();
+        assert!(app.request_body(crate::body::Request {
+            ticket: 7,
+            message: ids[0],
+            kind: crate::body::Kind::Attachments,
+        }));
+
+        let (ran, fetched) = run(&mut app, usize::MAX);
+        assert_eq!(ran.expect("it ran").stopped, Stopped::Done);
+        assert_eq!(fetched, 2, "the read cost a prefetch its fetch");
+        assert!(!app.bodies_pending(), "the read was left waiting");
+        let answered = app.take_answered();
+        assert_eq!(answered.len(), 1);
+        assert_eq!(answered[0].ticket, 7);
+        assert!(
+            matches!(answered[0].result, Ok(crate::body::Answer::Attachments(_))),
+            "{:?}",
+            answered[0].result
+        );
+        let account = app.account("mail").expect("open");
+        assert!(
+            account.lent && account.adapter.is_none(),
+            "the run's lend was touched"
+        );
+        account.adapter = adapter;
+        account.lent = false;
+    }
+
     #[test]
     fn a_body_already_cached_read_or_queued_is_not_fetched() {
         let (mut app, ids) = inbox(4);
