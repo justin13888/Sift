@@ -60,6 +60,7 @@ Ordered by precedence: the first that applies is the account's condition.
 | **Storage unavailable** | the credential store or the account database being unreadable — see below | the underlying access succeeding | retry, or unlock the credential store |
 | **Paused by the user** | the always-on surface's pause, FR-22 | the user resuming | resume |
 | **Paused by the data cap** | cumulative usage reaching the FR-36 cap | the accounting period rolling over, or the cap being raised | raise the cap, wait, or switch networks |
+| **Server unreachable** | [L-37](../limits.md) consecutive syncs failing in transport — the name did not resolve, no address answered, the connection was refused or timed out — while the network path is up | the next exchange the server answers | connect to the VPN or network that reaches the server, check its address, or wait for it to come back |
 | **Recovering** | a cursor invalidation under NFR-18, or an initial backfill still running | recovery completing | nothing, and that is the point — it is progress, not a fault |
 | **Degraded** | a probed capability that has gone away, or a server without efficient resynchronization, NFR-29; or an account this build cannot reach at all — no adapter or no OAuth client for its kind, or no server recorded | a probe succeeding, or the account being reached | narrow the watched folder set, accept the cost, or change servers |
 | **Attention** | a quarantined intent under NFR-48, or a mutation whose failure FR-16 could not resolve unambiguously | the user acting on the item | act on the queued item |
@@ -81,6 +82,23 @@ whose train went into a tunnel.
 **Offline is deliberately absent from this table.** It is a property of the network rather than of an
 account, it is already a [policy tier](network-conditions.md), and every account shares it. An account
 that is merely offline is not an account with something wrong with it.
+
+**Server unreachable is per account, and is not offline.** One server can be out of reach while the
+network works: a host name only a VPN resolves, a mistyped address, a server that is down. Every poll of
+such an account fails in transport, and before this condition it read *healthy* for as long as that went
+on. So consecutive transport failures set it — counted only while the path is up, because with no path
+every account would fail at once and that is offline's, which the shells already say — and anything the
+server answers clears it, a refusal included, since a server that refuses has been reached. It sits below
+the pauses, because a paused account asks nothing of its server, and above *recovering* and *degraded*,
+because a backfill that cannot reach its server is not progress and nothing syncs at all. Its reason —
+which of the three transport failures it was — travels with it, so a shell can say which.
+
+**Beside the one badge, each account says where it stands.** The annunciator draws the worst condition
+across every account; the account list draws each account's own, at a glance: its condition where one
+applies, *offline* where the path is down, *syncing* while a job has its server in conversation, and
+otherwise when it last synced. It is told by words and a symbol, never by colour alone, and is read as
+one sentence by the platform's screen reader. It changes only when a condition does or when a sync ends,
+so it is pushed with the condition rather than polled, and costs no wakeup of its own.
 
 **What this document does not own.** The conditions below are the account-scoped set. Failures that
 belong to the process rather than to any account — a subsystem that never started — are

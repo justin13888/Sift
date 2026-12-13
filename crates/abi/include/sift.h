@@ -24,6 +24,27 @@
 #include <stdlib.h>
 
 /**
+ * The account's server is not unreachable.
+ */
+#define SIFT_UNREACHABLE_NONE 0
+
+/**
+ * The server's host name did not resolve — a mistyped address, or a name only a VPN or
+ * another network resolves.
+ */
+#define SIFT_UNREACHABLE_NAME_UNRESOLVED 1
+
+/**
+ * The name resolved and no address it named accepted a connection: refused, or timed out.
+ */
+#define SIFT_UNREACHABLE_NO_ADDRESS_ANSWERED 2
+
+/**
+ * A connection was made and closed, reset or timed out before the server answered.
+ */
+#define SIFT_UNREACHABLE_NO_ANSWER 3
+
+/**
  * The server accepted the sign-in, and the account was added.
  */
 #define SIFT_SIGN_IN_ADDED 0
@@ -476,6 +497,11 @@ typedef struct {
    * position in its `ALL`, and under D-66 the shell handles it **exhaustively at build
    * time** — there is no runtime fallback for an unrecognised value and one must not be
    * added.
+   *
+   * **Also called, with the condition unchanged, when what a shell draws beside it
+   * changed** — the minute the account last synced, or its *server unreachable* reason
+   * (#250). Both change only at the main-loop hop that ends a sync, so this adds no wakeup;
+   * a shell redraws the account's status from `sift_accounts` either way.
    */
   void (*account_condition_changed)(HostContext, SiftId account, uint32_t condition);
   /**
@@ -691,7 +717,7 @@ typedef struct {
 } SiftUndoable;
 
 /**
- * D-49's eight conditions, in precedence order. Lower is worse.
+ * D-49's nine conditions, in precedence order. Lower is worse.
  *
  * A `#[repr(transparent)]` newtype with constants rather than a C enum, because cbindgen
  * emits an enum as both a tagged type and a typedef and Swift then sees the name twice.
@@ -715,22 +741,27 @@ typedef uint32_t SiftCondition;
  */
 #define SiftCondition_PAUSED_BY_DATA_CAP 3
 /**
+ * The account's server could not be reached on L-37 consecutive syncs while the network
+ * was up (#250). [`SiftAccount::unreachable`] says how.
+ */
+#define SiftCondition_SERVER_UNREACHABLE 4
+/**
  * **Progress, not a fault.** The user action is nothing, and presenting it as a fault
  * would be dishonest.
  */
-#define SiftCondition_RECOVERING 4
+#define SiftCondition_RECOVERING 5
 /**
  * NFR-29. A capability went away, or resynchronization has no efficient path.
  */
-#define SiftCondition_DEGRADED 5
+#define SiftCondition_DEGRADED 6
 /**
  * A quarantined intent, or triage held on an account that is watched but not written to.
  */
-#define SiftCondition_ATTENTION 6
+#define SiftCondition_ATTENTION 7
 /**
  * Draws nothing.
  */
-#define SiftCondition_HEALTHY 7
+#define SiftCondition_HEALTHY 8
 
 /**
  * One account, as a shell needs to see it.
@@ -778,6 +809,27 @@ typedef struct {
    * the one removal that loses something the provider does not also hold.
    */
   uint32_t queued;
+  /**
+   * Why the server is unreachable, where the condition is [`SiftCondition::SERVER_UNREACHABLE`]
+   * — one of the `SIFT_UNREACHABLE_*` values; [`SIFT_UNREACHABLE_NONE`] otherwise (#250).
+   */
+  uint32_t unreachable;
+  /**
+   * Whether a job has the account's adapter out right now — a sync or a flush talking to
+   * its server (D-122).
+   */
+  uint8_t syncing;
+  /**
+   * Whether the network path was last reported as no path at all. The network's, not the
+   * account's (D-49), so every row carries the same value; it is here so a shell draws one
+   * status per account from one read.
+   */
+  uint8_t network_offline;
+  /**
+   * When the account last synced successfully, in seconds since the Unix epoch by the wall
+   * clock — zero where it has not since launch.
+   */
+  int64_t last_synced;
 } SiftAccount;
 
 /**

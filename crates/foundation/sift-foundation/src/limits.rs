@@ -1,6 +1,6 @@
 //! Every numeric bound Sift enforces at runtime, in one place.
 //!
-//! Owns L-1 through L-36. See `docs/limits.md`.
+//! Owns L-1 through L-37. See `docs/limits.md`.
 //!
 //! # Why this is a register rather than a scattered set of constants
 //!
@@ -312,6 +312,14 @@ pub const L30_SYNC_POLL: Duration = Duration::from_secs(60);
 /// it" hint D-25 exists to express, and it is handed to the platform timer as its leeway.
 /// Larger means fewer wakeups and later work.
 pub const L31_WHEEL_SLACK: Duration = Duration::from_secs(5);
+
+/// L-37 · Consecutive transport failures, while the network path is up, before an account is
+/// D-49's *server unreachable*.
+///
+/// A name that did not resolve, no address that answered, a connection refused or timed out.
+/// **Two**, so one dropped poll is not a condition and a server only a VPN reaches shows within
+/// two polls of L-30 — about two minutes. Any exchange the server answers clears it.
+pub const L37_UNREACHABLE_AFTER: u64 = 2;
 
 /// L-34 · Age beyond which a line of the local diagnostic log is deleted — NFR-55.
 ///
@@ -641,6 +649,12 @@ pub const ALL: &[Limit] = &[
         consequence: Refuse,
     },
     Limit {
+        id: "L-37",
+        magnitude: Count(L37_UNREACHABLE_AFTER),
+        bounds: "consecutive transport failures before an account is server unreachable",
+        consequence: Capacity,
+    },
+    Limit {
         id: "L-34",
         magnitude: Time(L34_DIAGNOSTIC_LOG_RETENTION),
         bounds: "age beyond which a line of the local diagnostic log is deleted",
@@ -661,11 +675,11 @@ mod tests {
 
     #[test]
     fn the_register_holds_every_identifier_the_document_owns_exactly_once() {
-        // docs/limits.md says it owns L-1 through L-36. A gap here means a bound that
+        // docs/limits.md says it owns L-1 through L-37. A gap here means a bound that
         // exists in the specification and is enforced by nothing, or the reverse.
         let ids: BTreeSet<&str> = ALL.iter().map(|l| l.id).collect();
         assert_eq!(ids.len(), ALL.len(), "an identifier appears twice");
-        for n in 1..=36 {
+        for n in 1..=37 {
             let id = format!("L-{n}");
             assert!(
                 ids.contains(id.as_str()),
@@ -674,7 +688,7 @@ mod tests {
         }
         assert_eq!(
             ALL.len(),
-            36,
+            37,
             "an identifier is here and not in docs/limits.md"
         );
     }
