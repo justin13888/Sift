@@ -24,6 +24,7 @@ pub mod container;
 pub mod diagnostics;
 pub mod document;
 pub mod folder;
+mod prefetch;
 pub mod relevance;
 pub mod rows;
 pub mod search;
@@ -2235,6 +2236,11 @@ impl App {
         let address = (address_unknown && matches!(&outcome, Ok(Ok(_))))
             .then(|| adapter.mailbox_address().ok().flatten())
             .flatten();
+        // D-73, while the adapter is still lent: the newest unread inbox bodies, where the
+        // tier, the governor and the cache allow it. After a walk that succeeded only.
+        if matches!(&outcome, Ok(Ok(_))) {
+            let _ = prefetch::after_sync(hold.lock, id, adapter.as_ref());
+        }
         let reached = match &outcome {
             Ok(Ok(_)) => Reached::Answered {
                 synced: true,

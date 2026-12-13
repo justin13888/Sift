@@ -87,7 +87,7 @@ pub struct Document {
 /// A sealed message is handed to the pipeline as an empty plain-text body rather than refused,
 /// so it still gets a document and a token: the reader's lifetime is the same for every
 /// message, and nothing of the ciphertext is rendered as text, which D-39 rejects.
-fn select_or_seal(
+pub(crate) fn select_or_seal(
     parts: &[sift_mime::select::PartDescriptor],
     mut fetch: impl FnMut(&str) -> Result<Vec<u8>, String>,
 ) -> Result<(sift_pipeline::Selected, Option<sift_mime::select::Sealed>), String> {
