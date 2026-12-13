@@ -249,6 +249,24 @@ impl Container {
     /// the life of one installation, and is a refusal rather than a wrap, because wrapping
     /// hands a new account the local identities of an old one.
     pub fn register(&mut self, kind: &str, display_name: &str) -> Result<Registered, String> {
+        self.register_as(new_identity(), kind, display_name)
+    }
+
+    /// [`Container::register`], under an identity drawn by [`new_identity`] beforehand.
+    ///
+    /// **For a sign-in**, whose token pair is written to the credential store before the
+    /// account exists — keyed by the identity the account will have, which is therefore drawn
+    /// first and handed here rather than drawn again. A pair keyed by any other identity is a
+    /// pair no later launch can find.
+    ///
+    /// # Errors
+    /// As [`Container::register`].
+    pub fn register_as(
+        &mut self,
+        id: AccountId,
+        kind: &str,
+        display_name: &str,
+    ) -> Result<Registered, String> {
         let next: i64 = self
             .registry
             .query_row(
@@ -260,7 +278,6 @@ impl Container {
         let ordinal = u16::try_from(next)
             .map_err(|_| "this installation has issued every ordinal it has".to_owned())?;
 
-        let id = AccountId::from_u128(random_identity());
         self.registry
             .execute(
                 "INSERT INTO account (id, ordinal, kind, display_name, writes_enabled)
@@ -795,6 +812,12 @@ fn decode_secret(text: &str) -> Result<[u8; 32], String> {
             .map_err(|_| "the stored key is not hexadecimal".to_owned())?;
     }
     Ok(out)
+}
+
+/// A new account identity: 128 random bits — D-89.
+#[must_use]
+pub fn new_identity() -> AccountId {
+    AccountId::from_u128(random_identity())
 }
 
 /// 128 random bits.

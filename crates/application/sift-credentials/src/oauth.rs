@@ -251,7 +251,7 @@ impl<S: CredentialStore> Broker<S> {
     ///
     /// # Errors
     /// See [`AuthError`].
-    pub fn complete<T: Transport>(
+    pub fn complete<T: Transport + ?Sized>(
         &mut self,
         transport: &mut T,
         registration: &Registration,
@@ -442,7 +442,7 @@ impl<S: CredentialStore> Broker<S> {
         Ok(())
     }
 
-    fn post_token<T: Transport>(
+    fn post_token<T: Transport + ?Sized>(
         &self,
         transport: &mut T,
         profile: &OAuthProfile,

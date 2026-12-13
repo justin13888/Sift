@@ -19,7 +19,6 @@
 
 use sift_credentials::oauth::{AuthError, Broker, Registration};
 use sift_credentials::store::CredentialStore;
-use sift_foundation::identity::AccountId;
 use sift_provider::erased::ErasedAdapter;
 pub use sift_registry::ProviderKind;
 
@@ -110,39 +109,6 @@ pub fn begin<S: CredentialStore>(
     let registration = registration(kind, client_id)
         .map_err(|why| AuthError::Store(sift_credentials::store::StoreError::Unavailable(why)))?;
     broker.begin(&registration, scheme_is_registered, now_millis)
-}
-
-/// Complete an authorization from the address the system handed back, and build the adapter.
-///
-/// `kind` and `client_id` are the ones the flow was **begun** with, which the caller held
-/// from [`begin`] — the code in the callback is redeemable only at the token endpoint of the
-/// provider that issued it, by the client it was issued to.
-///
-/// # Errors
-/// See [`AuthError`].
-pub fn complete<S: CredentialStore>(
-    broker: &mut Broker<S>,
-    kind: ProviderKind,
-    client_id: &str,
-    account: AccountId,
-    callback: &str,
-    now_millis: u64,
-) -> Result<Live, AuthError> {
-    let unavailable =
-        |why: String| AuthError::Store(sift_credentials::store::StoreError::Unavailable(why));
-    let descriptor = sift_registry::by_id(kind.as_str())
-        .ok_or_else(|| unavailable(format!("no such provider: {kind}")))?;
-    let registration = registration(kind, client_id).map_err(unavailable)?;
-    let mut token_transport =
-        sift_http::Https::to(&registration.profile.token.host).map_err(unavailable)?;
-    let pair = broker.complete(
-        &mut token_transport,
-        &registration,
-        account,
-        callback,
-        now_millis,
-    )?;
-    descriptor.connect(&pair.access).map_err(unavailable)
 }
 
 /// An account backed by the fixture corpus rather than by a socket — D-65.

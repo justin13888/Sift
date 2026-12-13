@@ -190,6 +190,16 @@ pub struct OpenAccount {
     /// Latched rather than recomputed, because the failure happens inside a refresh nothing
     /// else observes, and the condition has to outlive the call that discovered it.
     pub needs_authentication: bool,
+    /// D-49's *degraded*, for an account this build cannot reach at all: no OAuth client for
+    /// its kind, no adapter for its kind, or no server recorded.
+    ///
+    /// Set where a sync could not begin for one of those reasons, and cleared by the next
+    /// reconnect that succeeds. Before it, such an account read as healthy while nothing ever
+    /// synced it.
+    pub unreachable: bool,
+    /// D-49's *storage unavailable*, for an account whose credential store refused to answer —
+    /// locked, or before first unlock. Cleared by the next reconnect that reads it.
+    pub credentials_unavailable: bool,
     pub capabilities: Capabilities,
     pub store: Account,
     pub queue: Queue,
@@ -296,6 +306,20 @@ impl<L: Locked + ?Sized> sift_sync::run::Hold for AccountHold<'_, L> {
     }
 }
 
+/// Why an account could not be lent an adapter: the sentence its caller is given, and the
+/// class NFR-55's log and D-49's condition are decided from.
+#[derive(Debug)]
+pub(crate) struct Unreached {
+    pub(crate) skip: diagnostics::Skip,
+    pub(crate) why: String,
+}
+
+impl From<Unreached> for String {
+    fn from(unreached: Unreached) -> Self {
+        unreached.why
+    }
+}
+
 /// The credential store [`App`] reaches — its own `credentials`, and the one under its token
 /// broker.
 ///
@@ -324,6 +348,18 @@ fn token_transport() -> TokenTransport {
             .map(|https| Box::new(https) as Box<dyn sift_provider::transport::Transport + Send>)
             .map_err(|why| format!("the trust store could not be consulted: {why}"))
     })
+}
+
+/// How the application builds a token account's adapter from an access token.
+///
+/// The register's own constructor everywhere but this crate's unit tests, which cannot reach a
+/// provider and put the recorded corpus behind a signed-in account instead.
+type BearerConnect =
+    Box<dyn Fn(&'static sift_registry::Descriptor, &str) -> sift_registry::Connected + Send>;
+
+/// The adapter constructor outside a unit test.
+fn bearer_connect() -> BearerConnect {
+    Box::new(|descriptor, access| descriptor.connect(access))
 }
 
 impl sift_credentials::store::CredentialStore for Credentials {
@@ -422,6 +458,9 @@ pub struct App {
     /// How a token refresh reaches its endpoint — [`token_transport`], outside this crate's
     /// unit tests.
     token_transport: TokenTransport,
+    /// How a token account's adapter is built — [`bearer_connect`], outside this crate's unit
+    /// tests.
+    bearer: BearerConnect,
     next_intent: u128,
     next_ordinal: u16,
     /// D-25's wheel. **One, for the whole application**, which is what makes an additional
@@ -606,6 +645,7 @@ impl App {
             container: None,
             credentials: Credentials(Box::new(sift_credentials::store::Platform)),
             token_transport: token_transport(),
+            bearer: bearer_connect(),
             next_intent: 0,
             next_ordinal: 0,
             // L-31 is the coalescing window, and it is the same number the platform timer is
@@ -784,6 +824,8 @@ impl App {
                     // provider's own console since, and a stale prompt asking a person to sign
                     // in to an account that works is a prompt they learn to dismiss.
                     needs_authentication: false,
+                    unreachable: false,
+                    credentials_unavailable: false,
                     writes_enabled: row.writes_enabled,
                     address: row.address.clone(),
                     server: row.server.clone(),
@@ -867,8 +909,19 @@ impl App {
         kind: sift_registry::ProviderKind,
         adapter: Live,
     ) -> Result<AccountId, String> {
+        self.add_provider_account_as(None, name, kind, adapter)
+    }
+
+    /// [`Self::add_provider_account`] under an identity drawn beforehand, or a new one.
+    fn add_provider_account_as(
+        &mut self,
+        identity: Option<AccountId>,
+        name: &str,
+        kind: sift_registry::ProviderKind,
+        adapter: Live,
+    ) -> Result<AccountId, String> {
         let address = adapter.mailbox_address().ok().flatten();
-        let id = self.add_account_of_kind(name, adapter, kind.as_str())?;
+        let id = self.add_account_of_kind_as(identity, name, adapter, kind.as_str())?;
         self.record_address(name, id, address);
         Ok(id)
     }
@@ -1088,6 +1141,17 @@ impl App {
         adapter: Live,
         kind: &str,
     ) -> Result<AccountId, String> {
+        self.add_account_of_kind_as(None, name, adapter, kind)
+    }
+
+    /// [`Self::add_account_of_kind`] under an identity drawn beforehand, or a new one.
+    fn add_account_of_kind_as(
+        &mut self,
+        identity: Option<AccountId>,
+        name: &str,
+        adapter: Live,
+        kind: &str,
+    ) -> Result<AccountId, String> {
         // **The label is the handle, so two accounts cannot share one.** Every account-taking
         // call names an account by it, and the map is keyed on it — so a second account under
         // an existing label used to replace the first in memory while leaving its row in the
@@ -1098,7 +1162,7 @@ impl App {
             return Err(format!("an account named `{name}` already exists"));
         }
         let capabilities = adapter.capabilities().clone();
-        let id = self.create_account(name, capabilities, kind)?;
+        let id = self.create_account(name, capabilities, kind, identity)?;
         self.accounts
             .get_mut(name)
             .ok_or("the account vanished")?
@@ -1106,14 +1170,75 @@ impl App {
         Ok(id)
     }
 
-    /// The identity an account will be given, so a flow can be keyed on it before the
-    /// account's files exist.
+    /// The identity the next account will be given, drawn so a sign-in's token pair can be
+    /// stored under it before the account's files exist.
     ///
-    /// D-89: Sift's own, assigned when the account is added, independent of address and
-    /// provider — and **re-adding is a new account**, which is what makes FR-4's erasure
-    /// provable by enumeration.
-    pub fn reserve_identity(&mut self) -> AccountId {
-        AccountId::from_u128(u128::from(self.next_ordinal) + 1)
+    /// D-89: Sift's own, independent of address and provider — and **re-adding is a new
+    /// account**, which is what makes FR-4's erasure provable by enumeration. Where a container
+    /// is open that is the registry's 128 random bits, and the account is then registered
+    /// *under this one* ([`Self::create_account`] is handed it) rather than under a second draw.
+    ///
+    /// This used to return the scratch mode's sequential identity whatever was open,
+    /// while the registry drew its own. The pair went into the credential store under one and
+    /// the account was recorded under the other; the session that signed in synced on the
+    /// adapter it already held, and every later launch found no pair for the account.
+    fn draw_identity(&self) -> AccountId {
+        if self.container.is_some() {
+            container::new_identity()
+        } else {
+            AccountId::from_u128(u128::from(self.next_ordinal) + 1)
+        }
+    }
+
+    /// D-88's sign-in, finished: redeem the code the callback carries, store the pair, and
+    /// add the account — **under one identity**.
+    ///
+    /// `kind` and `client_id` are the ones the flow was begun with: the code is redeemable only
+    /// at the token endpoint of the provider that issued it, by the client it was issued to.
+    ///
+    /// The identity is drawn first, the pair is stored under it, and the account is created
+    /// under it, so the pair a later launch reads is the pair this sign-in wrote. An
+    /// account that cannot then be created leaves no pair behind: nothing would ever read it,
+    /// and FR-4's erasure enumerates accounts that exist.
+    ///
+    /// # Errors
+    /// The kind does not authorize, the label is taken, the token endpoint could not be
+    /// reached or did not grant, the credential store refused, or the account could not be
+    /// created.
+    pub fn complete_authorization(
+        &mut self,
+        name: &str,
+        kind: sift_registry::ProviderKind,
+        client_id: &str,
+        callback: &str,
+        now_millis: u64,
+    ) -> Result<AccountId, String> {
+        let descriptor = sift_registry::by_id(kind.as_str())
+            .ok_or_else(|| format!("no such provider: {kind}"))?;
+        let registration = authorize::registration(kind, client_id)?;
+        // Before anything is stored, so a refusal that was always going to happen stores
+        // nothing.
+        if self.accounts.contains_key(name) {
+            return Err(format!("an account named `{name}` already exists"));
+        }
+        let identity = self.draw_identity();
+        let mut transport = (self.token_transport)(&registration.profile.token.host)?;
+        let pair = self
+            .broker
+            .complete(
+                &mut *transport,
+                &registration,
+                identity,
+                callback,
+                now_millis,
+            )
+            .map_err(|e| e.to_string())?;
+        let added = (self.bearer)(descriptor, &pair.access)
+            .and_then(|adapter| self.add_provider_account_as(Some(identity), name, kind, adapter));
+        if added.is_err() {
+            let _ = self.broker.store().erase(identity);
+        }
+        added
     }
 
     fn root(&mut self) -> PathBuf {
@@ -1149,7 +1274,7 @@ impl App {
     /// planner against a shape rather than against a provider.
     pub fn add_account(&mut self, name: &str, shape: &str) -> Result<(), String> {
         let capabilities = shape_named(shape)?;
-        self.create_account(name, capabilities, shape)?;
+        self.create_account(name, capabilities, shape, None)?;
         Ok(())
     }
 
@@ -1158,6 +1283,7 @@ impl App {
         name: &str,
         capabilities: Capabilities,
         shape: &str,
+        identity: Option<AccountId>,
     ) -> Result<AccountId, String> {
         if self.accounts.contains_key(name) {
             return Err(format!("account `{name}` already exists"));
@@ -1171,7 +1297,10 @@ impl App {
         // directory that nothing outlives.
         let (id, ordinal, root, store) = match self.container.as_mut() {
             Some(container) => {
-                let registered = container.register(shape, name)?;
+                let registered = match identity {
+                    Some(id) => container.register_as(id, shape, name)?,
+                    None => container.register(shape, name)?,
+                };
                 let root = container.root().to_path_buf();
                 let owner = container::account_secret(&self.credentials, registered.id)?;
                 let paths = AccountPaths::under(&root, registered.id);
@@ -1180,7 +1309,8 @@ impl App {
                 (registered.id, registered.ordinal, root, store)
             }
             None => {
-                let id = AccountId::from_u128(u128::from(self.next_ordinal) + 1);
+                let id = identity
+                    .unwrap_or_else(|| AccountId::from_u128(u128::from(self.next_ordinal) + 1));
                 let ordinal = AccountOrdinal::new(self.next_ordinal);
                 let root = self.root();
                 let paths = AccountPaths::under(&root, id);
@@ -1239,6 +1369,8 @@ impl App {
                 adapter: None,
                 lent: false,
                 needs_authentication: false,
+                unreachable: false,
+                credentials_unavailable: false,
                 // Read-only until somebody says otherwise. The safe state is the default,
                 // and it is the default at construction rather than at a call site that
                 // could be forgotten.
@@ -1581,121 +1713,210 @@ impl App {
     /// There is no such account, the build has no adapter for it, no client identifier is
     /// configured, or the credential store or the provider refused.
     pub fn reconnect(&mut self, name: &str) -> Result<(), String> {
-        let kind = self.account(name)?.kind.clone();
+        self.reconnect_classified(name).map_err(String::from)
+    }
+
+    /// [`Self::reconnect`], saying *why* where it could not.
+    ///
+    /// The reason is what the sync that asked writes to NFR-55's log, and what D-49's
+    /// condition is set from here, in one place, so no way of failing to reach an account can
+    /// leave it reading healthy:
+    ///
+    /// - no stored token pair or password: *needs authentication* — a person signing in again
+    ///   is the only thing that ends it;
+    /// - the credential store refused: *storage unavailable*, until a read succeeds;
+    /// - no client, no adapter, or no server for it in this build: *degraded*, until a
+    ///   reconnect succeeds.
+    ///
+    /// A refresh the provider refused latches as it always has — only a well-formed denial
+    /// (D-88) — and anything transient changes no condition.
+    fn reconnect_classified(&mut self, name: &str) -> Result<(), Unreached> {
+        let reached = self.reach(name);
+        let account = self.account(name).map_err(|why| Unreached {
+            skip: diagnostics::Skip::NotAProvider,
+            why,
+        })?;
+        match reached {
+            Ok(adapter) => {
+                account.adapter = Some(adapter);
+                account.unreachable = false;
+                account.credentials_unavailable = false;
+                Ok(())
+            }
+            Err(unreached) => {
+                use diagnostics::Skip;
+                match unreached.skip {
+                    Skip::NoCredentials => account.needs_authentication = true,
+                    Skip::CredentialStore => account.credentials_unavailable = true,
+                    Skip::NoClient | Skip::UnknownKind | Skip::NoServer => {
+                        account.unreachable = true;
+                    }
+                    _ => {}
+                }
+                Err(unreached)
+            }
+        }
+    }
+
+    /// Build the adapter a restored account is reached through — the work of
+    /// [`Self::reconnect`], with every refusal classified.
+    #[allow(clippy::too_many_lines)]
+    fn reach(&mut self, name: &str) -> Result<Live, Unreached> {
+        use diagnostics::Skip;
+        let unreached = |skip: Skip, why: String| Unreached { skip, why };
+        let kind = self
+            .account(name)
+            .map_err(|why| unreached(Skip::NotAProvider, why))?
+            .kind
+            .clone();
 
         // **Not a `match` over provider names.** The registry column holds the register's
         // opaque kind, and this asks the questions it can answer about it instead. Is it the
         // recorded corpus? Is it one of the capability shapes the planner tests use? Every
         // other value is an account with a provider behind it, resolved through the register —
         // which keeps a real kind out of the arm that reports it as a shape.
-        let adapter = if kind == REPLAYED_KIND {
-            sift_registry::KINDS
+        if kind == REPLAYED_KIND {
+            return sift_registry::KINDS
                 .first()
-                .ok_or("this build has no provider adapters")?
-                .replayed()
-        } else if shape_named(&kind).is_ok() {
-            return Err(format!(
-                "`{name}` is a capability shape rather than an account with a provider"
+                .map(sift_registry::Descriptor::replayed)
+                .ok_or_else(|| {
+                    unreached(
+                        Skip::UnknownKind,
+                        "this build has no provider adapters".to_owned(),
+                    )
+                });
+        }
+        if shape_named(&kind).is_ok() {
+            return Err(unreached(
+                Skip::NotAProvider,
+                format!("`{name}` is a capability shape rather than an account with a provider"),
             ));
-        } else {
-            // **The account's own kind, never the first one registered.** Every step of a
-            // refresh — which client, which token endpoint, which adapter — follows from it,
-            // and resolving "the first" here sent a second provider's refresh token to the
-            // first provider. A row written before the kind was recorded resolves through the
-            // register's legacy rule rather than here.
-            let descriptor = sift_registry::by_persisted(&kind).ok_or_else(|| {
+        }
+        // **The account's own kind, never the first one registered.** Every step of a
+        // refresh — which client, which token endpoint, which adapter — follows from it, and
+        // resolving "the first" here sent a second provider's refresh token to the first
+        // provider. A row written before the kind was recorded resolves through the register's
+        // legacy rule rather than here.
+        let descriptor = sift_registry::by_persisted(&kind).ok_or_else(|| {
+            unreached(
+                Skip::UnknownKind,
                 format!(
-                    "`{name}` was added by a build with a provider this one does not have, so \
-                     it cannot be reached"
-                )
-            })?;
-            if descriptor.authentication == sift_registry::Authentication::Password {
-                // FR-1's server account: no client and no refresh. Its server and user name
-                // are the registry's, its password the credential store's, and nothing is sent
-                // until the job that asked for the adapter uses it.
-                let account = self.account(name)?;
-                let id = account.id;
-                let server = account.server.clone().ok_or_else(|| {
-                    format!("`{name}` has no server recorded, so it cannot be reached")
+                    "`{name}` was added by a build with a provider this one does not have, so it \
+                     cannot be reached"
+                ),
+            )
+        })?;
+        let id = self
+            .account(name)
+            .map_err(|why| unreached(Skip::NotAProvider, why))?
+            .id;
+        if descriptor.authentication == sift_registry::Authentication::Password {
+            // FR-1's server account: no client and no refresh. Its server and user name are
+            // the registry's, its password the credential store's, and nothing is sent until
+            // the job that asked for the adapter uses it.
+            let server = self
+                .account(name)
+                .map_err(|why| unreached(Skip::NotAProvider, why))?
+                .server
+                .clone()
+                .ok_or_else(|| {
+                    unreached(
+                        Skip::NoServer,
+                        format!("`{name}` has no server recorded, so it cannot be reached"),
+                    )
                 })?;
-                // The store `add_password_account` wrote it to: a password is not a token, so
-                // the broker has no part in it.
-                let password = match self
-                    .credentials
-                    .read(id, sift_credentials::store::Item::Password)
-                {
-                    Ok(password) => password,
-                    Err(sift_credentials::store::StoreError::NotFound) => {
-                        // FR-2's prompt is what asks for it, and it is raised by this state:
-                        // without it the account could only be removed.
-                        self.account(name)?.needs_authentication = true;
-                        return Err(format!(
-                            "`{name}` has no stored password, so it cannot be reached. \
-                             Enter its password again."
-                        ));
-                    }
-                    Err(e) => return Err(e.to_string()),
-                };
-                let adapter = descriptor
-                    .connect_to_server(&server.address, &server.username, &password)
-                    .map_err(|e| e.to_string())?;
-                self.account(name)?.adapter = Some(adapter);
-                return Ok(());
-            }
-            // A container written before the corpus had a kind of its own records a fixture
-            // account as a provider. It has no credentials, and asking the store first is what
-            // turns that into a sentence naming the account rather than a store error naming
-            // an item — and what keeps a network transport from being built for a flow that
-            // cannot happen.
-            // The local question first, so a build with no client never reaches the credential
-            // store — which on this platform means never prompting for keychain access to
-            // answer something already decided.
-            let Some(client) = self
-                .oauth_client(descriptor.kind.as_str())
-                .map(str::to_owned)
-            else {
-                return Err(
-                    "this build has no OAuth client configured for this account's provider, \
-                     so an account it did not add cannot be reached"
-                        .to_owned(),
-                );
+            // The store `add_password_account` wrote it to: a password is not a token, so the
+            // broker has no part in it.
+            let password = match self
+                .credentials
+                .read(id, sift_credentials::store::Item::Password)
+            {
+                Ok(password) => password,
+                // FR-2's prompt is what asks for it, and it is raised by this state (set by
+                // the caller): without it the account could only be removed.
+                Err(sift_credentials::store::StoreError::NotFound) => {
+                    return Err(unreached(
+                        Skip::NoCredentials,
+                        format!(
+                            "`{name}` has no stored password, so it cannot be reached. Enter \
+                             its password again."
+                        ),
+                    ));
+                }
+                Err(e) => return Err(unreached(Skip::CredentialStore, e.to_string())),
             };
-            let id = self.account(name)?.id;
-            if self.broker.usable(id).is_err() {
-                return Err(format!(
-                    "`{name}` has no stored credentials, so it cannot be reached. \
-                     Remove it and add it again."
+            return descriptor
+                .connect_to_server(&server.address, &server.username, &password)
+                .map_err(|why| unreached(Skip::Connect, why));
+        }
+        // The local question first, so a build with no client never reaches the credential
+        // store — which on this platform means never prompting for keychain access to answer
+        // something already decided.
+        let Some(client) = self
+            .oauth_client(descriptor.kind.as_str())
+            .map(str::to_owned)
+        else {
+            return Err(unreached(
+                Skip::NoClient,
+                "this build has no OAuth client configured for this account's provider, so an \
+                 account it did not add cannot be reached"
+                    .to_owned(),
+            ));
+        };
+        // A container written before the corpus had a kind of its own records a fixture
+        // account as a provider. It has no credentials, and asking the store first is what
+        // turns that into a sentence naming the account rather than a store error naming an
+        // item — and what keeps a network transport from being built for a flow that cannot
+        // happen.
+        match self.broker.usable(id) {
+            Ok(_) => {}
+            Err(sift_credentials::oauth::AuthError::Store(
+                sift_credentials::store::StoreError::NotFound,
+            )) => {
+                return Err(unreached(
+                    Skip::NoCredentials,
+                    format!(
+                        "`{name}` has no stored credentials, so it cannot be reached. Remove it \
+                         and add it again."
+                    ),
                 ));
             }
-            let registration = authorize::registration(descriptor.kind, &client)?;
-            let mut transport = (self.token_transport)(&registration.profile.token.host)?;
-            let pair = match self.broker.refresh(&mut *transport, &registration, id) {
-                Ok(pair) => pair,
-                Err(error) => {
-                    // NFR-55: by kind, before anything else is decided about it.
-                    self.diagnose(&diagnostics::refresh_event(id.as_u128(), &error));
-                    // **Only a well-formed denial latches.** D-88 makes every other outcome
-                    // transient, and NFR-34's cascade is what that rule defends: a captive
-                    // portal answering with a login page is unparseable, not a denial, and
-                    // treating it as one would ask a person to sign in to every account at
-                    // once because they joined a hotel network.
-                    if matches!(&error, sift_credentials::oauth::AuthError::Failed(kind)
-                        if kind.is_non_transient())
-                    {
-                        self.account(name)?.needs_authentication = true;
-                    }
-                    return Err(error.to_string());
+            Err(e) => return Err(unreached(Skip::CredentialStore, e.to_string())),
+        }
+        let registration = authorize::registration(descriptor.kind, &client)
+            .map_err(|why| unreached(Skip::UnknownKind, why))?;
+        let mut transport = (self.token_transport)(&registration.profile.token.host)
+            .map_err(|why| unreached(Skip::TokenTransport, why))?;
+        let pair = match self.broker.refresh(&mut *transport, &registration, id) {
+            Ok(pair) => pair,
+            Err(error) => {
+                // NFR-55: by kind, before anything else is decided about it.
+                self.diagnose(&diagnostics::refresh_event(id.as_u128(), &error));
+                // **Only a well-formed denial latches.** D-88 makes every other outcome
+                // transient, and NFR-34's cascade is what that rule defends: a captive portal
+                // answering with a login page is unparseable, not a denial, and treating it as
+                // one would ask a person to sign in to every account at once because they
+                // joined a hotel network.
+                if matches!(&error, sift_credentials::oauth::AuthError::Failed(kind)
+                    if kind.is_non_transient())
+                    && let Ok(account) = self.account(name)
+                {
+                    account.needs_authentication = true;
                 }
-            };
-            // It worked, so whatever it was is over.
-            self.account(name)?.needs_authentication = false;
-            descriptor
-                .connect(&pair.access)
-                .map_err(|e| e.to_string())?
+                let skip = match &error {
+                    sift_credentials::oauth::AuthError::Store(
+                        sift_credentials::store::StoreError::Unavailable(_),
+                    ) => Skip::CredentialStore,
+                    _ => Skip::Refresh(diagnostics::refresh_outcome(&error)),
+                };
+                return Err(unreached(skip, error.to_string()));
+            }
         };
-
-        self.account(name)?.adapter = Some(adapter);
-        Ok(())
+        // It worked, so whatever it was is over.
+        if let Ok(account) = self.account(name) {
+            account.needs_authentication = false;
+        }
+        (self.bearer)(descriptor, &pair.access).map_err(|why| unreached(Skip::Connect, why))
     }
 
     /// Discover folders and walk the delta, in that order.
@@ -1734,9 +1955,17 @@ impl App {
         let Some((id, adapter, address_unknown)) = lock
             .with(|app| -> Result<Option<(AccountId, Live, bool)>, String> {
                 if app.is_paused(name) {
+                    app.diagnose_not_begun(name, diagnostics::Skip::Paused);
                     return Ok(None);
                 }
-                let (id, adapter) = app.lend(name)?;
+                // A sync that cannot begin says why, in the log and — where it will not
+                // pass on its own — in the account's condition. Before, a restored account
+                // whose reconnect failed here returned an error the wheel's fire discarded,
+                // and the account read healthy while nothing ever synced it.
+                let (id, adapter) = app.lend(name).map_err(|unreached| {
+                    app.diagnose_not_begun(name, unreached.skip);
+                    unreached.why
+                })?;
                 // D-89 for a password account: its add made no request, so its first
                 // successful sync is its sign-in, and the address is read there.
                 let unknown = app
@@ -1994,20 +2223,34 @@ impl App {
     /// There is no such account, it has no provider behind it, reconnecting failed, or **its
     /// adapter is already lent**. That last is refused rather than waited for or reconnected
     /// around: one conversation per account at a time.
-    fn lend(&mut self, name: &str) -> Result<(AccountId, Live), String> {
-        if self.account(name)?.lent {
-            return Err(format!("`{name}` is already talking to its provider"));
+    fn lend(&mut self, name: &str) -> Result<(AccountId, Live), Unreached> {
+        use diagnostics::Skip;
+        let gone = |why: String| Unreached {
+            skip: Skip::NotAProvider,
+            why,
+        };
+        if self.account(name).map_err(gone)?.lent {
+            return Err(Unreached {
+                skip: Skip::Busy,
+                why: format!("`{name}` is already talking to its provider"),
+            });
         }
         // Not once a minute with a password the server has already refused.
-        self.account(name)?.may_send(name)?;
-        if self.account(name)?.adapter.is_none() {
-            self.reconnect(name)?;
+        self.account(name)
+            .map_err(gone)?
+            .may_send(name)
+            .map_err(|why| Unreached {
+                skip: Skip::PasswordRefused,
+                why,
+            })?;
+        if self.account(name).map_err(gone)?.adapter.is_none() {
+            self.reconnect_classified(name)?;
         }
-        let account = self.account(name)?;
-        let adapter = account
-            .adapter
-            .take()
-            .ok_or("this account has no provider behind it")?;
+        let account = self.account(name).map_err(gone)?;
+        let adapter = account.adapter.take().ok_or_else(|| Unreached {
+            skip: Skip::NotAProvider,
+            why: "this account has no provider behind it".to_owned(),
+        })?;
         account.lent = true;
         Ok((account.id, adapter))
     }
@@ -2368,7 +2611,7 @@ impl App {
         // would be told Sift cannot reach an account it can reach. This is already the one
         // call that goes to the provider, so the round trip costs nothing that was not
         // already being paid.
-        let (id, adapter) = self.lend(name)?;
+        let (id, adapter) = self.lend(name).map_err(String::from)?;
         let account = self.account(name)?;
 
         // The durable half of D-85's marker. It is a callback because the journal is the
@@ -2628,7 +2871,10 @@ impl App {
             // to re-arm from somewhere — but it is not *reported* as having polled. `sync`
             // returns an empty report for it, so recording the name here would make FR-34's
             // panel show a paused account polling every minute.
-            Due::Sync(_) if paused => report.paused.push(name),
+            Due::Sync(_) if paused => {
+                lock.with(|app| app.diagnose_not_begun(&name, diagnostics::Skip::Paused));
+                report.paused.push(name);
+            }
             Due::Sync(_) => match Self::sync_held(lock, &name, 1) {
                 Ok(outcome) => {
                     report.inserted += outcome.inserted;
@@ -3065,6 +3311,15 @@ impl App {
         // anything else that is also true of it.
         if account.needs_authentication {
             applicable.push(AccountCondition::NeedsAuthentication);
+        }
+        // A sync that could not begin, for a reason that will not pass on its own. The
+        // credential store refusing is D-49's *storage unavailable*, which the failure model
+        // already names for it; a build that cannot reach the account at all is *degraded*.
+        if account.credentials_unavailable {
+            applicable.push(AccountCondition::StorageUnavailable);
+        }
+        if account.unreachable {
+            applicable.push(AccountCondition::Degraded);
         }
 
         let quarantined = account
@@ -4345,5 +4600,468 @@ mod tests {
         );
         let _ = e.app.sync("work", 1);
         assert_eq!(count(&e.refreshes), 2, "the next poll did not try again");
+    }
+
+    // A token account restored from its container.
+
+    /// [`Keys`], shared across launches, refusing to read a token pair while `refusing` is set
+    /// — a keychain that is locked, or that turned the read down.
+    #[derive(Clone)]
+    struct TokenKeys {
+        keys: std::sync::Arc<Keys>,
+        refusing: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    }
+
+    impl sift_credentials::store::CredentialStore for TokenKeys {
+        fn write(
+            &self,
+            account: AccountId,
+            item: sift_credentials::store::Item,
+            secret: &str,
+        ) -> Result<(), sift_credentials::store::StoreError> {
+            self.keys.write(account, item, secret)
+        }
+
+        fn read(
+            &self,
+            account: AccountId,
+            item: sift_credentials::store::Item,
+        ) -> Result<String, sift_credentials::store::StoreError> {
+            use sift_credentials::store::Item;
+            if matches!(
+                item,
+                Item::Access | Item::Refresh | Item::SupersededAccess | Item::SupersededRefresh
+            ) && self.refusing.load(std::sync::atomic::Ordering::Relaxed)
+            {
+                return Err(sift_credentials::store::StoreError::Unavailable(
+                    "interaction is not allowed".into(),
+                ));
+            }
+            self.keys.read(account, item)
+        }
+
+        fn delete(
+            &self,
+            account: AccountId,
+            item: sift_credentials::store::Item,
+        ) -> Result<(), sift_credentials::store::StoreError> {
+            self.keys.delete(account, item)
+        }
+    }
+
+    /// A clock the test moves: monotonic nanoseconds and wall milliseconds, together.
+    #[derive(Clone, Default)]
+    struct Hand(std::sync::Arc<std::sync::Mutex<(u64, u64)>>);
+
+    impl sift_scheduler::clock::Clock for Hand {
+        fn monotonic(&self) -> sift_scheduler::clock::Monotonic {
+            sift_scheduler::clock::Monotonic(self.0.lock().expect("clock").0)
+        }
+        fn wall_millis(&self) -> u64 {
+            self.0.lock().expect("clock").1
+        }
+    }
+
+    impl Hand {
+        fn advance(&self, by: core::time::Duration) {
+            let mut state = self.0.lock().expect("clock");
+            state.0 += u64::try_from(by.as_nanos()).expect("fits");
+            state.1 += u64::try_from(by.as_millis()).expect("fits");
+        }
+    }
+
+    const CLIENT: &str = "a-client";
+
+    /// One installation across launches: its container, its keychain, its clock, and what
+    /// its token endpoint and its adapter constructor were asked.
+    struct Installation {
+        // Declared first so it drops last, after the container that holds its registry open.
+        scratch: Scratch,
+        keys: TokenKeys,
+        hand: Hand,
+        kind: sift_registry::ProviderKind,
+        refreshes: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+        /// The access tokens adapters were built with, in order.
+        connected: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+    }
+
+    impl Installation {
+        fn new(tag: &str) -> Self {
+            let scratch = Scratch(
+                std::env::temp_dir()
+                    .join(format!("sift-app-restored-{tag}-{}", std::process::id())),
+            );
+            let _ = std::fs::remove_dir_all(&scratch.0);
+            let hand = Hand::default();
+            hand.advance(core::time::Duration::from_secs(1_000_000_000));
+            Self {
+                scratch,
+                keys: TokenKeys {
+                    keys: std::sync::Arc::new(Keys::default()),
+                    refusing: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+                },
+                hand,
+                kind: authorize::offered(|_| true)
+                    .next()
+                    .expect("the register has a kind added through a browser")
+                    .kind,
+                refreshes: std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+                connected: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
+            }
+        }
+
+        /// A launch: the container opened, the log opened, and the bundle's clients stated as
+        /// `clients`. The token endpoint answers with `status` and `body`; the adapter is the
+        /// recorded corpus, so a sync reaches no network.
+        fn launch(&self, clients: &str, status: u16, body: &'static str) -> App {
+            let mut app = App::with_clock(Box::new(self.hand.clone()));
+            app.credentials = Credentials(Box::new(self.keys.clone()));
+            app.broker =
+                sift_credentials::oauth::Broker::new(Credentials(Box::new(self.keys.clone())));
+            app.configure_oauth_clients(clients);
+            let asked = self.refreshes.clone();
+            app.token_transport = Box::new(move |_| {
+                Ok(Box::new(TokenEndpoint {
+                    status,
+                    body,
+                    asked: asked.clone(),
+                })
+                    as Box<dyn sift_provider::transport::Transport + Send>)
+            });
+            let connected = self.connected.clone();
+            app.bearer = Box::new(move |_, access| {
+                connected.lock().expect("connected").push(access.to_owned());
+                Ok(authorize::replayed())
+            });
+            app.open_container(&self.scratch.0).expect("container");
+            app.open_diagnostic_log(true).expect("log");
+            app
+        }
+
+        fn configured(&self) -> String {
+            format!("{}={CLIENT}", self.kind)
+        }
+
+        /// The session that adds the account: the whole sign-in, from the address the
+        /// browser is sent to through the callback the platform hands back.
+        fn sign_in(&self) -> AccountId {
+            let mut app = self.launch(
+                &self.configured(),
+                200,
+                r#"{"access_token":"first-at","refresh_token":"the-refresh-token"}"#,
+            );
+            let url = authorize::begin(&mut app.broker, self.kind, CLIENT, true, 0).expect("began");
+            let state = sift_provider::oauth::callback_parameter(&url, "state").expect("state");
+            let callback = format!(
+                "{}?state={state}&code=the-code",
+                authorize::redirect_uri(CLIENT)
+            );
+            let id = app
+                .complete_authorization("Work", self.kind, CLIENT, &callback, 0)
+                .expect("signed in");
+            app.sync("Work", 1)
+                .expect("the session that added it syncs");
+            id
+        }
+
+        /// The wheel's first fire after a launch: armed, a poll period on, and fired.
+        fn poll(&self, app: &mut App) -> TickReport {
+            app.arm_periodic();
+            self.hand.advance(sift_foundation::limits::L30_SYNC_POLL);
+            app.tick()
+        }
+
+        fn log(&self) -> String {
+            std::fs::read_to_string(
+                self.scratch
+                    .0
+                    .join(sift_observe::log::DIRECTORY)
+                    .join(sift_observe::log::CURRENT),
+            )
+            .unwrap_or_default()
+        }
+
+        /// The sync lines this account has written since the log was `before` long.
+        fn sync_lines(&self, id: AccountId, before: usize) -> Vec<String> {
+            let account = format!(" sync sync account={:032x} ", id.as_u128());
+            self.log()[before..]
+                .lines()
+                .filter(|l| l.contains(&account))
+                .map(str::to_owned)
+                .collect()
+        }
+    }
+
+    #[test]
+    fn a_signed_in_account_is_polled_and_synced_on_every_launch_after_the_first() {
+        // The session that signed in synced, and every launch after it wrote nothing at
+        // all for the account. The pair was stored under a sequential identity and the account
+        // registered under a random one, so no later launch could find it.
+        let i = Installation::new("synced");
+        let id = i.sign_in();
+        use sift_credentials::store::{CredentialStore as _, Item};
+        assert_eq!(
+            i.keys
+                .read(id, Item::Refresh)
+                .expect("the pair is the account's"),
+            "the-refresh-token"
+        );
+
+        // The sign-in's own code exchange went to the same endpoint.
+        i.refreshes.store(0, std::sync::atomic::Ordering::Relaxed);
+        let mut app = i.launch(&i.configured(), 200, r#"{"access_token":"fresh-at"}"#);
+        let before = i.log().len();
+        let report = i.poll(&mut app);
+
+        assert_eq!(report.failures, Vec::new(), "the scheduled poll failed");
+        assert_eq!(report.synced, vec!["Work".to_owned()]);
+        assert_eq!(count(&i.refreshes), 1, "reconnecting did not refresh");
+        assert_eq!(
+            i.connected
+                .lock()
+                .expect("connected")
+                .last()
+                .map(String::as_str),
+            Some("fresh-at"),
+            "the adapter was not given the refreshed token"
+        );
+        let lines = i.sync_lines(id, before);
+        assert!(
+            lines.iter().any(|l| l.contains(" outcome=ok ")),
+            "no sync line for the restored account: {lines:?}"
+        );
+        assert_eq!(
+            app.condition_of("Work").expect("open"),
+            AccountCondition::Healthy
+        );
+    }
+
+    /// Every way a restored account's poll can stop before it walks anything writes a sync
+    /// line with a fixed reason, and leaves the account in the condition that says so.
+    #[test]
+    fn a_poll_that_cannot_begin_says_why_and_what_the_account_needs() {
+        struct Case {
+            tag: &'static str,
+            /// The bundle's clients, or `None` for the configured one.
+            clients: Option<&'static str>,
+            status: u16,
+            body: &'static str,
+            /// Applied to the launch and its keychain before the poll.
+            before: fn(&Installation, &mut App, AccountId),
+            line: &'static str,
+            condition: AccountCondition,
+        }
+        fn nothing(_: &Installation, _: &mut App, _: AccountId) {}
+        let granted = r#"{"access_token":"fresh-at"}"#;
+        let cases = [
+            Case {
+                tag: "no-client",
+                clients: Some(""),
+                status: 200,
+                body: granted,
+                before: nothing,
+                line: " outcome=non_transient reason=no_client ",
+                condition: AccountCondition::Degraded,
+            },
+            Case {
+                tag: "no-credentials",
+                clients: None,
+                status: 200,
+                body: granted,
+                before: |i, _, id| {
+                    use sift_credentials::store::CredentialStore as _;
+                    i.keys.erase(id).expect("erased");
+                },
+                line: " outcome=non_transient reason=no_credentials ",
+                condition: AccountCondition::NeedsAuthentication,
+            },
+            Case {
+                tag: "store-refused",
+                clients: None,
+                status: 200,
+                body: granted,
+                before: |i, _, _| {
+                    i.keys
+                        .refusing
+                        .store(true, std::sync::atomic::Ordering::Relaxed);
+                },
+                line: " outcome=transient reason=credential_store ",
+                condition: AccountCondition::StorageUnavailable,
+            },
+            Case {
+                tag: "refresh-denied",
+                clients: None,
+                status: 400,
+                body: r#"{"error":"invalid_grant"}"#,
+                before: nothing,
+                line: " outcome=non_transient reason=refresh_failed ",
+                condition: AccountCondition::NeedsAuthentication,
+            },
+            Case {
+                tag: "refresh-transient",
+                clients: None,
+                status: 200,
+                body: "<html>Sign in to the hotel wifi</html>",
+                before: nothing,
+                line: " outcome=transient reason=refresh_failed ",
+                // D-88: nothing but a well-formed denial latches.
+                condition: AccountCondition::Healthy,
+            },
+            Case {
+                tag: "token-transport",
+                clients: None,
+                status: 200,
+                body: granted,
+                before: |_, app, _| {
+                    app.token_transport = Box::new(|_| Err("no trust store".to_owned()));
+                },
+                line: " outcome=transient reason=token_transport ",
+                condition: AccountCondition::Healthy,
+            },
+            Case {
+                tag: "connect",
+                clients: None,
+                status: 200,
+                body: granted,
+                before: |_, app, _| {
+                    app.bearer = Box::new(|_, _| Err("no trust store".to_owned()));
+                },
+                line: " outcome=transient reason=connect_failed ",
+                condition: AccountCondition::Healthy,
+            },
+            Case {
+                tag: "paused",
+                clients: None,
+                status: 200,
+                body: granted,
+                before: |_, app, _| {
+                    app.set_account_setting("Work", "sync.paused", "true")
+                        .expect("paused");
+                },
+                line: " outcome=skipped reason=paused ",
+                condition: AccountCondition::PausedByUser,
+            },
+            Case {
+                tag: "busy",
+                clients: None,
+                status: 200,
+                body: granted,
+                before: |_, app, _| app.account("Work").expect("open").lent = true,
+                line: " outcome=skipped reason=busy ",
+                condition: AccountCondition::Healthy,
+            },
+        ];
+        for case in cases {
+            let i = Installation::new(case.tag);
+            let id = i.sign_in();
+            let clients = case.clients.map_or_else(|| i.configured(), str::to_owned);
+            let mut app = i.launch(&clients, case.status, case.body);
+            (case.before)(&i, &mut app, id);
+            let before = i.log().len();
+            let report = i.poll(&mut app);
+
+            assert!(report.synced.is_empty(), "{}: synced", case.tag);
+            let lines = i.sync_lines(id, before);
+            assert!(
+                lines.iter().any(|l| l.contains(case.line)),
+                "{}: expected `{}` in {lines:?}",
+                case.tag,
+                case.line
+            );
+            // NFR-55: a class and a name — never the sentence, which names the account.
+            assert!(
+                lines.iter().all(|l| !l.contains("Work")
+                    && sift_observe::log::line_is_permitted(&format!("{l}\n"))),
+                "{}: {lines:?}",
+                case.tag
+            );
+            assert_eq!(
+                app.condition_of("Work").expect("open"),
+                case.condition,
+                "{}",
+                case.tag
+            );
+        }
+    }
+
+    #[test]
+    fn an_account_this_build_has_no_adapter_for_is_degraded_and_says_so() {
+        let i = Installation::new("unknown-kind");
+        let id = {
+            let mut app = i.launch(&i.configured(), 200, "");
+            app.add_account_of_kind("Later", authorize::replayed(), "some-future-provider")
+                .expect("added")
+        };
+        let mut app = i.launch(&i.configured(), 200, "");
+        let before = i.log().len();
+        let _ = i.poll(&mut app);
+        let lines = i.sync_lines(id, before);
+        assert!(
+            lines
+                .iter()
+                .any(|l| l.contains(" outcome=non_transient reason=unknown_kind ")),
+            "{lines:?}"
+        );
+        assert_eq!(
+            app.condition_of("Later").expect("open"),
+            AccountCondition::Degraded
+        );
+    }
+
+    #[test]
+    fn a_condition_set_by_a_poll_that_could_not_begin_clears_when_one_does() {
+        let i = Installation::new("clears");
+        let id = i.sign_in();
+        i.keys
+            .refusing
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+        let mut app = i.launch(&i.configured(), 200, r#"{"access_token":"fresh-at"}"#);
+        let _ = i.poll(&mut app);
+        assert_eq!(
+            app.condition_of("Work").expect("open"),
+            AccountCondition::StorageUnavailable
+        );
+
+        // The keychain unlocks; the next fire reaches the account and it is healthy again.
+        i.keys
+            .refusing
+            .store(false, std::sync::atomic::Ordering::Relaxed);
+        let before = i.log().len();
+        let report = i.poll(&mut app);
+        assert_eq!(report.synced, vec!["Work".to_owned()]);
+        assert!(
+            i.sync_lines(id, before)
+                .iter()
+                .any(|l| l.contains(" outcome=ok "))
+        );
+        assert_eq!(
+            app.condition_of("Work").expect("open"),
+            AccountCondition::Healthy
+        );
+    }
+
+    #[test]
+    fn a_sign_in_whose_account_cannot_be_created_leaves_no_pair_behind() {
+        let i = Installation::new("no-orphan");
+        let mut app = i.launch(
+            &i.configured(),
+            200,
+            r#"{"access_token":"at","refresh_token":"rt"}"#,
+        );
+        app.add_account_of_kind("Work", authorize::replayed(), REPLAYED_KIND)
+            .expect("the label is taken");
+        let held = i.keys.keys.0.lock().expect("keys").len();
+        let url = authorize::begin(&mut app.broker, i.kind, CLIENT, true, 0).expect("began");
+        let state = sift_provider::oauth::callback_parameter(&url, "state").expect("state");
+        let callback = format!("{}?state={state}&code=c", authorize::redirect_uri(CLIENT));
+        assert!(
+            app.complete_authorization("Work", i.kind, CLIENT, &callback, 0)
+                .is_err()
+        );
+        assert_eq!(
+            i.keys.keys.0.lock().expect("keys").len(),
+            held,
+            "a pair was stored for an account that was never created"
+        );
     }
 }

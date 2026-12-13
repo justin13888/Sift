@@ -199,18 +199,8 @@ fn account(app: &mut App, args: &[&str]) -> Output {
                 .get(*name)
                 .cloned()
                 .ok_or_else(|| format!("no authorization is in progress for `{name}`"))?;
-            let id = app.reserve_identity();
-            let adapter = sift_app::authorize::complete(
-                &mut app.broker,
-                kind,
-                &client_id,
-                id,
-                callback,
-                now_millis(),
-            )
-            .map_err(|e| e.to_string())?;
+            let id = app.complete_authorization(name, kind, &client_id, callback, now_millis())?;
             app.pending_authorization.remove(*name);
-            let id = app.add_provider_account(name, kind, adapter)?;
             Ok(vec![format!("added `{name}`  id={id}")])
         }
         ["writes", name, state] => {

@@ -154,7 +154,7 @@ final class MainWindowController: NSObject, NSWindowDelegate {
             // Back to what the sidebar is showing, not to the unified inbox — clearing a
             // search inside one account and landing in every account is a retarget the user
             // did not ask for.
-            self.list.observe(app: self.app, account: self.account)
+            self.list.observe(app: self.app, account: self.account, folder: self.folder)
         }
 
         // The annunciator and the undo toast are window chrome, not panes: they sit over the

@@ -2278,6 +2278,11 @@ SiftStatus sift_set_window_present(SiftApp *app, uint8_t present);
  * and zero is the whole account (#196). A folder under the unified anchor is an error: its
  * identity means something only within one account.
  *
+ * **A new observation's window starts empty**, and every delivery is a change against the
+ * window last delivered — so the first fills it, and a scope that holds nothing delivers
+ * nothing at all. A shell that re-observes to show another account or folder starts its list
+ * from empty rather than keeping the rows of the observation it cancelled (#249).
+ *
  * # Safety
  * `app` and `out` must be valid.
  */
