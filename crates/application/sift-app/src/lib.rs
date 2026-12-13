@@ -296,11 +296,35 @@ impl<L: Locked + ?Sized> sift_sync::run::Hold for AccountHold<'_, L> {
     }
 }
 
-/// The credential store [`App`] reaches outside the token broker — see its `credentials`.
+/// The credential store [`App`] reaches — its own `credentials`, and the one under its token
+/// broker.
 ///
-/// A type of its own rather than the trait object, because the container's functions take a
-/// sized store.
-struct Credentials(Box<dyn sift_credentials::store::CredentialStore + Send + Sync>);
+/// A type of its own rather than the trait object, because the container's functions and the
+/// broker take a sized store. **Constructed only in this crate**: its field is private, so no
+/// shell or harness can put anything but the platform's store behind either (D-88, NFR-23).
+pub struct Credentials(Box<dyn sift_credentials::store::CredentialStore + Send + Sync>);
+
+impl core::fmt::Debug for Credentials {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str("Credentials")
+    }
+}
+
+/// How the application reaches a token endpoint: a transport bound to the host it is given.
+///
+/// The platform's HTTPS everywhere but this crate's own unit tests, which cannot reach a
+/// network and replace it with a replay.
+type TokenTransport =
+    Box<dyn Fn(&str) -> Result<Box<dyn sift_provider::transport::Transport + Send>, String> + Send>;
+
+/// The token transport outside a unit test.
+fn token_transport() -> TokenTransport {
+    Box::new(|host| {
+        sift_http::Https::to(host)
+            .map(|https| Box::new(https) as Box<dyn sift_provider::transport::Transport + Send>)
+            .map_err(|why| format!("the trust store could not be consulted: {why}"))
+    })
+}
 
 impl sift_credentials::store::CredentialStore for Credentials {
     fn write(
@@ -335,7 +359,7 @@ pub struct App {
     ///
     /// The shell asks it to begin a flow and to complete one; it never reads a token, and
     /// there is no path from here to the credential store that does not go through it.
-    pub broker: sift_credentials::oauth::Broker<sift_credentials::store::Platform>,
+    pub broker: sift_credentials::oauth::Broker<Credentials>,
     /// Authorizations begun but not yet returned from, by account name, with the kind and the
     /// client each was begun for — the callback is redeemable only against those.
     pub pending_authorization: BTreeMap<String, (sift_registry::ProviderKind, String)>,
@@ -395,6 +419,9 @@ pub struct App {
     /// write to the developer's keychain — and could not otherwise reach the paths that
     /// undo an account the store refused (#190).
     credentials: Credentials,
+    /// How a token refresh reaches its endpoint — [`token_transport`], outside this crate's
+    /// unit tests.
+    token_transport: TokenTransport,
     next_intent: u128,
     next_ordinal: u16,
     /// D-25's wheel. **One, for the whole application**, which is what makes an additional
@@ -558,7 +585,9 @@ impl App {
             // On a platform with no backend this refuses every write, which is D-71 doing
             // its job: a security absence refuses, and the only fallback available here is a
             // file — exactly what the constraint forbids by name.
-            broker: sift_credentials::oauth::Broker::new(sift_credentials::store::Platform),
+            broker: sift_credentials::oauth::Broker::new(Credentials(Box::new(
+                sift_credentials::store::Platform,
+            ))),
             pending_authorization: BTreeMap::new(),
             // Under the tier below from the first request, not the broker's own default.
             resources: {
@@ -576,6 +605,7 @@ impl App {
             root: None,
             container: None,
             credentials: Credentials(Box::new(sift_credentials::store::Platform)),
+            token_transport: token_transport(),
             next_intent: 0,
             next_ordinal: 0,
             // L-31 is the coalescing window, and it is the same number the platform timer is
@@ -1638,9 +1668,8 @@ impl App {
                 ));
             }
             let registration = authorize::registration(descriptor.kind, &client)?;
-            let mut transport = sift_http::Https::to(&registration.profile.token.host)
-                .map_err(|why| format!("the trust store could not be consulted: {why}"))?;
-            let pair = match self.broker.refresh(&mut transport, &registration, id) {
+            let mut transport = (self.token_transport)(&registration.profile.token.host)?;
+            let pair = match self.broker.refresh(&mut *transport, &registration, id) {
                 Ok(pair) => pair,
                 Err(error) => {
                     // NFR-55: by kind, before anything else is decided about it.
@@ -1722,21 +1751,49 @@ impl App {
 
         let started = std::time::Instant::now();
         let mut hold = AccountHold { lock, id };
-        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            sift_sync::run::discover_folders_held(adapter.as_ref(), &mut hold).and_then(|folders| {
-                sift_sync::run::sync_account_held(adapter.as_ref(), &mut hold, pages).map(|page| {
-                    SyncReport {
-                        discovered: folders.discovered.len(),
-                        inserted: page.inserted,
-                        updated: page.updated,
-                        removed: page.removed,
-                        delivered: page.delivered,
-                        newest: page.newest.map(|a| a.id),
-                        arrivals: page.arrivals,
-                    }
+        let walk = |hold: &mut AccountHold<'_, L>| {
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                sift_sync::run::discover_folders_held(adapter.as_ref(), hold).and_then(|folders| {
+                    sift_sync::run::sync_account_held(adapter.as_ref(), hold, pages).map(|page| {
+                        SyncReport {
+                            discovered: folders.discovered.len(),
+                            inserted: page.inserted,
+                            updated: page.updated,
+                            removed: page.removed,
+                            delivered: page.delivered,
+                            newest: page.newest.map(|a| a.id),
+                            arrivals: page.arrivals,
+                        }
+                    })
                 })
-            })
-        }));
+            }))
+        };
+        let mut outcome = walk(&mut hold);
+
+        // #240 — the access token expired while the application ran. A token account's
+        // refused credential is the one a refresh replaces, so D-88's refresh runs here, off
+        // the hold but for its store work, and the walk is tried again **once**: a second
+        // refusal after a fresh credential is not about the credential. Only the refresh can
+        // conclude the grant is gone, and it latches FR-2's *needs authentication* itself.
+        let mut refreshed = false;
+        let mut not_renewed = None;
+        if matches!(
+            &outcome,
+            Ok(Err(sift_sync::run::RunError::Provider {
+                failure: sift_provider::adapter::Failure::CredentialRefused,
+                ..
+            }))
+        ) {
+            match Self::refresh_held(hold.lock, id) {
+                Ok(Some(access)) => {
+                    adapter.present_credential(&access);
+                    refreshed = true;
+                    outcome = walk(&mut hold);
+                }
+                Ok(None) => {}
+                Err(why) => not_renewed = Some(why),
+            }
+        }
 
         // The adapter goes back before the result is examined — and before a panic travels
         // on, which is why the walk is caught at all. An account whose sync failed is an
@@ -1782,10 +1839,140 @@ impl App {
             if let Some(ended) = ended {
                 app.diagnose(&diagnostics::sync_event(id.as_u128(), ended, elapsed));
             }
+            // D-88's fourth point: the new pair completed a request, so the one it superseded
+            // can go — not before, because a crash in between would leave a rotating provider's
+            // account holding a token the provider has already spent.
+            if refreshed && matches!(&outcome, Ok(Ok(_))) && app.by_id(id).is_some() {
+                let _ = app.broker.confirm(id);
+            }
         });
         match outcome {
-            Ok(outcome) => outcome.map_err(|e| e.to_string()),
+            Ok(outcome) => outcome.map_err(|e| match not_renewed {
+                Some(why) => format!(
+                    "the provider refused the access token, and it could not be renewed: {why}"
+                ),
+                None => e.to_string(),
+            }),
             Err(panic) => std::panic::resume_unwind(panic),
+        }
+    }
+
+    /// D-88's refresh for an account whose access token was refused mid-run (#240), holding
+    /// the application only across its store work — D-122.
+    ///
+    /// Three steps, as a flush is: take the broker's single-flight slot and read the refresh
+    /// token (held); present it to the token endpoint (not held); store what was granted and
+    /// give the slot back (held). `None` where the account has nothing a refresh could renew:
+    /// a password account, a kind this build cannot refresh, one already latched as needing a
+    /// person — a denied grant is denied again on every try — or one removed meanwhile.
+    ///
+    /// # Errors
+    /// The refresh could not be made, or the provider did not grant it. A well-formed denial
+    /// has latched FR-2's *needs authentication* by the time this returns; nothing else does.
+    fn refresh_held<L: Locked + ?Sized>(
+        lock: &mut L,
+        id: AccountId,
+    ) -> Result<Option<String>, String> {
+        let Some((refreshing, mut transport)) = lock
+            .with(|app| app.begin_token_refresh(id))
+            .ok_or(UNREACHABLE)??
+        else {
+            return Ok(None);
+        };
+        let answer = refreshing.exchange(&mut *transport);
+        lock.with(|app| app.finish_token_refresh(id, refreshing, answer))
+            .ok_or(UNREACHABLE)?
+            .map(Some)
+    }
+
+    /// The first held step of [`Self::refresh_held`].
+    #[allow(clippy::type_complexity)]
+    fn begin_token_refresh(
+        &mut self,
+        id: AccountId,
+    ) -> Result<
+        Option<(
+            sift_credentials::oauth::Refreshing,
+            Box<dyn sift_provider::transport::Transport + Send>,
+        )>,
+        String,
+    > {
+        let Some(account) = self.by_id(id) else {
+            return Ok(None);
+        };
+        if account.needs_authentication {
+            return Ok(None);
+        }
+        let Some(descriptor) = sift_registry::by_persisted(&account.kind) else {
+            return Ok(None);
+        };
+        if descriptor.authentication == sift_registry::Authentication::Password {
+            return Ok(None);
+        }
+        // The account's own kind's client, never the first one registered — as `reconnect`.
+        let client = self
+            .oauth_client(descriptor.kind.as_str())
+            .ok_or(
+                "this build has no OAuth client configured for this account's provider, so \
+                 its access token cannot be renewed",
+            )?
+            .to_owned();
+        let registration = authorize::registration(descriptor.kind, &client)?;
+        let refreshing = match self.broker.begin_refresh(&registration, id) {
+            Ok(refreshing) => refreshing,
+            Err(error) => {
+                self.diagnose(&diagnostics::refresh_event(id.as_u128(), &error));
+                return Err(error.to_string());
+            }
+        };
+        match (self.token_transport)(refreshing.host()) {
+            Ok(transport) => Ok(Some((refreshing, transport))),
+            Err(why) => {
+                // The slot goes back with nothing sent and nothing stored.
+                let _ = self.broker.finish_refresh(
+                    refreshing,
+                    Err(sift_credentials::oauth::AuthError::Failed(
+                        sift_credentials::refresh::FailureKind::Transport,
+                    )),
+                );
+                Err(why)
+            }
+        }
+    }
+
+    /// The last held step of [`Self::refresh_held`]: store what was granted — or, for an
+    /// account removed while the request was out, nothing — and latch a denial.
+    fn finish_token_refresh(
+        &mut self,
+        id: AccountId,
+        refreshing: sift_credentials::oauth::Refreshing,
+        answer: Result<sift_provider::oauth::TokenAnswer, sift_credentials::oauth::AuthError>,
+    ) -> Result<String, String> {
+        use sift_credentials::oauth::AuthError;
+        // FR-4 erased this account's credentials when it was removed. A pair granted after
+        // that must not put them back, so the answer is discarded and the slot given back.
+        if self.by_id(id).is_none() {
+            let _ = self
+                .broker
+                .finish_refresh(refreshing, Err(AuthError::NoSuchFlow));
+            return Err("the account was removed while its token was being renewed".to_owned());
+        }
+        match self.broker.finish_refresh(refreshing, answer) {
+            Ok(pair) => {
+                self.diagnose(&diagnostics::refresh_renewed_event(id.as_u128()));
+                Ok(pair.access)
+            }
+            Err(error) => {
+                self.diagnose(&diagnostics::refresh_event(id.as_u128(), &error));
+                // **Only a well-formed denial latches**, as at `reconnect`: NFR-34's cascade is
+                // what every other outcome being transient defends.
+                if matches!(&error, AuthError::Failed(kind) if kind.is_non_transient())
+                    && let Some(account) = self.by_id(id)
+                {
+                    account.needs_authentication = true;
+                }
+                Err(error.to_string())
+            }
         }
     }
 
@@ -3910,5 +4097,253 @@ mod tests {
         assert!(!app.network_identified());
         assert!(app.set_network_override(Some(Tier::Unrestricted)).is_err());
         assert_eq!(app.network_tier(), Tier::Conservative);
+    }
+
+    /// An adapter whose provider honours exactly one access token, the way a provider honours
+    /// the one it issued last: any other is refused as expired.
+    struct Bearer {
+        capabilities: Capabilities,
+        presented: std::sync::Mutex<String>,
+        honoured: &'static str,
+        asked: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    }
+
+    #[derive(Debug)]
+    struct Expired;
+
+    impl core::fmt::Display for Expired {
+        fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+            f.write_str("the access token has expired")
+        }
+    }
+
+    impl Bearer {
+        fn answer<T>(&self, then: T) -> Result<T, Expired> {
+            self.asked
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            if *self.presented.lock().expect("presented") == self.honoured {
+                Ok(then)
+            } else {
+                Err(Expired)
+            }
+        }
+    }
+
+    impl sift_provider::adapter::Adapter for Bearer {
+        type Error = Expired;
+        fn capabilities(&self) -> &Capabilities {
+            &self.capabilities
+        }
+        fn enumerate_folders(&self) -> Result<Vec<sift_provider::adapter::RemoteFolder>, Expired> {
+            self.answer(Vec::new())
+        }
+        fn delta(
+            &self,
+            _: &sift_provider::adapter::RemoteFolderId,
+            _: Option<&sift_provider::adapter::Cursor>,
+        ) -> Result<sift_provider::adapter::Delta, Expired> {
+            Err(Expired)
+        }
+        fn fetch_envelopes(
+            &self,
+            _: &[sift_provider::adapter::RemoteMessageId],
+        ) -> Result<Vec<sift_provider::adapter::Envelope>, Expired> {
+            Err(Expired)
+        }
+        fn structure(
+            &self,
+            _: &sift_provider::adapter::RemoteMessageId,
+        ) -> Result<Vec<sift_provider::adapter::PartDescriptor>, Expired> {
+            Err(Expired)
+        }
+        fn fetch_part(
+            &self,
+            _: &sift_provider::adapter::RemoteMessageId,
+            _: &str,
+        ) -> Result<Vec<u8>, Expired> {
+            Err(Expired)
+        }
+        fn apply(
+            &self,
+            _: &[sift_provider::adapter::WireMutation],
+        ) -> Result<Vec<sift_provider::adapter::MutationOutcome>, Expired> {
+            Err(Expired)
+        }
+        fn watch(&self, _: &[sift_provider::adapter::RemoteFolderId]) -> Result<(), Expired> {
+            Ok(())
+        }
+        fn search(
+            &self,
+            _: &[sift_provider::adapter::SearchTerm],
+            _: usize,
+        ) -> Result<Vec<sift_provider::adapter::RemoteMessageId>, Expired> {
+            Err(Expired)
+        }
+        fn classify(&self, _: &Expired) -> sift_provider::adapter::Failure {
+            sift_provider::adapter::Failure::CredentialRefused
+        }
+        fn reason(&self, _: &Expired) -> sift_provider::adapter::Reason {
+            sift_provider::adapter::Reason::CredentialRejected
+        }
+        fn present_credential(&self, secret: &str) {
+            secret.clone_into(&mut self.presented.lock().expect("presented"));
+        }
+    }
+
+    /// A token endpoint that answers every refresh with `body` under `status`, and counts.
+    struct TokenEndpoint {
+        status: u16,
+        body: &'static str,
+        asked: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    }
+
+    impl sift_provider::transport::Transport for TokenEndpoint {
+        fn exchange(
+            &mut self,
+            request: &sift_provider::transport::Request<'_>,
+        ) -> Result<sift_provider::transport::Response, sift_provider::transport::TransportError>
+        {
+            assert_eq!(request.exchange.verb, "POST");
+            self.asked
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let mut response = sift_provider::transport::Response::ok(self.body.as_bytes());
+            response.status = self.status;
+            Ok(response)
+        }
+    }
+
+    struct Expiry {
+        app: App,
+        polls: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+        refreshes: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+        id: AccountId,
+    }
+
+    /// A token account, signed in an hour ago: the keychain holds the pair it was given then,
+    /// the adapter still presents that access token, and the provider no longer honours it.
+    /// The token endpoint answers a refresh with `status` and `body`.
+    fn an_hour_after_sign_in(status: u16, body: &'static str) -> Expiry {
+        let kind = authorize::offered(|_| true)
+            .next()
+            .expect("the register has a kind added through a browser")
+            .kind;
+        let mut app = App::new();
+        app.broker = sift_credentials::oauth::Broker::new(Credentials(Box::new(Keys::default())));
+        app.configure_oauth_clients(&format!("{kind}=a-client"));
+        let refreshes = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counted = refreshes.clone();
+        app.token_transport = Box::new(move |_| {
+            Ok(Box::new(TokenEndpoint {
+                status,
+                body,
+                asked: counted.clone(),
+            })
+                as Box<dyn sift_provider::transport::Transport + Send>)
+        });
+        let polls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let adapter = Bearer {
+            capabilities: authorize::replayed().capabilities().clone(),
+            presented: std::sync::Mutex::new("expired-at".to_owned()),
+            honoured: "fresh-at",
+            asked: polls.clone(),
+        };
+        let id = app
+            .add_account_of_kind("work", Box::new(adapter), kind.as_str())
+            .expect("added");
+        app.broker
+            .store_pair(
+                id,
+                &sift_credentials::refresh::Pair {
+                    access: "expired-at".into(),
+                    refresh: "the-refresh-token".into(),
+                },
+            )
+            .expect("stored");
+        Expiry {
+            app,
+            polls,
+            refreshes,
+            id,
+        }
+    }
+
+    fn count(n: &std::sync::Arc<std::sync::atomic::AtomicUsize>) -> usize {
+        n.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    #[test]
+    fn a_poll_with_an_expired_token_refreshes_once_and_syncs() {
+        // #240: the access token expires about an hour after sign-in, and the app used to
+        // refresh only on reconnect — so every poll after that failed until a restart.
+        let mut e = an_hour_after_sign_in(200, r#"{"access_token":"fresh-at"}"#);
+        let mut report = TickReport::default();
+        App::perform_held(&mut e.app, &Due::Sync(e.id), &mut report);
+
+        assert_eq!(report.failures, Vec::new(), "the poll failed");
+        assert_eq!(report.synced, vec!["work".to_owned()]);
+        assert_eq!(count(&e.refreshes), 1, "not exactly one refresh");
+        assert_eq!(count(&e.polls), 2, "the refused walk and exactly one retry");
+        assert_eq!(
+            e.app.condition_of("work").expect("open"),
+            AccountCondition::Healthy
+        );
+        // D-88: the new pair is the keychain's, the refresh token kept where the provider
+        // did not rotate it, and the superseded pair gone once the new one has worked.
+        use sift_credentials::store::{CredentialStore as _, Item};
+        let keys = e.app.broker.store();
+        assert_eq!(keys.read(e.id, Item::Access).expect("access"), "fresh-at");
+        assert_eq!(
+            keys.read(e.id, Item::Refresh).expect("refresh"),
+            "the-refresh-token"
+        );
+        assert!(keys.read(e.id, Item::SupersededAccess).is_err());
+
+        // And the next poll presents the renewed token without asking again.
+        App::perform_held(&mut e.app, &Due::Sync(e.id), &mut report);
+        assert_eq!(
+            count(&e.refreshes),
+            1,
+            "refreshed a token that was still good"
+        );
+        assert_eq!(count(&e.polls), 3);
+    }
+
+    #[test]
+    fn a_refresh_the_provider_denies_needs_authentication_and_is_not_asked_again() {
+        // FR-2: a grant the provider says is gone is a prompt, not a silent stall.
+        let mut e = an_hour_after_sign_in(
+            400,
+            r#"{"error":"invalid_grant","error_description":"Token has been revoked."}"#,
+        );
+        let why = e
+            .app
+            .sync("work", 1)
+            .expect_err("synced on a revoked grant");
+        assert!(why.contains("could not be renewed"), "{why}");
+        assert_eq!(count(&e.refreshes), 1);
+        assert_eq!(count(&e.polls), 1, "retried without a new credential");
+        assert_eq!(
+            e.app.condition_of("work").expect("open"),
+            AccountCondition::NeedsAuthentication
+        );
+        // A denied grant is denied again on every try; a minute later nothing is sent to the
+        // token endpoint.
+        let _ = e.app.sync("work", 1);
+        assert_eq!(count(&e.refreshes), 1, "a denied grant was presented again");
+    }
+
+    #[test]
+    fn a_refresh_that_fails_for_the_network_latches_nothing_and_is_tried_next_poll() {
+        // D-88: a captive portal's page is not a denial, and NFR-34's cascade is what a
+        // lenient reading of it would start.
+        let mut e = an_hour_after_sign_in(200, "<html>Sign in to the hotel wifi</html>");
+        assert!(e.app.sync("work", 1).is_err());
+        assert_eq!(
+            e.app.condition_of("work").expect("open"),
+            AccountCondition::Healthy,
+            "a transient refresh failure latched the account"
+        );
+        let _ = e.app.sync("work", 1);
+        assert_eq!(count(&e.refreshes), 2, "the next poll did not try again");
     }
 }

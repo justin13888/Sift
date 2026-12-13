@@ -146,6 +146,22 @@ second refresh presents a token the first has already spent, and the provider's 
 invalidate the grant — **so the uncoordinated implementation logs the user out by trying too hard.** One
 refresh at a time per account, with the others awaiting its result.
 
+**A token is refreshed when the provider refuses it, and the refused work is tried once more.** An access
+token lives about an hour and Sift runs for days, so refreshing only when an account is reconnected — at
+launch or sign-in — left every poll after the first hour failing until a restart (#240). The trigger is
+the provider's own refusal of the access token, not a clock: Sift keeps no expiry beside the token, and a
+refusal is the one signal that is right whichever way the provider's lifetime and the machine's clock
+disagree. A sync whose token is refused asks the broker for one refresh and, given a new token, walks
+again **once** — a second refusal after a fresh credential is not about the credential. The sync is the
+one place this happens because it is the one job every account runs every poll: a flush or a body fetch
+refused in between fails as it would have, and finds the renewed token after the next sync renews it. The refresh's request to the
+token endpoint is made with the application let go of, as every other round trip is
+([D-122](../architecture/lifecycle.md)); taking the single-flight slot, reading the refresh token and
+storing the new pair are held. A refresh that fails transiently latches nothing and is tried again on the
+next refusal; a denial latches *needs authentication*, after which the account's refusals stop asking
+the token endpoint until a person signs in again. A pair granted for an account removed while the
+request was out is discarded, never stored, because removal has already erased its credentials.
+
 **The write precedes the use, and the old pair is kept until the new one works.** The dangerous window is
 between receiving a rotated pair and durably storing it: a crash there leaves the provider having retired
 the old refresh token and Sift having lost the new one, which is a total lockout requiring interactive
