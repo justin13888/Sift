@@ -43,6 +43,7 @@ final class SidebarViewController: NSViewController {
         outline.dataSource = self
         outline.delegate = self
         outline.selectionHighlightStyle = .sourceList
+        outline.setAccessibilityLabel("Accounts and folders")
         // FR-4's removal, on the row it removes — the place a person looks for it. Built when it
         // opens, because what it offers depends on which row was clicked, and the unified row
         // is not an account and has nothing to remove.
@@ -135,12 +136,27 @@ final class SidebarViewController: NSViewController {
         for (row, account) in zip(rows, accounts) {
             let status = AccountStatus.of(account, now: now)
             if entries[row].status != status {
+                announceStatus(of: entries[row].title, from: entries[row].status, to: status)
                 entries[row].status = status
                 changed.insert(row)
             }
         }
         guard !changed.isEmpty else { return }
         outline.reloadData(forRowIndexes: changed, columnIndexes: [0])
+    }
+
+    /// NFR-27: say an account's status aloud when it changes in a way that matters — into a
+    /// condition, or back out of one. The routine turns, *syncing* and *synced N min ago*, are
+    /// not announced: they happen on every sync, and a screen reader that speaks each one is
+    /// one a person turns off. From the window in front only, because every window's sidebar
+    /// draws the same accounts.
+    private func announceStatus(of account: String, from old: AccountStatus?, to new: AccountStatus) {
+        guard let old, view.window?.isMainWindow == true else { return }
+        func routine(_ status: AccountStatus) -> Bool {
+            status.symbol == "checkmark.circle" || status.text.hasPrefix("Syncing")
+        }
+        guard !(routine(old) && routine(new)) else { return }
+        announce("\(account): \(new.text)", from: outline)
     }
 
     /// Where the keyboard goes when the sidebar is asked for — `navigate.focus-sidebar`.

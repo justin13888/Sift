@@ -180,6 +180,30 @@ without UI automation.
 a screen reader. Body content is rendered in a web engine, so this requirement crosses into the
 [rendering pipeline](../rendering/pipeline.md).
 
+**NFR-27 covers the chrome around them, not only the three panes.** A shell meets it when:
+
+- **every interactive control a shell draws itself** has a role, a name, help that says what it does,
+  and a press action a screen reader can invoke — a badge that only a pointer can open is a badge a
+  screen-reader user cannot read;
+- **a change of state the user did not cause from where the keyboard is, is announced once**: a
+  search's outcome replacing the list behind the field, a condition arriving, the undo toast appearing,
+  an account's status changing into or out of a condition, and the reader failing or finishing a load.
+  What changes per keystroke or per tick, and an account's routine turns between syncing and synced,
+  is not — a screen reader that speaks every one of them is one the user turns off;
+- **every piece of text is sized from the platform's text styles**, never a fixed point size, so the
+  system's text-size setting reaches the chrome as the larger-text bullet below requires it to reach
+  the body;
+- **the Tab order is stated, not derived from geometry**: sidebar, list, reader, search, and round
+  again. A search field in the window's toolbar sits above every pane, and a derived order visits it
+  first.
+
+**A search's status belongs beside the search field, not in the pane it replaced.** The field says
+what was asked, so its neighbour says the answer at a glance — the scope and the count — and opens
+the rest on demand: how the query was read, what in it was not understood, what the search could not
+look at, and the retry. The list itself says at most one quiet line when a search finds nothing.
+Sentences stacked in the list's column read as a wall of text in the middle of the window, a pane away
+from the question.
+
 **The system's other accessibility preferences are honoured too, and two of them reach decisions made
 elsewhere.** [Dark mode](../rendering/dark-mode.md) says the shell follows the system light or dark
 appearance natively and calls that free in both toolkits; that is true of light and dark and not of the

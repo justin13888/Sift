@@ -44,18 +44,22 @@ final class BlockedContentBar: NSView {
         disclosure.title = ""
         disclosure.target = self
         disclosure.action = #selector(toggleDetail)
+        disclosure.setAccessibilityLabel("Show what was not loaded")
+        disclosure.toolTip = "Show each resource that was not loaded, and the rule that withheld it"
 
         loadOnce.title = "Load Once"
         loadOnce.bezelStyle = .rounded
         loadOnce.controlSize = .small
         loadOnce.target = self
         loadOnce.action = #selector(tapLoadOnce)
+        loadOnce.toolTip = "Load the remote content for this message only"
 
         alwaysAllow.title = "Always Load From This Sender"
         alwaysAllow.bezelStyle = .rounded
         alwaysAllow.controlSize = .small
         alwaysAllow.target = self
         alwaysAllow.action = #selector(tapAlwaysAllow)
+        alwaysAllow.toolTip = "Load remote content in every message from this sender"
 
         detail.orientation = .vertical
         detail.alignment = .leading
@@ -102,7 +106,7 @@ final class BlockedContentBar: NSView {
         detail.arrangedSubviews.forEach { $0.removeFromSuperview() }
         for row in BlockedContentBar.withheld(app: app, token: token) {
             let label = NSTextField(labelWithString: row)
-            label.font = .monospacedSystemFont(ofSize: 10, weight: .regular)
+            label.font = .monospaced(.caption1)
             label.textColor = .secondaryLabelColor
             label.lineBreakMode = .byTruncatingMiddle
             detail.addArrangedSubview(label)

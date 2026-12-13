@@ -55,15 +55,22 @@ final class RuntimePanel: NSWindowController {
     private func build() -> NSView {
         accountPicker.target = self
         accountPicker.action = #selector(refresh)
+        accountPicker.setAccessibilityLabel("Account")
+        accountPicker.toolTip = "The account whose queue and posture are shown"
 
         let refreshButton = NSButton(title: "Refresh", target: self, action: #selector(refresh))
         refreshButton.bezelStyle = .rounded
+        refreshButton.toolTip = "Read the queue, the memory and the diagnostics again"
 
         writesToggle.target = self
         writesToggle.action = #selector(setWrites)
         sendButton.bezelStyle = .rounded
         sendButton.target = self
         sendButton.action = #selector(send)
+        sendButton.toolTip = "Send this account's queued changes to its server now"
+        writesToggle.toolTip = "Allow Sift to apply queued changes to this mailbox"
+        queueTable.setAccessibilityLabel("The mutation queue")
+        memoryTable.setAccessibilityLabel("Live bytes, by subsystem")
 
         summary.font = .preferredFont(forTextStyle: .callout)
         summary.lineBreakMode = .byWordWrapping
@@ -83,6 +90,7 @@ final class RuntimePanel: NSWindowController {
         let reveal = NSButton(
             title: "Show Diagnostics in Finder", target: self, action: #selector(showDiagnostics))
         reveal.bezelStyle = .rounded
+        reveal.toolTip = "Open the folder that holds the diagnostic log and reports"
 
         let stack = NSStackView(views: [
             controls,
@@ -121,7 +129,7 @@ final class RuntimePanel: NSWindowController {
 
     private func scrolling(_ view: NSTextView) -> NSScrollView {
         view.isEditable = false
-        view.font = .monospacedSystemFont(ofSize: 11, weight: .regular)
+        view.font = .monospaced(.subheadline)
         let scroll = NSScrollView()
         scroll.documentView = view
         scroll.hasVerticalScroller = true

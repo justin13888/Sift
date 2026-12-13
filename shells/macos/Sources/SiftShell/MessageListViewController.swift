@@ -232,30 +232,21 @@ final class MessageListViewController: NSViewController {
 
     // MARK: - The empty result
 
-    /// Said in the list itself, where the rows would be. An empty table under a search is
-    /// otherwise indistinguishable from a list that has not loaded.
-    private let emptyTitle = NSTextField(labelWithString: "")
-    private let emptyDetail = NSTextField(wrappingLabelWithString: "")
-    private let emptyState = NSStackView()
+    /// One quiet line where the rows would be (#263). An empty table under a search is
+    /// otherwise indistinguishable from a list that has not loaded; everything else about the
+    /// search — how it was read, what it could not look at — is beside the search field, where
+    /// the question was asked, rather than stacked in the middle of the window.
+    private let emptyState = NSTextField(labelWithString: "")
 
     private func updateEmptyState(query: String, asking: Bool) {
         let show = searching && base.isEmpty
         emptyState.isHidden = !show
         guard show else { return }
-        emptyTitle.stringValue = "No messages match \u{201C}\(query)\u{201D}"
-        emptyDetail.stringValue =
+        emptyState.stringValue =
             asking
-            ? "Nothing in the mail Sift holds. Asking the server\u{2026}"
-            : "The bar above says how the search was read and what it could not look at."
-        emptyState.setAccessibilityLabel(
-            "\(emptyTitle.stringValue). \(emptyDetail.stringValue)")
+            ? "No messages here yet \u{2014} asking the server\u{2026}"
+            : "No messages match \u{201C}\(query)\u{201D}"
     }
-
-    // MARK: - The status strip's slot
-
-    /// The view the window puts its search status in, above the rows. It takes its own
-    /// height in the column rather than floating over the list, and is absent when hidden.
-    let statusSlot = NSStackView()
 
     /// Stop waiting for a server half. Synchronous: once this returns, no answer arrives, so
     /// the context handed with the request is never reached again.
@@ -294,6 +285,7 @@ final class MessageListViewController: NSViewController {
         table.selectionHighlightStyle = .regular
         table.dataSource = self
         table.delegate = self
+        table.setAccessibilityLabel("Messages")
 
         let column = NSTableColumn(identifier: .init("message"))
         column.resizingMask = .autoresizingMask
@@ -307,52 +299,28 @@ final class MessageListViewController: NSViewController {
         // reflow mid-drag.
         scroll.contentView.postsBoundsChangedNotifications = false
 
-        // The search status strip above the rows, then the rows. A column, not an overlay:
-        // the strip used to be a label floated over the list, and over a full list it was
-        // text on text.
-        let stack = NSStackView(views: [statusSlot, scroll])
-        stack.orientation = .vertical
-        stack.spacing = 0
-        stack.alignment = .leading
-        stack.setHuggingPriority(.defaultLow, for: .vertical)
-        statusSlot.orientation = .vertical
-        statusSlot.spacing = 0
-        // Nothing in it is shown: it detaches the hidden strip and hugs down to no height, so
-        // the rows start where they always did.
-        statusSlot.setHuggingPriority(.required, for: .vertical)
-
-        emptyTitle.font = .preferredFont(forTextStyle: .title3)
-        emptyTitle.textColor = .secondaryLabelColor
-        emptyTitle.alignment = .center
-        emptyTitle.lineBreakMode = .byTruncatingMiddle
-        emptyDetail.font = .preferredFont(forTextStyle: .callout)
-        emptyDetail.textColor = .tertiaryLabelColor
-        emptyDetail.alignment = .center
-        emptyState.orientation = .vertical
-        emptyState.spacing = 6
-        emptyState.addArrangedSubview(emptyTitle)
-        emptyState.addArrangedSubview(emptyDetail)
+        emptyState.font = .preferredFont(forTextStyle: .callout)
+        emptyState.textColor = .secondaryLabelColor
+        emptyState.alignment = .center
+        emptyState.lineBreakMode = .byTruncatingMiddle
         emptyState.isHidden = true
-        emptyState.setAccessibilityElement(true)
-        emptyState.setAccessibilityRole(.staticText)
 
         let container = NSView()
-        for v in [stack, emptyState] as [NSView] {
+        for v in [scroll, emptyState] as [NSView] {
             v.translatesAutoresizingMaskIntoConstraints = false
             container.addSubview(v)
         }
         NSLayoutConstraint.activate([
-            stack.topAnchor.constraint(equalTo: container.safeAreaLayoutGuide.topAnchor),
-            stack.leadingAnchor.constraint(equalTo: container.leadingAnchor),
-            stack.trailingAnchor.constraint(equalTo: container.trailingAnchor),
-            stack.bottomAnchor.constraint(equalTo: container.bottomAnchor),
-            statusSlot.widthAnchor.constraint(equalTo: stack.widthAnchor),
-            scroll.widthAnchor.constraint(equalTo: stack.widthAnchor),
+            scroll.topAnchor.constraint(equalTo: container.safeAreaLayoutGuide.topAnchor),
+            scroll.leadingAnchor.constraint(equalTo: container.leadingAnchor),
+            scroll.trailingAnchor.constraint(equalTo: container.trailingAnchor),
+            scroll.bottomAnchor.constraint(equalTo: container.bottomAnchor),
+            // Near the top, where the first row would be, rather than centred: it is a line
+            // about an empty list, not the window's headline.
+            emptyState.topAnchor.constraint(
+                equalTo: container.safeAreaLayoutGuide.topAnchor, constant: 24),
             emptyState.centerXAnchor.constraint(equalTo: scroll.centerXAnchor),
-            emptyState.centerYAnchor.constraint(equalTo: scroll.centerYAnchor),
-            emptyState.widthAnchor.constraint(lessThanOrEqualTo: scroll.widthAnchor, constant: -48),
-            emptyTitle.widthAnchor.constraint(lessThanOrEqualTo: emptyState.widthAnchor),
-            emptyDetail.widthAnchor.constraint(equalTo: emptyState.widthAnchor),
+            emptyState.widthAnchor.constraint(lessThanOrEqualTo: scroll.widthAnchor, constant: -32),
         ])
         view = container
     }
