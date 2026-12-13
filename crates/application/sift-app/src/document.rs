@@ -15,6 +15,8 @@
 
 use sift_broker::broker::{Answer, Grant, Reason, Unavailable};
 use sift_foundation::identity::LocalId;
+use sift_foundation::limits::L36_RAW_SOURCE_BYTES;
+use sift_mime::select::PartDescriptor;
 /// D-39's state, as a shell's boundary reads it off a [`Document`].
 pub use sift_mime::select::{Scheme, Sealed, Wrapper};
 
@@ -279,6 +281,11 @@ impl App {
     /// increased-contrast preference as the shell read it, which raises the threshold the
     /// transform's contrast repair targets. It changes nothing where `dark` is false.
     ///
+    /// **The body cache is asked first** (#258): a body it holds opens with no request at
+    /// all. Otherwise the account's own adapter is asked, in the calling thread — the
+    /// synchronous form the harness and the tests drive. A shell asks through
+    /// [`App::request_body`] instead, which never reaches a provider on the shell's loop.
+    ///
     /// # Errors
     /// No account holds the message, it has not been synced, it carries no renderable part,
     /// or a stage refused it. A refusal is a degradation to FR-9's raw view rather than a
@@ -289,82 +296,177 @@ impl App {
         dark: bool,
         increased_contrast: bool,
     ) -> Result<Document, String> {
-        // "The engine MUST be loaded before the first body renders." Where a window is open
-        // at L0 this loads it if nothing has yet; anywhere else it stays absent and denies.
-        self.reconcile_filter_engine();
-        let owner = self
-            .owner_of_stored(id)
-            .ok_or("no account holds this message")?;
-        // NFR-14's body cache first: a message opened before is read from the store and asks
-        // the provider nothing — FR-12's offline read. A miss fetches, and what it fetched is
-        // kept below.
+        if let Some(document) = self.open_cached(id, dark, increased_contrast, true) {
+            return document;
+        }
+        let target = self.body_target(id)?;
+        let account = self.account(&target.owner)?;
+        let adapter = account
+            .adapter
+            .as_ref()
+            .ok_or("this account has no provider behind it")?;
+        let fetched = fetch_body(adapter.as_ref(), &target).map_err(|f| f.to_string())?;
+        self.render_fetched(id, &target.owner, fetched, dark, increased_contrast)
+    }
+
+    /// Open a message from NFR-14's body cache, where it holds everything the open needs —
+    /// `None` where it does not, and nothing was asked of anyone. **No adapter is lent and none
+    /// is read** (#258): a hit renders under the hold from what the store keeps, and is the one
+    /// open a lent account, a refused password or no network does not delay.
+    ///
+    /// An entry missing a part stage 2 now chooses is a miss: the fetch that follows asks for
+    /// the structure and the part afresh, and keeps them.
+    ///
+    /// `authenticate` is for the synchronous open alone, which already runs off the shell's
+    /// loop: where FR-28's verdict is still to be read and the account's adapter is free, it is
+    /// asked for that and nothing else. A shell's request passes `false` — its hit asks nobody,
+    /// and opens all the same, as a cached body read where the provider cannot be asked does.
+    pub(crate) fn open_cached(
+        &mut self,
+        id: LocalId,
+        dark: bool,
+        increased_contrast: bool,
+        authenticate: bool,
+    ) -> Option<Result<Document, String>> {
+        let owner = self.owner_of_stored(id)?;
         let now = self.clock.wall_millis();
         let cached = self
             .accounts
             .get(&owner)
             .and_then(|a| crate::body_cache::get(&a.store.store, id, now));
-        self.count_lookup(cached.is_some());
-        let hit = cached.is_some();
-        let account: &crate::OpenAccount = self.account(&owner)?;
-        let remote: Option<String> = account
-            .store
-            .store
+        let selected = cached.and_then(|cached| {
+            // Any part stage 2 asks for that the entry does not hold makes it a miss: a fallback
+            // `select_or_seal` took because the cache lacked a part is not this message's body.
+            let mut missed = false;
+            let chosen = select_or_seal(&cached.structure, |part| {
+                cached.part(part).map(<[u8]>::to_vec).ok_or_else(|| {
+                    missed = true;
+                    "not held".to_owned()
+                })
+            })
+            .ok()?;
+            (!missed).then_some((cached.structure, chosen))
+        });
+        self.count_lookup(selected.is_some());
+        let (parts, (selected, sealed)) = selected?;
+        let authentication = authenticate
+            .then(|| self.cached_authentication(&owner, id))
+            .flatten();
+        Some(self.render_fetched(
+            id,
+            &owner,
+            Fetched {
+                body: crate::body::Body {
+                    parts,
+                    selected,
+                    sealed,
+                },
+                authentication,
+                cached: true,
+                kept: Vec::new(),
+            },
+            dark,
+            increased_contrast,
+        ))
+    }
+
+    /// FR-28's verdict for a cached body, where it is still to be read and the account's own
+    /// adapter is free to be asked — `None` otherwise, which withholds nothing.
+    fn cached_authentication(
+        &self,
+        owner: &str,
+        id: LocalId,
+    ) -> Option<sift_provider::adapter::AuthenticationReport> {
+        let account = self.accounts.get(owner)?;
+        let store = &account.store.store;
+        if account.lent
+            || account.may_send(owner).is_err()
+            || sift_sync::ingest::holds_authentication(store, id).unwrap_or(true)
+        {
+            return None;
+        }
+        let remote: String = store
             .query_row(
                 "SELECT remote_id FROM message WHERE id = ?1",
                 rusqlite::params![id.to_bytes().to_vec()],
                 |r| r.get::<_, Option<String>>(0),
             )
             .ok()
-            .flatten();
-        // Everything that talks to the provider asks this first, so a cache hit — which talks
-        // to nobody — is the one open a refused password does not stop.
-        let provider = || -> Result<_, String> {
-            account.may_send(&owner)?;
-            let remote = remote
-                .clone()
-                .ok_or("this message has no remote identifier yet — sync first")?;
-            let adapter = account
-                .adapter
-                .as_ref()
-                .ok_or("this account has no provider behind it")?;
-            Ok((adapter, sift_provider::adapter::RemoteMessageId(remote)))
-        };
+            .flatten()?;
+        account
+            .adapter
+            .as_ref()?
+            .authentication(&sift_provider::adapter::RemoteMessageId(remote))
+            .ok()
+    }
 
-        let (parts, mut kept) = match cached {
-            Some(body) => (body.structure, body.parts),
-            None => {
-                let (adapter, remote_id) = provider()?;
-                let parts = adapter.structure(&remote_id).map_err(|e| e.to_string())?;
-                (parts, Vec::new())
-            }
-        };
-        let held = kept.len();
-        let (selected, sealed) = select_or_seal(&parts, |part| {
-            if let Some((_, bytes)) = kept.iter().find(|(p, _)| p == part) {
-                return Ok(bytes.clone());
-            }
-            let (adapter, remote_id) = provider()?;
-            let bytes = adapter
-                .fetch_part(&remote_id, part)
-                .map_err(|e| e.to_string())?;
-            kept.push((part.to_owned(), bytes.clone()));
-            Ok(bytes)
-        })?;
-        let fetched = !hit || kept.len() != held;
-
-        // FR-28, read here where the envelope fetch did not carry it: **once**, for a message
-        // with no stored row. An adapter that does not offer the read answers `Unasked`, and
-        // that answer stores nothing. A read that found nothing is
-        // stored as a row attesting nothing, so it is not asked again; a read that failed is
-        // stored as nothing, so the origin is null now and the next open asks again. Neither
-        // withholds the message from the person who asked to read it — and a cached body read
-        // where the provider cannot be asked opens all the same.
+    /// What a body fetch needs to ask its provider, read under the hold: the account, the
+    /// message's remote identifier, and whether FR-28's verdict is still to be read.
+    ///
+    /// # Errors
+    /// No account holds the message, the account may not send — a refused password — or the
+    /// message has not been synced far enough to have a remote identifier.
+    pub(crate) fn body_target(&mut self, id: LocalId) -> Result<BodyTarget, String> {
+        // "The engine MUST be loaded before the first body renders." Where a window is open
+        // at L0 this loads it if nothing has yet; anywhere else it stays absent and denies.
+        self.reconcile_filter_engine();
+        let owner = self
+            .owner_of_stored(id)
+            .ok_or("no account holds this message")?;
+        let account = self.account(&owner)?;
+        account.may_send(&owner)?;
         let store = &account.store.store;
-        if !sift_sync::ingest::holds_authentication(store, id).unwrap_or(true)
-            && let Ok((adapter, remote_id)) = provider()
-            && let Ok(report) = adapter.authentication(&remote_id)
-        {
-            let _ = sift_sync::ingest::store_opened_authentication(store, id, &report);
+        let remote: String = store
+            .query_row(
+                "SELECT remote_id FROM message WHERE id = ?1",
+                rusqlite::params![id.to_bytes().to_vec()],
+                |r| r.get::<_, Option<String>>(0),
+            )
+            .ok()
+            .flatten()
+            .ok_or("this message has no remote identifier yet — sync first")?;
+        // FR-28, read at open where the envelope fetch did not carry it: **once**, for a
+        // message with no stored row.
+        let authentication = !sift_sync::ingest::holds_authentication(store, id).unwrap_or(true);
+        Ok(BodyTarget {
+            account: account.id,
+            owner,
+            remote: sift_provider::adapter::RemoteMessageId(remote),
+            authentication,
+        })
+    }
+
+    /// Render what a fetch — or the body cache — brought back, under the hold: stages 3 to
+    /// 7, the index, the broker's token, and what a reader's chrome is drawn from.
+    ///
+    /// # Errors
+    /// The account is gone, or a stage refused the body.
+    pub(crate) fn render_fetched(
+        &mut self,
+        id: LocalId,
+        owner: &str,
+        fetched: Fetched,
+        dark: bool,
+        increased_contrast: bool,
+    ) -> Result<Document, String> {
+        self.reconcile_filter_engine();
+        let owner = owner.to_owned();
+        let Fetched {
+            body,
+            authentication,
+            cached,
+            kept,
+        } = fetched;
+        let account = self.account(&owner)?;
+
+        // FR-28: an adapter that does not offer the read answers `Unasked`, and that answer
+        // stores nothing. A read that found nothing is stored as a row attesting nothing, so it
+        // is not asked again; a read that failed is stored as nothing, so the origin is null now
+        // and the next open asks again. Neither withholds the message from the person who
+        // asked to read it.
+        if let Some(report) = authentication {
+            let _ =
+                sift_sync::ingest::store_opened_authentication(&account.store.store, id, &report);
         }
 
         // Bound before the context borrows it, because whether an allowance has anything to
@@ -384,20 +486,26 @@ impl App {
             increased_contrast,
             broker: &mut self.resources,
         };
-        let rendered = sift_pipeline::render(&selected, &mut context).map_err(|e| e.to_string())?;
+        let rendered =
+            sift_pipeline::render(&body.selected, &mut context).map_err(|e| e.to_string())?;
 
         // D-81: body text and attachment filenames enter the index at first fetch, from the
         // sanitized tree — and again on a later fetch, which after an eviction is what puts a
         // body back. A write that fails does not withhold the message from the person who
         // asked to read it; the next open writes it again.
-        let names: Vec<&str> = parts.iter().filter_map(|p| p.filename.as_deref()).collect();
+        let names: Vec<&str> = body
+            .parts
+            .iter()
+            .filter_map(|p| p.filename.as_deref())
+            .collect();
         if let Some(account) = self.accounts.get(&owner) {
             let _ = index_body(account, id, &rendered.text, &names);
         }
-        // NFR-14: what this open fetched is kept, under the budget. A write that fails leaves
-        // the message uncached — an FR-12 state, never a reason to withhold it.
-        if fetched {
-            let _ = self.cache_body(id, &parts, &kept);
+        // NFR-14: what a fetch brought back is kept, under the budget. A write that fails leaves
+        // the message uncached — an FR-12 state, never a reason to withhold it. A body the
+        // cache answered is already there.
+        if !cached {
+            let _ = self.cache_body(id, &body.parts, &kept);
         }
 
         // Nothing keys a durable allowance unless the origin is attested, so the control that
@@ -444,6 +552,10 @@ impl App {
         self.resources.scope(rendered.token.as_str(), &owner);
         self.document_owners
             .insert(rendered.token.as_str().to_owned(), owner);
+        // The structure the open fetched, held for as long as its document is live, so the
+        // attachment list under it is read from here rather than asked for again (#258).
+        self.structures
+            .insert(rendered.token.as_str().to_owned(), (id, body.parts));
         self.resources_under_tier();
         let refusals = self
             .resources
@@ -478,7 +590,7 @@ impl App {
             unsubscribe: unsubscribe_among(&links),
             links,
             stages: rendered.stages.iter().map(|s| (*s).to_owned()).collect(),
-            sealed,
+            sealed: body.sealed,
         })
     }
 
@@ -500,13 +612,21 @@ impl App {
     /// No account holds the message, it has not been synced, its provider offers no
     /// whole-message form, the source is past L-36, or the fetch failed.
     pub fn raw_source(&mut self, id: LocalId) -> Result<String, String> {
-        use sift_foundation::limits::L36_RAW_SOURCE_BYTES;
-        let too_large = || {
-            format!(
-                "this message's source is larger than the {} MB the raw view shows",
-                L36_RAW_SOURCE_BYTES / (1024 * 1024)
-            )
-        };
+        let target = self.source_target(id)?;
+        let account = self.account(&target.owner)?;
+        let adapter = account
+            .adapter
+            .as_ref()
+            .ok_or("this account has no provider behind it")?;
+        fetch_source(adapter.as_ref(), &target.remote).map_err(|f| f.to_string())
+    }
+
+    /// What [`App::raw_source`] asks its provider for, read under the hold — and the first of
+    /// L-36's two checks, made before anything is asked.
+    ///
+    /// # Errors
+    /// As [`App::raw_source`], short of the fetch.
+    pub(crate) fn source_target(&mut self, id: LocalId) -> Result<BodyTarget, String> {
         let owner = self
             .owner_of_stored(id)
             .ok_or("no account holds this message")?;
@@ -525,21 +645,22 @@ impl App {
         // Before the request: a size the provider stated past the bound costs no transfer.
         // Zero is a size nobody stated, not an empty message, and the transfer decides.
         if u64::try_from(size).unwrap_or(0) > L36_RAW_SOURCE_BYTES {
-            return Err(too_large());
+            return Err(source_too_large());
         }
-        let adapter = account
-            .adapter
-            .as_ref()
-            .ok_or("this account has no provider behind it")?;
-        let bytes = adapter
-            .fetch_source(&sift_provider::adapter::RemoteMessageId(remote))
-            .map_err(|e| e.to_string())?
-            .ok_or("this account's provider offers no message source to show")?;
-        // After it, whatever the adapter checked: the bound is this layer's to keep.
-        if u64::try_from(bytes.len()).unwrap_or(u64::MAX) > L36_RAW_SOURCE_BYTES {
-            return Err(too_large());
-        }
-        Ok(String::from_utf8_lossy(&bytes).into_owned())
+        Ok(BodyTarget {
+            account: account.id,
+            owner,
+            remote: sift_provider::adapter::RemoteMessageId(remote),
+            authentication: false,
+        })
+    }
+
+    /// The structure an open document of `id` was rendered from, where one is live (#258).
+    pub(crate) fn opened_structure(&self, id: LocalId) -> Option<&[PartDescriptor]> {
+        self.structures
+            .values()
+            .find(|(message, _)| *message == id)
+            .map(|(_, parts)| parts.as_slice())
     }
 
     /// Answer one resource load from the body view.
@@ -609,6 +730,8 @@ impl App {
         let resources = &mut self.resources;
         self.document_owners
             .retain(|token, owner| resources.hold(token, paused(owner)));
+        let live = &self.document_owners;
+        self.structures.retain(|token, _| live.contains_key(token));
     }
 
     /// Revoke a document's token.
@@ -619,6 +742,7 @@ impl App {
         // By text rather than by value: a shell holds the token as a string, and nothing
         // should be given a way to *construct* one — that is the part that stays unforgeable.
         self.document_owners.remove(token);
+        self.structures.remove(token);
         self.resources.revoke_named(token)
     }
 }
@@ -647,6 +771,108 @@ pub type ResourceStream = sift_broker::stream::Stream<Remote>;
 ///
 /// # Errors
 /// The blocked or unavailable answer the request gets instead of the bytes.
+/// Where a message's body is asked for: its account, by label and by identity, its remote
+/// identifier, and whether FR-28's verdict is to be read with it.
+#[derive(Debug, Clone)]
+pub(crate) struct BodyTarget {
+    pub(crate) account: sift_foundation::identity::AccountId,
+    pub(crate) owner: String,
+    pub(crate) remote: sift_provider::adapter::RemoteMessageId,
+    pub(crate) authentication: bool,
+}
+
+/// What a body fetch brought back, before it is rendered.
+pub(crate) struct Fetched {
+    pub(crate) body: crate::body::Body,
+    /// FR-28's verdict, where it was asked for and answered.
+    pub(crate) authentication: Option<sift_provider::adapter::AuthenticationReport>,
+    /// Whether the body cache answered rather than a provider.
+    pub(crate) cached: bool,
+    /// The parts the provider was asked for, with their bytes — what NFR-14's cache keeps.
+    pub(crate) kept: Vec<(String, Vec<u8>)>,
+}
+
+/// L-36's refusal, in the reader's terms.
+fn source_too_large() -> String {
+    format!(
+        "this message's source is larger than the {} MB the raw view shows",
+        L36_RAW_SOURCE_BYTES / (1024 * 1024)
+    )
+}
+
+/// The provider half of an open: the structure, then the chosen part — and FR-28's verdict
+/// where `target` says it is still to be read. **Nothing of the application is held**: this
+/// is the round trip D-122 keeps off the hold, made with an adapter the caller has lent or
+/// has in hand.
+///
+/// # Errors
+/// The provider failed — throttled, which is its own answer, or otherwise — or the message
+/// carries no renderable part.
+pub(crate) fn fetch_body(
+    adapter: &dyn sift_provider::erased::ErasedAdapter,
+    target: &BodyTarget,
+) -> Result<Fetched, crate::body::Failure> {
+    use crate::body::Failure;
+    let parts = adapter
+        .structure(&target.remote)
+        .map_err(|e| Failure::of(&e))?;
+    // The part fetch's own failure is a sentence to `select_or_seal`, which has its own
+    // fallbacks; a throttle among them is remembered so the answer can say so.
+    let mut throttled = None;
+    let mut kept = Vec::new();
+    let chosen = select_or_seal(&parts, |part| {
+        let bytes = adapter.fetch_part(&target.remote, part).map_err(|e| {
+            if let Failure::Throttled { .. } = Failure::of(&e) {
+                throttled = Some(Failure::of(&e));
+            }
+            e.to_string()
+        })?;
+        kept.push((part.to_owned(), bytes.clone()));
+        Ok(bytes)
+    });
+    let (selected, sealed) = match chosen {
+        Ok(chosen) => chosen,
+        Err(why) => return Err(throttled.unwrap_or(Failure::Failed(why))),
+    };
+    let authentication = if target.authentication {
+        adapter.authentication(&target.remote).ok()
+    } else {
+        None
+    };
+    Ok(Fetched {
+        body: crate::body::Body {
+            parts,
+            selected,
+            sealed,
+        },
+        authentication,
+        cached: false,
+        kept,
+    })
+}
+
+/// The provider half of FR-9's raw view, with L-36's second check — the transferred length,
+/// whatever the adapter checked, because the bound is this layer's to keep.
+///
+/// # Errors
+/// The provider failed or offers no whole-message form, or the source is past L-36.
+pub(crate) fn fetch_source(
+    adapter: &dyn sift_provider::erased::ErasedAdapter,
+    remote: &sift_provider::adapter::RemoteMessageId,
+) -> Result<String, crate::body::Failure> {
+    use crate::body::Failure;
+    let bytes = adapter
+        .fetch_source(remote)
+        .map_err(|e| Failure::of(&e))?
+        .ok_or_else(|| {
+            Failure::Failed("this account's provider offers no message source to show".to_owned())
+        })?;
+    if u64::try_from(bytes.len()).unwrap_or(u64::MAX) > L36_RAW_SOURCE_BYTES {
+        return Err(Failure::Failed(source_too_large()));
+    }
+    Ok(String::from_utf8_lossy(&bytes).into_owned())
+}
+
 pub fn fetch_resource(grant: Grant) -> Result<ResourceStream, Answer> {
     sift_broker::stream::open(
         grant,

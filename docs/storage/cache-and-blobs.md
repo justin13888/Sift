@@ -455,8 +455,9 @@ before every body a person opened, and it ages from when it was stored; the open
 gives it one, exactly as the cache's other entries get theirs. A message opened while its prefetch was out
 is kept as the open kept it. And **a person's open comes first**: each fetch is one round trip with the
 application let go of on either side ([D-122](../architecture/lifecycle.md)), L-38 bounds how long
-the account stays held for it, and where opens are queued behind whatever holds the account they are
-served before each prefetch fetch.
+the account stays held for it, and an open queued behind the run (D-122 as amended by #258) is served
+before the next prefetch fetch, through the conversation the run already has — so it waits for the one
+fetch in flight, never for the run.
 
 **This does not reintroduce a floor.** L-38 bounds a sync's prefetch rather than promising a corpus; a
 cache at its mark, a metered network or a pressured machine prefetches nothing, and the state a person sees

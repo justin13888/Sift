@@ -3,9 +3,9 @@ import CSift
 
 /// FR-10's attachment list, and NFR-53's save.
 ///
-/// **Nothing here has been downloaded.** The list is built from the structure the sync already
-/// holds; a forty-megabyte part costs nothing until somebody presses Save, which is a claim
-/// about requests rather than about intentions.
+/// **Nothing here has been downloaded.** The list is built from the structure the body's open
+/// already fetched (#258); a forty-megabyte part costs nothing until somebody presses Save,
+/// which is a claim about requests rather than about intentions.
 ///
 /// The save is two gestures because the requirement is two gestures: the exact final path is
 /// resolved and **shown** before anything is written. A chooser that let the user type a name
@@ -35,15 +35,52 @@ final class AttachmentBar: NSView {
     @available(*, unavailable)
     required init?(coder: NSCoder) { nil }
 
+    /// The listing requested and not yet answered, by ticket (#258). An answer to any other
+    /// ticket is for a message this bar has moved on from.
+    private var ticket: UInt64?
+
+    /// List `message`'s attachments.
+    ///
+    /// **Asked, not waited for** (#258). Under a body the reader just drew, the layer answers
+    /// from the structure that open already fetched, on the next turn of the loop; otherwise it
+    /// queues the request like the body's. The bar stays hidden until the answer says there is
+    /// something to list.
     func show(app: OpaquePointer, message: SiftId) {
         self.app = app
         self.message = message
-        stack.arrangedSubviews.forEach { $0.removeFromSuperview() }
+        clear()
+        // Retained for the request, and released by the one answer the layer guarantees it.
+        let context = Unmanaged.passRetained(self).toOpaque()
+        var ticket: UInt64 = 0
+        let status = sift_request_attachments(
+            UnsafeMutablePointer(app), message,
+            { context, ticket, status, _, rows in
+                guard let context else { return }
+                let me = Unmanaged<AttachmentBar>.fromOpaque(context).takeRetainedValue()
+                // **Receive, record, return** — D-48. The rows are the callback's alone, so
+                // they are drawn from here and not kept.
+                me.listed(ticket: ticket, rows: status == Ok ? rows : SiftRows_SiftAttachment())
+            },
+            context, &ticket)
+        guard status == Ok else {
+            Unmanaged<AttachmentBar>.fromOpaque(context).release()
+            return
+        }
+        self.ticket = ticket
+    }
 
-        var rows = SiftRows_SiftAttachment()
-        guard sift_message_attachments(UnsafeMutablePointer(app), message, &rows) == Ok,
-            let ptr = rows.ptr, rows.len > 0
-        else {
+    /// Hide the bar and stop waiting for any listing.
+    func clear() {
+        ticket = nil
+        stack.arrangedSubviews.forEach { $0.removeFromSuperview() }
+        isHidden = true
+    }
+
+    /// The answer to `show`, on the main loop.
+    private func listed(ticket: UInt64, rows: SiftRows_SiftAttachment) {
+        guard ticket == self.ticket else { return }
+        self.ticket = nil
+        guard let ptr = rows.ptr, rows.len > 0 else {
             isHidden = true
             return
         }

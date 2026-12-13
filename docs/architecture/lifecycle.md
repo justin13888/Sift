@@ -253,7 +253,8 @@ do may happen. Each case is decided here rather than left to whichever interleav
 |---|---|
 | A second sync, flush, or server search of the **same account** is asked for | It is refused as busy; a server search reports that account's half as skipped. It does not reconnect — the adapter is lent, not lost — and it does not wait. One conversation per account at a time |
 | A gesture that **needs no provider** — selecting, observing, triaging, searching what is held | It proceeds at once. It never waits for a round trip |
-| A gesture that **needs the provider** — opening a message's body or its source, listing or saving an attachment, the runtime panel's own flush | If **its own account's** adapter is lent, it is **refused as busy at once** and does nothing; it never waits on the shell's loop. The layer remembers the refusal, and the main-loop hop after the job gives the adapter back tells the shell, through a [D-67](view-protocol.md) host callback, that the account is back and the gesture may be asked again. An adapter lent for another account does not refuse it. A job does not return its adapter between its round trips, for the reason the next paragraph gives |
+| A **read** that needs the provider — opening a message's body, its source, or its attachment list | It is **asked, not made**: the call returns at once and is answered later, on the shell's loop, through a callback of its own. The body cache is consulted first, and a body it holds is answered with no provider asked and no adapter lent. Otherwise the request is **queued for whoever has the account**: the job that has it lent serves it between two of its held steps — a sync between its pages, a flush or a server search between its round trips — through the conversation it already has open, and with nobody holding the account the worker borrows it for the request alone. It is never refused as busy, and never makes a second conversation |
+| A **gesture** that needs the provider on the shell's own loop — saving an attachment, the runtime panel's own flush | If **its own account's** adapter is lent, it is **refused as busy at once** and does nothing; it never waits on the shell's loop. The layer remembers the refusal, and the main-loop hop after the job gives the adapter back tells the shell, through a [D-67](view-protocol.md) host callback, that the account is back and the gesture may be asked again. An adapter lent for another account does not refuse it. A job does not return its adapter between its round trips, for the reason the next paragraph gives |
 | The user **triages a message whose earlier intent is in flight** | [D-85](../mail/mutations.md)'s durable marker is written under the hold *before* the request leaves, exactly as before. The new intent — an undo included — is queued behind the issued one: coalescing considers only intents not yet issued, and the account has one flush out at a time, so the new intent cannot be sent until the issued one is answered. Per-message order holds |
 | The **account is removed** | Every held step finds the account again by identity. Finding none, the job stops: a page already fetched is discarded, an answer to a flush has no queue left to settle, and the adapter is dropped. Nothing is written for an account that no longer exists, and removal already discards its queue under FR-4 |
 | The job **fails inside a round trip** | The adapter is returned before the failure travels further, so an account is never left lent to a job that has ended |
@@ -267,6 +268,18 @@ left behind needs before its first round trip — still runs under the hold, onc
 refresh after the provider refuses an access token mid-run (D-88) does not: only its store work is
 held, and its request to the token endpoint is made with the application let go of.
 
+**Why queue a read rather than refuse it (#258).** The version before this amendment refused every
+gesture that needed a lent account's provider, reads included, and asked again when told the account
+was back. For a body that was the worst of both: the person clicking a message while its account
+synced saw it a sync's whole turn later, and one clicking several in a row saw none of them, because
+each click was refused and only the last was asked again. A read needs nothing a job's lend protects —
+it writes no cursor and settles no queue — so it can be served by the job that has the account,
+between two of that job's round trips, with the adapter that job already holds. That keeps one
+conversation per account, delays a read by at most the round trip in flight rather than by the job,
+and costs nothing at idle: a job with nothing queued takes the check in the same hold as its own step.
+A **throttle** — the provider asking for a delay — is the read's own answer, carried with the delay, so
+the shell asks again after it rather than reporting the message as unreadable.
+
 **Why refuse rather than wait.** The first version of this decision let a gesture that needs the
 provider wait, on the shell's loop, for the lent adapter to come back. Since the lend spans the job, that
 wait was a sync's whole turn — seconds on every account, every minute, and longer while one backfills —
@@ -277,13 +290,15 @@ token, a second holder of a rotating credential.
 
 **What it costs:** every held step has to tolerate the world having moved since the previous one. A
 step that assumed the account, its queue, or its selection were as it left them is a defect the old
-hold made impossible, and nothing but review prevents a new one. And a person who opens a message while
-its account syncs sees it a sync's turn later rather than at once, with the shell responsible for saying
-so and for asking again when told.
+hold made impossible, and nothing but review prevents a new one. A read that waits behind a job is
+delayed by the round trip in flight — for a slow or unreachable provider, its timeout — and the shell is
+responsible for showing that it is waiting and for ignoring an answer the person has moved on from. A
+save or a panel flush made while its account syncs is still refused, and asked again when the shell is
+told.
 
-**Contestable because:** the gesture is still delayed by the job in flight — a sync's whole turn, not one
-round trip — even though nothing waits for it; removing the delay would mean a second, independent
-conversation per account, which is a second connection's cost on every account at idle.
+**Contestable because:** a save is still delayed by the job in flight — a sync's whole turn — even though
+nothing waits for it, and a read by the round trip in flight; removing either delay would mean a second,
+independent conversation per account, which is a second connection's cost on every account at idle.
 
 ## Related
 

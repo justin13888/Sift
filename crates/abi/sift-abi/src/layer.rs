@@ -169,9 +169,9 @@ pub(crate) struct Layer {
     /// keyed on the token, and closing the document is the one gesture that both revokes the
     /// token and frees them — one lifetime rather than two that can disagree.
     pub(crate) documents: Mutex<BTreeMap<String, OpenDocument>>,
-    /// Attachment listings, keyed on the message. Held for the same reason the document is:
-    /// the rows are borrowed, so something has to own them past the call that returns them.
-    pub(crate) attachments: Mutex<BTreeMap<u128, OpenAttachments>>,
+    /// Who each body request is answered to, between the call that asks and the hop that
+    /// answers (#258).
+    pub(crate) bodies: Mutex<BodySinks>,
     /// NFR-53's resolved save plans, by handle. A plan is *the* thing the user was shown, so
     /// writing takes the handle rather than a path — re-deriving a path at write time would
     /// let the written one differ from the shown one, which is the whole requirement.
@@ -189,12 +189,6 @@ pub(crate) struct Layer {
     pub(crate) memory_rows: Mutex<Vec<crate::entry::SiftSubsystemBytes<'static>>>,
     pub(crate) stage_rows: Mutex<Vec<crate::repr::SiftStr<'static>>>,
     pub(crate) setting_rows: Mutex<Vec<crate::entry::SiftSetting<'static>>>,
-    /// FR-9's raw source, as last asked for — D-126.
-    ///
-    /// **One slot, replaced by each call and emptied by one that fails**, so the layer holds at
-    /// most one source and never more than L-36 of it. It is not a cache: nothing reads it but
-    /// the call that filled it, and asking again fetches again.
-    pub(crate) source: Mutex<String>,
     /// The account list, and the text it borrows.
     ///
     /// **A shell cannot name an account without this.** Every other account-taking entry point
@@ -300,6 +294,9 @@ pub(crate) struct Held<'a> {
     ///
     /// [`SiftStatus::Busy`]: crate::repr::SiftStatus::Busy
     pub(crate) busy: bool,
+    /// A call made on the shell's loop, which must not serve body requests between its round
+    /// trips: each one served there would be a round trip on the loop (#258).
+    on_shell_loop: bool,
 }
 
 impl<'a> Held<'a> {
@@ -309,6 +306,7 @@ impl<'a> Held<'a> {
             layer,
             refusing: None,
             busy: false,
+            on_shell_loop: false,
         }
     }
 
@@ -321,6 +319,7 @@ impl<'a> Held<'a> {
             layer,
             refusing: Some(account),
             busy: false,
+            on_shell_loop: true,
         }
     }
 }
@@ -335,6 +334,24 @@ impl sift_app::Locked for Held<'_> {
             return None;
         }
         Some(step(session.app_mut()))
+    }
+
+    /// A body request was answered on the worker: hop it to the shell's loop now, rather than
+    /// when the job that served it ends (#258).
+    fn answered(&mut self) {
+        let layer = self.layer;
+        layer.while_live(|| {
+            post(
+                layer,
+                Task::Answered {
+                    layer: core::ptr::from_ref(layer) as usize,
+                },
+            );
+        });
+    }
+
+    fn serves_bodies(&self) -> bool {
+        !self.on_shell_loop
     }
 }
 
@@ -420,6 +437,54 @@ pub(crate) enum Job {
     /// in it — is read from [`SignIn::request`], so it is in no job's `Debug` and the queue
     /// holds at most one.
     SignIn,
+    /// Body requests waiting for a provider (#258). **Carries nothing**, for the reason
+    /// [`Job::Search`] does: the requests are the application's queue, so the worker's holds at
+    /// most one of these however many a reader makes.
+    Bodies,
+}
+
+/// Who each body request is answered to (#258).
+///
+/// **Exactly one answer per ticket.** A request is answered with what it asked for, with a
+/// failure, or — where a newer request from the same reader for the same kind superseded it —
+/// with a failure the reader discards because its ticket is no longer the one it is waiting
+/// for. So a shell that retained its context for the request can release it in the callback.
+#[derive(Debug, Default)]
+pub(crate) struct BodySinks {
+    /// The last ticket issued. Tickets start at one, so zero is never one.
+    pub(crate) next: u64,
+    /// Every request not yet answered, by ticket.
+    pub(crate) sinks: BTreeMap<u64, BodySink>,
+    /// The newest request from each reader for each kind — by context and kind. An answer to
+    /// any other ticket is stale, and its document is revoked rather than handed over.
+    pub(crate) current: BTreeMap<(usize, u8), u64>,
+}
+
+/// Where one body request's answer goes.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct BodySink {
+    pub(crate) context: usize,
+    pub(crate) reply: Reply,
+}
+
+/// The callback a body request is answered through — one per kind, because each carries a
+/// different payload.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum Reply {
+    Document(crate::entry::SiftDocumentCallback),
+    Source(crate::entry::SiftSourceCallback),
+    Attachments(crate::entry::SiftAttachmentsCallback),
+}
+
+impl Reply {
+    /// The kind, as the supersession key reads it.
+    pub(crate) const fn kind(self) -> u8 {
+        match self {
+            Self::Document(_) => 0,
+            Self::Source(_) => 1,
+            Self::Attachments(_) => 2,
+        }
+    }
 }
 
 /// FR-1's sign-in by password, between the call, the worker and the hop (#248).
@@ -539,13 +604,6 @@ pub(crate) struct Flow {
     pub(crate) scheme: String,
 }
 
-/// A message's attachment listing, and the rows borrowed from it.
-#[derive(Debug)]
-pub(crate) struct OpenAttachments {
-    pub(crate) listed: Vec<sift_app::attachment::Attachment>,
-    pub(crate) rows: Vec<crate::entry::SiftAttachment<'static>>,
-}
-
 /// The layer-owned text behind a [`SiftDocument`](crate::entry::SiftDocument).
 ///
 /// The whole document rather than only its HTML, because the reader's chrome is drawn from
@@ -606,6 +664,8 @@ pub(crate) enum Task {
     Searched { layer: usize },
     /// A password sign-in's check finished on the worker. Answer it, if it is still wanted.
     SignedIn { layer: usize },
+    /// Body requests were answered. Hand each to the reader that asked (#258).
+    Answered { layer: usize },
 }
 
 struct Slab {
@@ -740,7 +800,8 @@ fn abandon_for(this: usize) {
             Task::Deliver { layer }
             | Task::Tick { layer }
             | Task::Searched { layer }
-            | Task::SignedIn { layer } => *layer != this,
+            | Task::SignedIn { layer }
+            | Task::Answered { layer } => *layer != this,
         });
     }
 }
