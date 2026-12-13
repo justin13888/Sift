@@ -109,6 +109,14 @@ final class BodyView: NSView {
     /// Told when a link is activated, so the confirmation sheet can be raised.
     var onLink: ((URL) -> Void)?
 
+    /// Told, with the document's token, when the **whole** document a `show` asked for has
+    /// finished loading — D-52's "rendered" (#261). Never for a load that failed, was
+    /// superseded by a later one, or was `clear()`'s empty document.
+    var onRendered: ((String) -> Void)?
+    /// The navigation that loads the current document, and the token it is for — `nil` for
+    /// `clear()`'s, which renders no message. Only this navigation's finish is reported.
+    private var loading: (navigation: WKNavigation, token: String?)?
+
     override convenience init(frame: NSRect) {
         self.init(frame: frame, instrument: nil)
     }
@@ -183,7 +191,7 @@ final class BodyView: NSView {
             self.isolated = true
             if let html = self.pending {
                 self.pending = nil
-                self.load(BodyView.document(for: html))
+                self.load(BodyView.document(for: html), token: self.token)
             }
         }
     }
@@ -235,18 +243,21 @@ final class BodyView: NSView {
             pending = html
             return
         }
-        load(BodyView.document(for: html))
+        load(BodyView.document(for: html), token: token)
     }
 
-    /// Load an assembled document at an address minted for this load alone.
-    private func load(_ document: String) {
+    /// Load an assembled document at an address minted for this load alone, for the document
+    /// `token` names.
+    private func load(_ document: String, token: String?) {
         // Unguessable, so a document cannot name the address its successor will be admitted
         // at; single-use, so it cannot re-enter its own.
         let address = URL(string: "\(BodyView.internalScheme)://document/\(UUID().uuidString)")!
         admitted = address
         // Loaded under the internal scheme so the document's own origin is one nothing else
         // shares — never `about:blank`, which several origins can end up sharing.
-        web.loadHTMLString(document, baseURL: address)
+        // Whatever was loading before is superseded: its finish, if it comes, is not reported.
+        loading = web.loadHTMLString(document, baseURL: address)
+            .map { (navigation: $0, token: token) }
     }
 
     /// The document a body is shown in: the CSP backstop, then a base stylesheet, then `html`.
@@ -324,7 +335,8 @@ final class BodyView: NSView {
     func clear() {
         closeCurrent()
         pending = nil
-        if isolated { load("") }
+        loading = nil
+        if isolated { load("", token: nil) }
     }
 
     deinit { closeCurrent() }
@@ -361,6 +373,30 @@ extension BodyView: WKNavigationDelegate, WKUIDelegate {
         if navigationAction.navigationType == .linkActivated, let url {
             onLink?(url)
         }
+    }
+
+    /// D-52's "rendered" (#261): the whole document — its subresources through the broker
+    /// included — finished loading, for the navigation that loads the current document. A
+    /// stale navigation's finish is ignored, and so is `clear()`'s.
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        guard let loading, loading.navigation === navigation else { return }
+        self.loading = nil
+        guard let token = loading.token, token == self.token else { return }
+        onRendered?(token)
+    }
+
+    /// A load that failed never reports rendered: a body that was not shown was not read.
+    func webView(
+        _ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error
+    ) {
+        if loading?.navigation === navigation { loading = nil }
+    }
+
+    func webView(
+        _ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!,
+        withError error: Error
+    ) {
+        if loading?.navigation === navigation { loading = nil }
     }
 
     /// A body may not open a window, ever.

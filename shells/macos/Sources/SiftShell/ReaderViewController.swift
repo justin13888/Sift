@@ -173,6 +173,16 @@ final class ReaderViewController: NSViewController {
         // FR-30: a link is never followed to find out where it goes — following a wrapper is
         // itself the tracking event. The destination shown is the one the document declared.
         body.onLink = { [weak self] url in self?.confirmOpen(url) }
+        // D-52 (#261): the body finished loading the whole document — the start of the dwell,
+        // where this is the message's readable body and the person chose it.
+        body.onRendered = { [weak self] token in self?.bodyRendered(token: token) }
+        // The dwell runs only while this window is key: losing it pauses, regaining resumes.
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(windowKeyChanged),
+            name: NSWindow.didBecomeKeyNotification, object: nil)
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(windowKeyChanged),
+            name: NSWindow.didResignKeyNotification, object: nil)
         // The UI shell: the system's increased-contrast preference raises the threshold the
         // transform repairs toward, and it can change while a message is open. Posted on the
         // workspace's own centre rather than the default one. Selector-based, so the centre
@@ -516,8 +526,17 @@ final class ReaderViewController: NSViewController {
     /// no layer, is tried again, as it always was. A re-render the person asked for — the
     /// transform, a contrast change, loading withheld content, the plain or raw view — goes
     /// through `render` and opens the document again.
-    func show(_ row: MessageRow?, app: OpaquePointer?) {
+    ///
+    /// `chosen` is whether the person picked this message. One the list selected on its own —
+    /// the newest row on a first fill — is shown but never marked read: the presentation layer
+    /// forbids a dwell on a message nobody chose. It is read only when the message changes.
+    func show(_ row: MessageRow?, app: OpaquePointer?, chosen: Bool = true) {
         _ = view
+        if let row {
+            if showing?.id.same(as: row.id) != true { attentive = chosen }
+        } else {
+            attentive = false
+        }
         // A body still on its way counts as open (#258): asking again for it on every delivery
         // would supersede the request that is about to be answered, for as long as a sync
         // kept delivering.
@@ -547,6 +566,10 @@ final class ReaderViewController: NSViewController {
         // it on the way out. `loadViewIfNeeded()` says this more clearly and is macOS 14; the
         // deployment target is 13 under D-46, and reading `view` is the same gesture.
         _ = view
+        // A different message, or none: the reader has left the one it was attending to.
+        if let attending, row.map({ attending.message.same(as: $0.id) }) != true {
+            leave()
+        }
         guard let row else {
             showing = nil
             dark = false
@@ -748,9 +771,62 @@ final class ReaderViewController: NSViewController {
     /// stops.
     private static let throttleRetries = 3
 
+    // MARK: - D-52's dwell (#261)
+
+    /// Whether the message on screen may be marked read once it has been read: the person
+    /// chose it. See `show`.
+    private var attentive = true
+    /// The message the layer has been told about, and the layer it was told — so it can be
+    /// told the reader left, whatever happens to `showing` and `openApp` in between.
+    private var attending: (message: SiftId, app: OpaquePointer)?
+
+    private func attend(_ state: UInt32) {
+        guard let attending else { return }
+        _ = sift_reader_attention(UnsafeMutablePointer(attending.app), attending.message, state)
+    }
+
+    /// The reader moved away from the message it was attending to, or closed: the dwell is
+    /// cancelled.
+    private func leave() {
+        attend(UInt32(SIFT_ATTENTION_LEFT))
+        attending = nil
+    }
+
+    /// The body view finished loading `token`'s whole document. Reported only for the
+    /// document of the rendered view — not the empty one the plain, raw and sealed views put
+    /// under their token, and not one the reader has moved on from.
+    private func bodyRendered(token: String) {
+        guard attentive, token == openToken, let row = showing, let app = openApp,
+            let opened, opened.message.same(as: row.id), !raw, !plain,
+            ReaderViewController.sealedWords(state: opened.sealed, scheme: opened.scheme) == nil
+        else { return }
+        if let attending, !attending.message.same(as: row.id) { leave() }
+        attending = (row.id, app)
+        // A render in a window that is not key starts nothing until it becomes key.
+        if view.window?.isKeyWindow != true { attend(UInt32(SIFT_ATTENTION_UNFOCUSED)) }
+        attend(UInt32(SIFT_ATTENTION_RENDERED))
+    }
+
+    @objc private func windowKeyChanged(_ notification: Notification) {
+        guard let window = notification.object as? NSWindow, window === view.window else { return }
+        attend(
+            UInt32(
+                notification.name == NSWindow.didBecomeKeyNotification
+                    ? SIFT_ATTENTION_FOCUSED : SIFT_ATTENTION_UNFOCUSED))
+    }
+
+    /// The window closed or the reader was taken out of it: whatever it was attending to, it
+    /// has left.
+    override func viewDidDisappear() {
+        super.viewDidDisappear()
+        leave()
+    }
+
     /// FR-9: a body that cannot be rendered degrades to a stated absence rather than to a
     /// blank pane, because a blank pane is indistinguishable from a bug.
     private func showFailure(_ words: String) {
+        // A message that failed to open is not being read, whatever an earlier render said.
+        leave()
         failure.isHidden = false
         failure.stringValue = words
         // NFR-27: a message that failed to open is a change the person did not cause and

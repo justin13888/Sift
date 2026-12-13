@@ -206,7 +206,8 @@ final class MainWindowController: NSObject, NSWindowDelegate {
         // the body view belongs to the reader rather than to the row.
         list.onSelect = { [weak self] row in
             guard let self else { return }
-            self.reader.show(row, app: self.app)
+            // A row the list selected on its own is shown and never marked read (D-52).
+            self.reader.show(row, app: self.app, chosen: !self.list.selectingOnItsOwn)
             // The reader's keyboard target is the body, or nothing with no message open.
             self.wireKeyViewLoop()
             // D-99's selection has to cross, or every message-scoped action stays hidden and

@@ -119,7 +119,12 @@ pub static SETTINGS: &[Setting] = &[
     // **Off.** FR-31 makes the dark transform opt-in by name, and a transform applied over a
     // message a sender already styled is how a readable message becomes unreadable.
     installation("render.dark-transform", Value::Flag(false), "FR-31"),
-    installation("read.mark-read-dwell-millis", Value::Number(2_000), "D-52"),
+    // L-21, in milliseconds; zero is off.
+    installation(
+        "read.mark-read-dwell-millis",
+        Value::Number(sift_foundation::limits::L21_READ_DWELL.as_millis() as i64),
+        "D-52",
+    ),
     // No cap. A cap nobody set that stops mail arriving is worse than no cap.
     installation("network.data-cap-bytes", Value::Number(0), "FR-36"),
     installation("network.accounting-window-days", Value::Number(30), "FR-36"),

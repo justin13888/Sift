@@ -18,6 +18,7 @@
 //! which sits above this one.
 
 pub mod attachment;
+pub mod attention;
 pub mod authorize;
 pub mod body;
 pub mod body_cache;
@@ -657,6 +658,8 @@ pub struct App {
     structures: BTreeMap<String, (LocalId, Vec<sift_mime::select::PartDescriptor>)>,
     /// Bodies, sources and attachment lists asked for and not yet handed over (#258).
     bodies: body::Bodies,
+    /// D-52's mark-read dwell, per message a reader has in front of it — #261.
+    attention: attention::Attention,
     /// NFR-14's body cache — its hit, miss and eviction counts. The entries themselves are in
     /// each account's store; see [`body_cache`].
     body_cache: body_cache::Counters,
@@ -809,6 +812,7 @@ impl App {
             document_owners: BTreeMap::new(),
             structures: BTreeMap::new(),
             bodies: body::Bodies::default(),
+            attention: attention::Attention::default(),
             body_cache: body_cache::Counters::default(),
             // Absent until a window opens: no window means no body view and so no caller.
             filter: sift_block::engine::Authority::Absent,
@@ -1714,6 +1718,57 @@ impl App {
     pub fn next_intent_id(&mut self) -> u128 {
         self.next_intent += 1;
         self.next_intent
+    }
+
+    /// Put one intent on `owner`'s queue and in its journal, under `undo_group` — FR-13.
+    ///
+    /// Queue then journal, D-74's order for the store: the journal row is what survives a
+    /// restart, so an intent the journal refused is reported rather than left to vanish. The
+    /// write-permission gate is not consulted here and must not be: it holds at the flush
+    /// ([`App::may_issue`]), so an intent queued while writes are off waits rather than being
+    /// lost.
+    ///
+    /// # Errors
+    /// No such account, or the journal refused the row.
+    pub fn enqueue_intent(
+        &mut self,
+        owner: &str,
+        message: LocalId,
+        intent: &sift_mutations::intent::Intent,
+        undo_group: u128,
+        now: u64,
+    ) -> Result<(), String> {
+        let intent_id = self.next_intent_id();
+        let account = self.account(owner)?;
+        let sequence = account
+            .queue
+            .enqueue(intent_id, message, intent.clone(), now);
+        account
+            .store
+            .journal
+            .execute(
+                "INSERT INTO intent (id, undo_group, message_id, operation, parameter,
+                                     intent_version, state, created_millis,
+                                     per_message_seq, expires_millis)
+                 VALUES (?1, ?2, ?3, ?4, ?8, 1, 'Pending', ?5, ?6, ?7)",
+                rusqlite::params![
+                    intent_id.to_be_bytes().to_vec(),
+                    undo_group.to_be_bytes().to_vec(),
+                    message.to_bytes().to_vec(),
+                    intent.name(),
+                    i64::try_from(now).unwrap_or(i64::MAX),
+                    i64::try_from(sequence).unwrap_or(i64::MAX),
+                    i64::try_from(now.saturating_add(
+                        sift_foundation::limits::L17_INTENT_EXPIRY.as_millis() as u64
+                    ))
+                    .unwrap_or(i64::MAX),
+                    // The destination or the tag. Without it a restart rebuilds a move with
+                    // nowhere to go, which NFR-48 can only quarantine.
+                    intent.parameter(),
+                ],
+            )
+            .map_err(|e| format!("the journal refused `{}`: {e}", intent.name()))?;
+        Ok(())
     }
 
     /// D-99: affordances over a selection spanning accounts resolve to the **intersection**
@@ -3112,9 +3167,14 @@ impl App {
     pub fn begin_fire(&mut self) -> Vec<Due> {
         use sift_scheduler::wheel::Work;
 
-        let due: Vec<Due> = self
-            .wheel
-            .fire_due(self.clock.monotonic())
+        let fired = self.wheel.fire_due(self.clock.monotonic());
+        // D-52's dwells first, and here rather than as a `Due`: marking read is a queued intent
+        // and a journal row, which is store work and nothing a provider is asked for, so it
+        // belongs in the cheap half of the fire. The flush that issues it is the account's own.
+        for entry in fired.iter().filter(|e| e.kind == Work::ReadDwell) {
+            self.dwell_elapsed(entry.id);
+        }
+        let due: Vec<Due> = fired
             .into_iter()
             .filter_map(|entry| {
                 let account = entry.account?;
@@ -4062,7 +4122,7 @@ mod tests {
     /// A credential store in memory, so a unit test can open a container. The platform's
     /// would write to the developer's login keychain and prompt for permission.
     #[derive(Default)]
-    struct Keys(std::sync::Mutex<BTreeMap<(u128, &'static str), String>>);
+    pub(crate) struct Keys(std::sync::Mutex<BTreeMap<(u128, &'static str), String>>);
 
     impl sift_credentials::store::CredentialStore for Keys {
         fn write(

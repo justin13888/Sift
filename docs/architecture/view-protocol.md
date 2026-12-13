@@ -140,6 +140,14 @@ These callbacks are **answers to calls, not host callbacks**: each belongs to on
 in [D-67](#d-67--the-boundary-has-a-second-direction-and-it-is-not-an-observation)'s closed set grows
 for them.
 
+### A reader reports attention; the layer owns the dwell
+
+**[D-52](../mail/mutations.md)'s mark-read dwell is the layer's**, and a shell holds no timer for it. A
+reader reports four facts about the message in front of it: the body view finished loading its whole
+document (*rendered*), it moved to another message or closed (*left*), and its window resigned or became
+key (*unfocused*, *focused*). The layer arms and cancels the dwell on its own wheel from those, and a
+reader that never reports *rendered* — its load failed, or was superseded — never marks anything read.
+
 ### What a call on the shell's loop may wait for
 
 **Amended (#262): a call on the shell's loop never waits on a provider, the network, or a disk write
