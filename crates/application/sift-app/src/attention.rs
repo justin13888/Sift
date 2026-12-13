@@ -405,7 +405,7 @@ mod tests {
         hand.advance(Duration::from_secs(1_000_000));
         let mut app = App::with_clock(Box::new(hand.clone()));
         // In memory: the platform's store would be the developer's keychain.
-        app.credentials = crate::Credentials(Box::new(crate::tests::Keys::default()));
+        app.credentials = crate::Credentials(std::sync::Arc::new(crate::tests::Keys::default()));
         app.open_container(&scratch).expect("container");
         app.add_account("mail", "rich").expect("add");
         let message = LocalId::from_u128(7);
