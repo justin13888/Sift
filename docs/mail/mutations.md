@@ -183,6 +183,22 @@ nothing can test for, and its failure mode is silent and indistinguishable from 
 dwell. Never on list traversal, never on hover, and never on a message whose body was not rendered —
 opening a thread marks read only the messages actually shown. The dwell defaults to L-21 in
 [limits](../limits.md) and is configurable, including off.
+
+**Rendered means the whole document finished loading** in the body view — every subresource the broker
+answered included — for the document the reader is showing now. Not the request for the body, not the
+handover of its HTML, and never a load that failed, was cut short, or was superseded by a later one. A
+message whose open failed, was refused, or is still on its way has not been rendered, and the dwell does
+not start. The dwell starts at that point and only while the reader's window is focused; it pauses when the
+window loses focus and resumes its remainder when focus returns; moving to another message or closing the
+reader cancels it. A message already read gets nothing. The plain-text view counts as rendered; a sealed
+message and the raw source view do not, because neither shows the body. A message the list selected on its
+own rather than one the user chose is shown and never marked.
+
+**The dwell is the core's, not a shell's.** A shell reports four facts — rendered, left, unfocused,
+focused — and the core arms a one-shot on [D-25](../runtime/scheduling.md)'s wheel for what remains. When
+it fires the message gets the ordinary FR-13 mark-read intent: queued, applied through the overlay at once,
+and issued by the account's flush under the write-permission gate. The wheel may fire late by up to L-31
+and never early, so a message is never marked before the full dwell.
 **Rejected:** marking read immediately on selection; never marking read automatically.
 
 **Why this belongs here rather than in a shell.** Marking read is an FR-13 intent, so its trigger decides

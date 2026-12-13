@@ -129,6 +129,14 @@ These callbacks are **answers to calls, not host callbacks**: each belongs to on
 in [D-67](#d-67--the-boundary-has-a-second-direction-and-it-is-not-an-observation)'s closed set grows
 for them.
 
+### A reader reports attention; the layer owns the dwell
+
+**[D-52](../mail/mutations.md)'s mark-read dwell is the layer's**, and a shell holds no timer for it. A
+reader reports four facts about the message in front of it: the body view finished loading its whole
+document (*rendered*), it moved to another message or closed (*left*), and its window resigned or became
+key (*unfocused*, *focused*). The layer arms and cancels the dwell on its own wheel from those, and a
+reader that never reports *rendered* — its load failed, or was superseded — never marks anything read.
+
 ### Strings are UTF-8 with an explicit length, and are never NUL-terminated
 
 **Every string crossing the boundary is a pointer and a byte length, in UTF-8**, and the length is
