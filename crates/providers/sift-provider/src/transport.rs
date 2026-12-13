@@ -144,6 +144,13 @@ pub enum TransportError {
     Inadmissible(String),
     /// The provider refused, in its own well-formed terms.
     Refused(String),
+    /// The server's certificate did not verify against the platform's trust store (D-30).
+    ///
+    /// Kept apart from [`Self::Refused`] because it is the one setup failure a person can act
+    /// on — a self-signed certificate, a name the certificate does not cover, an inspection
+    /// proxy — and FR-1's add flow says which it was. Nothing was sent: verification happens
+    /// before the request is written.
+    Untrusted,
     /// The request went out and no answer came back.
     ///
     /// D-85 moves the intent to *Reconciling*: the adapter establishes server state before
@@ -174,6 +181,7 @@ impl TransportError {
             Self::Throttled { .. } => Reason::Throttled,
             Self::Inadmissible(_) => Reason::AddressRefused,
             Self::Refused(_) => Reason::TransportRefused,
+            Self::Untrusted => Reason::CertificateUntrusted,
             Self::Unknown => Reason::NoAnswer,
             Self::TooLarge { .. } => Reason::TooLarge,
             Self::NoFixture(_) => Reason::NoFixture,
@@ -390,6 +398,10 @@ mod tests {
             Reason::TransportRefused
         );
         assert_eq!(TransportError::Unknown.reason(), Reason::NoAnswer);
+        assert_eq!(
+            TransportError::Untrusted.reason(),
+            Reason::CertificateUntrusted
+        );
         assert_eq!(TransportError::Transient.reason(), Reason::Retryable);
         assert_eq!(
             TransportError::Throttled {

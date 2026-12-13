@@ -566,6 +566,7 @@ mod tests {
             Reason::Unreachable,
             Reason::Retryable,
             Reason::TransportRefused,
+            Reason::CertificateUntrusted,
             Reason::NoAnswer,
             Reason::TooLarge,
             Reason::NoFixture,

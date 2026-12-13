@@ -27,6 +27,7 @@ pub mod relevance;
 pub mod rows;
 pub mod search;
 pub mod settings;
+pub mod signin;
 
 use sift_credentials::store::CredentialStore as _;
 use sift_foundation::condition::AccountCondition;
@@ -461,6 +462,8 @@ pub struct App {
     /// How a token account's adapter is built — [`bearer_connect`], outside this crate's unit
     /// tests.
     bearer: BearerConnect,
+    /// How a server account's adapter is built — the register's constructor, outside tests.
+    server_connect: signin::ServerConnect,
     next_intent: u128,
     next_ordinal: u16,
     /// D-25's wheel. **One, for the whole application**, which is what makes an additional
@@ -646,6 +649,7 @@ impl App {
             credentials: Credentials(Box::new(sift_credentials::store::Platform)),
             token_transport: token_transport(),
             bearer: bearer_connect(),
+            server_connect: signin::server_connect(),
             next_intent: 0,
             next_ordinal: 0,
             // L-31 is the coalescing window, and it is the same number the platform timer is
@@ -927,29 +931,15 @@ impl App {
     }
 
     /// FR-1 — add an account of a kind reached at a server the person names, as a user name
-    /// with a password.
+    /// with a password, **once the server has accepted them** (#248).
     ///
-    /// **Nothing here touches the network.** The adapter is built, not used: the first sync,
-    /// on the worker, is what discovers the server and presents the password, and a refused
-    /// password puts the account in *needs authentication* there. A sign-in that waited on the
-    /// server here would wait on the shell's main thread.
-    ///
-    /// **So the mailbox's address is not read here either.** D-89's warning needs it, and it
-    /// is read on the worker by the first sync that succeeds — see [`Self::sync_held`] — and
-    /// recorded then. Until then it is unknown, which raises no warning; a duplicate found
-    /// that way is reported by [`Self::same_mailbox`] from then on, not announced.
-    ///
-    /// The address is normalised by the register into the one form the account records, and a
-    /// plain `http` address is refused rather than upgraded. Where a container is open the
-    /// server and user name go to the registry and the password to the credential store, and
-    /// nowhere else (NFR-23); an account whose password could not be stored is removed again,
-    /// because the next launch could not reach it. The account starts read-only, like every
-    /// other (D-110).
+    /// The three steps of [`signin`] in one call, for a caller that may wait on the network —
+    /// the harness and the tests. A shell's loop may not (D-48), so the boundary runs the
+    /// check on the layer's worker with the application released between the steps.
     ///
     /// # Errors
-    /// The kind is not one this build has or is not added by password; the address, user name
-    /// or password is unusable; the label is taken; or the account or its credential could not
-    /// be stored.
+    /// What [`Self::prepare_password_account`] refuses; the server check's class, by name; or
+    /// what [`Self::add_checked_password_account`] could not store.
     pub fn add_password_account(
         &mut self,
         name: &str,
@@ -958,6 +948,29 @@ impl App {
         username: &str,
         password: &str,
     ) -> Result<AccountId, String> {
+        let sign_in = self.prepare_password_account(name, kind, server, username, password)?;
+        let checked = sign_in.check().map_err(|check| check.to_string())?;
+        self.add_checked_password_account(checked)
+    }
+
+    /// FR-1's first step: read what was typed and refuse what cannot be used. **Nothing is
+    /// sent and nothing is stored.**
+    ///
+    /// The address is normalised by the register into the one form the account records, and a
+    /// plain `http` address is refused rather than upgraded. A label already in use is refused
+    /// here, before the server is asked, as well as again when the account is created.
+    ///
+    /// # Errors
+    /// The kind is not one this build has or is not added by password; the address, user name
+    /// or password is unusable; or the label is taken.
+    pub fn prepare_password_account(
+        &self,
+        name: &str,
+        kind: sift_registry::ProviderKind,
+        server: &str,
+        username: &str,
+        password: &str,
+    ) -> Result<signin::PasswordSignIn, String> {
         let descriptor = sift_registry::by_id(kind.as_str())
             .filter(|d| d.authentication == sift_registry::Authentication::Password)
             .ok_or_else(|| format!("{kind} is not added with a password"))?;
@@ -973,17 +986,55 @@ impl App {
         if password.is_empty() {
             return Err("a password is needed".to_owned());
         }
+        if self.accounts.contains_key(name) {
+            return Err(format!("an account named `{name}` already exists"));
+        }
         let address = descriptor.server_address(server)?;
-        let adapter = descriptor.connect_to_server(&address, username, password)?;
-        let id = self.add_account_of_kind(name, adapter, kind.as_str())?;
-        let server = container::Server {
+        Ok(signin::PasswordSignIn {
+            name: name.to_owned(),
+            descriptor,
+            server: container::Server {
+                address,
+                username: username.to_owned(),
+            },
+            password: password.to_owned(),
+            connect: self.server_connect.clone(),
+        })
+    }
+
+    /// FR-1's last step: add the account the server accepted.
+    ///
+    /// Where a container is open the server and user name go to the registry and the password
+    /// to the credential store, and nowhere else (NFR-23) — and **only now**, after the server
+    /// has accepted them, so no password is stored for an account that was never created
+    /// (D-88). An account whose password could not be stored is removed again, because the
+    /// next launch could not reach it. The account starts read-only, like every other (D-110),
+    /// and keeps the adapter that asked, whose session is already discovered.
+    ///
+    /// The mailbox's address the session stated is recorded for D-89's warning; a session that
+    /// states none leaves it unknown, and the first sync that succeeds tries again.
+    ///
+    /// # Errors
+    /// The label was taken meanwhile, or the account or its credential could not be stored.
+    pub fn add_checked_password_account(
+        &mut self,
+        checked: signin::Checked,
+    ) -> Result<AccountId, String> {
+        let signin::Checked {
+            sign_in,
+            adapter,
             address,
-            username: username.to_owned(),
-        };
+        } = checked;
+        let name = sign_in.name.as_str();
+        let id = self.add_account_of_kind(name, adapter, sign_in.descriptor.kind.as_str())?;
         if let Some(container) = self.container.as_mut() {
-            let stored = container.set_server(id, &server).and_then(|()| {
+            let stored = container.set_server(id, &sign_in.server).and_then(|()| {
                 self.credentials
-                    .write(id, sift_credentials::store::Item::Password, password)
+                    .write(
+                        id,
+                        sift_credentials::store::Item::Password,
+                        &sign_in.password,
+                    )
                     .map_err(|e| e.to_string())
             });
             if let Err(why) = stored {
@@ -991,8 +1042,20 @@ impl App {
                 return Err(why);
             }
         }
-        self.account(name)?.server = Some(server);
+        self.account(name)?.server = Some(sign_in.server.clone());
+        if address.is_some() {
+            self.record_address(name, id, address);
+        }
         Ok(id)
+    }
+
+    /// Build server accounts' adapters with `connect` rather than the register's constructor.
+    ///
+    /// **For a test**, which cannot reach a server and puts a replay or a fake behind the
+    /// sign-in instead. Nothing a shell calls reaches this.
+    #[doc(hidden)]
+    pub fn connect_servers_with(&mut self, connect: signin::ServerConnect) {
+        self.server_connect = connect;
     }
 
     /// FR-2 for a password account — a new password, for one whose password was refused or
@@ -3925,6 +3988,8 @@ mod tests {
             refusing: refusing.clone(),
         }));
         app.open_container(root).expect("container");
+        // FR-1's check is answered by the recorded server rather than the network.
+        app.connect_servers_with(std::sync::Arc::new(|d, _, _, _| Ok(d.replayed())));
         let held = |keys: &Keys| -> Vec<(u128, &'static str)> {
             keys.0.lock().expect("keys").keys().copied().collect()
         };
@@ -3992,6 +4057,8 @@ mod tests {
             refusing: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
         }));
         app.open_container(root).expect("container");
+        // FR-1's check is answered by the recorded server rather than the network.
+        app.connect_servers_with(std::sync::Arc::new(|d, _, _, _| Ok(d.replayed())));
         let kind = crate::authorize::password_kinds()
             .next()
             .expect("the register has a kind added by password")

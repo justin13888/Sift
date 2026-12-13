@@ -281,7 +281,7 @@ impl Https {
     fn attempt(&mut self, mut tls: Tls, bytes: &[u8]) -> Result<Response, TransportError> {
         tls.write_all(bytes)
             .and_then(|()| tls.flush())
-            .map_err(|_| TransportError::Unknown)?;
+            .map_err(|e| unanswered(&e))?;
 
         let mut incoming = wire::Incoming::new(tls);
         let head = incoming.head().map_err(from_wire)?;
@@ -362,7 +362,7 @@ impl Https {
         let mut tls = self.connect()?;
         tls.write_all(&bytes)
             .and_then(|()| tls.flush())
-            .map_err(|_| TransportError::Unknown)?;
+            .map_err(|e| unanswered(&e))?;
         let mut incoming = wire::Incoming::new(tls);
         let head = incoming.head().map_err(from_wire)?;
         let coding = head
@@ -444,6 +444,23 @@ fn from_wire(e: wire::WireError) -> TransportError {
     }
 }
 
+/// An I/O failure on an established connection, as the transport reports it.
+///
+/// **A certificate the trust store refused is told apart** — FR-1's add flow names it, because
+/// it is the one setup failure a person can do something about. The TLS handshake runs inside
+/// the first write, so this is where it surfaces, as the TLS library's own error inside the
+/// I/O error; nothing was sent, since the request follows the handshake. Every other failure
+/// is D-85's unknown outcome: the request may have gone out, and no usable answer came back.
+fn unanswered(e: &std::io::Error) -> TransportError {
+    let tls = e
+        .get_ref()
+        .and_then(|inner| inner.downcast_ref::<rustls::Error>());
+    match tls {
+        Some(rustls::Error::InvalidCertificate(_)) => TransportError::Untrusted,
+        _ => TransportError::Unknown,
+    }
+}
+
 /// Undo a content coding, bounded.
 ///
 /// **The decompressed length is capped at the same ceiling as the transfer.** A client that
@@ -521,6 +538,28 @@ impl Transport for Https {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_certificate_the_trust_store_refused_is_named_and_nothing_else_is() {
+        // FR-1's add flow tells the person their server's certificate is not trusted, so the
+        // handshake's verdict has to survive the I/O error it arrives inside.
+        let refused = std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            rustls::Error::InvalidCertificate(rustls::CertificateError::UnknownIssuer),
+        );
+        assert_eq!(unanswered(&refused), TransportError::Untrusted);
+        let expired = std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            rustls::Error::InvalidCertificate(rustls::CertificateError::Expired),
+        );
+        assert_eq!(unanswered(&expired), TransportError::Untrusted);
+        // Any other TLS failure, or a plain I/O one, is still an unknown outcome.
+        let alert =
+            std::io::Error::new(std::io::ErrorKind::InvalidData, rustls::Error::DecryptError);
+        assert_eq!(unanswered(&alert), TransportError::Unknown);
+        let reset = std::io::Error::from(std::io::ErrorKind::ConnectionReset);
+        assert_eq!(unanswered(&reset), TransportError::Unknown);
+    }
 
     #[test]
     fn nothing_here_listens() {

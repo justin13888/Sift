@@ -315,6 +315,8 @@ pub enum Reason {
     /// The transport refused before or while setting up the exchange — the TLS session, a
     /// host name it cannot carry, a content coding it does not accept.
     TransportRefused,
+    /// The server's certificate was not trusted by the platform's trust store (D-30).
+    CertificateUntrusted,
     /// The request went out and no usable answer came back: the connection closed, reset or
     /// timed out mid-exchange, or what came back was not HTTP.
     NoAnswer,
@@ -416,6 +418,7 @@ impl Reason {
             Self::Unreachable => "unreachable",
             Self::Retryable => "retryable",
             Self::TransportRefused => "transport_refused",
+            Self::CertificateUntrusted => "certificate_untrusted",
             Self::NoAnswer => "no_answer",
             Self::TooLarge => "too_large",
             Self::NoFixture => "no_fixture",
@@ -654,6 +657,7 @@ mod tests {
         Reason::Unreachable,
         Reason::Retryable,
         Reason::TransportRefused,
+        Reason::CertificateUntrusted,
         Reason::NoAnswer,
         Reason::TooLarge,
         Reason::NoFixture,

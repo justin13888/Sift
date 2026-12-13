@@ -10,6 +10,29 @@
 
 use sift_provider::transport::{Replay, Response};
 
+/// The JMAP corpus: session discovery and nothing after it.
+///
+/// The well-known address redirects to the recorded session resource on the same origin, as
+/// the server the fixtures were recorded from does. It is what FR-1's add flow asks before an
+/// account is saved, so a replayed server can be added; every later exchange fails loudly as
+/// unrecorded, which is what a replay is for.
+#[must_use]
+pub fn jmap() -> Replay {
+    const SESSION: &[u8] = include_bytes!("../../sift-jmap/fixtures/session.json");
+    let mut r = Replay::new();
+    r.respond(
+        "GET",
+        sift_jmap::wire::WELL_KNOWN,
+        Response {
+            status: 307,
+            headers: vec![("location".into(), "/jmap/session".into())],
+            body: Vec::new(),
+        },
+    );
+    r.on("GET", "/jmap/session", SESSION);
+    r
+}
+
 /// The Gmail corpus.
 #[must_use]
 pub fn gmail() -> Replay {

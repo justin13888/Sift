@@ -1694,6 +1694,7 @@ dependencies = [
  "sift-governor",
  "sift-net",
  "sift-presentation",
+ "sift-provider",
  "sift-runtime",
  "sift-session",
  "sift-subsystem",

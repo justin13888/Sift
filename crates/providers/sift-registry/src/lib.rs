@@ -300,14 +300,15 @@ fn connect_jmap(server: &str, username: &str, password: &str) -> Connected {
     )))
 }
 
-/// An adapter over an empty corpus: it declares what a live JMAP account would and answers
-/// nothing. JMAP's recorded exchanges live with its adapter's own tests, which assert on the
-/// request each answer is keyed to; nothing a shell is handed replays them.
+/// An adapter over the session discovery alone: it declares what a live JMAP account would,
+/// answers FR-1's check before an account is added, and nothing after it. JMAP's recorded
+/// mail exchanges live with its adapter's own tests, which assert on the request each answer
+/// is keyed to; nothing a shell is handed replays them.
 fn replay_jmap() -> Box<dyn ErasedAdapter> {
     let origin = sift_jmap::Origin::parse("https://mail.example.test")
         .unwrap_or_else(|_| unreachable!("a fixed, valid origin"));
     Box::new(sift_jmap::Jmap::new(
-        sift_provider::transport::Replay::new().unrecorded(),
+        corpus::jmap().unrecorded(),
         origin,
         "someone@example.test",
         "a-fixture-password",
@@ -391,6 +392,18 @@ mod tests {
         assert_eq!(d.replayed().capabilities(), &sift_graph::capabilities());
         let d = by_id("jmap").expect("jmap is registered");
         assert_eq!(d.replayed().capabilities(), &sift_jmap::capabilities());
+    }
+
+    #[test]
+    fn a_replayed_server_answers_session_discovery() {
+        // FR-1's add flow discovers the session before saving an account; the replayed server
+        // has to answer it for a replayed add to succeed.
+        let jmap = by_id("jmap").expect("jmap is registered").replayed();
+        assert_eq!(
+            jmap.mailbox_address(),
+            Ok(None),
+            "the recorded session's user name is not an address"
+        );
     }
 
     #[test]
