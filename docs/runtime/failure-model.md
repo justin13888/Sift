@@ -56,14 +56,21 @@ Ordered by precedence: the first that applies is the account's condition.
 
 | Condition | Set by | Cleared by | What the user can do |
 |---|---|---|---|
-| **Needs authentication** | a token refresh that failed non-transiently, FR-2 | a successful interactive re-authentication | re-authenticate; this is the one condition that MUST reach them with no window open |
+| **Needs authentication** | a token refresh that failed non-transiently, FR-2; or an account whose stored credentials are absent, so no refresh or sign-in can be attempted | a successful interactive re-authentication | re-authenticate; this is the one condition that MUST reach them with no window open |
 | **Storage unavailable** | the credential store or the account database being unreadable — see below | the underlying access succeeding | retry, or unlock the credential store |
 | **Paused by the user** | the always-on surface's pause, FR-22 | the user resuming | resume |
 | **Paused by the data cap** | cumulative usage reaching the FR-36 cap | the accounting period rolling over, or the cap being raised | raise the cap, wait, or switch networks |
 | **Recovering** | a cursor invalidation under NFR-18, or an initial backfill still running | recovery completing | nothing, and that is the point — it is progress, not a fault |
-| **Degraded** | a probed capability that has gone away, or a server without efficient resynchronization, NFR-29 | a probe succeeding | narrow the watched folder set, accept the cost, or change servers |
+| **Degraded** | a probed capability that has gone away, or a server without efficient resynchronization, NFR-29; or an account this build cannot reach at all — no adapter or no OAuth client for its kind, or no server recorded | a probe succeeding, or the account being reached | narrow the watched folder set, accept the cost, or change servers |
 | **Attention** | a quarantined intent under NFR-48, or a mutation whose failure FR-16 could not resolve unambiguously | the user acting on the item | act on the queued item |
 | **Healthy** | — | — | — |
+
+**A sync that cannot begin is never silent.** An account restored from its container has no connection
+until its first sync makes one, and every way that can stop — no stored credentials, a credential store
+that refused, a kind or client this build lacks — is both a line in NFR-55's log, by a fixed reason, and
+the condition in the table above that it implies. An account nothing can sync MUST NOT read *healthy*.
+A reason that passes on its own — a refresh that failed transiently, an adapter already busy — is logged
+and changes no condition.
 
 **The three pauses are three conditions, not one flag.** A user pause, a cap pause, and
 [offline](network-conditions.md)'s absence of a path are distinguishable, they clear differently, and only
