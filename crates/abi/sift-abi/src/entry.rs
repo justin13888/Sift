@@ -7070,10 +7070,10 @@ mod tests {
         Heard::push(context, heard);
     }
 
-    /// #269, on the boundary — a body opened from the cache before its verdict was stored says
-    /// it is verifying, and the reader's request to hear what the verdict changes is answered
-    /// exactly once, through its own callback, on the hop. The corpus's adapter does not offer
-    /// the read, so the verdict changes nothing and the body is not to be opened again.
+    /// #269, on the boundary — the reader's request to hear what a verdict changes is answered
+    /// exactly once, through its own callback. The corpus's account declares its verdict comes
+    /// with the envelope, so a cached open with none stored is final: not verifying, and the
+    /// request is answered that nothing changes and the body is not to be opened again.
     #[test]
     fn a_cached_open_without_a_verdict_is_answered_what_the_verdict_changes() {
         let app = start(run_inline, ignored_root());
@@ -7093,7 +7093,10 @@ mod tests {
                 .expect("cleared");
         }
         let cached = open(app, message);
-        assert_eq!(cached.verifying, 1, "a cached open without a verdict");
+        assert_eq!(
+            cached.verifying, 0,
+            "an account that does not declare the per-message read was to be asked"
+        );
 
         let heard: &'static Heard = Box::leak(Box::default());
         let mut ticket = 0;

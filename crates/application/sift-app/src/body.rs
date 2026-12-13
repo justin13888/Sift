@@ -698,11 +698,8 @@ mod tests {
         account.lent = true;
         let adapter = account.adapter.take();
 
-        // Answered at once; what is queued is FR-28's read alone, which the corpus's envelopes
-        // did not carry (#269) — and nothing was lent for it.
-        app.request_body(document(1, id));
         assert!(
-            app.bodies.pending().all(|r| r.kind == Kind::Verdict),
+            !app.request_body(document(1, id)),
             "a cached body was queued for a provider"
         );
         let answered = app.take_answered();

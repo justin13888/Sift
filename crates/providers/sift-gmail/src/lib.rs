@@ -41,9 +41,9 @@ pub mod wire;
 pub use adapter::{Gmail, GmailError};
 
 use sift_provider::capability::{
-    ArchiveSemantics, Capabilities, DeltaMechanism, IdStability, JunkReporting,
-    LocationCardinality, Magnitude, MagnitudeSource, PushMechanism, ServerSearch, SnippetSource,
-    TagSupport, ThreadOperations, TrashSemantics,
+    ArchiveSemantics, AuthenticationVerdict, Capabilities, DeltaMechanism, IdStability,
+    JunkReporting, LocationCardinality, Magnitude, MagnitudeSource, PushMechanism, ServerSearch,
+    SnippetSource, TagSupport, ThreadOperations, TrashSemantics,
 };
 
 /// What a Gmail account declares.
@@ -87,6 +87,7 @@ pub fn capabilities() -> Capabilities {
         // failure D-12's rule 4 exists to prevent. It needs a measurement, which is #2.
         request_budget: Magnitude::Unknown,
         snippet_source: SnippetSource::ProviderSupplied,
+        authentication_verdict: AuthenticationVerdict::WithEnvelope,
         unrecognised: Vec::new(),
     }
 }

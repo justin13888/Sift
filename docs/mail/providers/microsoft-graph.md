@@ -22,6 +22,7 @@ Consumer and organizational accounts share one code path.
 | Server search | search over mail properties |
 | Maximum batch size | **unknown — plans conservatively pending [Q-9](../../open-questions.md)** |
 | Snippet source | provider-supplied |
+| Authentication verdict | **per message** — see *Authentication verdict* below |
 
 ## Delta
 

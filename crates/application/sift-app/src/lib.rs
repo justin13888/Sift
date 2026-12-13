@@ -41,9 +41,9 @@ use sift_foundation::condition::AccountCondition;
 use sift_foundation::identity::{AccountId, AccountOrdinal, LocalId, LocalIdGenerator};
 use sift_mutations::queue::Queue;
 use sift_provider::capability::{
-    ArchiveSemantics, Capabilities, DeltaMechanism, IdStability, JunkReporting,
-    LocationCardinality, Magnitude, PushMechanism, ServerSearch, SnippetSource, TagSupport,
-    ThreadOperations, TrashSemantics,
+    ArchiveSemantics, AuthenticationVerdict, Capabilities, DeltaMechanism, IdStability,
+    JunkReporting, LocationCardinality, Magnitude, PushMechanism, ServerSearch, SnippetSource,
+    TagSupport, ThreadOperations, TrashSemantics,
 };
 use sift_provider::erased::ErasedAdapter;
 use sift_store::account::{Account, AccountPaths};
@@ -1844,6 +1844,7 @@ fn intersect(a: &Capabilities, b: &Capabilities) -> Capabilities {
         },
         request_budget: Magnitude::Unknown,
         snippet_source: a.snippet_source,
+        authentication_verdict: a.authentication_verdict,
         unrecognised: Vec::new(),
     }
 }
@@ -1898,6 +1899,7 @@ fn shape_named(shape: &str) -> Result<Capabilities, String> {
         max_batch_size: Magnitude::Unknown,
         request_budget: Magnitude::Unknown,
         snippet_source: SnippetSource::ProviderSupplied,
+        authentication_verdict: AuthenticationVerdict::PerMessage,
         unrecognised: Vec::new(),
     };
     Ok(match shape {
@@ -1916,6 +1918,7 @@ fn shape_named(shape: &str) -> Result<Capabilities, String> {
             push: PushMechanism::PollOnly,
             id_stability: IdStability::StablePerFolder,
             snippet_source: SnippetSource::ClientDerived,
+            authentication_verdict: AuthenticationVerdict::None,
             ..base
         },
         // Identifiers that do not survive a move, which forces D-44's corroborated join.

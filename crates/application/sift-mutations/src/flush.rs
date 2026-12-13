@@ -371,9 +371,9 @@ pub fn settle(
 mod tests {
     use super::*;
     use sift_provider::capability::{
-        ArchiveSemantics, Capabilities, DeltaMechanism, IdStability, JunkReporting,
-        LocationCardinality, Magnitude, PushMechanism, SnippetSource, TagSupport, ThreadOperations,
-        TrashSemantics,
+        ArchiveSemantics, AuthenticationVerdict, Capabilities, DeltaMechanism, IdStability,
+        JunkReporting, LocationCardinality, Magnitude, PushMechanism, SnippetSource, TagSupport,
+        ThreadOperations, TrashSemantics,
     };
     use std::cell::RefCell;
 
@@ -412,6 +412,7 @@ mod tests {
             max_batch_size: Magnitude::Unknown,
             request_budget: Magnitude::Unknown,
             snippet_source: SnippetSource::ProviderSupplied,
+            authentication_verdict: AuthenticationVerdict::WithEnvelope,
             unrecognised: Vec::new(),
         }
     }

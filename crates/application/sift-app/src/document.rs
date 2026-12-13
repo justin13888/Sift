@@ -391,13 +391,17 @@ impl App {
     }
 
     /// Whether FR-28's verdict for `id` is still to be read, and `owner` could be asked for it
-    /// — connected, or lent to a job that is, and not refusing its credential (#269).
+    /// — it declares the per-message read, is connected or lent to a job that is, and is not
+    /// refusing its credential (#269).
     ///
-    /// An account with no adapter yet is not reconnected for a verdict: the next open of an
-    /// uncached body, or the next sync, does that, and the verdict is read then.
+    /// **Asked of the declared capability, never of the provider.** An account whose verdict
+    /// comes with the envelope, or that has none, is never asked: a cached open there is final,
+    /// and nothing is queued. An account with no adapter yet is not reconnected for a verdict
+    /// either: the next open of an uncached body, or the next sync, does that.
     pub(crate) fn verdict_to_read(&self, owner: &str, id: LocalId) -> bool {
         self.accounts.get(owner).is_some_and(|account| {
-            (account.lent || account.adapter.is_some())
+            declares_verdict_read(account)
+                && (account.lent || account.adapter.is_some())
                 && account.may_send(owner).is_ok()
                 && !sift_sync::ingest::holds_authentication(&account.store.store, id)
                     .unwrap_or(true)
@@ -455,6 +459,7 @@ impl App {
         let account = self.accounts.get(owner)?;
         let store = &account.store.store;
         if account.lent
+            || !declares_verdict_read(account)
             || account.may_send(owner).is_err()
             || sift_sync::ingest::holds_authentication(store, id).unwrap_or(true)
         {
@@ -502,7 +507,8 @@ impl App {
             .ok_or("this message has no remote identifier yet — sync first")?;
         // FR-28, read at open where the envelope fetch did not carry it: **once**, for a
         // message with no stored row.
-        let authentication = !sift_sync::ingest::holds_authentication(store, id).unwrap_or(true);
+        let authentication = declares_verdict_read(account)
+            && !sift_sync::ingest::holds_authentication(store, id).unwrap_or(true);
         Ok(BodyTarget {
             account: account.id,
             owner,
@@ -1091,6 +1097,17 @@ fn remote_target(url: &str) -> Option<(String, String)> {
 ///   row at all, is null — the strictest answer.
 ///
 /// No row, an unreadable one, or a domain that is blank is null.
+/// Whether `account` declares FR-28's per-message read — asked of the adapter it holds where
+/// it holds one, because that is the declaration the read would go to, and of the capabilities
+/// it was opened with while a job has the adapter out.
+fn declares_verdict_read(account: &crate::OpenAccount) -> bool {
+    account
+        .adapter
+        .as_ref()
+        .map_or(&account.capabilities, |adapter| adapter.capabilities())
+        .reads_verdict_per_message()
+}
+
 fn stored_origin(account: &crate::OpenAccount, id: LocalId) -> sift_block::origin::Origin {
     use sift_block::origin::{Authentication, Origin};
     let row = account.store.store.query_row(
@@ -1454,6 +1471,8 @@ mod tests {
     /// how often it was asked.
     struct Offering {
         inner: crate::Live,
+        /// What it declares: the wrapped adapter's, unless a test declares otherwise.
+        capabilities: sift_provider::capability::Capabilities,
         report: Result<sift_provider::adapter::AuthenticationReport, ()>,
         asked: std::sync::Arc<std::sync::atomic::AtomicUsize>,
     }
@@ -1462,7 +1481,7 @@ mod tests {
         type Error = sift_provider::erased::ProviderError;
 
         fn capabilities(&self) -> &sift_provider::capability::Capabilities {
-            self.inner.capabilities()
+            &self.capabilities
         }
         fn enumerate_folders(
             &self,
@@ -1543,7 +1562,13 @@ mod tests {
         let asked = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let account = app.account("mail").expect("open");
         let inner = account.adapter.take().expect("a synced account has one");
+        // It offers the read, so it declares it.
+        let mut capabilities = inner.capabilities().clone();
+        capabilities.authentication_verdict =
+            sift_provider::capability::AuthenticationVerdict::PerMessage;
+        account.capabilities = capabilities.clone();
         account.adapter = Some(Box::new(Offering {
+            capabilities,
             inner,
             report,
             asked: asked.clone(),
@@ -2159,6 +2184,62 @@ mod tests {
             assert!(!again.verifying && again.may_always_allow);
             assert_eq!(again.blocked, 0, "allowed: {allowed}");
             assert_eq!(asked(&counter), 1);
+        }
+    }
+
+    /// #269 — an account that does not declare the per-message read is never asked for one:
+    /// its cached open is final — not verifying, nothing queued, nothing lent — whether its
+    /// adapter is in hand or out with a job, and a reader's request is answered at once.
+    #[test]
+    fn an_adapter_without_the_per_message_read_queues_nothing() {
+        use crate::body::{Answer, Kind, Reconsidered, Request};
+        use sift_provider::capability::AuthenticationVerdict;
+        for declared in [
+            AuthenticationVerdict::WithEnvelope,
+            AuthenticationVerdict::None,
+        ] {
+            let (mut app, id, counter) = cached_unverified();
+            let account = app.account("mail").expect("open");
+            let inner = account.adapter.take().expect("connected");
+            let mut capabilities = inner.capabilities().clone();
+            capabilities.authentication_verdict = declared;
+            account.capabilities = capabilities.clone();
+            account.adapter = Some(Box::new(Offering {
+                inner,
+                capabilities,
+                report: Ok(signed()),
+                asked: counter.clone(),
+            }));
+
+            assert!(!app.request_body(document_request(1, id)), "{declared:?}");
+            let opened = drawn(&mut app);
+            assert!(!opened.verifying, "{declared:?}");
+            assert!(verdict_reads(&app, id).is_empty());
+            assert!(!app.request_body(Request {
+                ticket: 2,
+                message: id,
+                kind: Kind::Verdict,
+            }));
+            assert!(matches!(
+                app.take_answered()[0].result,
+                Ok(Answer::Reconsidered(Reconsidered {
+                    may_always_allow: false,
+                    permits_more: false,
+                }))
+            ));
+
+            // And with the adapter out with a job, as a sync leaves it.
+            let account = app.account("mail").expect("open");
+            account.lent = true;
+            let adapter = account.adapter.take();
+            assert!(!app.request_body(document_request(3, id)), "{declared:?}");
+            assert!(!drawn(&mut app).verifying);
+            assert!(!app.bodies_pending());
+            let account = app.account("mail").expect("open");
+            account.adapter = adapter;
+            account.lent = false;
+
+            assert_eq!(asked(&counter), 0, "{declared:?} was asked");
         }
     }
 

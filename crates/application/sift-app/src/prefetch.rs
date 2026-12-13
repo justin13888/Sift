@@ -185,7 +185,9 @@ pub(crate) fn after_sync<L: Locked + ?Sized>(
         // body is kept regardless — the cached open reads it again — but a failure that ends a
         // run ends this one, after the body it already has is kept.
         let mut after_keep = None;
-        let report = if verdict {
+        // Only where the adapter declares the per-message read (#269): elsewhere the verdict
+        // came with the envelope, or there is none, and asking would be a wasted request.
+        let report = if verdict && adapter.capabilities().reads_verdict_per_message() {
             match adapter.authentication(&remote) {
                 Ok(report) => Some(report),
                 Err(e) => {

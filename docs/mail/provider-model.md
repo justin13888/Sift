@@ -33,6 +33,7 @@ This is the only way the abstraction survives contact with a fifth provider.
 | Maximum batch size | integer, or unknown | Batching limit for bulk operations. Magnitude-valued: unknown means "plan conservatively", never "unsupported" — see the growth rules below |
 | Request budget | integer with a period, or unknown | The rate the provider will accept before throttling. Magnitude-valued, so unknown means "plan conservatively" — see D-87 below and the growth rules |
 | Snippet source | provider-supplied; client-derived; none | Where FR-6's list snippet comes from. Three providers return a preview with the envelope and one does not — see [sync engine](sync-engine.md) |
+| Authentication verdict | with the envelope; per message; none | Where FR-28's verdict on the sender comes from — see [sender origin](../rendering/sender-origin.md). Only *per message* is ever asked for one message's verdict — at first open, beside a prefetched body, or behind an open from the body cache. Elsewhere nothing asks: the verdict was stored at ingest, or there is none, and a cached open is final |
 
 Adapter responsibilities are: enumerate folders, produce a delta against a cursor, fetch envelopes,
 **describe a message's structure and fetch a specific part of it**, apply a batch of mutations, expose

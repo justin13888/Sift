@@ -290,8 +290,9 @@ impl Queued {
 mod tests {
     use super::*;
     use sift_provider::capability::{
-        ArchiveSemantics, DeltaMechanism, IdStability, JunkReporting, LocationCardinality,
-        Magnitude, PushMechanism, SnippetSource, TagSupport, ThreadOperations, TrashSemantics,
+        ArchiveSemantics, AuthenticationVerdict, DeltaMechanism, IdStability, JunkReporting,
+        LocationCardinality, Magnitude, PushMechanism, SnippetSource, TagSupport, ThreadOperations,
+        TrashSemantics,
     };
 
     fn caps(tag_support: TagSupport, junk: JunkReporting) -> Capabilities {
@@ -310,6 +311,7 @@ mod tests {
             max_batch_size: Magnitude::Unknown,
             request_budget: Magnitude::Unknown,
             snippet_source: SnippetSource::ClientDerived,
+            authentication_verdict: AuthenticationVerdict::WithEnvelope,
             unrecognised: Vec::new(),
         }
     }

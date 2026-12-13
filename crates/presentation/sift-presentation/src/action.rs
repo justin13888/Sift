@@ -317,8 +317,9 @@ pub fn palette(ctx: &Context<'_>) -> Vec<&'static Action> {
 mod tests {
     use super::*;
     use sift_provider::capability::{
-        ArchiveSemantics, DeltaMechanism, IdStability, JunkReporting, LocationCardinality,
-        Magnitude, PushMechanism, SnippetSource, TagSupport, ThreadOperations, TrashSemantics,
+        ArchiveSemantics, AuthenticationVerdict, DeltaMechanism, IdStability, JunkReporting,
+        LocationCardinality, Magnitude, PushMechanism, SnippetSource, TagSupport, ThreadOperations,
+        TrashSemantics,
     };
     use std::collections::BTreeSet;
 
@@ -338,6 +339,7 @@ mod tests {
             max_batch_size: Magnitude::Unknown,
             request_budget: Magnitude::Unknown,
             snippet_source: SnippetSource::ClientDerived,
+            authentication_verdict: AuthenticationVerdict::WithEnvelope,
             unrecognised: Vec::new(),
         }
     }

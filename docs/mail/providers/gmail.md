@@ -22,6 +22,7 @@ Capability notes for the Gmail adapter. The abstraction it implements is in
 | Server search | full query syntax, including operators Sift's own grammar does not expose |
 | Maximum batch size | **50 — published.** See below |
 | Snippet source | provider-supplied |
+| Authentication verdict | with the envelope |
 
 ## Delta
 
