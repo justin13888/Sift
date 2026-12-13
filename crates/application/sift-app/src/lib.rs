@@ -375,6 +375,34 @@ pub struct OpenAccount {
     pub subjects: BTreeMap<LocalId, String>,
 }
 
+impl OpenAccount {
+    /// D-127: plan against what this account's adapter declares, and keep it for the next launch —
+    /// #275.
+    ///
+    /// Called wherever an adapter is handed to the account: a reconnect, and the end of every
+    /// job it was lent to. **Only a change is written**, so the cost of calling it on every
+    /// return is one comparison. An account with no adapter — a capability shape, or one not
+    /// yet reconnected — keeps what it has.
+    ///
+    /// A write that fails leaves the declaration in force for this run and the stored set as
+    /// it was. The next reconnect tries again, and nothing here is worth failing the job
+    /// that has just ended for.
+    pub(crate) fn adopt_declared(&mut self) {
+        let Some(adapter) = self.adapter.as_ref() else {
+            return;
+        };
+        let declared = adapter.capabilities();
+        if *declared == self.capabilities {
+            return;
+        }
+        self.capabilities = declared.clone();
+        let _ = self.store.store.execute(
+            "UPDATE account SET capabilities = ?1",
+            rusqlite::params![self.capabilities.encode().into_bytes()],
+        );
+    }
+}
+
 impl std::fmt::Debug for OpenAccount {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("OpenAccount")
@@ -988,9 +1016,10 @@ impl App {
             let mut queue = Queue::new();
             queue.restore(read_intents(&account.journal)?);
 
-            let capabilities = stored_capabilities(&account).unwrap_or_else(|| {
-                shape_named("rich").unwrap_or_else(|_| unreachable!("`rich` is a shape"))
-            });
+            // What the account declared when it was last connected, or — for one added before
+            // that was stored — the undeclared set, until its first reconnect replaces it.
+            // Never a test shape: an account with a provider behind it is not one (#275).
+            let capabilities = stored_capabilities(&account, &row.kind);
             // **Made unique rather than allowed to collide.** A container written before the
             // refusal above could hold two rows with one display name, and inserting both
             // under it would drop the first — the same silent loss, arriving at every launch
@@ -1541,7 +1570,7 @@ impl App {
                     id.as_u128().to_be_bytes().to_vec(),
                     i64::from(ordinal.get()),
                     name,
-                    shape.as_bytes().to_vec()
+                    capabilities.encode().into_bytes()
                 ],
             )
             .map_err(|e| e.to_string())?;
@@ -2458,6 +2487,10 @@ impl App {
             }
             account.adapter = Some(adapter);
             account.lent = false;
+            // An adapter may refine what it declares once it has spoken to its server — a
+            // batch size the server publishes in its session, say — and the job that just
+            // ended is where that happens.
+            account.adopt_declared();
         }
     }
 
@@ -3633,13 +3666,35 @@ fn read_intents(
     Ok(out)
 }
 
-/// What an account declared, as its own store recorded it.
-fn stored_capabilities(account: &Account) -> Option<Capabilities> {
-    let shape: Vec<u8> = account
+/// What an account declared, as its own store recorded it — D-127, #275.
+///
+/// - A stored set is read under the provider model's growth rules: an absent row declines,
+///   an unrecognised one is kept.
+/// - A capability shape written before sets were stored held its own name here, and is read
+///   as that shape — it has no adapter to declare anything else.
+/// - **Anything else is the undeclared set**, never a test shape. Builds 0.1.0 to 0.1.2 wrote
+///   an account's kind here rather than its set, and read it back as the shape `rich` — so
+///   every account restored at launch offered what that shape declares, not what its provider
+///   does. The undeclared set offers nothing a declaration would have to grant, and the
+///   account's first reconnect replaces it with its adapter's own and stores that, which is
+///   the repair: nothing is re-added.
+fn stored_capabilities(account: &Account, kind: &str) -> Capabilities {
+    let stored: Option<Vec<u8>> = account
         .store
         .query_row("SELECT capabilities FROM account LIMIT 1", [], |r| r.get(0))
-        .ok()?;
-    shape_named(std::str::from_utf8(&shape).ok()?).ok()
+        .ok();
+    let text = stored
+        .as_deref()
+        .and_then(|bytes| std::str::from_utf8(bytes).ok());
+    if let Some(declared) = text.and_then(Capabilities::decode) {
+        return declared;
+    }
+    match text {
+        Some(text) if text == kind => {
+            shape_named(kind).unwrap_or_else(|_| Capabilities::undeclared())
+        }
+        _ => Capabilities::undeclared(),
+    }
 }
 
 /// Whether two accounts of one provider might be the same mailbox, and so share a grant —
@@ -4221,6 +4276,160 @@ mod tests {
         assert!(!app.account("home").expect("open").needs_authentication);
         app.reconnect("home")
             .expect("reconnected with the new password");
+    }
+
+    /// A container under `root` opened the way a launch opens it, with an in-memory credential
+    /// store and FR-1's server check answered by the recorded server.
+    fn launch(root: &std::path::Path, keys: &std::sync::Arc<Keys>) -> App {
+        let mut app = App::new();
+        app.credentials = Credentials(std::sync::Arc::new(RefusesPasswords {
+            keys: keys.clone(),
+            refusing: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        }));
+        app.open_container(root).expect("container");
+        app.connect_servers_with(std::sync::Arc::new(|d, _, _, _| Ok(d.replayed())));
+        app
+    }
+
+    /// An account with a provider behind it, added the way a person adds one.
+    fn add_server_account(app: &mut App) -> sift_registry::ProviderKind {
+        let kind = crate::authorize::password_kinds()
+            .next()
+            .expect("the register has a kind added by password")
+            .kind;
+        app.add_password_account("home", kind, "mail.example.test", "someone", "a-password")
+            .expect("added");
+        kind
+    }
+
+    /// What the account's adapter declares right now.
+    fn declared_by_adapter(app: &mut App) -> Capabilities {
+        app.account("home")
+            .expect("open")
+            .adapter
+            .as_ref()
+            .expect("connected")
+            .capabilities()
+            .clone()
+    }
+
+    #[test]
+    fn a_restored_account_plans_against_what_its_adapter_declared_and_keeps_it() {
+        // #275: the set an account was added with is stored, so a relaunch plans against it
+        // before any reconnect, and a reconnect plans against what the adapter says then.
+        let scratch =
+            Scratch(std::env::temp_dir().join(format!("sift-app-declared-{}", std::process::id())));
+        let root = &scratch.0;
+        let _ = std::fs::remove_dir_all(root);
+        let keys = std::sync::Arc::new(Keys::default());
+
+        let mut app = launch(root, &keys);
+        add_server_account(&mut app);
+        let added = declared_by_adapter(&mut app);
+        assert_ne!(
+            added,
+            Capabilities::undeclared(),
+            "the fixture declares nothing"
+        );
+        assert_eq!(app.account("home").expect("open").capabilities, added);
+        drop(app);
+
+        let mut app = launch(root, &keys);
+        let restored = app.account("home").expect("restored");
+        assert!(restored.adapter.is_none(), "not a restart");
+        assert_eq!(
+            restored.capabilities, added,
+            "a relaunch forgot what the account declared"
+        );
+
+        app.reconnect("home").expect("reconnected");
+        let now = declared_by_adapter(&mut app);
+        assert_eq!(app.account("home").expect("open").capabilities, now);
+        drop(app);
+
+        let mut app = launch(root, &keys);
+        assert_eq!(
+            app.account("home").expect("restored").capabilities,
+            now,
+            "what the reconnect declared was not kept"
+        );
+    }
+
+    #[test]
+    fn an_account_added_before_its_declaration_was_stored_is_repaired_by_its_first_reconnect() {
+        // #275: 0.1.0 to 0.1.2 stored the account's kind where its set belongs, and every
+        // launch read that back as the test shape `rich`. Such an account plans against the
+        // undeclared set until it reconnects, then against its adapter's, from then on.
+        let scratch = Scratch(
+            std::env::temp_dir().join(format!("sift-app-legacy-declared-{}", std::process::id())),
+        );
+        let root = &scratch.0;
+        let _ = std::fs::remove_dir_all(root);
+        let keys = std::sync::Arc::new(Keys::default());
+
+        let mut app = launch(root, &keys);
+        let kind = add_server_account(&mut app);
+        // Exactly what an earlier build left in the account's store.
+        app.account("home")
+            .expect("open")
+            .store
+            .store
+            .execute(
+                "UPDATE account SET capabilities = ?1",
+                rusqlite::params![kind.as_str().as_bytes().to_vec()],
+            )
+            .expect("written as 0.1.2 wrote it");
+        drop(app);
+
+        let mut app = launch(root, &keys);
+        let restored = app.account("home").expect("restored");
+        assert_ne!(
+            restored.capabilities,
+            shape_named("rich").expect("a shape"),
+            "a real account was planned against a test shape"
+        );
+        assert_eq!(restored.capabilities, Capabilities::undeclared());
+
+        app.reconnect("home").expect("reconnected");
+        let declared = declared_by_adapter(&mut app);
+        assert_ne!(declared, Capabilities::undeclared());
+        assert_eq!(
+            app.account("home").expect("open").capabilities,
+            declared,
+            "the reconnect did not replace what the account was restored with"
+        );
+        drop(app);
+
+        // Repaired for good: the next launch reads the adapter's set with no reconnect at all.
+        let mut app = launch(root, &keys);
+        let restored = app.account("home").expect("restored");
+        assert!(restored.adapter.is_none());
+        assert_eq!(restored.capabilities, declared);
+    }
+
+    #[test]
+    fn a_capability_shape_written_before_sets_were_stored_is_still_that_shape() {
+        // The other thing an earlier build left in the column: a shape account's own name.
+        let mut app = App::new();
+        app.add_account("planner", "unstable-ids").expect("added");
+        let account = app.account("planner").expect("open");
+        account
+            .store
+            .store
+            .execute(
+                "UPDATE account SET capabilities = ?1",
+                rusqlite::params![b"unstable-ids".to_vec()],
+            )
+            .expect("written as before");
+        assert_eq!(
+            stored_capabilities(&account.store, "unstable-ids"),
+            shape_named("unstable-ids").expect("a shape")
+        );
+        // And a kind that is not a shape is never read as one.
+        assert_eq!(
+            stored_capabilities(&account.store, "some-provider-kind"),
+            Capabilities::undeclared()
+        );
     }
 
     fn network(identity: Option<&str>) -> sift_net::condition::Conditions {
