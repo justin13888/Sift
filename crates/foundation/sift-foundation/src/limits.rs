@@ -1,6 +1,6 @@
 //! Every numeric bound Sift enforces at runtime, in one place.
 //!
-//! Owns L-1 through L-37. See `docs/limits.md`.
+//! Owns L-1 through L-38. See `docs/limits.md`.
 //!
 //! # Why this is a register rather than a scattered set of constants
 //!
@@ -320,6 +320,15 @@ pub const L31_WHEEL_SLACK: Duration = Duration::from_secs(5);
 /// **Two**, so one dropped poll is not a condition and a server only a VPN reaches shows within
 /// two polls of L-30 — about two minutes. Any exchange the server answers clears it.
 pub const L37_UNREACHABLE_AFTER: u64 = 2;
+
+/// L-38 · Bodies D-73's opportunistic prefetch fetches after one sync of one account.
+///
+/// The newest unread inbox messages not already cached, and only in the Unrestricted tier
+/// (NFR-32). Small, so a prefetch is a handful of round trips that ends well inside one poll
+/// of L-30, and so what it adds to the body cache is a sliver of NFR-14's budget rather than
+/// a fill. What is beyond it is not queued: the next sync's prefetch reaches it, if it is still
+/// unread and still uncached. A hypothesis, like every number here.
+pub const L38_PREFETCH_BODIES_PER_SYNC: u64 = 25;
 
 /// L-34 · Age beyond which a line of the local diagnostic log is deleted — NFR-55.
 ///
@@ -655,6 +664,12 @@ pub const ALL: &[Limit] = &[
         consequence: Capacity,
     },
     Limit {
+        id: "L-38",
+        magnitude: Count(L38_PREFETCH_BODIES_PER_SYNC),
+        bounds: "bodies opportunistic prefetch fetches after one sync of one account",
+        consequence: Capacity,
+    },
+    Limit {
         id: "L-34",
         magnitude: Time(L34_DIAGNOSTIC_LOG_RETENTION),
         bounds: "age beyond which a line of the local diagnostic log is deleted",
@@ -675,11 +690,11 @@ mod tests {
 
     #[test]
     fn the_register_holds_every_identifier_the_document_owns_exactly_once() {
-        // docs/limits.md says it owns L-1 through L-37. A gap here means a bound that
+        // docs/limits.md says it owns L-1 through L-38. A gap here means a bound that
         // exists in the specification and is enforced by nothing, or the reverse.
         let ids: BTreeSet<&str> = ALL.iter().map(|l| l.id).collect();
         assert_eq!(ids.len(), ALL.len(), "an identifier appears twice");
-        for n in 1..=37 {
+        for n in 1..=38 {
             let id = format!("L-{n}");
             assert!(
                 ids.contains(id.as_str()),
@@ -688,7 +703,7 @@ mod tests {
         }
         assert_eq!(
             ALL.len(),
-            37,
+            38,
             "an identifier is here and not in docs/limits.md"
         );
     }

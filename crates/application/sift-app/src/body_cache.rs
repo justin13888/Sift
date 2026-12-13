@@ -26,6 +26,13 @@
 //! that takes the cache past its budget — so the cap holds while sync is paused or offline,
 //! and the batch keeps that from becoming a pass per open.
 //!
+//! # Prefetched entries
+//!
+//! D-73's prefetch ([`crate::prefetch`]) stores what an open would have fetched, with **no
+//! last-opened time** ([`put_unopened`]): a body nobody has read ranks behind every body
+//! somebody opened when the budget binds, and ages from when it was stored. The open that reads
+//! it sets the time, as any open does.
+//!
 //! # The governor
 //!
 //! The cache holds its entries on disk, inside the account database, and nothing of it in
@@ -139,6 +146,43 @@ pub fn put(
     parts: &[(String, Vec<u8>)],
     now_millis: u64,
 ) -> Result<u64, String> {
+    write(
+        store,
+        message,
+        structure,
+        parts,
+        now_millis,
+        Some(now_millis),
+    )
+}
+
+/// Keep a body nobody has opened yet — D-73's prefetch — stored now and opened never.
+///
+/// **The last-opened time is not set**, so the entry is not a read: it ranks behind every
+/// entry somebody did open when the budget binds, and it ages from when it was stored. The
+/// open that reads it sets the time, as any open does.
+///
+/// # Errors
+/// As [`put`].
+pub fn put_unopened(
+    store: &Connection,
+    message: LocalId,
+    structure: &[PartDescriptor],
+    parts: &[(String, Vec<u8>)],
+    now_millis: u64,
+) -> Result<u64, String> {
+    write(store, message, structure, parts, now_millis, None)
+}
+
+/// `opened_millis` of zero is "never opened": no wall clock reads zero for an open.
+fn write(
+    store: &Connection,
+    message: LocalId,
+    structure: &[PartDescriptor],
+    parts: &[(String, Vec<u8>)],
+    now_millis: u64,
+    opened_millis: Option<u64>,
+) -> Result<u64, String> {
     let structure = encode_structure(structure);
     let parts = encode_parts(parts);
     let bytes = (structure.len() + parts.len()) as u64;
@@ -147,7 +191,7 @@ pub fn put(
             &format!(
                 "INSERT OR REPLACE INTO body_cache
                      (message_id, bytes, stored_millis, opened_millis, retired, structure, parts)
-                 SELECT ?1, ?2, ?3, ?3, {RETIRED}, ?6, ?7"
+                 SELECT ?1, ?2, ?3, ?8, {RETIRED}, ?6, ?7"
             ),
             rusqlite::params![
                 message.to_bytes().to_vec(),
@@ -157,6 +201,7 @@ pub fn put(
                 retired_uses()[1],
                 structure,
                 parts,
+                millis(opened_millis.unwrap_or(0)),
             ],
         )
         .map_err(|e| e.to_string())?;
@@ -211,14 +256,18 @@ pub fn live(store: &Connection) -> (u64, u64) {
         .unwrap_or((0, 0))
 }
 
-/// Every entry in one account, as eviction sees it — without reading a body.
+/// Every entry in one account, as eviction sees it — without reading a body — with the time
+/// its age is measured from.
+///
+/// An entry's last use is when it was last opened, and a prefetched entry nobody has opened
+/// has none: it ranks behind every opened entry, and ages from when it was stored.
 fn entries(
     store: &Connection,
     queued: &BTreeSet<LocalId>,
     open: &[LocalId],
-) -> Result<Vec<Entry>, String> {
+) -> Result<Vec<(Entry, u64)>, String> {
     let mut stmt = store
-        .prepare("SELECT message_id, bytes, opened_millis, retired FROM body_cache")
+        .prepare("SELECT message_id, bytes, opened_millis, retired, stored_millis FROM body_cache")
         .map_err(|e| e.to_string())?;
     let rows = stmt
         .query_map([], |r| {
@@ -227,24 +276,33 @@ fn entries(
                 r.get::<_, i64>(1)?,
                 r.get::<_, i64>(2)?,
                 r.get::<_, i64>(3)?,
+                r.get::<_, i64>(4)?,
             ))
         })
         .map_err(|e| e.to_string())?;
     let mut out = Vec::new();
     for row in rows {
-        let (key, bytes, opened, retired) = row.map_err(|e| e.to_string())?;
+        let (key, bytes, opened, retired, stored) = row.map_err(|e| e.to_string())?;
         let Ok(key) = <[u8; 16]>::try_from(key.as_slice()) else {
             continue;
         };
         let message = LocalId::from_bytes(key);
-        out.push(Entry {
-            message: message.as_u128(),
-            bytes: bytes.max(0).unsigned_abs(),
-            last_used_millis: opened.max(0).unsigned_abs(),
-            retired: retired != 0,
-            has_queued_intent: queued.contains(&message),
-            is_open_in_a_reader: open.contains(&message),
-        });
+        let opened = opened.max(0).unsigned_abs();
+        out.push((
+            Entry {
+                message: message.as_u128(),
+                bytes: bytes.max(0).unsigned_abs(),
+                last_used_millis: opened,
+                retired: retired != 0,
+                has_queued_intent: queued.contains(&message),
+                is_open_in_a_reader: open.contains(&message),
+            },
+            if opened == 0 {
+                stored.max(0).unsigned_abs()
+            } else {
+                opened
+            },
+        ));
     }
     Ok(out)
 }
@@ -266,10 +324,28 @@ fn remove(store: &Connection, messages: &[u128]) -> Result<(), String> {
 /// the budget, then the budget's batch to [`LOW_WATER`].
 #[must_use]
 pub fn plan(entries: &[Entry], budget_bytes: u64, cutoff_millis: u64) -> Pass {
-    let expired = sift_blobs::evict::evict_expired(entries, cutoff_millis);
-    let gone: BTreeSet<u128> = expired.evicted.iter().copied().collect();
-    let rest: Vec<Entry> = entries
+    let aged: Vec<(Entry, u64)> = entries
         .iter()
+        .map(|e| (e.clone(), e.last_used_millis))
+        .collect();
+    plan_aged(&aged, budget_bytes, cutoff_millis)
+}
+
+/// [`plan`], with each entry's age measured from the time beside it rather than from its last
+/// use — which differ only for a prefetched entry nobody has opened.
+fn plan_aged(aged: &[(Entry, u64)], budget_bytes: u64, cutoff_millis: u64) -> Pass {
+    let by_age: Vec<Entry> = aged
+        .iter()
+        .map(|(e, from)| Entry {
+            last_used_millis: *from,
+            ..e.clone()
+        })
+        .collect();
+    let expired = sift_blobs::evict::evict_expired(&by_age, cutoff_millis);
+    let gone: BTreeSet<u128> = expired.evicted.iter().copied().collect();
+    let rest: Vec<Entry> = aged
+        .iter()
+        .map(|(e, _)| e)
         .filter(|e| !gone.contains(&e.message))
         .cloned()
         .collect();
@@ -352,6 +428,13 @@ impl App {
         }
     }
 
+    /// Whether the cache has room for more without a pass: under [`LOW_WATER`] of its budget,
+    /// so what D-73's prefetch adds never makes an eviction of something somebody opened.
+    pub(crate) fn body_cache_has_room(&self) -> bool {
+        let budget = self.body_cache_budget().0;
+        (self.body_cache_live().1 as f64) < budget as f64 * LOW_WATER
+    }
+
     /// `(entries, live bytes)` across every account.
     fn body_cache_live(&self) -> (u64, u64) {
         self.accounts
@@ -390,13 +473,13 @@ impl App {
             let Ok(found) = entries(store, &queued, &open) else {
                 continue;
             };
-            for e in &found {
+            for (e, _) in &found {
                 whose.insert(e.message, name.clone());
             }
             all.extend(found);
         }
 
-        let pass = plan(&all, budget, cutoff);
+        let pass = plan_aged(&all, budget, cutoff);
         let mut by_account: BTreeMap<&str, Vec<u128>> = BTreeMap::new();
         for m in &pass.evicted {
             if let Some(name) = whose.get(m) {
@@ -415,8 +498,8 @@ impl App {
                 tended.evicted += messages.len();
                 tended.freed_bytes += all
                     .iter()
-                    .filter(|e| messages.contains(&e.message))
-                    .map(|e| e.bytes)
+                    .filter(|(e, _)| messages.contains(&e.message))
+                    .map(|(e, _)| e.bytes)
                     .sum::<u64>();
             }
         }
@@ -665,6 +748,18 @@ mod tests {
     fn age_binds_on_its_own() {
         let entries = [entry(1, 10, 5), entry(2, 10, 5_000)];
         assert_eq!(plan(&entries, u64::MAX, 1_000).evicted, vec![1]);
+    }
+
+    /// D-73: a prefetched entry nobody opened goes before anything somebody did, and ages from
+    /// when it was stored rather than from a last use it never had.
+    #[test]
+    fn an_unopened_prefetch_goes_first_and_ages_from_its_store() {
+        let opened = (entry(1, 100, 100), 100);
+        let prefetched = (entry(2, 100, 0), 200);
+        let pass = plan_aged(&[opened.clone(), prefetched.clone()], 150, 0);
+        assert_eq!(pass.evicted, vec![2], "{pass:?}");
+        let pass = plan_aged(&[opened, prefetched], u64::MAX, 150);
+        assert_eq!(pass.evicted, vec![1], "{pass:?}");
     }
 
     // ── Through the application ──────────────────────────────────────────────────────────

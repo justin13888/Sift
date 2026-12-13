@@ -29,7 +29,9 @@ while a deadline is about elapsed time.
 
 ## The body cache
 
-**What an open fetches is kept, and nothing else.** A body is cached because somebody read it (D-73): the
+**What an open fetches is kept, and nothing else** — save D-73's prefetch, which on an unmetered network
+fetches what an open *would* fetch for a few of the newest unread inbox messages and keeps it the same
+way, as a body nobody has opened yet. A body is cached because somebody read it (D-73): the
 entry holds the provider's description of the message's parts and the bytes of the parts the open
 actually asked for — the chosen body, and the wrapper part a sealed message needs told apart. Never an
 attachment, which is fetched only when asked for. The next open of the message reads the entry and asks the
@@ -259,6 +261,8 @@ hour ago as more worth keeping than one in their inbox they opened yesterday, wh
 mail in Archive or Trash is the person saying they are done with it, and it is the one signal about future
 reads the store already holds. A retired body that is wanted again is an ordinary FR-12 fetch, not a loss.
 Within the retired set, and then within the rest, the order is least recently opened.
+**A prefetched body nobody has opened has no last-opened time** (D-73), so it goes before every body
+somebody did open, and its age is measured from when it was stored; the open that reads it gives it one.
 
 **Why batches and a low-water mark.** NFR-52 says eviction is *"driven by the budget rather than by a
 periodic sweep"*, which taken literally means a store at its cap evicts on every insert — during
@@ -428,6 +432,35 @@ about is a store you cannot throw away.
 **What it costs:** a user who boards a plane without opening their mail first has envelopes, search over
 those envelopes, and few bodies. That is a real disappointment and it is the honest one, since the
 alternative was to have downloaded their mail on cellular to prepare for it.
+
+**Amended — what opportunistic prefetch is.** The "plus" above was a direction with no shape, and it now
+has one. **After a sync whose walk succeeded, while that sync still holds the account**, Sift fetches the
+bodies of the account's newest unread inbox messages that are not already cached — at most
+[L-38](../limits.md) per sync, newest first, leaving out any message a queued intent names. It fetches
+**exactly what an open would**: the structure and the one part stage 2 chooses, through the same fetch path,
+never an attachment. It runs only in the **Unrestricted** tier, which is [NFR-32](../runtime/network-conditions.md)
+read as a gate rather than restated; only while the memory governor holds no shed tier, because prefetch is
+the first work worth dropping under pressure; and only while the cache is under the low-water mark
+D-102 above evicts down to,
+so what prefetch adds never costs a body somebody opened. All of this is asked again **before every fetch**,
+since any of it can change while a round trip is out.
+
+A throttle, a transport failure or a refused credential **ends the run at once**: the next sync is the
+retry, on the schedule that already exists, and a provider asking Sift to slow down is not answered with
+the next request. A failure about one message skips that message. Each run that began writes one
+diagnostic line — bodies, bytes, and a fixed word for why it stopped — and nothing that names mail.
+
+**A prefetched body is not a read.** It is stored with no last-opened time, so under the budget it goes
+before every body a person opened, and it ages from when it was stored; the open that reads it is what
+gives it one, exactly as the cache's other entries get theirs. A message opened while its prefetch was out
+is kept as the open kept it. And **a person's open comes first**: each fetch is one round trip with the
+application let go of on either side ([D-122](../architecture/lifecycle.md)), L-38 bounds how long
+the account stays held for it, and where opens are queued behind whatever holds the account they are
+served before each prefetch fetch.
+
+**This does not reintroduce a floor.** L-38 bounds a sync's prefetch rather than promising a corpus; a
+cache at its mark, a metered network or a pressured machine prefetches nothing, and the state a person sees
+for an unfetched body is still FR-12's honest *not cached*.
 
 **Contestable because:** "read it before you lose signal" is a workflow users should not have to know,
 and a small floor — the current folder's visible screen, say — would cover most of the disappointment for
