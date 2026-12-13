@@ -321,7 +321,7 @@ enum Diagnostics {
         scroll.borderType = .bezelBorder
         let text = NSTextView(frame: scroll.bounds)
         text.isEditable = false
-        text.font = .monospacedSystemFont(ofSize: 10, weight: .regular)
+        text.font = .monospaced(.caption1)
         text.string = report
         text.isHorizontallyResizable = true
         text.textContainer?.widthTracksTextView = false

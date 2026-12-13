@@ -484,6 +484,10 @@ pub struct SiftAccount<'a> {
     /// When the account last synced successfully, in seconds since the Unix epoch by the wall
     /// clock — zero where it has not since launch.
     pub last_synced: i64,
+    /// Why the server refused the account, where the condition is
+    /// [`SiftCondition::ACCESS_REFUSED`] — one of the `SIFT_REFUSED_*` values;
+    /// [`SIFT_REFUSED_NONE`] otherwise.
+    pub refused: u32,
 }
 
 /// The account's server is not unreachable.
@@ -495,6 +499,24 @@ pub const SIFT_UNREACHABLE_NAME_UNRESOLVED: u32 = 1;
 pub const SIFT_UNREACHABLE_NO_ADDRESS_ANSWERED: u32 = 2;
 /// A connection was made and closed, reset or timed out before the server answered.
 pub const SIFT_UNREACHABLE_NO_ANSWER: u32 = 3;
+
+/// The account's server has not refused it.
+pub const SIFT_REFUSED_NONE: u32 = 0;
+/// The provider's API is turned off for the application Sift signs in as — the application's
+/// switch, not the person's.
+pub const SIFT_REFUSED_SERVICE_DISABLED: u32 = 1;
+/// Refused for another stated reason, such as a policy on the account.
+pub const SIFT_REFUSED_OTHER: u32 = 2;
+
+/// The wire value of an account's *access refused* reason. A grant that does not cover mail
+/// is *needs authentication* rather than this, and carries none.
+const fn refused_wire(why: Option<sift_app::AccessRefusal>) -> u32 {
+    match why {
+        None | Some(sift_app::AccessRefusal::NotGranted) => SIFT_REFUSED_NONE,
+        Some(sift_app::AccessRefusal::ServiceDisabled) => SIFT_REFUSED_SERVICE_DISABLED,
+        Some(sift_app::AccessRefusal::Other) => SIFT_REFUSED_OTHER,
+    }
+}
 
 /// The wire value of an account's *server unreachable* reason.
 const fn unreachable_wire(why: Option<sift_app::OutOfReach>) -> u32 {
@@ -552,6 +574,7 @@ pub unsafe extern "C" fn sift_accounts(
                 };
                 gathered.push(Gathered {
                     unreachable: unreachable_wire(account.server_unreachable),
+                    refused: refused_wire(account.access_refused),
                     syncing: account.lent,
                     offline,
                     last_synced: synced_secs(account),
@@ -595,6 +618,7 @@ pub unsafe extern "C" fn sift_accounts(
                     syncing: u8::from(g.syncing),
                     network_offline: u8::from(g.offline),
                     last_synced: g.last_synced,
+                    refused: g.refused,
                 })
                 .collect();
             Ok(SiftRows::new(extend_rows(&table)))
@@ -693,6 +717,7 @@ struct Gathered {
     queued: u32,
     condition: SiftCondition,
     unreachable: u32,
+    refused: u32,
     syncing: bool,
     offline: bool,
     last_synced: i64,
@@ -2441,7 +2466,7 @@ pub unsafe extern "C" fn sift_annunciator(
     }
 }
 
-/// D-49's nine conditions, in precedence order. Lower is worse.
+/// D-49's ten conditions, in precedence order. Lower is worse.
 ///
 /// A `#[repr(transparent)]` newtype with constants rather than a C enum, because cbindgen
 /// emits an enum as both a tagged type and a typedef and Swift then sees the name twice.
@@ -2462,15 +2487,18 @@ impl SiftCondition {
     /// The account's server could not be reached on L-37 consecutive syncs while the network
     /// was up (#250). [`SiftAccount::unreachable`] says how.
     pub const SERVER_UNREACHABLE: Self = Self(4);
+    /// The account's server answered and refused it access for a reason that holds for the
+    /// whole account. [`SiftAccount::refused`] says which.
+    pub const ACCESS_REFUSED: Self = Self(5);
     /// **Progress, not a fault.** The user action is nothing, and presenting it as a fault
     /// would be dishonest.
-    pub const RECOVERING: Self = Self(5);
+    pub const RECOVERING: Self = Self(6);
     /// NFR-29. A capability went away, or resynchronization has no efficient path.
-    pub const DEGRADED: Self = Self(6);
+    pub const DEGRADED: Self = Self(7);
     /// A quarantined intent, or triage held on an account that is watched but not written to.
-    pub const ATTENTION: Self = Self(7);
+    pub const ATTENTION: Self = Self(8);
     /// Draws nothing.
-    pub const HEALTHY: Self = Self(8);
+    pub const HEALTHY: Self = Self(9);
 
     const fn of(condition: sift_foundation::condition::AccountCondition) -> Self {
         use sift_foundation::condition::AccountCondition as C;
@@ -2480,6 +2508,7 @@ impl SiftCondition {
             C::PausedByUser => Self::PAUSED_BY_USER,
             C::PausedByDataCap => Self::PAUSED_BY_DATA_CAP,
             C::ServerUnreachable => Self::SERVER_UNREACHABLE,
+            C::AccessRefused => Self::ACCESS_REFUSED,
             C::Recovering => Self::RECOVERING,
             C::Degraded => Self::DEGRADED,
             C::Attention => Self::ATTENTION,
@@ -3167,6 +3196,7 @@ fn announce_conditions(layer: &Layer) {
         let status = (
             synced_secs(account) / 60,
             unreachable_wire(account.server_unreachable),
+            refused_wire(account.access_refused),
         );
         now.push((account.id.as_u128(), condition, status));
     }
@@ -8472,6 +8502,40 @@ mod tests {
             SiftCondition::SERVER_UNREACHABLE.0,
             "the shell was not told"
         );
+
+        // A server that answers clears *unreachable*; one that answers with an account-level
+        // refusal is *access refused*, and the row says why.
+        {
+            let mut session = layer.session.lock().expect("session");
+            let account = session.app_mut().account("mail").expect("open");
+            account.server_unreachable = None;
+            account.access_refused = Some(sift_app::AccessRefusal::ServiceDisabled);
+        }
+        assert_eq!(row(app).0, SiftCondition::ACCESS_REFUSED);
+        let refused = |app: *mut SiftApp| {
+            let mut out = SiftRows::new(&[]);
+            assert_eq!(unsafe { sift_accounts(app, &raw mut out) }, SiftStatus::Ok);
+            let rows = unsafe { out.as_slice() };
+            rows[0].refused
+        };
+        assert_eq!(refused(app), SIFT_REFUSED_SERVICE_DISABLED);
+        announce_conditions(layer);
+        assert_eq!(
+            CONDITION.load(Ordering::Relaxed),
+            SiftCondition::ACCESS_REFUSED.0,
+            "the shell was not told"
+        );
+        // A grant that does not cover mail is a sign-in, and carries no refusal reason.
+        layer
+            .session
+            .lock()
+            .expect("session")
+            .app_mut()
+            .account("mail")
+            .expect("open")
+            .access_refused = Some(sift_app::AccessRefusal::NotGranted);
+        assert_eq!(row(app).0, SiftCondition::NEEDS_AUTHENTICATION);
+        assert_eq!(refused(app), SIFT_REFUSED_NONE);
         assert_eq!(unsafe { sift_shutdown(app) }, SiftStatus::Ok);
     }
 

@@ -93,6 +93,17 @@ registers it in the app bundle, then reads the built bundle back and fails if th
 It prints the client, the scheme it expects, and the schemes the bundle registers. Sift checks again
 at launch and won't start a sign-in its bundle can't receive the reply to.
 
+**If it signs in but nothing syncs.** The account list says why, and the diagnostic log's sync line
+carries a `provider_reason=`:
+
+- **If Gmail shows "The server refused access — the provider's API is turned off for this app"**
+  (`provider_reason=service_disabled`): the Gmail API isn't enabled in the project the client ID
+  belongs to. In the Google Cloud console, open *APIs & Services → Library*, find **Gmail API**,
+  and enable it. Sift tries again on its next sync; there's nothing to re-add.
+- **If Gmail shows "Needs sign-in" right after you added it** (`provider_reason=scope_insufficient`):
+  the box granting Gmail access was left unticked on Google's consent screen, so the sign-in worked
+  but reaches no mail. Remove the account, add it again, and tick that box when Google asks.
+
 ## Microsoft (Outlook.com and Microsoft 365)
 
 One client serves both personal Outlook.com accounts and Microsoft 365 work or school accounts.

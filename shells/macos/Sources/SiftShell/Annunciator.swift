@@ -13,7 +13,7 @@ import CSift
 /// Presenting a backfill as a fault would be dishonest, and a user who learns that the badge
 /// sometimes means nothing stops reading it for the times it means something.
 enum Annunciator {
-    // The header emits the nine as `#define`s, which arrive in Swift as `Int32`. Narrowing
+    // The header emits the ten as `#define`s, which arrive in Swift as `Int32`. Narrowing
     // them once, here, keeps every use below a comparison between two `SiftCondition`s rather
     // than a cast repeated eight times — and leaves one place to look when the set grows.
     static let needsAuthentication = SiftCondition(SiftCondition_NEEDS_AUTHENTICATION)
@@ -21,6 +21,7 @@ enum Annunciator {
     static let pausedByUser = SiftCondition(SiftCondition_PAUSED_BY_USER)
     static let pausedByDataCap = SiftCondition(SiftCondition_PAUSED_BY_DATA_CAP)
     static let serverUnreachable = SiftCondition(SiftCondition_SERVER_UNREACHABLE)
+    static let accessRefused = SiftCondition(SiftCondition_ACCESS_REFUSED)
     static let recovering = SiftCondition(SiftCondition_RECOVERING)
     static let degraded = SiftCondition(SiftCondition_DEGRADED)
     static let attention = SiftCondition(SiftCondition_ATTENTION)
@@ -73,6 +74,12 @@ enum Annunciator {
                 many ? "\(state.accounts) servers can't be reached" : "Server can't be reached",
                 "The network is up, but \(many ? "these accounts' servers" : "this account's server") did not answer. Connect to the VPN or network that reaches it, or check its address."
             )
+        case Annunciator.accessRefused:
+            // The server answered and said no: nothing here fixes it, and the words say where.
+            return (
+                many ? "\(state.accounts) servers refused access" : "The server refused access",
+                "\(many ? "These accounts' servers" : "This account's server") answered and refused Sift access to the mailbox. The account list says why."
+            )
         case Annunciator.recovering:
             // Progress, not a fault. The user action is nothing, and the words say so.
             return ("Catching up…", "Sift is fetching mail it does not have yet. Nothing to do.")
@@ -99,6 +106,7 @@ enum Annunciator {
         case Annunciator.pausedByUser: return ("pause.circle", .secondaryLabelColor)
         case Annunciator.pausedByDataCap: return ("pause.circle", .systemOrange)
         case Annunciator.serverUnreachable: return ("wifi.exclamationmark", .systemOrange)
+        case Annunciator.accessRefused: return ("lock.trianglebadge.exclamationmark", .systemOrange)
         case Annunciator.recovering: return ("arrow.triangle.2.circlepath", .secondaryLabelColor)
         case Annunciator.degraded: return ("exclamationmark.triangle", .systemOrange)
         case Annunciator.attention: return ("exclamationmark.circle", .systemOrange)
@@ -108,15 +116,27 @@ enum Annunciator {
 }
 
 /// The in-window badge. Absent when healthy rather than present and blank.
+///
+/// **A button, to the mouse and to VoiceOver alike** (NFR-27): pressing it, either way, opens
+/// the condition's detail — the sentence the tooltip carries, which a keyboard or a screen
+/// reader would otherwise never reach. A condition that arrives or changes is announced, once.
 final class AnnunciatorView: NSView {
     private let icon = NSImageView()
     private let label = NSTextField(labelWithString: "")
+    private let popover = NSPopover()
+    private let detail = NSTextField(wrappingLabelWithString: "")
+    /// Replaces the default press — opening the detail — where a window wants another.
     var onClick: (() -> Void)?
+    /// The condition last drawn, so a redraw that changes nothing says nothing.
+    private var lastCondition: SiftCondition?
 
     override init(frame: NSRect) {
         super.init(frame: frame)
         label.font = .preferredFont(forTextStyle: .caption1)
         label.lineBreakMode = .byTruncatingTail
+        // The badge speaks as one button; its parts are not read separately.
+        icon.setAccessibilityElement(false)
+        label.setAccessibilityElement(false)
         let stack = NSStackView(views: [icon, label])
         stack.orientation = .horizontal
         stack.alignment = .centerY
@@ -129,6 +149,27 @@ final class AnnunciatorView: NSView {
             stack.centerYAnchor.constraint(equalTo: centerYAnchor),
             heightAnchor.constraint(equalToConstant: 28),
         ])
+
+        detail.font = .preferredFont(forTextStyle: .callout)
+        detail.isSelectable = true
+        detail.preferredMaxLayoutWidth = 300
+        let content = NSView()
+        detail.translatesAutoresizingMaskIntoConstraints = false
+        content.addSubview(detail)
+        NSLayoutConstraint.activate([
+            detail.topAnchor.constraint(equalTo: content.topAnchor, constant: 12),
+            detail.bottomAnchor.constraint(equalTo: content.bottomAnchor, constant: -12),
+            detail.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 14),
+            detail.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -14),
+            detail.widthAnchor.constraint(equalToConstant: 300),
+        ])
+        let controller = NSViewController()
+        controller.view = content
+        popover.contentViewController = controller
+        popover.behavior = .transient
+
+        setAccessibilityElement(true)
+        setAccessibilityRole(.button)
     }
 
     @available(*, unavailable)
@@ -139,6 +180,8 @@ final class AnnunciatorView: NSView {
             let look = Annunciator.appearance(state)
         else {
             isHidden = true
+            popover.performClose(nil)
+            lastCondition = Annunciator.healthy
             return
         }
         isHidden = false
@@ -148,10 +191,34 @@ final class AnnunciatorView: NSView {
         label.stringValue = words.title
         label.textColor = state.asksSomething ? .labelColor : .secondaryLabelColor
         toolTip = words.detail
-        setAccessibilityLabel("\(words.title). \(words.detail)")
+        detail.stringValue = words.detail
+        setAccessibilityLabel(words.title)
+        setAccessibilityHelp(words.detail)
+        // Announced when it arrives or changes, not on every redraw — and only from the window
+        // in front, because every window draws the same badge and one condition is one
+        // announcement. The first draw of a window says nothing: the badge was already true.
+        if let lastCondition, lastCondition != state.condition, window?.isMainWindow == true {
+            announce("\(words.title). \(words.detail)", from: self)
+        }
+        lastCondition = state.condition
     }
 
     override func mouseDown(with event: NSEvent) {
-        onClick?()
+        press()
+    }
+
+    override func accessibilityPerformPress() -> Bool {
+        press()
+        return true
+    }
+
+    private func press() {
+        if let onClick {
+            onClick()
+        } else if popover.isShown {
+            popover.performClose(nil)
+        } else {
+            popover.show(relativeTo: bounds, of: self, preferredEdge: .minY)
+        }
     }
 }

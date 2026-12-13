@@ -25,6 +25,8 @@ final class CommandPalette: NSWindowController {
             contentRect: NSRect(x: 0, y: 0, width: 560, height: 360),
             styleMask: [.titled, .closable, .fullSizeContentView, .nonactivatingPanel],
             backing: .buffered, defer: false)
+        // Not drawn, but still the window's name to VoiceOver and the window list.
+        window.title = "Command Palette"
         window.titleVisibility = .hidden
         window.titlebarAppearsTransparent = true
         window.isFloatingPanel = true
@@ -41,12 +43,20 @@ final class CommandPalette: NSWindowController {
         field.target = self
         field.action = #selector(filter)
         field.sendsSearchStringImmediately = true
+        field.setAccessibilityLabel("Command")
+        field.setAccessibilityHelp(
+            "Type to filter the commands available now. Down Arrow moves to the list; Return runs the one selected.")
+        field.delegate = self
 
         let column = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("command"))
         column.resizingMask = .autoresizingMask
         table.addTableColumn(column)
         table.headerView = nil
-        table.rowHeight = 28
+        // From the body style, so larger text grows the row rather than clipping it.
+        table.rowHeight = max(
+            28, NSFont.preferredFont(forTextStyle: .body).boundingRectForFont.height + 10)
+        table.setAccessibilityLabel("Commands")
+        table.setAccessibilityHelp("Return or double-click runs the selected command.")
         table.dataSource = self
         table.delegate = self
         table.target = self
@@ -131,6 +141,12 @@ final class CommandPalette: NSWindowController {
         if !shown.isEmpty {
             table.selectRowIndexes([0], byExtendingSelection: false)
         }
+        // The caret stays in the field, so the list changing behind it is said aloud.
+        announce(
+            shown.isEmpty
+                ? "No commands match"
+                : shown.count == 1 ? "1 command: \(shown[0].title)" : "\(shown.count) commands",
+            from: field)
     }
 
     @objc private func run() {
@@ -151,6 +167,7 @@ extension CommandPalette: NSTableViewDataSource, NSTableViewDelegate {
         let label = NSTextField(labelWithString: shown[row].title)
         label.font = .preferredFont(forTextStyle: .body)
         let cell = NSTableCellView()
+        cell.textField = label
         cell.addSubview(label)
         label.translatesAutoresizingMaskIntoConstraints = false
         NSLayoutConstraint.activate([
@@ -158,5 +175,33 @@ extension CommandPalette: NSTableViewDataSource, NSTableViewDelegate {
             label.centerYAnchor.constraint(equalTo: cell.centerYAnchor),
         ])
         return cell
+    }
+}
+
+/// The keyboard, from the field: the caret never has to leave it (FR-24). Arrows move the
+/// selection, Return runs it, and Escape puts the palette away.
+extension CommandPalette: NSSearchFieldDelegate {
+    func control(
+        _ control: NSControl, textView: NSTextView, doCommandBy selector: Selector
+    ) -> Bool {
+        switch selector {
+        case #selector(NSResponder.moveDown(_:)), #selector(NSResponder.moveUp(_:)):
+            guard !shown.isEmpty else { return true }
+            let step = selector == #selector(NSResponder.moveDown(_:)) ? 1 : -1
+            let next = max(0, min(shown.count - 1, table.selectedRow + step))
+            table.selectRowIndexes([next], byExtendingSelection: false)
+            table.scrollRowToVisible(next)
+            announce(
+                "\(shown[next].title), \(next + 1) of \(shown.count)", priority: .high, from: field)
+            return true
+        case #selector(NSResponder.insertNewline(_:)):
+            run()
+            return true
+        case #selector(NSResponder.cancelOperation(_:)):
+            window?.orderOut(nil)
+            return true
+        default:
+            return false
+        }
     }
 }
