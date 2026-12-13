@@ -98,10 +98,36 @@ collapses it into the same status as an ordinary failure, the count is unobtaina
 where a shell would otherwise report the defect. A caught panic is therefore its own status value,
 everywhere.
 
-**A fourth value is a refusal, not an outcome.** A call that needs an account's provider while a job has
-that account's adapter is refused as *busy* under [D-122](lifecycle.md): nothing was done, it is not a
-failure to render, and the shell asks again when the eighth host callback below says the account is
-back.
+**A fourth value is a refusal, not an outcome.** A call that needs an account's provider on the shell's
+own loop — a save, the panel's flush — while a job has that account's adapter is refused as *busy* under
+[D-122](lifecycle.md): nothing was done, it is not a failure to render, and the shell asks again when the
+eighth host callback below says the account is back.
+
+**A fifth value is the provider's refusal, with a delay.** A read the provider throttled — asked Sift to
+wait, or said it is unavailable for a stated time — is answered *throttled* together with the delay it
+asked for. It is not a failure to render either: the shell says it is waiting, and asks again after the
+delay, which it does not do after a failure (#258).
+
+### A read that needs a provider is asked, not made
+
+**Opening a body, reading its source, and listing its attachments are requests** (#258). The call
+returns at once with a ticket and never waits on a provider; the answer arrives on the shell's main loop,
+under D-48's rules, through a callback the request supplied, **exactly once per ticket** — with what was
+asked for, with *throttled* and its delay, or with a failure. A request is answered from the body cache
+or from the structure an open document already fetched where it can be, and is otherwise queued for
+whoever has the account under [D-122](lifecycle.md). That is why a shell may hand the request a context
+it keeps alive until the answer, and release it there.
+
+**A newer request supersedes an older one from the same context for the same kind.** One still waiting
+is withdrawn and answered as failed; one already being served is answered as failed when it arrives,
+and a document rendered for it is revoked rather than handed over, so no token outlives a reader that
+never saw it. A shell compares the ticket it is answered with against the one it is waiting for and
+discards the rest — the selection moved on while the answer was fetched — closing any document a
+discarded answer still carried.
+
+These callbacks are **answers to calls, not host callbacks**: each belongs to one request, and nothing
+in [D-67](#d-67--the-boundary-has-a-second-direction-and-it-is-not-an-observation)'s closed set grows
+for them.
 
 ### Strings are UTF-8 with an explicit length, and are never NUL-terminated
 
@@ -260,7 +286,10 @@ identity alone, which is what makes the reader addressable from a cold start.
 
 **The eighth entry was added by amendment** as well (#233). D-122 refuses a gesture that needs an
 account's provider while a job has that account's adapter out, rather than letting the shell's loop wait
-for the job; a refusal is only half an answer unless something says when to ask again. The entry carries
+for the job; a refusal is only half an answer unless something says when to ask again. **Amended
+(#258):** a read — a body, its source, an attachment list — is no longer refused but queued and answered
+through its own request, so the entry now serves only the gestures D-122 still refuses: a save, and the
+runtime panel's flush. The entry carries
 the account, and is called once per refused account on the first main-loop hop that finds its adapter
 home — never for an account nothing was refused for, so it costs nothing at idle.
 

@@ -194,7 +194,7 @@ pub const ACTIONS: &[Action] = &[
     act("read.collapse-thread", Scope::Thread),
     // FR-9's two views, each drawn natively rather than through the body view. The plain-text
     // view crosses as `sift_document_text`, the sanitized tree's text; the raw source as
-    // `sift_message_source`, D-126's one whole-message fetch, made only on this request.
+    // `sift_request_source`, D-126's one whole-message fetch, made only on this request.
     act("read.show-plain-text", Scope::OpenMessage),
     act("read.show-raw-source", Scope::OpenMessage),
     act("read.toggle-dark-transform", Scope::OpenMessage),
@@ -545,7 +545,7 @@ mod tests {
     #[test]
     fn show_raw_source_is_offered_exactly_when_a_message_is_open() {
         // FR-9 and D-126: the raw view fetches the open message's source through
-        // `sift_message_source`, so it is reachable wherever a message is open and nowhere else.
+        // `sift_request_source`, so it is reachable wherever a message is open and nowhere else.
         let raw = by_id("read.show-raw-source").expect("in the register");
         assert_eq!(raw.reach, Reach::Now);
         assert_eq!(raw.mutates, None, "showing a view mutates nothing");

@@ -301,7 +301,8 @@
  * in a way the design anticipated" from "this failed in a way it did not". Collapsing
  * them would make every panic look like an ordinary parse failure, which D-47 forbids
  * explicitly. A fourth, [`SiftStatus::Busy`], is a call refused rather than failed: the
- * shell asks again, which it does not do after a failure.
+ * shell asks again, which it does not do after a failure. A fifth,
+ * [`SiftStatus::Throttled`], is the provider's refusal rather than the layer's, with a delay.
  */
 typedef enum {
   /**
@@ -330,6 +331,13 @@ typedef enum {
    * the layer says when that is through the `account_returned` host callback (D-67).
    */
   Busy = 3,
+  /**
+   * The provider asked Sift to wait before asking again — a throttle, or a service that
+   * said it is unavailable for a stated time (#258). Carried beside the delay it asked for
+   * by the answers that can meet it; the shell asks again after that delay, which it does
+   * not do after a failure.
+   */
+  Throttled = 4,
 } SiftStatus;
 
 /**
@@ -1452,8 +1460,8 @@ typedef struct {
    *
    * Anything but none means `html` holds nothing of the message, and the reader shows the
    * state in its place, in its own words (D-56). The raw source and the attachment list
-   * are read by message rather than through this document — [`sift_message_source`] and
-   * [`sift_message_attachments`] — so both still work.
+   * are read by message rather than through this document — [`sift_request_source`] and
+   * [`sift_request_attachments`] — so both still work.
    */
   uint32_t sealed;
   /**
@@ -1462,6 +1470,95 @@ typedef struct {
    */
   uint32_t scheme;
 } SiftDocument;
+
+/**
+ * The answer to [`sift_request_document`], delivered on the shell's main loop (D-48).
+ *
+ * `ticket` is the one the request returned. `status` is [`SiftStatus::Ok`] with `document`
+ * non-null; [`SiftStatus::Throttled`] with `retry_after_millis` the delay the provider asked
+ * for, after which the shell may ask again; or [`SiftStatus::Failed`] — which is also how a
+ * request a newer one from the same `context` superseded is answered, so a shell that
+ * compares tickets discards it. `document` is null unless the status is `Ok`.
+ *
+ * **The document stays open** until [`sift_close_document`], exactly as an open always has:
+ * its strings outlive the callback, and a shell that drops one must close its token. Receive,
+ * record, return — D-48.
+ */
+typedef void (*SiftDocumentCallback)(void *context,
+                                     uint64_t ticket,
+                                     SiftStatus status,
+                                     uint64_t retry_after_millis,
+                                     const SiftDocument *document);
+
+/**
+ * The answer to [`sift_request_source`]: as [`SiftDocumentCallback`], with the message's
+ * whole source as inert text, valid for the callback only (D-66). Null unless `Ok`.
+ */
+typedef void (*SiftSourceCallback)(void *context,
+                                   uint64_t ticket,
+                                   SiftStatus status,
+                                   uint64_t retry_after_millis,
+                                   SiftStr source);
+
+/**
+ * One attachment, as FR-10 lists it. Nothing here has been downloaded.
+ */
+typedef struct {
+  /**
+   * The identifier a save takes. Opaque above the adapter.
+   */
+  SiftStr part;
+  /**
+   * What the sender declared. Advisory, and one of three sources.
+   */
+  SiftStr media_type;
+  /**
+   * The sender's name, normalized for chrome under NFR-54.
+   */
+  SiftStr display_name;
+  /**
+   * The name a save would derive under NFR-53. Shown beside the sender's where they
+   * differ, because a name that changed silently is one the user did not agree to.
+   */
+  SiftStr file_name;
+  /**
+   * What the provider says it costs. Advisory: L-13 bounds what is transferred.
+   */
+  uint64_t declared_size;
+  /**
+   * [`SIFT_WARN_DECLARED`], [`SIFT_WARN_EXTENSION`] and [`SIFT_WARN_DISAGREES`], or-ed.
+   * Non-zero means FR-10's explicit warning is required before opening.
+   */
+  uint32_t warning;
+} SiftAttachment;
+
+/**
+ * A contiguous, borrowed array of fixed-layout records.
+ *
+ * The alternative — an opaque row handle with a per-field accessor — was excluded
+ * arithmetically rather than on taste. FR-6's list row carries about ten fields, and
+ * NFR-6 requires 60 fps with **zero dropped frames over a 10,000-row fling**. That is a
+ * hundred thousand boundary crossings per fling, against one delivery.
+ *
+ * # Safety
+ *
+ * Borrowed for the duration of the delivery. Each record's text fields are [`SiftStr`]
+ * pointing into layer-owned storage with the same lifetime.
+ */
+typedef struct {
+  const SiftAttachment *ptr;
+  size_t len;
+} SiftRows_SiftAttachment;
+
+/**
+ * The answer to [`sift_request_attachments`]: as [`SiftDocumentCallback`], with FR-10's
+ * rows, valid for the callback only (D-66). Empty unless `Ok`.
+ */
+typedef void (*SiftAttachmentsCallback)(void *context,
+                                        uint64_t ticket,
+                                        SiftStatus status,
+                                        uint64_t retry_after_millis,
+                                        SiftRows_SiftAttachment rows);
 
 /**
  * One refused fetching position, and the rule that refused it.
@@ -1544,56 +1641,6 @@ typedef struct {
   const SiftLink *ptr;
   size_t len;
 } SiftRows_SiftLink;
-
-/**
- * One attachment, as FR-10 lists it. Nothing here has been downloaded.
- */
-typedef struct {
-  /**
-   * The identifier a save takes. Opaque above the adapter.
-   */
-  SiftStr part;
-  /**
-   * What the sender declared. Advisory, and one of three sources.
-   */
-  SiftStr media_type;
-  /**
-   * The sender's name, normalized for chrome under NFR-54.
-   */
-  SiftStr display_name;
-  /**
-   * The name a save would derive under NFR-53. Shown beside the sender's where they
-   * differ, because a name that changed silently is one the user did not agree to.
-   */
-  SiftStr file_name;
-  /**
-   * What the provider says it costs. Advisory: L-13 bounds what is transferred.
-   */
-  uint64_t declared_size;
-  /**
-   * [`SIFT_WARN_DECLARED`], [`SIFT_WARN_EXTENSION`] and [`SIFT_WARN_DISAGREES`], or-ed.
-   * Non-zero means FR-10's explicit warning is required before opening.
-   */
-  uint32_t warning;
-} SiftAttachment;
-
-/**
- * A contiguous, borrowed array of fixed-layout records.
- *
- * The alternative — an opaque row handle with a per-field accessor — was excluded
- * arithmetically rather than on taste. FR-6's list row carries about ten fields, and
- * NFR-6 requires 60 fps with **zero dropped frames over a 10,000-row fling**. That is a
- * hundred thousand boundary crossings per fling, against one delivery.
- *
- * # Safety
- *
- * Borrowed for the duration of the delivery. Each record's text fields are [`SiftStr`]
- * pointing into layer-owned storage with the same lifetime.
- */
-typedef struct {
-  const SiftAttachment *ptr;
-  size_t len;
-} SiftRows_SiftAttachment;
 
 /**
  * NFR-53's plan: where an attachment would be written, resolved and shown before the write.
@@ -2539,24 +2586,75 @@ SiftStatus sift_thread_rows(SiftApp *app,
                             SiftRows_SiftMessageRow *out);
 
 /**
- * Open a message's body: fetch its chosen part and run the seven stages over it.
+ * Ask for a message's body: its chosen part, run through the seven stages (#258).
  *
- * The document stays open until [`sift_close_document`] revokes its token, because the body
- * view asks for resources after the HTML has been handed over.
+ * **Returns at once, and never waits on a provider.** A body the cache holds is rendered and
+ * answered on the next hop with no provider asked and no adapter lent. Otherwise the request
+ * is queued for whoever has the account: a job that has it lent — a sync between its pages, a
+ * flush or a server search between its round trips — serves it through the conversation it
+ * already has open, and otherwise the worker borrows the account for it alone. It is never
+ * refused as busy (D-122 as amended).
  *
- * `dark` asks for the dark transform. `increased_contrast` is the system's
- * increased-contrast preference, which raises the threshold the transform's contrast repair
- * targets; the shell reads it and re-opens the document when it changes, as it does for
- * `dark`. Each is nonzero for true.
+ * The answer arrives through `callback`, on the shell's main loop, exactly once for the
+ * ticket written to `ticket`. A newer request with the same `context` supersedes this one,
+ * which is then answered as failed, and its document — where one was rendered — revoked
+ * rather than handed over. A shell may therefore retain `context` for the request and release
+ * it in the callback.
+ *
+ * `dark` asks for the dark transform. `increased_contrast` is the system's increased-contrast
+ * preference, which raises the threshold the transform's contrast repair targets. Each is
+ * nonzero for true.
  *
  * # Safety
- * `app` and `out` must be valid.
+ * `app` and `ticket` must be valid; `context` must stay valid until the callback for this
+ * ticket has returned.
  */
-SiftStatus sift_open_document(SiftApp *app,
-                              SiftId message,
-                              uint8_t dark,
-                              uint8_t increased_contrast,
-                              SiftDocument *out);
+SiftStatus sift_request_document(SiftApp *app,
+                                 SiftId message,
+                                 uint8_t dark,
+                                 uint8_t increased_contrast,
+                                 SiftDocumentCallback callback,
+                                 void *context,
+                                 uint64_t *ticket);
+
+/**
+ * FR-9's raw view: ask for a message's whole RFC 5322 source — D-126's one whole-message
+ * fetch, made now because the person asked to see it (#258).
+ *
+ * As [`sift_request_document`]: it returns at once, is queued for whoever has the account,
+ * and is answered once through `callback` on the main loop. **Inert text, never markup** — a
+ * shell draws it as text in a native view and never hands it to the body view, so N-1 and the
+ * no-script rule hold by construction. Bytes that are not UTF-8 arrive replaced.
+ *
+ * Refused past L-36 rather than truncated, and where the provider has no whole-message form.
+ * Read by message rather than through a document, so a sealed message has a source like any
+ * other. Nothing is kept: the text is the callback's, and asking again fetches again.
+ *
+ * # Safety
+ * As [`sift_request_document`].
+ */
+SiftStatus sift_request_source(SiftApp *app,
+                               SiftId message,
+                               SiftSourceCallback callback,
+                               void *context,
+                               uint64_t *ticket);
+
+/**
+ * FR-10's list: ask for a message's attachments (#258).
+ *
+ * **Read from the structure its open already fetched** where a document of the message is
+ * open, and answered on the next hop with nothing asked of anyone — which is the case a reader
+ * asks in, under the body it just drew. Otherwise queued, as [`sift_request_document`] is,
+ * for the structure alone: nothing is downloaded.
+ *
+ * # Safety
+ * As [`sift_request_document`].
+ */
+SiftStatus sift_request_attachments(SiftApp *app,
+                                    SiftId message,
+                                    SiftAttachmentsCallback callback,
+                                    void *context,
+                                    uint64_t *ticket);
 
 /**
  * FR-29's disclosure: every refused position in an open document, and the rule behind it.
@@ -2664,40 +2762,6 @@ SiftStatus sift_document_unsubscribe(SiftApp *app,
  * `app` and `out` must be valid; `token` must point to `token_len` bytes of UTF-8.
  */
 SiftStatus sift_document_text(SiftApp *app, const uint8_t *token, size_t token_len, SiftStr *out);
-
-/**
- * FR-9's raw view: a message's whole RFC 5322 source, fetched now because the person asked
- * to see it — D-126's one whole-message fetch.
- *
- * **Inert text, never markup.** A shell draws it as text in a native view and never hands it
- * to the body view, so N-1 and the no-script rule hold by construction rather than by
- * escaping — which is what lets the source carry the sender's markup and script verbatim.
- * Bytes that are not UTF-8 arrive replaced rather than refused.
- *
- * Refused past L-36 rather than truncated, where the provider has no whole-message form,
- * and wherever a fetch would be: no account holds the message, it has not been synced, or the
- * provider failed. Read by message rather than through a document, so a sealed message has a
- * source like any other.
- *
- * The layer keeps one source, and the string is valid until the next call to this function,
- * which replaces it — or empties it, where that call fails. Nothing else is kept: asking
- * again fetches again.
- *
- * # Safety
- * `app` and `out` must be valid.
- */
-SiftStatus sift_message_source(SiftApp *app, SiftId message, SiftStr *out);
-
-/**
- * FR-10's list. **Nothing is downloaded** — this reads the structure the sync already has.
- *
- * The rows are held per message and replaced on each call, so a shell that lists twice sees
- * the second listing rather than two.
- *
- * # Safety
- * `app` and `out` must be valid.
- */
-SiftStatus sift_message_attachments(SiftApp *app, SiftId message, SiftRows_SiftAttachment *out);
 
 /**
  * Resolve where an attachment would be written. **Writes nothing.**

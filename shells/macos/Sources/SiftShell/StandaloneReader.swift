@@ -34,7 +34,8 @@ final class StandaloneReader: NSWindowController {
         reader.show(row, app: app)
     }
 
-    /// D-122 — an account a call was refused for is back; this window's reader asks again.
+    /// D-122 — an account a call was refused for is back; this window's reader asks again for
+    /// a body whose open failed. Its body is otherwise queued, never refused (#258).
     func accountReturned(_ account: SiftId) {
         reader.accountReturned(account)
     }
@@ -106,10 +107,44 @@ final class MessageDebugWindow: NSWindowController {
     /// its view navigates, and a debug window holding a revoked token would show a message the
     /// user has already moved on from — or nothing, with no way to tell which.
     func present(_ row: MessageRow) {
-        var document = SiftDocument()
-        guard sift_open_document(UnsafeMutablePointer(app), row.id, 0, 0, &document) == Ok else {
+        // Asked, not waited for (#258): the window opens at once and fills when the layer
+        // answers on the main loop. Retained for the request, and released by its one answer.
+        text.string = "Loading\u{2026}"
+        showWindow(nil)
+        window?.makeKeyAndOrderFront(nil)
+        let context = Unmanaged.passRetained(self).toOpaque()
+        var ticket: UInt64 = 0
+        let status = sift_request_document(
+            UnsafeMutablePointer(app), row.id, 0, 0,
+            { context, ticket, status, _, document in
+                guard let context else { return }
+                let me = Unmanaged<MessageDebugWindow>.fromOpaque(context).takeRetainedValue()
+                me.opened(ticket: ticket, document: status == Ok ? document?.pointee : nil)
+            },
+            context, &ticket)
+        guard status == Ok else {
+            Unmanaged<MessageDebugWindow>.fromOpaque(context).release()
             text.string = "This message could not be rendered, so there is nothing to show."
-            showWindow(nil)
+            return
+        }
+        self.ticket = ticket
+        self.row = row
+    }
+
+    /// The request `present` made, and the message it was for. An answer to any other ticket
+    /// is for a message this window has moved on from, and its document is closed unread.
+    private var ticket: UInt64?
+    private var row: MessageRow?
+
+    /// The answer to `present`, on the main loop.
+    private func opened(ticket: UInt64, document: SiftDocument?) {
+        guard ticket == self.ticket, let row else {
+            if let document { close(SiftText.string(document.token)) }
+            return
+        }
+        self.ticket = nil
+        guard let document else {
+            text.string = "This message could not be rendered, so there is nothing to show."
             return
         }
         let token = SiftText.string(document.token)
@@ -165,11 +200,13 @@ final class MessageDebugWindow: NSWindowController {
         // Closed as soon as it has been read from. The token is per document and revoked at
         // navigation, and holding one open here would keep an address space alive for a
         // message nobody is looking at.
+        close(token)
+    }
+
+    private func close(_ token: String) {
         _ = SiftText.withBytes(token) { ptr, len in
             sift_close_document(UnsafeMutablePointer(app), ptr, len)
         }
-        showWindow(nil)
-        window?.makeKeyAndOrderFront(nil)
     }
 
     private func stages(_ token: String) -> [String] {

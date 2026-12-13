@@ -202,10 +202,17 @@ pub struct SavePlan {
 impl App {
     /// FR-10's list. Structure only — nothing is fetched.
     ///
+    /// **From the structure the open already fetched**, where a live document holds it (#258):
+    /// the list a reader draws under a body costs no second request. Only a message with no
+    /// open document asks the provider for its structure.
+    ///
     /// # Errors
     /// No account holds the message, or it has not been synced far enough to have a remote
     /// identifier.
     pub fn attachments(&mut self, id: LocalId) -> Result<Vec<Attachment>, String> {
+        if let Some(parts) = self.opened_structure(id) {
+            return Ok(listed(parts));
+        }
         let (owner, remote) = self.remote_of(id)?;
         let account = self.account(&owner)?;
         account.may_send(&owner)?;
@@ -214,22 +221,7 @@ impl App {
             .as_ref()
             .ok_or("this account has no provider behind it")?;
         let parts = adapter.structure(&remote).map_err(|e| e.to_string())?;
-        Ok(parts
-            .iter()
-            .filter(|p| !p.is_body())
-            .map(|p| {
-                let raw = p.filename.as_deref().unwrap_or_default();
-                let file_name = normalize::for_file_name(raw);
-                Attachment {
-                    part: p.id.clone(),
-                    media_type: p.media_type.clone(),
-                    display_name: normalize::for_display(raw),
-                    warning: classify(&p.media_type, &file_name),
-                    file_name,
-                    declared_size: p.size,
-                }
-            })
-            .collect())
+        Ok(listed(&parts))
     }
 
     /// Resolve where an attachment would be written, without writing it.
@@ -318,7 +310,7 @@ impl App {
     }
 
     /// The remote identifier a stored message was fetched under, and the account holding it.
-    fn remote_of(&mut self, id: LocalId) -> Result<(String, RemoteMessageId), String> {
+    pub(crate) fn remote_of(&mut self, id: LocalId) -> Result<(String, RemoteMessageId), String> {
         let owner = self
             .owner_of_stored(id)
             .ok_or("no account holds this message")?;
@@ -336,6 +328,26 @@ impl App {
             .ok_or("this message has no remote identifier yet — sync first")?;
         Ok((owner, RemoteMessageId(remote)))
     }
+}
+
+/// FR-10's list, from a message's structure: every part that is not a body.
+pub(crate) fn listed(parts: &[sift_provider::adapter::PartDescriptor]) -> Vec<Attachment> {
+    parts
+        .iter()
+        .filter(|p| !p.is_body())
+        .map(|p| {
+            let raw = p.filename.as_deref().unwrap_or_default();
+            let file_name = normalize::for_file_name(raw);
+            Attachment {
+                part: p.id.clone(),
+                media_type: p.media_type.clone(),
+                display_name: normalize::for_display(raw),
+                warning: classify(&p.media_type, &file_name),
+                file_name,
+                declared_size: p.size,
+            }
+        })
+        .collect()
 }
 
 /// The first name in `directory` that is not taken, disambiguated the way a person expects.

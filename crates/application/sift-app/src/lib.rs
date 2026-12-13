@@ -19,6 +19,7 @@
 
 pub mod attachment;
 pub mod authorize;
+pub mod body;
 pub mod container;
 pub mod diagnostics;
 pub mod document;
@@ -325,6 +326,19 @@ pub trait Locked {
     /// Run `step` against the application, or answer `None` where it can no longer be reached
     /// — a lock poisoned by a panic in another step.
     fn with<R>(&mut self, step: impl FnOnce(&mut App) -> R) -> Option<R>;
+
+    /// A body request was answered (#258) and is waiting to be handed over. A caller with a
+    /// shell to tell posts the hop that tells it; the default — the application held outright,
+    /// as a test holds it — has nobody to tell, and the answer waits to be taken.
+    fn answered(&mut self) {}
+
+    /// Whether a job through this hold may serve waiting body requests between its round
+    /// trips (#258). A job running on the shell's own loop — FR-34's deliberate flush — must
+    /// not: a request served there would be a round trip on the loop the queue exists to keep
+    /// them off.
+    fn serves_bodies(&self) -> bool {
+        true
+    }
 }
 
 impl Locked for App {
@@ -342,17 +356,28 @@ const UNREACHABLE: &str = "the application could not be reached";
 /// **By identity rather than by name**, because an account removed between two steps and
 /// another added under the same label is a different account, and a page fetched for the
 /// first must not be written into the second.
-struct AccountHold<'l, L: ?Sized> {
+struct AccountHold<'l, 'a, L: ?Sized> {
     lock: &'l mut L,
     id: AccountId,
+    /// The adapter the walk has lent, so a body request waiting for this account is served
+    /// between two of its pages through the conversation already open (#258).
+    adapter: &'a dyn ErasedAdapter,
 }
 
-impl<L: Locked + ?Sized> sift_sync::run::Hold for AccountHold<'_, L> {
+impl<L: Locked + ?Sized> sift_sync::run::Hold for AccountHold<'_, '_, L> {
     fn with<R>(&mut self, step: impl FnOnce(&mut Account, &LocalIdGenerator) -> R) -> Option<R> {
         let id = self.id;
-        self.lock
-            .with(|app| app.by_id(id).map(|a| step(&mut a.store, &a.ids)))
-            .flatten()
+        let (result, waiting) = self.lock.with(|app| {
+            // Asked in the same hold as the step, so a walk with nothing waiting pays nothing.
+            let waiting = app.bodies_pending();
+            (app.by_id(id).map(|a| step(&mut a.store, &a.ids)), waiting)
+        })?;
+        // **Between two held steps**, which is between two round trips: a request waits for
+        // the page in flight and not for the walk (#258).
+        if waiting && self.lock.serves_bodies() {
+            App::serve_bodies_held(self.lock, Some((id, self.adapter)));
+        }
+        result
     }
 }
 
@@ -564,6 +589,17 @@ pub struct App {
     /// Bounded by the broker's live documents: every refresh drops the tokens the broker no
     /// longer holds, whether navigation, a shed, or a render revoked them.
     document_owners: BTreeMap<String, String>,
+    /// The structure each live document was rendered from, by token, with its message — what
+    /// FR-10's list under an open body is read from rather than asked for again (#258).
+    ///
+    /// **Not a cache**: bounded by the live documents as `document_owners` is, and gone with
+    /// the token that names it.
+    structures: BTreeMap<String, (LocalId, Vec<sift_mime::select::PartDescriptor>)>,
+    /// Bodies, sources and attachment lists asked for and not yet handed over (#258).
+    bodies: body::Bodies,
+    /// The seam an open consults before it asks a provider — #259's body cache, or by default
+    /// one that holds nothing.
+    body_cache: Box<dyn body::BodyCache>,
     /// D-10's authority — the filter engine built from the bundled lists, or its absence.
     ///
     /// **Held only while a window is open and the governor is at L0**, which is NFR-42's
@@ -711,6 +747,9 @@ impl App {
             last_pressure: sift_governor::Pressure::Normal,
             allowed_once_message: None,
             document_owners: BTreeMap::new(),
+            structures: BTreeMap::new(),
+            bodies: body::Bodies::default(),
+            body_cache: Box::new(body::NoBodyCache),
             // Absent until a window opens: no window means no body view and so no caller.
             filter: sift_block::engine::Authority::Absent,
             network: sift_net::tier::Tier::Conservative,
@@ -2097,8 +2136,12 @@ impl App {
         };
 
         let started = std::time::Instant::now();
-        let mut hold = AccountHold { lock, id };
-        let walk = |hold: &mut AccountHold<'_, L>| {
+        let mut hold = AccountHold {
+            lock,
+            id,
+            adapter: adapter.as_ref(),
+        };
+        let walk = |hold: &mut AccountHold<'_, '_, L>| {
             std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 sift_sync::run::discover_folders_held(adapter.as_ref(), hold).and_then(|folders| {
                     sift_sync::run::sync_account_held(adapter.as_ref(), hold, pages).map(|page| {
@@ -2752,6 +2795,11 @@ impl App {
                 std::panic::resume_unwind(panic)
             }
         };
+        // A body request waiting for this account is answered through the conversation already
+        // open, before the adapter goes back (#258).
+        if lock.serves_bodies() && lock.with(|app| app.bodies_pending()).unwrap_or(false) {
+            App::serve_bodies_held(lock, Some((id, adapter.as_ref())));
+        }
         lock.with(|app| app.end_flush(id, adapter, issued, answer, started))
             .ok_or(UNREACHABLE)?
     }

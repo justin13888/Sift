@@ -201,7 +201,7 @@ final class ReaderViewController: NSViewController {
         sealedNotice.isHidden = true
         unsubscribe.isHidden = true
         blockedBar.isHidden = true
-        attachments.isHidden = true
+        attachments.clear()
         body.isHidden = true
         hidePlainText()
         empty.isHidden = false
@@ -361,10 +361,9 @@ final class ReaderViewController: NSViewController {
         // One text view serves both, so asking for one view leaves the other.
         if wanted { raw = false }
         closeFindBar()
+        // The document arrives later (#258); where the plain view cannot be drawn from it,
+        // `present` puts the toggle back and beeps then.
         render(showing, app: app)
-        if wanted && !plain {
-            NSSound.beep()
-        }
     }
 
     /// FR-9's raw source view, per message like the plain-text view.
@@ -398,10 +397,8 @@ final class ReaderViewController: NSViewController {
         raw = wanted
         if wanted { plain = false }
         closeFindBar()
+        // As the plain view: a source that cannot be shown beeps when its answer arrives.
         render(showing, app: app)
-        if wanted && !raw {
-            NSSound.beep()
-        }
     }
 
     /// The text view in place of the body, holding `text` and named for what it holds.
@@ -412,16 +409,6 @@ final class ReaderViewController: NSViewController {
         plainText.setAccessibilityLabel(label)
         plainScroll.isHidden = false
         plainText.scrollToBeginningOfDocument(nil)
-    }
-
-    /// A message's whole source, as `sift_message_source` hands it over, copied out of the
-    /// layer's one slot at once. `nil` where the layer refused.
-    private static func messageSource(app: OpaquePointer, message: SiftId) -> String? {
-        var text = SiftStr()
-        guard sift_message_source(UnsafeMutablePointer(app), message, &text) == Ok else {
-            return nil
-        }
-        return ReaderViewController.string(text)
     }
 
     /// Put the rendered view back, emptying the text so nothing of a message outlives it.
@@ -503,12 +490,14 @@ final class ReaderViewController: NSViewController {
     /// The token of the document on screen, for the consent calls above.
     private var openToken: String?
 
-    /// D-122 — `account` is back from the job a call was refused for (#233). A message of that
-    /// account whose body could not be opened is asked for again; a body on screen is left
-    /// alone, so this never re-renders what is already showing.
+    /// D-122 — `account` is back from the job a call was refused for (#233). A body is no
+    /// longer refused — it is queued behind the job (#258) — so this only asks again for a
+    /// message of that account whose open failed outright; one on screen or on its way is left
+    /// alone.
     func accountReturned(_ account: SiftId) {
         _ = view
-        guard let showing, showing.account.same(as: account), let openApp, openToken == nil
+        guard let showing, showing.account.same(as: account), let openApp, openToken == nil,
+            pendingTicket == nil
         else { return }
         show(showing, app: openApp)
     }
@@ -530,8 +519,11 @@ final class ReaderViewController: NSViewController {
     /// through `render` and opens the document again.
     func show(_ row: MessageRow?, app: OpaquePointer?) {
         _ = view
+        // A body still on its way counts as open (#258): asking again for it on every delivery
+        // would supersede the request that is about to be answered, for as long as a sync
+        // kept delivering.
         if let row, let app, let current = showing, current.id.same(as: row.id),
-            openToken != nil, openApp == app
+            openToken != nil || pendingTicket != nil, openApp == app
         {
             showing = row
             showEnvelope(row)
@@ -561,6 +553,10 @@ final class ReaderViewController: NSViewController {
             dark = false
             plain = false
             raw = false
+            // An answer still on its way is one nobody is waiting for; it is closed on arrival.
+            pendingTicket = nil
+            sourceTicket = nil
+            opened = nil
             openToken = nil
             openApp = nil
             openContrast = nil
@@ -592,50 +588,209 @@ final class ReaderViewController: NSViewController {
             raw = false
             hidePlainText()
             blockedBar.isHidden = true
-            attachments.isHidden = true
+            attachments.clear()
             body.clear()
+            pendingTicket = nil
+            sourceTicket = nil
+            opened = nil
             openToken = nil
             openApp = nil
             openContrast = nil
             return
         }
-        var document = SiftDocument()
         let contrast = ReaderViewController.increasedContrast
-        let status = sift_open_document(
-            UnsafeMutablePointer(app), row.id, dark ? 1 : 0, contrast ? 1 : 0, &document)
-        // Kept whether or not this open succeeded: a failed render is still the message on
+        // Kept whether or not this open succeeds: a failed render is still the message on
         // screen, and a change of the preference is as good a reason to try it again as any.
         openApp = app
         openContrast = contrast
-        guard status == Ok else {
-            // FR-9: a body that cannot be rendered degrades to a stated absence rather than
-            // to a blank pane, because a blank pane is indistinguishable from a bug.
+        requestDocument(row, app: app, contrast: contrast)
+    }
+
+    /// The body requested and not yet answered, by the ticket the layer issued (#258). An
+    /// answer to any other ticket is one the reader has moved on from.
+    private var pendingTicket: UInt64?
+    /// The source requested and not yet answered, by ticket.
+    private var sourceTicket: UInt64?
+    /// How many times in a row the provider has asked Sift to wait for the message on screen.
+    private var throttles = 0
+    /// What an answered document said, copied out of the callback, so a view of it can be drawn
+    /// again — the source arriving, or failing — without opening it again.
+    private var opened: Opened?
+
+    /// One answered document: everything a view of it is drawn from.
+    private struct Opened {
+        let message: SiftId
+        let html: String
+        let token: String
+        let blocked: UInt32
+        let mayAlwaysAllow: Bool
+        let hasUnsubscribe: Bool
+        let sealed: UInt32
+        let scheme: UInt32
+    }
+
+    /// Ask the layer for `row`'s body, and show that it is being fetched (#258).
+    ///
+    /// **Never waits.** The layer answers from its cache, or queues the request for whatever
+    /// has the account — a sync serves it between its pages — and the answer arrives on this
+    /// loop through `documentArrived`. A different message clears the pane to a loading state
+    /// at once; the same message re-rendered (the transform, a contrast change, loading withheld
+    /// content) keeps what is on screen until its new document replaces it.
+    private func requestDocument(_ row: MessageRow, app: OpaquePointer, contrast: Bool) {
+        if opened?.message.same(as: row.id) != true {
+            opened = nil
+            sourceTicket = nil
             failure.isHidden = false
-            // D-122: Busy is a refusal, not a failure. The account is mid-sync, and
-            // `accountReturned` opens the message again as soon as the job gives it back.
-            failure.stringValue = status == Busy
-                ? "Syncing this account. The message will appear in a moment."
-                : "This message could not be displayed."
+            failure.stringValue = "Loading\u{2026}"
             sealedNotice.isHidden = true
-            // No text either: the failure stands in for every view, so the toggles are off.
-            // The menu acts on an open message, and a body that failed to open is not one.
-            plain = false
-            raw = false
             hidePlainText()
             blockedBar.isHidden = true
-            attachments.isHidden = true
-            body.clear()
+            attachments.clear()
+            unsubscribe.isHidden = true
+            unsubscribeDestination = nil
             links = []
-            // Cleared with the document it named. Nothing can reach the consent buttons while
-            // the bar is hidden, so this is not the only guard — but a field that outlives its
-            // token is one an added code path could use without noticing.
+            // The previous message's token dies now, before the next document exists (D-90).
+            body.clear()
             openToken = nil
+        }
+        // Retained for the request, and released by the one answer the layer guarantees it.
+        let context = Unmanaged.passRetained(self).toOpaque()
+        var ticket: UInt64 = 0
+        let status = sift_request_document(
+            UnsafeMutablePointer(app), row.id, dark ? 1 : 0, contrast ? 1 : 0,
+            { context, ticket, status, retryAfter, document in
+                guard let context else { return }
+                let me = Unmanaged<ReaderViewController>.fromOpaque(context).takeRetainedValue()
+                // **Receive, record, return** — D-48. The document's strings are copied here.
+                me.documentArrived(
+                    ticket: ticket, status: status, retryAfter: retryAfter,
+                    document: document.map { ReaderViewController.opened($0.pointee, for: me) })
+            },
+            context, &ticket)
+        guard status == Ok else {
+            Unmanaged<ReaderViewController>.fromOpaque(context).release()
+            pendingTicket = nil
+            showFailure("This message could not be displayed.")
             return
         }
+        pendingTicket = ticket
+    }
+
+    /// A document's record, copied out of the layer for the message the reader asked for.
+    private static func opened(_ document: SiftDocument, for reader: ReaderViewController)
+        -> Opened
+    {
+        Opened(
+            message: reader.showing?.id ?? SiftId.zero,
+            html: ReaderViewController.string(document.html),
+            token: ReaderViewController.string(document.token),
+            blocked: document.blocked,
+            mayAlwaysAllow: document.may_always_allow != 0,
+            hasUnsubscribe: document.has_unsubscribe != 0,
+            sealed: document.sealed,
+            scheme: document.scheme)
+    }
+
+    /// The answer to `requestDocument`, on the main loop.
+    ///
+    /// **An answer the reader has moved on from is dropped** — the selection changed, or the
+    /// message was asked for again, while this one was fetched — and a document that came with
+    /// it is closed at once, so no token outlives a render nobody sees.
+    private func documentArrived(
+        ticket: UInt64, status: SiftStatus, retryAfter: UInt64, document: Opened?
+    ) {
+        guard ticket == pendingTicket, let row = showing, let app = openApp else {
+            if let document { ReaderViewController.close(token: document.token, app: openApp) }
+            return
+        }
+        pendingTicket = nil
+        guard status == Ok, let document else {
+            if status == Throttled {
+                waitForProvider(row, app: app, retryAfter: retryAfter)
+            } else {
+                showFailure("This message could not be displayed.")
+            }
+            return
+        }
+        throttles = 0
+        opened = document
+        present(document, row: row, app: app)
+    }
+
+    /// The provider asked Sift to wait (#258): say so, and ask again after the delay it named
+    /// — only while the same message is still the one on screen, and not forever.
+    private func waitForProvider(_ row: MessageRow, app: OpaquePointer, retryAfter: UInt64) {
+        throttles += 1
+        guard throttles <= ReaderViewController.throttleRetries else {
+            throttles = 0
+            showFailure("The mail server is limiting requests. Select the message again to retry.")
+            return
+        }
+        // At least a second, and never longer than a minute: a delay the server names is a
+        // floor, and a reader that waits an hour on its word is one nobody watches.
+        let seconds = min(max(Double(retryAfter) / 1000, 1), 60)
+        failure.isHidden = false
+        failure.stringValue =
+            "The mail server asked Sift to wait. Trying again in \(Int(seconds.rounded(.up))) s\u{2026}"
+        DispatchQueue.main.asyncAfter(deadline: .now() + seconds) { [weak self] in
+            guard let self, let showing = self.showing, showing.id.same(as: row.id),
+                self.openToken == nil, self.pendingTicket == nil, self.openApp == app
+            else { return }
+            self.requestDocument(showing, app: app, contrast: ReaderViewController.increasedContrast)
+        }
+    }
+
+    /// How many times in a row a throttled open is asked again before the reader says so and
+    /// stops.
+    private static let throttleRetries = 3
+
+    /// FR-9: a body that cannot be rendered degrades to a stated absence rather than to a
+    /// blank pane, because a blank pane is indistinguishable from a bug.
+    private func showFailure(_ words: String) {
+        failure.isHidden = false
+        failure.stringValue = words
+        sealedNotice.isHidden = true
+        // No text either: the failure stands in for every view, so the toggles are off. The
+        // menu acts on an open message, and a body that failed to open is not one.
+        plain = false
+        raw = false
+        opened = nil
+        hidePlainText()
+        blockedBar.isHidden = true
+        attachments.clear()
+        unsubscribe.isHidden = true
+        unsubscribeDestination = nil
+        body.clear()
+        links = []
+        // Cleared with the document it named. Nothing can reach the consent buttons while the
+        // bar is hidden, so this is not the only guard — but a field that outlives its token is
+        // one an added code path could use without noticing.
+        openToken = nil
+    }
+
+    /// Close a document nobody will draw.
+    private static func close(token: String, app: OpaquePointer?) {
+        guard let app else { return }
+        _ = SiftText.withBytes(token) { ptr, len in
+            sift_close_document(UnsafeMutablePointer(app), ptr, len)
+        }
+    }
+
+    /// Draw an answered document, in whichever view the reader is in.
+    private func present(_ document: Opened, row: MessageRow, app: OpaquePointer) {
         failure.isHidden = true
-        let html = ReaderViewController.string(document.html)
-        let token = ReaderViewController.string(document.token)
+        let html = document.html
+        let token = document.token
         openToken = token
+        let wantedPlain = plain
+        defer {
+            // A plain view asked for and not drawable — a sealed message has no text — says
+            // so, as the toggle always has. A source that cannot be shown beeps on its own
+            // answer, in `sourceArrived`.
+            if wantedPlain && !plain {
+                NSSound.beep()
+            }
+        }
 
         // FR-9's raw view, D-126: the whole source, fetched now because it was asked for and
         // drawn as text, so the sender's markup and script are shown and never run or loaded.
@@ -643,26 +798,22 @@ final class ReaderViewController: NSViewController {
         // The body view gets an empty document under this token, as for the plain-text view.
         // The same message already showing its source keeps the text on screen (see
         // `sourceShown`): only a request the person made fetches it.
-        let held = raw && sourceShown?.same(as: row.id) == true
-        let source = raw && !held
-            ? ReaderViewController.messageSource(app: app, message: row.id) : nil
-        if held || source != nil {
+        if raw {
             sealedNotice.isHidden = true
             links = []
             blockedBar.isHidden = true
             unsubscribe.isHidden = true
             unsubscribeDestination = nil
-            if let source {
-                showText(source, label: "Message source")
-                sourceShown = row.id
-            } else {
-                body.isHidden = true
+            let held = sourceShown?.same(as: row.id) == true
+            if !held {
+                showText("Loading source\u{2026}", label: "Message source")
+                requestSource(row, app: app)
             }
             attachments.show(app: app, message: row.id)
             body.show(html: "", token: token, app: app)
+            if held { body.isHidden = true }
             return
         }
-        raw = false
 
         // D-39: a message Sift cannot read says so, rather than drawing a blank body. The
         // document is still shown — empty — so its token is revoked at the next navigation like
@@ -695,7 +846,7 @@ final class ReaderViewController: NSViewController {
             blockedBar.isHidden = true
             showText(text, label: "Message as plain text")
             attachments.show(app: app, message: row.id)
-            showUnsubscribe(app: app, token: token, declared: document.has_unsubscribe != 0)
+            showUnsubscribe(app: app, token: token, declared: document.hasUnsubscribe)
             body.show(html: "", token: token, app: app)
             return
         }
@@ -718,10 +869,52 @@ final class ReaderViewController: NSViewController {
         }
         blockedBar.show(
             app: app, token: token, blocked: document.blocked,
-            mayAlwaysAllow: document.may_always_allow != 0)
+            mayAlwaysAllow: document.mayAlwaysAllow)
         attachments.show(app: app, message: row.id)
-        showUnsubscribe(app: app, token: token, declared: document.has_unsubscribe != 0)
+        showUnsubscribe(app: app, token: token, declared: document.hasUnsubscribe)
         body.show(html: html, token: token, app: app)
+    }
+
+    /// Ask for `row`'s whole source — D-126, through the same queue as the body (#258).
+    private func requestSource(_ row: MessageRow, app: OpaquePointer) {
+        let context = Unmanaged.passRetained(self).toOpaque()
+        var ticket: UInt64 = 0
+        let status = sift_request_source(
+            UnsafeMutablePointer(app), row.id,
+            { context, ticket, status, _, source in
+                guard let context else { return }
+                let me = Unmanaged<ReaderViewController>.fromOpaque(context).takeRetainedValue()
+                // Copied out at once: the text is the callback's alone (D-66).
+                me.sourceArrived(
+                    ticket: ticket, source: status == Ok ? ReaderViewController.string(source) : nil)
+            },
+            context, &ticket)
+        guard status == Ok else {
+            Unmanaged<ReaderViewController>.fromOpaque(context).release()
+            sourceTicket = nil
+            sourceArrived(ticket: 0, source: nil)
+            return
+        }
+        sourceTicket = ticket
+    }
+
+    /// The answer to `requestSource`. Where no source can be shown — the provider has no
+    /// whole-message form, the source is past L-36, the fetch failed — the view goes back to the
+    /// rendered body and the request beeps, for the reason the plain-text toggle does.
+    private func sourceArrived(ticket: UInt64, source: String?) {
+        guard ticket == 0 || ticket == sourceTicket else { return }
+        sourceTicket = nil
+        guard raw, let row = showing, let app = openApp else { return }
+        guard let source else {
+            raw = false
+            NSSound.beep()
+            // Opened again rather than redrawn under the token on screen: the body view closes
+            // the token it holds before it shows one, and that would be this one.
+            render(row, app: app)
+            return
+        }
+        showText(source, label: "Message source")
+        sourceShown = row.id
     }
 
     /// D-39's state in this shell's words, or `nil` where the message is readable.

@@ -23,7 +23,7 @@
 
 use crate::barrier::{Refused, guard, guard_out};
 use crate::host::SiftHostCallbacks;
-use crate::layer::{Layer, OpenAttachments, OpenDocument, SiftInit, Sink, Task};
+use crate::layer::{Layer, OpenDocument, SiftInit, Sink, Task};
 use crate::repr::{Generation, SiftId, SiftObservation, SiftRows, SiftStatus, SiftStr};
 use core::ffi::c_void;
 use sift_presentation::action;
@@ -187,7 +187,7 @@ pub unsafe extern "C" fn sift_initialize(
                 timer_pending: std::sync::atomic::AtomicBool::new(false),
                 sinks: std::sync::Mutex::new(std::collections::BTreeMap::new()),
                 documents: std::sync::Mutex::new(std::collections::BTreeMap::new()),
-                attachments: std::sync::Mutex::new(std::collections::BTreeMap::new()),
+                bodies: std::sync::Mutex::new(crate::layer::BodySinks::default()),
                 plans: std::sync::Mutex::new(std::collections::BTreeMap::new()),
                 next_plan: std::sync::Mutex::new(1),
                 flows: std::sync::Mutex::new(crate::layer::Flow::default()),
@@ -195,7 +195,6 @@ pub unsafe extern "C" fn sift_initialize(
                 memory_rows: std::sync::Mutex::new(Vec::new()),
                 stage_rows: std::sync::Mutex::new(Vec::new()),
                 setting_rows: std::sync::Mutex::new(Vec::new()),
-                source: std::sync::Mutex::new(String::new()),
                 setting_values: std::sync::Mutex::new(Vec::new()),
                 account_rows: std::sync::Mutex::new(Vec::new()),
                 account_names: std::sync::Mutex::new(Vec::new()),
@@ -868,7 +867,11 @@ pub unsafe extern "C" fn sift_flush_account(
                 } else {
                     Refused::Failed
                 }
-            })?;
+            });
+            // A body request that waited for this account while the flush had it out is the
+            // worker's to serve now — never this loop's (#258).
+            serve_waiting(layer);
+            let flushed = flushed?;
             // The list is an observation, and a settled intent removes the overlay row that was
             // hiding a message. Posted rather than run: running it here would hand the shell a
             // callback from inside the call that caused it, which is D-48's reentrancy.
@@ -2757,6 +2760,17 @@ pub extern "C" fn sift_run_scheduled(ticket: u64) {
                 deliver_search(layer);
                 Ok(())
             }
+            crate::layer::Task::Answered { layer } => {
+                if layer == 0 {
+                    return Ok(());
+                }
+                // SAFETY: as above.
+                let layer = unsafe { &*(layer as *const Layer) };
+                // A body request borrows adapters too, and this is its hop.
+                announce_returned(layer);
+                deliver_bodies(layer);
+                Ok(())
+            }
             crate::layer::Task::SignedIn { layer } => {
                 if layer == 0 {
                     return Ok(());
@@ -2821,6 +2835,7 @@ fn search_now(layer: &Layer) {
     if let Ok(mut pending) = layer.server_search.lock() {
         pending.done = Some((request.generation, report));
     }
+    serve_waiting(layer);
     layer.while_live(|| {
         crate::layer::post(
             layer,
@@ -3012,6 +3027,11 @@ fn run_job(layer: &Layer, job: crate::layer::Job) {
         crate::layer::Job::SignIn => {
             sift_alloc::tagged(Subsystem::Adapters, || sign_in_now(layer));
         }
+        // A body is the pipeline's work once it is here, and the adapter's until then; the
+        // adapter's conversation is what this job exists for.
+        crate::layer::Job::Bodies => {
+            sift_alloc::tagged(Subsystem::Adapters, || serve_bodies(layer));
+        }
         // **Not under the session, and not reported.** It touches nothing the session holds —
         // the account is already gone — so taking the lock would only make a gesture wait on
         // a provider for no reason. The outcome has nowhere to go: the call that asked
@@ -3102,6 +3122,8 @@ fn sync_now(layer: &Layer, name: &str) {
 
 /// Post a delivery from the worker, if the shell is still there to receive it.
 fn complete(layer: &Layer) {
+    // A body request whose account this job had out, and did not serve, is served next.
+    serve_waiting(layer);
     layer.while_live(|| {
         crate::layer::post(
             layer,
@@ -3496,8 +3518,8 @@ pub struct SiftDocument<'a> {
     ///
     /// Anything but none means `html` holds nothing of the message, and the reader shows the
     /// state in its place, in its own words (D-56). The raw source and the attachment list
-    /// are read by message rather than through this document — [`sift_message_source`] and
-    /// [`sift_message_attachments`] — so both still work.
+    /// are read by message rather than through this document — [`sift_request_source`] and
+    /// [`sift_request_attachments`] — so both still work.
     pub sealed: u32,
     /// The state's parameter: [`SIFT_SCHEME_SMIME`] or [`SIFT_SCHEME_OPENPGP`], and
     /// [`SIFT_SCHEME_UNKNOWN`] where nothing is sealed.
@@ -3749,97 +3771,452 @@ fn unless_lent(
     Ok(session)
 }
 
-/// Open a message's body: fetch its chosen part and run the seven stages over it.
+/// The answer to [`sift_request_document`], delivered on the shell's main loop (D-48).
 ///
-/// The document stays open until [`sift_close_document`] revokes its token, because the body
-/// view asks for resources after the HTML has been handed over.
+/// `ticket` is the one the request returned. `status` is [`SiftStatus::Ok`] with `document`
+/// non-null; [`SiftStatus::Throttled`] with `retry_after_millis` the delay the provider asked
+/// for, after which the shell may ask again; or [`SiftStatus::Failed`] — which is also how a
+/// request a newer one from the same `context` superseded is answered, so a shell that
+/// compares tickets discards it. `document` is null unless the status is `Ok`.
 ///
-/// `dark` asks for the dark transform. `increased_contrast` is the system's
-/// increased-contrast preference, which raises the threshold the transform's contrast repair
-/// targets; the shell reads it and re-opens the document when it changes, as it does for
-/// `dark`. Each is nonzero for true.
+/// **The document stays open** until [`sift_close_document`], exactly as an open always has:
+/// its strings outlive the callback, and a shell that drops one must close its token. Receive,
+/// record, return — D-48.
+pub type SiftDocumentCallback = extern "C" fn(
+    context: *mut c_void,
+    ticket: u64,
+    status: SiftStatus,
+    retry_after_millis: u64,
+    document: *const SiftDocument<'_>,
+);
+
+/// The answer to [`sift_request_source`]: as [`SiftDocumentCallback`], with the message's
+/// whole source as inert text, valid for the callback only (D-66). Null unless `Ok`.
+pub type SiftSourceCallback = extern "C" fn(
+    context: *mut c_void,
+    ticket: u64,
+    status: SiftStatus,
+    retry_after_millis: u64,
+    source: SiftStr<'_>,
+);
+
+/// The answer to [`sift_request_attachments`]: as [`SiftDocumentCallback`], with FR-10's
+/// rows, valid for the callback only (D-66). Empty unless `Ok`.
+pub type SiftAttachmentsCallback = extern "C" fn(
+    context: *mut c_void,
+    ticket: u64,
+    status: SiftStatus,
+    retry_after_millis: u64,
+    rows: SiftRows<'_, SiftAttachment<'_>>,
+);
+
+/// Ask for a message's body: its chosen part, run through the seven stages (#258).
+///
+/// **Returns at once, and never waits on a provider.** A body the cache holds is rendered and
+/// answered on the next hop with no provider asked and no adapter lent. Otherwise the request
+/// is queued for whoever has the account: a job that has it lent — a sync between its pages, a
+/// flush or a server search between its round trips — serves it through the conversation it
+/// already has open, and otherwise the worker borrows the account for it alone. It is never
+/// refused as busy (D-122 as amended).
+///
+/// The answer arrives through `callback`, on the shell's main loop, exactly once for the
+/// ticket written to `ticket`. A newer request with the same `context` supersedes this one,
+/// which is then answered as failed, and its document — where one was rendered — revoked
+/// rather than handed over. A shell may therefore retain `context` for the request and release
+/// it in the callback.
+///
+/// `dark` asks for the dark transform. `increased_contrast` is the system's increased-contrast
+/// preference, which raises the threshold the transform's contrast repair targets. Each is
+/// nonzero for true.
 ///
 /// # Safety
-/// `app` and `out` must be valid.
+/// `app` and `ticket` must be valid; `context` must stay valid until the callback for this
+/// ticket has returned.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn sift_open_document(
+pub unsafe extern "C" fn sift_request_document(
     app: *mut SiftApp,
     message: SiftId,
     dark: u8,
     increased_contrast: u8,
-    out: *mut SiftDocument<'static>,
+    callback: SiftDocumentCallback,
+    context: *mut c_void,
+    ticket: *mut u64,
 ) -> SiftStatus {
     unsafe {
-        crate::barrier::guard_out_or_busy(out, || {
-            let Some(layer) = layer(app) else {
-                return Err(Refused::Failed);
-            };
-            let id = sift_foundation::identity::LocalId::from_u128(message.to_u128());
-            let document = {
-                // The body comes from the provider, and the account's adapter may be out with
-                // the worker for a sync's whole turn: refused, not waited for — D-122.
-                let mut session = unless_lent(layer, id)?;
-                let document = session
-                    .app_mut()
-                    .open_document(id, dark != 0, increased_contrast != 0)
-                    .map_err(|_| ())?;
-                // **What makes D-98's `OpenMessage` scope reachable at all.** The field was
-                // set to `None` at initialization and assigned nowhere, so every action scoped
-                // to an open message — the dark transform, FR-41's three handoffs, FR-33's
-                // debug view — was absent from every menu and every palette, permanently, and
-                // the register's own reconciliation could not see it because both sides agreed
-                // the identifiers existed.
-                session.app_mut().open_message = Some(id);
-                document
-            };
-            let blocked = u32::try_from(document.blocked).unwrap_or(u32::MAX);
-            let positions = u32::try_from(document.fetching_positions).unwrap_or(u32::MAX);
-            let links = u32::try_from(document.links.len()).unwrap_or(u32::MAX);
-            let may_always_allow = u8::from(document.may_always_allow);
-            let has_unsubscribe = u8::from(document.unsubscribe.is_some());
-            let (sealed, scheme) = sealed_words(document.sealed);
-            let token = document.token.clone();
-
-            // The strings outlive the call, so they are held by the layer and keyed on the
-            // token the shell is about to be given. Closing the document is what frees them,
-            // which is the same gesture that revokes the token — one lifetime, not two.
-            let mut open = layer.documents.lock().map_err(|_| ())?;
-            let entry = open.entry(token.clone()).or_insert_with(|| {
-                let mut held = OpenDocument {
-                    message: id,
-                    document,
-                    withheld: Vec::new(),
-                    links: Vec::new(),
-                };
-                // SAFETY: the rows borrow from `held.document`, which is moved into the map
-                // in this same expression and removed only by `sift_close_document` — the
-                // call that also tells the shell to stop using them.
-                held.withheld = held
-                    .document
-                    .withheld
-                    .iter()
-                    .map(|w| SiftWithheld::of(w))
-                    .collect();
-                held.links = held
-                    .document
-                    .links
-                    .iter()
-                    .map(|l| SiftLink::of(l))
-                    .collect();
-                held
-            });
-            Ok(SiftDocument {
-                html: SiftStr::new(extend(&entry.document.html)),
-                token: SiftStr::new(extend(&entry.document.token)),
-                fetching_positions: positions,
-                blocked,
-                links,
-                may_always_allow,
-                has_unsubscribe,
-                sealed,
-                scheme,
-            })
+        guard_out(ticket, || {
+            let layer = layer(app).ok_or(())?;
+            request_body(
+                layer,
+                message,
+                sift_app::body::Kind::Document {
+                    dark: dark != 0,
+                    increased_contrast: increased_contrast != 0,
+                },
+                crate::layer::Reply::Document(callback),
+                context,
+            )
         })
+    }
+}
+
+/// FR-9's raw view: ask for a message's whole RFC 5322 source — D-126's one whole-message
+/// fetch, made now because the person asked to see it (#258).
+///
+/// As [`sift_request_document`]: it returns at once, is queued for whoever has the account,
+/// and is answered once through `callback` on the main loop. **Inert text, never markup** — a
+/// shell draws it as text in a native view and never hands it to the body view, so N-1 and the
+/// no-script rule hold by construction. Bytes that are not UTF-8 arrive replaced.
+///
+/// Refused past L-36 rather than truncated, and where the provider has no whole-message form.
+/// Read by message rather than through a document, so a sealed message has a source like any
+/// other. Nothing is kept: the text is the callback's, and asking again fetches again.
+///
+/// # Safety
+/// As [`sift_request_document`].
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sift_request_source(
+    app: *mut SiftApp,
+    message: SiftId,
+    callback: SiftSourceCallback,
+    context: *mut c_void,
+    ticket: *mut u64,
+) -> SiftStatus {
+    unsafe {
+        guard_out(ticket, || {
+            let layer = layer(app).ok_or(())?;
+            request_body(
+                layer,
+                message,
+                sift_app::body::Kind::Source,
+                crate::layer::Reply::Source(callback),
+                context,
+            )
+        })
+    }
+}
+
+/// FR-10's list: ask for a message's attachments (#258).
+///
+/// **Read from the structure its open already fetched** where a document of the message is
+/// open, and answered on the next hop with nothing asked of anyone — which is the case a reader
+/// asks in, under the body it just drew. Otherwise queued, as [`sift_request_document`] is,
+/// for the structure alone: nothing is downloaded.
+///
+/// # Safety
+/// As [`sift_request_document`].
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sift_request_attachments(
+    app: *mut SiftApp,
+    message: SiftId,
+    callback: SiftAttachmentsCallback,
+    context: *mut c_void,
+    ticket: *mut u64,
+) -> SiftStatus {
+    unsafe {
+        guard_out(ticket, || {
+            let layer = layer(app).ok_or(())?;
+            request_body(
+                layer,
+                message,
+                sift_app::body::Kind::Attachments,
+                crate::layer::Reply::Attachments(callback),
+                context,
+            )
+        })
+    }
+}
+
+/// The three requests' one body: issue a ticket, supersede the reader's older request of the
+/// same kind, and either answer at once or queue for whoever has the account (#258).
+///
+/// **The session, then the sinks** — the order every path that takes both takes them in.
+fn request_body(
+    layer: &Layer,
+    message: SiftId,
+    kind: sift_app::body::Kind,
+    reply: crate::layer::Reply,
+    context: *mut c_void,
+) -> Result<u64, ()> {
+    let id = sift_foundation::identity::LocalId::from_u128(message.to_u128());
+    let (ticket, queued, answered) = {
+        let mut session = layer.session.lock().map_err(|_| ())?;
+        let mut sinks = layer.bodies.lock().map_err(|_| ())?;
+        sinks.next += 1;
+        let ticket = sinks.next;
+        let key = (context as usize, reply.kind());
+        if let Some(older) = sinks.current.insert(key, ticket) {
+            // Still waiting: withdrawn, and answered as failed. Already being served: its
+            // answer is found stale at the hop.
+            session.app_mut().withdraw_body(older);
+        }
+        sinks.sinks.insert(
+            ticket,
+            crate::layer::BodySink {
+                context: context as usize,
+                reply,
+            },
+        );
+        drop(sinks);
+        let app = session.app_mut();
+        let queued = app.request_body(sift_app::body::Request {
+            ticket,
+            message: id,
+            kind,
+        });
+        (ticket, queued, app.bodies_answered())
+    };
+    if queued && !layer.dispatch(crate::layer::Job::Bodies) {
+        // Nothing will serve it, which happens only once the layer is shutting down.
+        if let Ok(mut session) = layer.session.lock() {
+            session.app_mut().withdraw_body(ticket);
+        }
+    }
+    if answered || queued {
+        // Posted rather than run: answering inside the call that asked would hand the shell a
+        // callback from inside its own call, which is D-48's reentrancy. Where the request is
+        // queued this hop only delivers the supersession it may have caused; the answer itself
+        // is hopped by whoever serves it.
+        crate::layer::post(
+            layer,
+            Task::Answered {
+                layer: core::ptr::from_ref(layer) as usize,
+            },
+        );
+    }
+    Ok(ticket)
+}
+
+/// One answer, decided under the locks and handed over with none held.
+struct Ready {
+    ticket: u64,
+    sink: crate::layer::BodySink,
+    result: Result<sift_app::body::Answer, sift_app::body::Failure>,
+    message: sift_foundation::identity::LocalId,
+}
+
+/// Hand every body request's answer to the reader that asked — #258, on the shell's loop.
+///
+/// An answer to a ticket that is no longer its reader's newest is **stale**: the selection
+/// moved on while it was fetched. Its document is revoked here rather than handed over, so no
+/// token outlives a reader that never saw it, and the reader is answered with a failure it
+/// discards. Every lock is let go of before a callback, for the reason [`deliver`] gives.
+fn deliver_bodies(layer: &Layer) {
+    use sift_app::body::{Answer, Failure};
+    let replies: Vec<Ready> = {
+        let Ok(mut session) = layer.session.lock() else {
+            return;
+        };
+        let answered = session.app_mut().take_answered();
+        if answered.is_empty() {
+            return;
+        }
+        let Ok(mut sinks) = layer.bodies.lock() else {
+            return;
+        };
+        let mut replies = Vec::with_capacity(answered.len());
+        for answer in answered {
+            let sink = sinks.sinks.remove(&answer.ticket);
+            let current = sink.is_some_and(|sink| {
+                let key = (sink.context, sink.reply.kind());
+                let current = sinks.current.get(&key) == Some(&answer.ticket);
+                if current {
+                    sinks.current.remove(&key);
+                }
+                current
+            });
+            let result = match answer.result {
+                Ok(Answer::Document(document)) if !current => {
+                    session.app_mut().close_document(&document.token);
+                    Err(Failure::Failed("superseded".to_owned()))
+                }
+                Ok(Answer::Document(document)) => {
+                    // **What makes D-98's `OpenMessage` scope reachable**: every action scoped
+                    // to an open message reads this.
+                    session.app_mut().open_message = Some(answer.message);
+                    Ok(Answer::Document(document))
+                }
+                Ok(_) if !current => Err(Failure::Failed("superseded".to_owned())),
+                result => result,
+            };
+            // A sink is missing only for a ticket nobody holds — there is no one to answer.
+            if let Some(sink) = sink {
+                replies.push(Ready {
+                    ticket: answer.ticket,
+                    sink,
+                    result,
+                    message: answer.message,
+                });
+            }
+        }
+        replies
+    };
+    for reply in replies {
+        answer_reader(layer, reply);
+    }
+}
+
+/// One reader's answer, through the callback its kind takes.
+fn answer_reader(layer: &Layer, reply: Ready) {
+    use crate::layer::Reply as Callback;
+    use sift_app::body::{Answer, Failure};
+    let context = reply.sink.context as *mut c_void;
+    let (status, retry_after) = match &reply.result {
+        Ok(_) => (SiftStatus::Ok, 0),
+        Err(Failure::Throttled { retry_after_millis }) => {
+            (SiftStatus::Throttled, *retry_after_millis)
+        }
+        Err(Failure::Failed(_)) => (SiftStatus::Failed, 0),
+    };
+    match (reply.sink.reply, reply.result) {
+        (Callback::Document(callback), Ok(Answer::Document(document))) => {
+            let Some(view) = hold_document(layer, reply.message, *document) else {
+                callback(
+                    context,
+                    reply.ticket,
+                    SiftStatus::Failed,
+                    0,
+                    core::ptr::null(),
+                );
+                return;
+            };
+            callback(context, reply.ticket, SiftStatus::Ok, 0, &raw const view);
+        }
+        (Callback::Source(callback), Ok(Answer::Source(source))) => {
+            // Owned here and lent for the callback only — D-66. Nothing of it is kept.
+            callback(
+                context,
+                reply.ticket,
+                SiftStatus::Ok,
+                0,
+                SiftStr::new(&source),
+            );
+        }
+        (Callback::Attachments(callback), Ok(Answer::Attachments(listed))) => {
+            // SAFETY: the rows borrow from `listed`, which outlives the callback they are lent
+            // to and is dropped after it.
+            let rows: Vec<SiftAttachment<'_>> = listed
+                .iter()
+                .map(|a| unsafe { SiftAttachment::of(a) })
+                .collect();
+            callback(
+                context,
+                reply.ticket,
+                SiftStatus::Ok,
+                0,
+                SiftRows::new(&rows),
+            );
+        }
+        // A failure, or — which the queue never produces — an answer of another kind.
+        (Callback::Document(callback), _) => {
+            let status = if status == SiftStatus::Ok {
+                SiftStatus::Failed
+            } else {
+                status
+            };
+            callback(
+                context,
+                reply.ticket,
+                status,
+                retry_after,
+                core::ptr::null(),
+            );
+        }
+        (Callback::Source(callback), _) => {
+            let status = if status == SiftStatus::Ok {
+                SiftStatus::Failed
+            } else {
+                status
+            };
+            callback(context, reply.ticket, status, retry_after, SiftStr::null());
+        }
+        (Callback::Attachments(callback), _) => {
+            let status = if status == SiftStatus::Ok {
+                SiftStatus::Failed
+            } else {
+                status
+            };
+            callback(
+                context,
+                reply.ticket,
+                status,
+                retry_after,
+                SiftRows::empty(),
+            );
+        }
+    }
+}
+
+/// Keep a rendered document until [`sift_close_document`], and answer the view of it a reader
+/// is handed. The strings outlive the callback, so they are held by the layer and keyed on the
+/// token — closing the document is what frees them, which is the same gesture that revokes the
+/// token: one lifetime, not two.
+fn hold_document(
+    layer: &Layer,
+    message: sift_foundation::identity::LocalId,
+    document: sift_app::document::Document,
+) -> Option<SiftDocument<'static>> {
+    let blocked = u32::try_from(document.blocked).unwrap_or(u32::MAX);
+    let positions = u32::try_from(document.fetching_positions).unwrap_or(u32::MAX);
+    let links = u32::try_from(document.links.len()).unwrap_or(u32::MAX);
+    let may_always_allow = u8::from(document.may_always_allow);
+    let has_unsubscribe = u8::from(document.unsubscribe.is_some());
+    let (sealed, scheme) = sealed_words(document.sealed);
+    let token = document.token.clone();
+    let mut open = layer.documents.lock().ok()?;
+    let entry = open.entry(token).or_insert_with(|| {
+        let mut held = OpenDocument {
+            message,
+            document,
+            withheld: Vec::new(),
+            links: Vec::new(),
+        };
+        // SAFETY: the rows borrow from `held.document`, which is moved into the map in this
+        // same expression and removed only by `sift_close_document` — the call that also tells
+        // the shell to stop using them.
+        held.withheld = held
+            .document
+            .withheld
+            .iter()
+            .map(|w| unsafe { SiftWithheld::of(w) })
+            .collect();
+        held.links = held
+            .document
+            .links
+            .iter()
+            .map(|l| unsafe { SiftLink::of(l) })
+            .collect();
+        held
+    });
+    // SAFETY: as above — the strings live in `layer.documents` until the document is closed.
+    Some(unsafe {
+        SiftDocument {
+            html: SiftStr::new(extend(&entry.document.html)),
+            token: SiftStr::new(extend(&entry.document.token)),
+            fetching_positions: positions,
+            blocked,
+            links,
+            may_always_allow,
+            has_unsubscribe,
+            sealed,
+            scheme,
+        }
+    })
+}
+
+/// Serve every body request waiting for a provider, on the worker — #258. Each answer is hopped
+/// to the shell's loop as it is made, by the hold itself.
+fn serve_bodies(layer: &Layer) {
+    sift_app::App::serve_bodies_held(&mut crate::layer::Held::new(layer), None);
+}
+
+/// After a job that lent adapters: anything still waiting for one of them is served now.
+fn serve_waiting(layer: &Layer) {
+    let waiting = layer
+        .session
+        .lock()
+        .is_ok_and(|session| session.app().bodies_pending());
+    if waiting {
+        let _ = layer.dispatch(crate::layer::Job::Bodies);
     }
 }
 
@@ -4081,100 +4458,6 @@ pub unsafe extern "C" fn sift_document_text(
     }
 }
 
-/// FR-9's raw view: a message's whole RFC 5322 source, fetched now because the person asked
-/// to see it — D-126's one whole-message fetch.
-///
-/// **Inert text, never markup.** A shell draws it as text in a native view and never hands it
-/// to the body view, so N-1 and the no-script rule hold by construction rather than by
-/// escaping — which is what lets the source carry the sender's markup and script verbatim.
-/// Bytes that are not UTF-8 arrive replaced rather than refused.
-///
-/// Refused past L-36 rather than truncated, where the provider has no whole-message form,
-/// and wherever a fetch would be: no account holds the message, it has not been synced, or the
-/// provider failed. Read by message rather than through a document, so a sealed message has a
-/// source like any other.
-///
-/// The layer keeps one source, and the string is valid until the next call to this function,
-/// which replaces it — or empties it, where that call fails. Nothing else is kept: asking
-/// again fetches again.
-///
-/// # Safety
-/// `app` and `out` must be valid.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn sift_message_source(
-    app: *mut SiftApp,
-    message: SiftId,
-    out: *mut SiftStr<'static>,
-) -> SiftStatus {
-    unsafe {
-        crate::barrier::guard_out_or_busy(out, || {
-            let layer = layer(app).ok_or(())?;
-            let id = sift_foundation::identity::LocalId::from_u128(message.to_u128());
-            let fetched = {
-                // The source comes from the provider — see `sift_open_document` (D-122).
-                let mut session = unless_lent(layer, id)?;
-                session.app_mut().raw_source(id)
-            };
-            let mut held = layer.source.lock().map_err(|_| ())?;
-            // A refusal empties the slot as well, so a source nobody can be shown any more is
-            // not kept beside the error that replaced it.
-            // Assigned rather than cleared, so the previous source's allocation goes with it.
-            let Ok(source) = fetched else {
-                *held = String::new();
-                return Err(Refused::Failed);
-            };
-            *held = source;
-            // SAFETY: the text lives in `layer.source`, which only the next call to this
-            // function replaces — the call a shell makes when it wants a different source.
-            Ok(SiftStr::new(extend(held.as_str())))
-        })
-    }
-}
-
-/// FR-10's list. **Nothing is downloaded** — this reads the structure the sync already has.
-///
-/// The rows are held per message and replaced on each call, so a shell that lists twice sees
-/// the second listing rather than two.
-///
-/// # Safety
-/// `app` and `out` must be valid.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn sift_message_attachments(
-    app: *mut SiftApp,
-    message: SiftId,
-    out: *mut SiftRows<'static, SiftAttachment<'static>>,
-) -> SiftStatus {
-    unsafe {
-        crate::barrier::guard_out_or_busy(out, || {
-            let layer = layer(app).ok_or(())?;
-            let listed = {
-                // The structure comes from the provider — see `sift_open_document` (D-122).
-                let mut session = unless_lent(
-                    layer,
-                    sift_foundation::identity::LocalId::from_u128(message.to_u128()),
-                )?;
-                session
-                    .app_mut()
-                    .attachments(sift_foundation::identity::LocalId::from_u128(
-                        message.to_u128(),
-                    ))
-                    .map_err(|_| ())?
-            };
-            let mut open = layer.attachments.lock().map_err(|_| ())?;
-            let entry = open.entry(message.to_u128()).or_insert(OpenAttachments {
-                listed: Vec::new(),
-                rows: Vec::new(),
-            });
-            entry.listed = listed;
-            entry.rows.clear();
-            // SAFETY: the rows borrow from `entry.listed`, which the layer owns and replaces
-            // only here — and a replacement is a new listing the shell asked for.
-            entry.rows = entry.listed.iter().map(|a| SiftAttachment::of(a)).collect();
-            Ok(SiftRows::new(extend_rows(&entry.rows)))
-        })
-    }
-}
-
 /// NFR-53's plan: where an attachment would be written, resolved and shown before the write.
 #[derive(Debug)]
 #[repr(C)]
@@ -4287,7 +4570,7 @@ pub unsafe extern "C" fn sift_write_attachment(
                 .map_err(|_| ())?
                 .remove(&handle)
                 .ok_or(())?;
-            // The bytes come from the provider — see `sift_open_document` (D-122). A refused
+            // The bytes come from the provider — see `unless_lent` (D-122). A refused
             // write keeps its plan, so asking again writes the path that was shown.
             let mut session = match unless_lent(layer, plan.message) {
                 Ok(session) => session,
@@ -5314,8 +5597,12 @@ mod tests {
         assert_eq!(unsafe { sift_shutdown(app) }, SiftStatus::Ok);
     }
 
-    /// A server whose every exchange fails as `reason`.
+    /// A server whose every exchange fails as `reason` — classified as a throttle with
+    /// [`THROTTLED_FOR`]'s delay where the reason is one, and as transient otherwise.
     struct Failing(sift_provider::adapter::Reason);
+
+    /// The delay [`Failing`] asks for when it throttles.
+    const THROTTLED_FOR: u64 = 1_500;
 
     #[derive(Debug)]
     struct Fault;
@@ -5369,6 +5656,12 @@ mod tests {
         ) -> Result<Vec<u8>, Fault> {
             Err(Fault)
         }
+        fn fetch_source(
+            &self,
+            _: &sift_provider::adapter::RemoteMessageId,
+        ) -> Result<Option<Vec<u8>>, Fault> {
+            Err(Fault)
+        }
         fn apply(
             &self,
             _: &[sift_provider::adapter::WireMutation],
@@ -5386,7 +5679,13 @@ mod tests {
             Err(Fault)
         }
         fn classify(&self, _: &Fault) -> sift_provider::adapter::Failure {
-            sift_provider::adapter::Failure::Transient
+            if self.0 == sift_provider::adapter::Reason::Throttled {
+                sift_provider::adapter::Failure::Throttled {
+                    retry_after_millis: THROTTLED_FOR,
+                }
+            } else {
+                sift_provider::adapter::Failure::Transient
+            }
         }
         fn reason(&self, _: &Fault) -> sift_provider::adapter::Reason {
             self.0
@@ -5959,24 +6258,175 @@ mod tests {
         dark: u8,
         increased_contrast: u8,
     ) -> SiftDocument<'static> {
-        let mut document = SiftDocument {
-            html: SiftStr::null(),
-            token: SiftStr::null(),
-            fetching_positions: 0,
-            blocked: 0,
-            links: 0,
-            may_always_allow: 0,
-            has_unsubscribe: 0,
-            sealed: u32::MAX,
-            scheme: u32::MAX,
-        };
+        let heard: &'static Heard = Box::leak(Box::default());
+        let ticket = ask_document(app, message, dark, increased_contrast, heard);
+        let answer = heard.answer(app, ticket);
+        assert_eq!(answer.status, SiftStatus::Ok, "the body was not opened");
+        answer
+            .document
+            .expect("an opened body carries its document")
+    }
+
+    /// What one body request was answered with, copied out of the callback.
+    struct Answer {
+        ticket: u64,
+        status: SiftStatus,
+        retry_after: u64,
+        /// The document's strings live in the layer until it is closed, so the record itself
+        /// is kept rather than copied.
+        document: Option<SiftDocument<'static>>,
+        source: Option<String>,
+        /// Media type, file name, display name and warning bits — the strings copied, because
+        /// the rows are the callback's alone.
+        attachments: Vec<(String, String, String, u32)>,
+    }
+
+    /// The answers one test's requests were given — the callbacks' context, per test.
+    #[derive(Default)]
+    struct Heard(std::sync::Mutex<Vec<Answer>>);
+
+    impl Heard {
+        fn context(&'static self) -> *mut c_void {
+            core::ptr::from_ref(self).cast_mut().cast()
+        }
+
+        fn push(context: *mut c_void, answer: Answer) {
+            // SAFETY: the context is a test's leaked `Heard`, which outlives the layer.
+            let heard = unsafe { &*context.cast::<Self>() };
+            heard.0.lock().expect("heard").push(answer);
+        }
+
+        /// The answer to `ticket`, once the worker has done what it was handed — bounded, so a
+        /// request nobody answers fails the test rather than hanging it.
+        fn answer(&self, app: *mut SiftApp, ticket: u64) -> Answer {
+            settle(app);
+            self.take(ticket)
+                .unwrap_or_else(|| panic!("ticket {ticket} was never answered"))
+        }
+
+        fn take(&self, ticket: u64) -> Option<Answer> {
+            let mut heard = self.0.lock().expect("heard");
+            let at = heard.iter().position(|a| a.ticket == ticket)?;
+            Some(heard.remove(at))
+        }
+
+        fn count(&self) -> usize {
+            self.0.lock().expect("heard").len()
+        }
+    }
+
+    fn answer(ticket: u64, status: SiftStatus, retry_after: u64) -> Answer {
+        Answer {
+            ticket,
+            status,
+            retry_after,
+            document: None,
+            source: None,
+            attachments: Vec::new(),
+        }
+    }
+
+    extern "C" fn heard_document(
+        context: *mut c_void,
+        ticket: u64,
+        status: SiftStatus,
+        retry_after: u64,
+        document: *const SiftDocument<'_>,
+    ) {
+        let mut heard = answer(ticket, status, retry_after);
+        // SAFETY: non-null only with `Ok`, and its strings live until the document is closed.
+        heard.document = (!document.is_null())
+            .then(|| unsafe { core::ptr::read(document.cast::<SiftDocument<'static>>()) });
+        Heard::push(context, heard);
+    }
+
+    extern "C" fn heard_source(
+        context: *mut c_void,
+        ticket: u64,
+        status: SiftStatus,
+        retry_after: u64,
+        source: SiftStr<'_>,
+    ) {
+        let mut heard = answer(ticket, status, retry_after);
+        // SAFETY: valid for this callback, and copied before it returns.
+        heard.source = unsafe { source.as_str() }.map(str::to_owned);
+        Heard::push(context, heard);
+    }
+
+    extern "C" fn heard_attachments(
+        context: *mut c_void,
+        ticket: u64,
+        status: SiftStatus,
+        retry_after: u64,
+        rows: SiftRows<'_, SiftAttachment<'_>>,
+    ) {
+        let mut heard = answer(ticket, status, retry_after);
+        // SAFETY: valid for this callback, and copied before it returns.
+        heard.attachments = unsafe { rows.as_slice() }
+            .iter()
+            .map(|row| {
+                (
+                    text(row.media_type),
+                    text(row.file_name),
+                    text(row.display_name),
+                    row.warning,
+                )
+            })
+            .collect();
+        Heard::push(context, heard);
+    }
+
+    fn ask_document(
+        app: *mut SiftApp,
+        message: SiftId,
+        dark: u8,
+        increased_contrast: u8,
+        heard: &'static Heard,
+    ) -> u64 {
+        let mut ticket = 0;
         assert_eq!(
             unsafe {
-                sift_open_document(app, message, dark, increased_contrast, &raw mut document)
+                sift_request_document(
+                    app,
+                    message,
+                    dark,
+                    increased_contrast,
+                    heard_document,
+                    heard.context(),
+                    &raw mut ticket,
+                )
             },
             SiftStatus::Ok
         );
-        document
+        ticket
+    }
+
+    fn ask_source(app: *mut SiftApp, message: SiftId, heard: &'static Heard) -> u64 {
+        let mut ticket = 0;
+        assert_eq!(
+            unsafe {
+                sift_request_source(app, message, heard_source, heard.context(), &raw mut ticket)
+            },
+            SiftStatus::Ok
+        );
+        ticket
+    }
+
+    fn ask_attachments(app: *mut SiftApp, message: SiftId, heard: &'static Heard) -> u64 {
+        let mut ticket = 0;
+        assert_eq!(
+            unsafe {
+                sift_request_attachments(
+                    app,
+                    message,
+                    heard_attachments,
+                    heard.context(),
+                    &raw mut ticket,
+                )
+            },
+            SiftStatus::Ok
+        );
+        ticket
     }
 
     #[test]
@@ -6471,27 +6921,25 @@ mod tests {
         let app = start(run_inline, ignored_root());
         let message = hostile_message(app);
 
-        let mut rows = SiftRows::empty();
-        assert_eq!(
-            unsafe { sift_message_attachments(app, message, &raw mut rows) },
-            SiftStatus::Ok
-        );
-        assert_eq!(rows.len(), 1);
-        // SAFETY: the listing is held by the layer until the next call for this message.
-        let row = &unsafe { rows.as_slice() }[0];
+        let heard: &'static Heard = Box::leak(Box::default());
+        let ticket = ask_attachments(app, message, heard);
+        let listed = heard.answer(app, ticket);
+        assert_eq!(listed.status, SiftStatus::Ok);
+        assert_eq!(listed.attachments.len(), 1);
+        let (media_type, file_name, display_name, warning) = &listed.attachments[0];
 
-        assert_eq!(text(row.media_type), "application/pdf");
-        assert_eq!(text(row.file_name), "invoicefdp.exe");
+        assert_eq!(media_type, "application/pdf");
+        assert_eq!(file_name, "invoicefdp.exe");
         assert!(
-            !text(row.file_name).contains('\u{202E}'),
+            !file_name.contains('\u{202E}'),
             "the override is gone from the name a save would use"
         );
         assert!(
-            text(row.display_name).contains('\u{202E}'),
+            display_name.contains('\u{202E}'),
             "and is *kept* in the display name, which NFR-54 isolates rather than strips"
         );
-        assert_ne!(row.warning & SIFT_WARN_EXTENSION, 0);
-        assert_ne!(row.warning & SIFT_WARN_DISAGREES, 0);
+        assert_ne!(warning & SIFT_WARN_EXTENSION, 0);
+        assert_ne!(warning & SIFT_WARN_DISAGREES, 0);
         let _ = unsafe { sift_shutdown(app) };
     }
 
@@ -6611,12 +7059,11 @@ mod tests {
         let app = start(run_inline, ignored_root());
         let message = hostile_message(app);
 
-        let mut source = SiftStr::null();
-        assert_eq!(
-            unsafe { sift_message_source(app, message, &raw mut source) },
-            SiftStatus::Ok
-        );
-        let read = text(source);
+        let heard: &'static Heard = Box::leak(Box::default());
+        let ticket = ask_source(app, message, heard);
+        let answered = heard.answer(app, ticket);
+        assert_eq!(answered.status, SiftStatus::Ok);
+        let read = answered.source.expect("a source");
         assert!(read.contains("Message-ID: <"), "{read:?}");
         assert!(
             read.contains("<script>"),
@@ -6624,15 +7071,11 @@ mod tests {
         );
         assert!(read.contains("https://tracker.test/"), "{read:?}");
 
-        // A message nobody holds is refused, and the source asked for before it is let go.
-        assert_ne!(
-            unsafe { sift_message_source(app, SiftId::from_u128(7), &raw mut source) },
-            SiftStatus::Ok
-        );
-        // SAFETY: the layer outlives this read, and nothing else holds its slot.
-        let held = unsafe { layer(app) }.expect("live").source.lock().unwrap();
-        assert!(held.is_empty(), "a refused call kept the previous source");
-        drop(held);
+        // A message nobody holds is refused, and with no source.
+        let ticket = ask_source(app, SiftId::from_u128(7), heard);
+        let refused = heard.answer(app, ticket);
+        assert_eq!(refused.status, SiftStatus::Failed);
+        assert!(refused.source.is_none(), "a refusal carried a source");
         let _ = unsafe { sift_shutdown(app) };
     }
 
@@ -7857,21 +8300,7 @@ mod tests {
             "nothing is open yet, so an action over an open message must be absent"
         );
 
-        let mut document = SiftDocument {
-            html: SiftStr::new(""),
-            token: SiftStr::new(""),
-            fetching_positions: 0,
-            blocked: 0,
-            links: 0,
-            may_always_allow: 0,
-            has_unsubscribe: 0,
-            sealed: 0,
-            scheme: 0,
-        };
-        assert_eq!(
-            unsafe { sift_open_document(app, message, 0, 0, &raw mut document) },
-            SiftStatus::Ok
-        );
+        let document = open(app, message);
         let token = unsafe { document.token.as_str() }
             .expect("a token")
             .to_owned();
@@ -8637,9 +9066,15 @@ mod tests {
     }
 
     /// #233, D-122 — while a job has an account's adapter out, no call the shell makes on its
-    /// loop waits for it. Each of the five that need the provider is refused as busy at once;
-    /// a call that needs no provider goes ahead; and once the adapter is back, the hop that
-    /// follows names the account through `account_returned`, once, and asking again succeeds.
+    /// loop waits for it. The two that still need the provider on that loop — a save and the
+    /// panel's flush — are refused as busy at once; a call that needs no provider goes ahead;
+    /// and once the adapter is back, the hop that follows names the account through
+    /// `account_returned`, once, and asking again succeeds.
+    ///
+    /// #258 — and a body, a source or an attachment list asked for meanwhile is **queued
+    /// behind the job rather than refused**: each request returns at once, nothing borrows the
+    /// account out from under the job, and the job answers all three between two of its steps
+    /// through the adapter it already has, while it still has it.
     #[test]
     fn no_call_on_the_shells_loop_waits_for_an_account_that_is_lent() {
         ephemeral();
@@ -8666,15 +9101,16 @@ mod tests {
         let message = ordinary_message(app);
         let name = "mail";
         let layer = unsafe { layer(app) }.expect("a live layer");
-        let account = {
+        let identity = {
             let session = layer.session.lock().expect("session");
             let (_, open) = session
                 .app()
                 .accounts()
                 .find(|(n, _)| *n == name)
                 .expect("the account");
-            open.id.as_u128()
+            open.id
         };
+        let account = identity.as_u128();
 
         // What a job's first held step leaves behind while it talks to the provider — for a
         // sync, its whole turn.
@@ -8700,19 +9136,76 @@ mod tests {
         );
 
         let handle = app as usize;
-        let calls: [(&str, Call); 5] = [
-            ("sift_open_document", |app, message, _| {
-                let mut out = core::mem::MaybeUninit::<SiftDocument<'static>>::uninit();
-                unsafe { sift_open_document(app, message, 0, 0, out.as_mut_ptr()) }
-            }),
-            ("sift_message_source", |app, message, _| {
-                let mut out = SiftStr::null();
-                unsafe { sift_message_source(app, message, &raw mut out) }
-            }),
-            ("sift_message_attachments", |app, message, _| {
-                let mut out = core::mem::MaybeUninit::uninit();
-                unsafe { sift_message_attachments(app, message, out.as_mut_ptr()) }
-            }),
+
+        // #258: the three body requests return at once and are queued, not refused.
+        let heard: &'static Heard = Box::leak(Box::default());
+        let tickets = {
+            let (asked, asking) = std::sync::mpsc::channel();
+            // As an address: an answer holds borrowed strings, so `Heard` is not `Sync`, and it
+            // is only touched under its own lock.
+            let at = core::ptr::from_ref(heard) as usize;
+            std::thread::spawn(move || {
+                let app = handle as *mut SiftApp;
+                // SAFETY: leaked above, so it outlives the thread.
+                let heard: &'static Heard = unsafe { &*(at as *const Heard) };
+                let _ = asked.send([
+                    ask_document(app, message, 0, 0, heard),
+                    ask_source(app, message, heard),
+                    ask_attachments(app, message, heard),
+                ]);
+            });
+            asking
+                .recv_timeout(std::time::Duration::from_secs(1))
+                .expect("a body request waited for the account that is lent")
+        };
+        settle(app);
+        assert_eq!(
+            heard.count(),
+            0,
+            "a request for a lent account was answered without the job that has it"
+        );
+        {
+            let session = layer.session.lock().expect("session");
+            let open = session
+                .app()
+                .accounts()
+                .find(|(n, _)| *n == name)
+                .expect("open")
+                .1;
+            assert!(
+                open.lent && open.adapter.is_none(),
+                "the job's account was borrowed"
+            );
+            assert!(session.app().bodies_pending());
+        }
+        // Between two of the job's held steps, the job serves them through its own adapter.
+        let served = sift_app::App::serve_bodies_held(
+            &mut crate::layer::Held::new(layer),
+            Some((identity, adapter.as_ref())),
+        );
+        assert_eq!(served, 3);
+        for ticket in tickets {
+            assert_eq!(
+                heard.take(ticket).expect("answered by the job").status,
+                SiftStatus::Ok,
+                "ticket {ticket} was not answered"
+            );
+        }
+        {
+            let session = layer.session.lock().expect("session");
+            let open = session
+                .app()
+                .accounts()
+                .find(|(n, _)| *n == name)
+                .expect("open")
+                .1;
+            assert!(
+                open.lent,
+                "serving the queue gave the job's adapter back early"
+            );
+        }
+
+        let calls: [(&str, Call); 2] = [
             ("sift_write_attachment", |app, _, plan| {
                 let mut out = SiftSaveOutcome {
                     written: 0,
@@ -8774,6 +9267,153 @@ mod tests {
         let document = open(app, message);
         assert!(!unsafe { document.html.as_str() }.expect("html").is_empty());
 
+        assert_eq!(unsafe { sift_shutdown(app) }, SiftStatus::Ok);
+    }
+
+    /// A layer that answers on its worker inline, with one synced message whose account is
+    /// lent — what a job's first held step leaves behind — and the job's adapter, its account
+    /// and the layer.
+    fn lent_message() -> (*mut SiftApp, SiftId, sift_app::Live, AccountIdentity) {
+        let app = start(run_inline, ignored_root());
+        let message = ordinary_message(app);
+        let layer = unsafe { layer(app) }.expect("a live layer");
+        let mut session = layer.session.lock().expect("session");
+        let open = session.app_mut().account("mail").expect("open");
+        open.lent = true;
+        let adapter = open.adapter.take().expect("an adapter");
+        let identity = open.id;
+        drop(session);
+        (app, message, adapter, identity)
+    }
+
+    type AccountIdentity = sift_foundation::identity::AccountId;
+
+    /// #258 — the reader moved on while its body was fetched. The answer to the older request
+    /// is not handed over: the reader is answered with a failure it discards, the document that
+    /// was rendered for it is revoked rather than left live with nobody holding its token, and
+    /// the newer request is answered with its own message.
+    #[test]
+    fn an_answer_the_reader_has_moved_on_from_is_dropped_and_its_document_revoked() {
+        let (app, message, adapter, identity) = lent_message();
+        let layer = unsafe { layer(app) }.expect("a live layer");
+        let heard: &'static Heard = Box::leak(Box::default());
+
+        // Asked for, and served by the job holding the account — but not yet handed over: the
+        // answer waits in the application for the hop, as it does between the worker and the
+        // shell's loop.
+        let older = ask_document(app, message, 0, 0, heard);
+        {
+            let mut session = layer.session.lock().expect("session");
+            assert_eq!(
+                sift_app::App::serve_bodies_held(
+                    session.app_mut(),
+                    Some((identity, adapter.as_ref()))
+                ),
+                1
+            );
+            assert_eq!(session.app().resources.live_documents(), 1);
+        }
+        assert_eq!(heard.count(), 0);
+
+        // The selection moves: the same reader asks for a body again before the hop runs.
+        let newer = ask_document(app, message, 1, 0, heard);
+        let stale = heard
+            .take(older)
+            .expect("the older request is still answered once");
+        assert_eq!(stale.status, SiftStatus::Failed);
+        assert!(stale.document.is_none(), "a stale document was handed over");
+        assert!(
+            layer.documents.lock().expect("documents").is_empty(),
+            "a stale document was kept for a reader that never saw it"
+        );
+        {
+            let session = layer.session.lock().expect("session");
+            assert_eq!(
+                session.app().resources.live_documents(),
+                0,
+                "a stale document's token was left live"
+            );
+            assert_eq!(session.app().open_message, None);
+        }
+
+        // The newer one is answered with its own document.
+        sift_app::App::serve_bodies_held(
+            &mut crate::layer::Held::new(layer),
+            Some((identity, adapter.as_ref())),
+        );
+        let fresh = heard.take(newer).expect("the newer request was answered");
+        assert_eq!(fresh.status, SiftStatus::Ok);
+        assert!(fresh.document.is_some());
+        assert_eq!(layer.documents.lock().expect("documents").len(), 1);
+
+        // And a request still waiting when a newer one supersedes it is answered at once.
+        let waiting = ask_source(app, message, heard);
+        let replacing = ask_source(app, message, heard);
+        assert_eq!(
+            heard.take(waiting).expect("superseded and answered").status,
+            SiftStatus::Failed
+        );
+        assert!(
+            heard.take(replacing).is_none(),
+            "the newer one is still waiting"
+        );
+
+        assert_eq!(unsafe { sift_shutdown(app) }, SiftStatus::Ok);
+    }
+
+    /// #258 — a provider that asks Sift to wait is said to be asking, with the delay it asked
+    /// for, rather than collapsing into "could not be displayed"; the account is not left lent;
+    /// and asking again once it answers opens the body.
+    #[test]
+    fn a_throttled_body_is_its_own_answer_with_the_delay_the_provider_asked_for() {
+        let app = start(run_inline, ignored_root());
+        let message = ordinary_message(app);
+        let layer = unsafe { layer(app) }.expect("a live layer");
+        let real = {
+            let mut session = layer.session.lock().expect("session");
+            let open = session.app_mut().account("mail").expect("open");
+            open.adapter
+                .replace(Box::new(Failing(sift_provider::adapter::Reason::Throttled)))
+        };
+        let heard: &'static Heard = Box::leak(Box::default());
+        for (ticket, kind) in [
+            (ask_document(app, message, 0, 0, heard), "body"),
+            (ask_source(app, message, heard), "source"),
+        ] {
+            let answer = heard.answer(app, ticket);
+            assert_eq!(
+                answer.status,
+                SiftStatus::Throttled,
+                "the {kind} was not throttled"
+            );
+            assert_eq!(answer.retry_after, THROTTLED_FOR);
+            assert!(answer.document.is_none() && answer.source.is_none());
+        }
+        {
+            let session = layer.session.lock().expect("session");
+            let open = session
+                .app()
+                .accounts()
+                .find(|(n, _)| *n == "mail")
+                .expect("open")
+                .1;
+            assert!(
+                !open.lent && open.adapter.is_some(),
+                "a throttle left the account lent"
+            );
+        }
+
+        // The provider answers again, and the retry the reader makes is served.
+        layer
+            .session
+            .lock()
+            .expect("session")
+            .app_mut()
+            .account("mail")
+            .expect("open")
+            .adapter = real;
+        let ticket = ask_document(app, message, 0, 0, heard);
+        assert_eq!(heard.answer(app, ticket).status, SiftStatus::Ok);
         assert_eq!(unsafe { sift_shutdown(app) }, SiftStatus::Ok);
     }
 

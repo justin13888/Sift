@@ -33,7 +33,8 @@ use core::slice;
 /// in a way the design anticipated" from "this failed in a way it did not". Collapsing
 /// them would make every panic look like an ordinary parse failure, which D-47 forbids
 /// explicitly. A fourth, [`SiftStatus::Busy`], is a call refused rather than failed: the
-/// shell asks again, which it does not do after a failure.
+/// shell asks again, which it does not do after a failure. A fifth,
+/// [`SiftStatus::Throttled`], is the provider's refusal rather than the layer's, with a delay.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 // `repr(C)` rather than `repr(i32)`: this is a C enum and the C representation is what a C
 // header and Swift's importer both expect. Pinning the width instead makes the generator emit
@@ -58,6 +59,11 @@ pub enum SiftStatus {
     /// whole turn. It is not a failure: asking again succeeds once the account is back, and
     /// the layer says when that is through the `account_returned` host callback (D-67).
     Busy = 3,
+    /// The provider asked Sift to wait before asking again — a throttle, or a service that
+    /// said it is unavailable for a stated time (#258). Carried beside the delay it asked for
+    /// by the answers that can meet it; the shell asks again after that delay, which it does
+    /// not do after a failure.
+    Throttled = 4,
 }
 
 /// A UTF-8 string, as a pointer and a length.

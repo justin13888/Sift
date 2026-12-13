@@ -603,6 +603,14 @@ impl App {
         let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             found(adapter.as_ref(), lock, id, batch, terms)
         }));
+        // A body request waiting for this account is answered through the conversation already
+        // open, before the adapter goes back (#258).
+        if outcome.is_ok()
+            && lock.serves_bodies()
+            && lock.with(|app| app.bodies_pending()).unwrap_or(false)
+        {
+            App::serve_bodies_held(lock, Some((id, adapter.as_ref())));
+        }
         // The adapter goes back before the result is examined — and before a panic travels on
         // — as it does after a sync, so an account is never left lent to a search that ended.
         lock.with(|app| app.give_back(id, adapter));
