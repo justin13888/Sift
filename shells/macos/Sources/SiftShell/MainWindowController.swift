@@ -241,10 +241,9 @@ final class MainWindowController: NSObject, NSWindowDelegate {
         window.makeKeyAndOrderFront(nil)
         self.window = window
         wireKeyViewLoop()
-        // **After the window is on screen, not before it.** A fetch blocks this thread, and a
-        // launch that waits on the network before drawing anything is the opposite of what a
-        // resident mail client should do. Ordering the window in first means a person sees
-        // Sift and then sees it fill, rather than seeing nothing and wondering.
+        // **After the window is on screen, not before it.** The fetch itself runs on the
+        // layer's worker (#49) and never blocks this thread, but a person should see Sift and
+        // then see it fill, rather than seeing nothing and wondering.
         DispatchQueue.main.async { [weak self] in self?.fetchOnce(matching: .zero) }
         // Every `Window`-scoped action in the register turns on this, so a layer that was
         // never told a window exists offers a menu to nobody.

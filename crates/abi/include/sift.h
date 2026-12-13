@@ -981,6 +981,18 @@ typedef struct {
 } SiftFlush;
 
 /**
+ * The answer to [`sift_request_flush`], delivered on the shell's main loop (D-48).
+ *
+ * `status` is [`SiftStatus::Ok`] with `flush` non-null; [`SiftStatus::Busy`] where another job
+ * had the account's adapter out, after which the `account_returned` host callback says when to
+ * ask again; or [`SiftStatus::Failed`]. `flush` is valid for the callback only (D-66).
+ */
+typedef void (*SiftFlushCallback)(void *context,
+                                  uint64_t ticket,
+                                  SiftStatus status,
+                                  const SiftFlush *flush);
+
+/**
  * One choice in the add-account surface.
  *
  * **A shell renders it and hands the kind back; it never reads either.** `kind` is the
@@ -1703,6 +1715,20 @@ typedef struct {
 } SiftSaveOutcome;
 
 /**
+ * The answer to [`sift_request_attachment_save`]: as [`SiftDocumentCallback`], with what was
+ * written, valid for the callback only (D-66). Null unless `Ok`.
+ *
+ * **A save is never superseded.** Each is a file somebody confirmed by its path, so a second
+ * save from the same context does not make the first stale, and every save is answered with
+ * what it did.
+ */
+typedef void (*SiftSaveCallback)(void *context,
+                                 uint64_t ticket,
+                                 SiftStatus status,
+                                 uint64_t retry_after_millis,
+                                 const SiftSaveOutcome *outcome);
+
+/**
  * What the broker said about one resource load.
  *
  * Three answers, kept apart. "Sift refused this" and "this did not arrive" are different
@@ -1900,22 +1926,31 @@ SiftStatus sift_set_writes_enabled(SiftApp *app,
                                    uint8_t enabled);
 
 /**
- * Send what is queued for one account, once.
+ * Ask for what is queued for one account to be sent, once — FR-34's runtime panel (#262).
  *
- * **This blocks the calling thread**, and unlike [`sift_sync_account`] it still does: its
- * answer is the out-parameter, which FR-34's runtime panel displays, and a worker cannot fill
- * an out-parameter for a call that has already returned. The flush a person never asked for —
- * the wheel's, once a minute — runs on the worker (#49); this is the panel's deliberate one.
+ * **Returns at once.** The flush runs on the layer's worker, holding the session only across
+ * the queue work and never across its round trip (D-122), and its answer arrives through
+ * `callback` on the shell's main loop, exactly once for the ticket written to `ticket`. The
+ * flush a person never asked for — the wheel's, once a minute — runs on the same worker (#49);
+ * this is the panel's deliberate one.
  *
- * **Refused as [`SiftStatus::Busy`] where a job has the account's adapter out**, rather than
- * waiting on the shell's loop for that job's whole turn; the `account_returned` host callback
- * says when to ask again. Otherwise it holds the session only across the queue work — its own
- * round trip is made with the session released (D-122).
+ * Two asks for one account before its flush begins are one flush, and both are answered with
+ * it. One asked once a flush of that account is already out is answered by another, so what
+ * was queued after the first began is sent too.
+ *
+ * A label no account has is answered as failed, on the worker, as a sync's is. `Failed` from
+ * this call itself means the label is not UTF-8 or the layer is shutting down.
  *
  * # Safety
- * `app` and `out` must be valid; `label` must point to `label_len` bytes of UTF-8.
+ * `app` and `ticket` must be valid; `label` must point to `label_len` bytes of UTF-8;
+ * `context` must stay valid until the callback for this ticket has returned.
  */
-SiftStatus sift_flush_account(SiftApp *app, const uint8_t *label, size_t label_len, SiftFlush *out);
+SiftStatus sift_request_flush(SiftApp *app,
+                              const uint8_t *label,
+                              size_t label_len,
+                              SiftFlushCallback callback,
+                              void *context,
+                              uint64_t *ticket);
 
 /**
  * FR-15 — reverse the last reversible gesture.
@@ -2126,8 +2161,10 @@ SiftStatus sift_same_mailbox(SiftApp *app, const uint8_t *label, size_t label_le
  * nothing, and concludes they have no attachments has been misled by a filter that was never
  * evaluated.
  *
- * **It takes the session**, so while the worker runs a server half ([`sift_search_server`])
- * this call waits on the shell's loop until that round trip ends.
+ * **It takes the session, and waits for no provider to take it** (#262): a server half
+ * running on the worker ([`sift_search_server`]) holds the session only across its store
+ * steps and lets go of it for every round trip (D-122), so this call waits for a store read
+ * at most.
  *
  * # Safety
  * `app` and `out` must be valid; the strings must point to their lengths in UTF-8.
@@ -2156,12 +2193,13 @@ SiftStatus sift_search(SiftApp *app,
  * replaces the fresher local rows. The work itself is not interrupted once begun; a request
  * superseded before the worker reached it is never sent at all.
  *
- * **What the shell's loop still waits for.** The worker holds the session for the whole
- * server round trip (D-122's cost, bounded by L-32 and the HTTP client's deadlines), so any
- * call on the shell's loop that takes the session — the next keystroke's [`sift_search`], a
- * [`sift_set_network_conditions`] report, a gesture — blocks until that round trip ends. A
- * slow server therefore delays the next local search as well as its own half; #182 is the
- * change that releases the session across the round trip.
+ * **Nothing on the shell's loop waits for it** (#182, #262). The worker holds the session
+ * only for the plan, the store reads, the ingest of what was found and the merge, and lets go
+ * of it for the provider's search request and every envelope fetch (D-122), so the next
+ * keystroke's [`sift_search`], a selection or a gesture waits for a store step at most — never
+ * for a slow server. Each held step finds its account again by identity, so an account removed
+ * while its request was out contributes nothing and its half is reported skipped; and a query
+ * changed meanwhile makes this answer stale, which is never delivered.
  *
  * The callback's status is [`SiftStatus::Ok`] with the merged result, or an error with an
  * empty one where the store refused — the local rows the shell already shows stand. A
@@ -2713,6 +2751,12 @@ SiftStatus sift_document_withheld(SiftApp *app,
  * there is nothing to key on this **fails**, and the interface must not have offered the
  * control: `SiftDocument::may_always_allow` is what says so before it is pressed.
  *
+ * **Answered in the call, because it is bounded** (#262). `durable` zero touches memory
+ * only. `durable` non-zero writes one row to the account's own store — a single statement,
+ * keyed on the origin so that a repeat writes nothing — which is the same size of store write
+ * a triage gesture makes to journal its intent before it returns (D-51). Neither reaches a
+ * provider, and the session it takes is held by no job across a round trip (D-122).
+ *
  * # Safety
  * `app` must be valid; `token` must point to `token_len` bytes of UTF-8.
  */
@@ -2791,7 +2835,7 @@ SiftStatus sift_document_unsubscribe(SiftApp *app,
 SiftStatus sift_document_text(SiftApp *app, const uint8_t *token, size_t token_len, SiftStr *out);
 
 /**
- * Resolve where an attachment would be written. **Writes nothing.**
+ * Resolve where an attachment would be written. **Writes nothing, and asks no provider.**
  *
  * Two calls rather than one, because the requirement is that the exact path be shown
  * *before* the write. One call that saved and then reported would satisfy every test and
@@ -2799,6 +2843,13 @@ SiftStatus sift_document_text(SiftApp *app, const uint8_t *token, size_t token_l
  *
  * The directory is the user's and comes from the platform's own chooser; Sift decides only
  * the name, and decides it under NFR-53.
+ *
+ * **Read from the structure the message's open document holds** (#262): a shell lists
+ * attachments under the body it drew, so that structure is in hand whenever Save can be
+ * pressed, and nothing here reaches a provider. A message with no open document fails. What
+ * is left is bounded and local — the directory checked, and at most the disambiguation
+ * bound's name probes inside it — which is why this one is answered in the call rather than
+ * through a request.
  *
  * # Safety
  * `app` and `out` must be valid; `part` and `directory` must point to their lengths in UTF-8.
@@ -2812,19 +2863,33 @@ SiftStatus sift_plan_attachment_save(SiftApp *app,
                                      SiftSavePlan *out);
 
 /**
- * Fetch the part and write it to the planned path.
+ * Fetch the planned part and write it to the planned path (#262).
+ *
+ * **Returns at once, and never waits on a provider or a disk.** The save is queued like a
+ * body ([`sift_request_document`]): whoever has the account serves it — a sync between its
+ * pages, through the conversation it has open, or the worker borrowing the account for it
+ * alone — and both the fetch and the write are made with the session let go of. It is never
+ * refused as busy. The answer arrives through `callback`, on the shell's main loop, exactly
+ * once for the ticket written to `ticket`: `Ok` with what was written, `Throttled` with the
+ * provider's delay, or `Failed`.
  *
  * **Nothing is overwritten**, and that is held at the syscall rather than by a check — a
  * check before a write is a race, and the file that appears between the two is the one
  * somebody cared about.
  *
- * The plan is consumed, so one plan writes one file. A shell that wants a second copy asks
- * for a second plan, which resolves a second path.
+ * The plan is consumed by this call, so one plan writes at most one file. A shell that wants
+ * a second copy, or to try again after a failure, asks for a second plan, which resolves — and
+ * shows — a second path.
  *
  * # Safety
- * `app` and `out` must be valid.
+ * `app` and `ticket` must be valid; `context` must stay valid until the callback for this
+ * ticket has returned.
  */
-SiftStatus sift_write_attachment(SiftApp *app, uint64_t plan, SiftSaveOutcome *out);
+SiftStatus sift_request_attachment_save(SiftApp *app,
+                                        uint64_t plan,
+                                        SiftSaveCallback callback,
+                                        void *context,
+                                        uint64_t *ticket);
 
 /**
  * Close a document: revoke its token and release what was held for it.

@@ -109,6 +109,20 @@ yield. So both run on the pool, and only their completion reaches the shell, thr
 it ([D-70](lifecycle.md)). When the transport yields, this work moves onto the runtime and the pool
 returns to calls that block.
 
+**Amended (#262): nothing the shell's loop calls waits on a provider, the network, or a disk write
+whose size someone else decides.** The rule above placed sync and the wheel's flush; it did not say what
+the *shell* may call, and two gestures — the runtime panel's flush and saving an attachment — still made
+their round trip, and the save its disk write, inside the call that asked, on the loop. Both are now
+requests on the pool, answered through the view protocol's hop like a body read. What a call on the loop
+may still do is bounded local work: read or write a handful of rows in a store, check a directory the
+platform's own chooser just returned, take the session that [D-122](lifecycle.md) guarantees no job
+holds across a round trip. The rule is held by more than review: the thread that initializes the
+boundary is the shell's loop by D-48's second rule, and in a debug build — every test — a provider round
+trip made on that thread fails, as does a call the boundary declares blocking. A release build checks
+nothing. Two exceptions are known and stated rather than hidden: a launch opens the container on the
+loop before it has anything to draw, and completing a browser sign-in still exchanges its code at the
+token endpoint inside the call that delivers the callback.
+
 The runtime's own timer is used only for short I/O timeouts. **All periodic work goes through the
 scheduler's timing wheel instead** — a general-purpose runtime timer knows nothing about platform wakeup
 coalescing, which NFR-11 depends on. See [scheduling](../runtime/scheduling.md).

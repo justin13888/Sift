@@ -21,7 +21,7 @@
 //! This boundary is **not a trust boundary**. Both sides ship in one binary, which is why
 //! D-66 can make an unknown discriminant a build failure rather than a runtime case.
 
-use crate::barrier::{Refused, guard, guard_out};
+use crate::barrier::{guard, guard_out};
 use crate::host::SiftHostCallbacks;
 use crate::layer::{Layer, OpenDocument, SiftInit, Sink, Task};
 use crate::repr::{Generation, SiftId, SiftObservation, SiftRows, SiftStatus, SiftStr};
@@ -214,6 +214,7 @@ pub unsafe extern "C" fn sift_initialize(
                 search_generation: std::sync::atomic::AtomicU64::new(0),
                 server_search: std::sync::Mutex::new(crate::layer::ServerSearch::default()),
                 sign_in: std::sync::Mutex::new(crate::layer::SignIn::default()),
+                flushes: std::sync::Mutex::new(crate::layer::Flushes::default()),
                 worker: std::sync::OnceLock::new(),
                 live: std::sync::Mutex::new(true),
             });
@@ -250,6 +251,10 @@ pub unsafe extern "C" fn sift_initialize(
                 }
             }
             crate::layer::ensure_timer(armed);
+            // D-48 rule 2 makes the thread that initializes the boundary the shell's loop, and
+            // #262's guard holds it to that: a provider round trip asked for on this thread
+            // fails a debug build.
+            sift_foundation::shell_loop::enter();
             Ok(layer.cast::<SiftApp>())
         })
     }
@@ -283,6 +288,7 @@ pub unsafe extern "C" fn sift_shutdown(app: *mut SiftApp) -> SiftStatus {
         // The shell's reference. Where no job is running this frees the layer here; where one
         // is, the job's own reference does, when it returns.
         drop(layer);
+        sift_foundation::shell_loop::leave();
         Ok(())
     })
 }
@@ -836,7 +842,7 @@ pub unsafe extern "C" fn sift_set_writes_enabled(
 /// grows and sends nothing, and that is the state the user chose — so it crosses as a result
 /// with a count in it rather than as an error, which is what lets a surface say *nothing has
 /// been sent, and nothing will be until you say so* instead of drawing a fault.
-#[derive(Debug)]
+#[derive(Debug, Clone, Copy)]
 #[repr(C)]
 pub struct SiftFlush {
     /// Zero where writes are not authorized for this account. Nothing was issued.
@@ -860,55 +866,110 @@ pub struct SiftFlush {
     pub failed: u8,
 }
 
-/// Send what is queued for one account, once.
+/// The answer to [`sift_request_flush`], delivered on the shell's main loop (D-48).
 ///
-/// **This blocks the calling thread**, and unlike [`sift_sync_account`] it still does: its
-/// answer is the out-parameter, which FR-34's runtime panel displays, and a worker cannot fill
-/// an out-parameter for a call that has already returned. The flush a person never asked for —
-/// the wheel's, once a minute — runs on the worker (#49); this is the panel's deliberate one.
+/// `status` is [`SiftStatus::Ok`] with `flush` non-null; [`SiftStatus::Busy`] where another job
+/// had the account's adapter out, after which the `account_returned` host callback says when to
+/// ask again; or [`SiftStatus::Failed`]. `flush` is valid for the callback only (D-66).
+pub type SiftFlushCallback =
+    extern "C" fn(context: *mut c_void, ticket: u64, status: SiftStatus, flush: *const SiftFlush);
+
+/// Ask for what is queued for one account to be sent, once — FR-34's runtime panel (#262).
 ///
-/// **Refused as [`SiftStatus::Busy`] where a job has the account's adapter out**, rather than
-/// waiting on the shell's loop for that job's whole turn; the `account_returned` host callback
-/// says when to ask again. Otherwise it holds the session only across the queue work — its own
-/// round trip is made with the session released (D-122).
+/// **Returns at once.** The flush runs on the layer's worker, holding the session only across
+/// the queue work and never across its round trip (D-122), and its answer arrives through
+/// `callback` on the shell's main loop, exactly once for the ticket written to `ticket`. The
+/// flush a person never asked for — the wheel's, once a minute — runs on the same worker (#49);
+/// this is the panel's deliberate one.
+///
+/// Two asks for one account before its flush begins are one flush, and both are answered with
+/// it. One asked once a flush of that account is already out is answered by another, so what
+/// was queued after the first began is sent too.
+///
+/// A label no account has is answered as failed, on the worker, as a sync's is. `Failed` from
+/// this call itself means the label is not UTF-8 or the layer is shutting down.
 ///
 /// # Safety
-/// `app` and `out` must be valid; `label` must point to `label_len` bytes of UTF-8.
+/// `app` and `ticket` must be valid; `label` must point to `label_len` bytes of UTF-8;
+/// `context` must stay valid until the callback for this ticket has returned.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn sift_flush_account(
+pub unsafe extern "C" fn sift_request_flush(
     app: *mut SiftApp,
     label: *const u8,
     label_len: usize,
-    out: *mut SiftFlush,
+    callback: SiftFlushCallback,
+    context: *mut c_void,
+    ticket: *mut u64,
 ) -> SiftStatus {
     unsafe {
-        crate::barrier::guard_out_or_busy(out, || {
-            let name = borrowed(label, label_len)?;
+        guard_out(ticket, || {
+            let name = borrowed(label, label_len)?.to_owned();
             let layer = layer(app).ok_or(())?;
-            let mut held = crate::layer::Held::refusing_lent(layer, name);
-            let flushed = sift_app::App::flush_held(&mut held, name).map_err(|_| {
-                if held.busy {
-                    Refused::Busy
-                } else {
-                    Refused::Failed
+            let issued = {
+                let mut flushes = layer.flushes.lock().map_err(|_| ())?;
+                flushes.next += 1;
+                let issued = flushes.next;
+                flushes.waiting.insert(
+                    issued,
+                    (
+                        name.clone(),
+                        crate::layer::FlushSink {
+                            callback,
+                            context: context as usize,
+                        },
+                    ),
+                );
+                issued
+            };
+            if layer.dispatch(crate::layer::Job::Flush(name)) {
+                Ok(issued)
+            } else {
+                // Nothing will run it, which happens only once the layer is shutting down.
+                if let Ok(mut flushes) = layer.flushes.lock() {
+                    flushes.waiting.remove(&issued);
                 }
-            });
-            // A body request that waited for this account while the flush had it out is the
-            // worker's to serve now — never this loop's (#258).
-            serve_waiting(layer);
-            let flushed = flushed?;
-            // The list is an observation, and a settled intent removes the overlay row that was
-            // hiding a message. Posted rather than run: running it here would hand the shell a
-            // callback from inside the call that caused it, which is D-48's reentrancy.
-            crate::layer::post(
-                layer,
-                Task::Deliver {
-                    layer: app as usize,
-                },
-            );
+                Err(())
+            }
+        })
+    }
+}
+
+/// FR-34's flush, on the worker: send, answer the tickets that were waiting, and hop.
+///
+/// **Through the refusing hold**: another job with the account's adapter out — which a pool
+/// of one cannot produce today, and a wider one could — ends this one as busy rather than
+/// queueing a second conversation behind the first (D-122), and the shell is told when the
+/// account is back. Otherwise the session is held only across the queue work; a body request
+/// waiting for the account is served between the round trip and the settle, as a sync serves
+/// one.
+fn flush_now(layer: &Layer, name: &str) {
+    let answering: Vec<(u64, crate::layer::FlushSink)> = {
+        let Ok(mut flushes) = layer.flushes.lock() else {
+            return;
+        };
+        let tickets: Vec<u64> = flushes
+            .waiting
+            .iter()
+            .filter(|(_, (n, _))| n == name)
+            .map(|(t, _)| *t)
+            .collect();
+        tickets
+            .into_iter()
+            .filter_map(|t| flushes.waiting.remove(&t).map(|(_, sink)| (t, sink)))
+            .collect()
+    };
+    // Every ticket for this account was answered by a flush already run: nothing asked for
+    // this one, and it sends nothing.
+    if answering.is_empty() {
+        return;
+    }
+    let mut held = crate::layer::Held::refusing_lent(layer, name);
+    let flushed = sift_app::App::flush_held(&mut held, name);
+    let answer = match flushed {
+        Ok(flushed) => {
             let report = &flushed.report;
             let count = |n: usize| u32::try_from(n).unwrap_or(u32::MAX);
-            Ok(SiftFlush {
+            crate::layer::FlushAnswer::Flushed(SiftFlush {
                 authorized: u8::from(flushed.authorized),
                 held: count(flushed.held),
                 issued: count(report.issued),
@@ -920,7 +981,57 @@ pub unsafe extern "C" fn sift_flush_account(
                 queued: count(flushed.queued),
                 failed: u8::from(flushed.error.is_some()),
             })
-        })
+        }
+        Err(_) if held.busy => crate::layer::FlushAnswer::Busy,
+        Err(_) => crate::layer::FlushAnswer::Failed,
+    };
+    if let Ok(mut flushes) = layer.flushes.lock() {
+        for (ticket, sink) in answering {
+            flushes.done.push((ticket, sink, answer));
+        }
+    }
+    // A ticket asked for while this flush was out is answered by another, which sends what was
+    // queued after this one began.
+    let again = layer
+        .flushes
+        .lock()
+        .is_ok_and(|f| f.waiting.values().any(|(n, _)| n == name));
+    if again {
+        let _ = layer.dispatch(crate::layer::Job::Flush(name.to_owned()));
+    }
+    // The list is an observation, and a settled intent removes the overlay row that was
+    // hiding a message — so the hop delivers before it answers.
+    serve_waiting(layer);
+    layer.while_live(|| {
+        crate::layer::post(
+            layer,
+            Task::Flushed {
+                layer: core::ptr::from_ref(layer) as usize,
+            },
+        );
+    });
+}
+
+/// Hand every finished flush to the panel that asked — on the shell's loop, every lock let go
+/// of first, for the reason [`deliver`] gives.
+fn deliver_flushes(layer: &Layer) {
+    let done = match layer.flushes.lock() {
+        Ok(mut flushes) => core::mem::take(&mut flushes.done),
+        Err(_) => return,
+    };
+    for (ticket, sink, answer) in done {
+        let context = sink.context as *mut c_void;
+        match answer {
+            crate::layer::FlushAnswer::Flushed(flush) => {
+                (sink.callback)(context, ticket, SiftStatus::Ok, &raw const flush);
+            }
+            crate::layer::FlushAnswer::Busy => {
+                (sink.callback)(context, ticket, SiftStatus::Busy, core::ptr::null());
+            }
+            crate::layer::FlushAnswer::Failed => {
+                (sink.callback)(context, ticket, SiftStatus::Failed, core::ptr::null());
+            }
+        }
     }
 }
 
@@ -1443,8 +1554,10 @@ pub unsafe extern "C" fn sift_same_mailbox(
 /// nothing, and concludes they have no attachments has been misled by a filter that was never
 /// evaluated.
 ///
-/// **It takes the session**, so while the worker runs a server half ([`sift_search_server`])
-/// this call waits on the shell's loop until that round trip ends.
+/// **It takes the session, and waits for no provider to take it** (#262): a server half
+/// running on the worker ([`sift_search_server`]) holds the session only across its store
+/// steps and lets go of it for every round trip (D-122), so this call waits for a store read
+/// at most.
 ///
 /// # Safety
 /// `app` and `out` must be valid; the strings must point to their lengths in UTF-8.
@@ -1516,12 +1629,13 @@ pub unsafe extern "C" fn sift_search(
 /// replaces the fresher local rows. The work itself is not interrupted once begun; a request
 /// superseded before the worker reached it is never sent at all.
 ///
-/// **What the shell's loop still waits for.** The worker holds the session for the whole
-/// server round trip (D-122's cost, bounded by L-32 and the HTTP client's deadlines), so any
-/// call on the shell's loop that takes the session — the next keystroke's [`sift_search`], a
-/// [`sift_set_network_conditions`] report, a gesture — blocks until that round trip ends. A
-/// slow server therefore delays the next local search as well as its own half; #182 is the
-/// change that releases the session across the round trip.
+/// **Nothing on the shell's loop waits for it** (#182, #262). The worker holds the session
+/// only for the plan, the store reads, the ingest of what was found and the merge, and lets go
+/// of it for the provider's search request and every envelope fetch (D-122), so the next
+/// keystroke's [`sift_search`], a selection or a gesture waits for a store step at most — never
+/// for a slow server. Each held step finds its account again by identity, so an account removed
+/// while its request was out contributes nothing and its half is reported skipped; and a query
+/// changed meanwhile makes this answer stale, which is never delivered.
 ///
 /// The callback's status is [`SiftStatus::Ok`] with the merged result, or an error with an
 /// empty one where the store refused — the local rows the shell already shows stand. A
@@ -2800,6 +2914,18 @@ pub extern "C" fn sift_run_scheduled(ticket: u64) {
                 deliver_bodies(layer);
                 Ok(())
             }
+            crate::layer::Task::Flushed { layer } => {
+                if layer == 0 {
+                    return Ok(());
+                }
+                // SAFETY: as above.
+                let layer = unsafe { &*(layer as *const Layer) };
+                // A flush lends its adapter, settles intents and may have been refused: the
+                // list and the returned account first, then the answer that reports on them.
+                deliver(layer);
+                deliver_flushes(layer);
+                Ok(())
+            }
             crate::layer::Task::SignedIn { layer } => {
                 if layer == 0 {
                     return Ok(());
@@ -3060,6 +3186,10 @@ fn run_job(layer: &Layer, job: crate::layer::Job) {
         // adapter's conversation is what this job exists for.
         crate::layer::Job::Bodies => {
             sift_alloc::tagged(Subsystem::Adapters, || serve_bodies(layer));
+        }
+        // The queue flush the panel asked for is the wheel's flush, asked for now.
+        crate::layer::Job::Flush(name) => {
+            sift_alloc::tagged(Subsystem::Mutations, || flush_now(layer, &name));
         }
         // **Not under the session, and not reported.** It touches nothing the session holds —
         // the account is already gone — so taking the lock would only make a gesture wait on
@@ -3782,25 +3912,6 @@ pub unsafe extern "C" fn sift_thread_rows(
     }
 }
 
-/// The session, unless the account holding `message` has its adapter out with a job — D-122.
-///
-/// **Refused, never waited for.** Every caller is on the shell's loop and needs the provider,
-/// and the job holding the account may hold it for a sync's whole turn: waiting here is what
-/// froze the window for the length of a sync. The check and the call that follows it are made
-/// under one hold, so the account cannot be lent in between. A message no account holds is
-/// not refused; the call goes on and fails as it would have.
-fn unless_lent(
-    layer: &Layer,
-    message: sift_foundation::identity::LocalId,
-) -> Result<std::sync::MutexGuard<'_, Session>, Refused> {
-    let session = layer.session.lock().map_err(|_| Refused::Failed)?;
-    let owner = session.app().owner_of_stored(message);
-    if owner.is_some_and(|owner| layer.refuse_if_lent(session.app(), &owner)) {
-        return Err(Refused::Busy);
-    }
-    Ok(session)
-}
-
 /// The answer to [`sift_request_document`], delivered on the shell's main loop (D-48).
 ///
 /// `ticket` is the one the request returned. `status` is [`SiftStatus::Ok`] with `document`
@@ -3956,10 +4067,8 @@ pub unsafe extern "C" fn sift_request_attachments(
     }
 }
 
-/// The three requests' one body: issue a ticket, supersede the reader's older request of the
+/// The three reads' one body: issue a ticket, supersede the reader's older request of the
 /// same kind, and either answer at once or queue for whoever has the account (#258).
-///
-/// **The session, then the sinks** — the order every path that takes both takes them in.
 fn request_body(
     layer: &Layer,
     message: SiftId,
@@ -3968,16 +4077,38 @@ fn request_body(
     context: *mut c_void,
 ) -> Result<u64, ()> {
     let id = sift_foundation::identity::LocalId::from_u128(message.to_u128());
+    request(layer, reply, context, |app, ticket| {
+        app.request_body(sift_app::body::Request {
+            ticket,
+            message: id,
+            kind,
+        })
+    })
+}
+
+/// Every request's one body — a read's or a save's: issue a ticket, supersede the reader's
+/// older request of the same kind where the kind supersedes, and let `ask` answer it at once
+/// or queue it for whoever has the account. `ask` says whether it queued.
+///
+/// **The session, then the sinks** — the order every path that takes both takes them in.
+fn request(
+    layer: &Layer,
+    reply: crate::layer::Reply,
+    context: *mut c_void,
+    ask: impl FnOnce(&mut sift_app::App, u64) -> bool,
+) -> Result<u64, ()> {
     let (ticket, queued, answered) = {
         let mut session = layer.session.lock().map_err(|_| ())?;
         let mut sinks = layer.bodies.lock().map_err(|_| ())?;
         sinks.next += 1;
         let ticket = sinks.next;
-        let key = (context as usize, reply.kind());
-        if let Some(older) = sinks.current.insert(key, ticket) {
-            // Still waiting: withdrawn, and answered as failed. Already being served: its
-            // answer is found stale at the hop.
-            session.app_mut().withdraw_body(older);
+        if reply.supersedes() {
+            let key = (context as usize, reply.kind());
+            if let Some(older) = sinks.current.insert(key, ticket) {
+                // Still waiting: withdrawn, and answered as failed. Already being served: its
+                // answer is found stale at the hop.
+                session.app_mut().withdraw_body(older);
+            }
         }
         sinks.sinks.insert(
             ticket,
@@ -3988,11 +4119,7 @@ fn request_body(
         );
         drop(sinks);
         let app = session.app_mut();
-        let queued = app.request_body(sift_app::body::Request {
-            ticket,
-            message: id,
-            kind,
-        });
+        let queued = ask(app, ticket);
         (ticket, queued, app.bodies_answered())
     };
     if queued && !layer.dispatch(crate::layer::Job::Bodies) {
@@ -4047,6 +4174,10 @@ fn deliver_bodies(layer: &Layer) {
         for answer in answered {
             let sink = sinks.sinks.remove(&answer.ticket);
             let current = sink.is_some_and(|sink| {
+                // A save is never stale: the file it wrote is there either way.
+                if !sink.reply.supersedes() {
+                    return true;
+                }
                 let key = (sink.context, sink.reply.kind());
                 let current = sinks.current.get(&key) == Some(&answer.ticket);
                 if current {
@@ -4136,7 +4267,28 @@ fn answer_reader(layer: &Layer, reply: Ready) {
                 SiftRows::new(&rows),
             );
         }
+        (Callback::Save(callback), Ok(Answer::Saved { written, warning })) => {
+            let outcome = SiftSaveOutcome {
+                written,
+                warning: warning_bits(warning),
+            };
+            callback(context, reply.ticket, SiftStatus::Ok, 0, &raw const outcome);
+        }
         // A failure, or — which the queue never produces — an answer of another kind.
+        (Callback::Save(callback), _) => {
+            let status = if status == SiftStatus::Ok {
+                SiftStatus::Failed
+            } else {
+                status
+            };
+            callback(
+                context,
+                reply.ticket,
+                status,
+                retry_after,
+                core::ptr::null(),
+            );
+        }
         (Callback::Document(callback), _) => {
             let status = if status == SiftStatus::Ok {
                 SiftStatus::Failed
@@ -4289,6 +4441,12 @@ pub unsafe extern "C" fn sift_document_withheld(
 /// it was not given, and cannot key an allowance on one that authenticated nothing. Where
 /// there is nothing to key on this **fails**, and the interface must not have offered the
 /// control: `SiftDocument::may_always_allow` is what says so before it is pressed.
+///
+/// **Answered in the call, because it is bounded** (#262). `durable` zero touches memory
+/// only. `durable` non-zero writes one row to the account's own store — a single statement,
+/// keyed on the origin so that a repeat writes nothing — which is the same size of store write
+/// a triage gesture makes to journal its intent before it returns (D-51). Neither reaches a
+/// provider, and the session it takes is held by no job across a round trip (D-122).
 ///
 /// # Safety
 /// `app` must be valid; `token` must point to `token_len` bytes of UTF-8.
@@ -4503,7 +4661,7 @@ pub struct SiftSavePlan<'a> {
     pub declared_size: u64,
 }
 
-/// Resolve where an attachment would be written. **Writes nothing.**
+/// Resolve where an attachment would be written. **Writes nothing, and asks no provider.**
 ///
 /// Two calls rather than one, because the requirement is that the exact path be shown
 /// *before* the write. One call that saved and then reported would satisfy every test and
@@ -4511,6 +4669,13 @@ pub struct SiftSavePlan<'a> {
 ///
 /// The directory is the user's and comes from the platform's own chooser; Sift decides only
 /// the name, and decides it under NFR-53.
+///
+/// **Read from the structure the message's open document holds** (#262): a shell lists
+/// attachments under the body it drew, so that structure is in hand whenever Save can be
+/// pressed, and nothing here reaches a provider. A message with no open document fails. What
+/// is left is bounded and local — the directory checked, and at most the disambiguation
+/// bound's name probes inside it — which is why this one is answered in the call rather than
+/// through a request.
 ///
 /// # Safety
 /// `app` and `out` must be valid; `part` and `directory` must point to their lengths in UTF-8.
@@ -4530,10 +4695,10 @@ pub unsafe extern "C" fn sift_plan_attachment_save(
             let part = borrowed(part, part_len)?;
             let directory = borrowed(directory, directory_len)?;
             let plan = {
-                let mut session = layer.session.lock().map_err(|_| ())?;
+                let session = layer.session.lock().map_err(|_| ())?;
                 session
-                    .app_mut()
-                    .plan_attachment_save(
+                    .app()
+                    .plan_opened_attachment_save(
                         sift_foundation::identity::LocalId::from_u128(message.to_u128()),
                         part,
                         std::path::Path::new(directory),
@@ -4564,7 +4729,7 @@ pub unsafe extern "C" fn sift_plan_attachment_save(
 }
 
 /// What a completed save wrote, and what the bytes turned out to be.
-#[derive(Debug)]
+#[derive(Debug, Clone, Copy)]
 #[repr(C)]
 pub struct SiftSaveOutcome {
     pub written: u64,
@@ -4573,49 +4738,64 @@ pub struct SiftSaveOutcome {
     pub warning: u32,
 }
 
-/// Fetch the part and write it to the planned path.
+/// The answer to [`sift_request_attachment_save`]: as [`SiftDocumentCallback`], with what was
+/// written, valid for the callback only (D-66). Null unless `Ok`.
+///
+/// **A save is never superseded.** Each is a file somebody confirmed by its path, so a second
+/// save from the same context does not make the first stale, and every save is answered with
+/// what it did.
+pub type SiftSaveCallback = extern "C" fn(
+    context: *mut c_void,
+    ticket: u64,
+    status: SiftStatus,
+    retry_after_millis: u64,
+    outcome: *const SiftSaveOutcome,
+);
+
+/// Fetch the planned part and write it to the planned path (#262).
+///
+/// **Returns at once, and never waits on a provider or a disk.** The save is queued like a
+/// body ([`sift_request_document`]): whoever has the account serves it — a sync between its
+/// pages, through the conversation it has open, or the worker borrowing the account for it
+/// alone — and both the fetch and the write are made with the session let go of. It is never
+/// refused as busy. The answer arrives through `callback`, on the shell's main loop, exactly
+/// once for the ticket written to `ticket`: `Ok` with what was written, `Throttled` with the
+/// provider's delay, or `Failed`.
 ///
 /// **Nothing is overwritten**, and that is held at the syscall rather than by a check — a
 /// check before a write is a race, and the file that appears between the two is the one
 /// somebody cared about.
 ///
-/// The plan is consumed, so one plan writes one file. A shell that wants a second copy asks
-/// for a second plan, which resolves a second path.
+/// The plan is consumed by this call, so one plan writes at most one file. A shell that wants
+/// a second copy, or to try again after a failure, asks for a second plan, which resolves — and
+/// shows — a second path.
 ///
 /// # Safety
-/// `app` and `out` must be valid.
+/// `app` and `ticket` must be valid; `context` must stay valid until the callback for this
+/// ticket has returned.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn sift_write_attachment(
+pub unsafe extern "C" fn sift_request_attachment_save(
     app: *mut SiftApp,
     plan: u64,
-    out: *mut SiftSaveOutcome,
+    callback: SiftSaveCallback,
+    context: *mut c_void,
+    ticket: *mut u64,
 ) -> SiftStatus {
     unsafe {
-        crate::barrier::guard_out_or_busy(out, || {
+        guard_out(ticket, || {
             let layer = layer(app).ok_or(())?;
-            let handle = plan;
             let plan = layer
                 .plans
                 .lock()
                 .map_err(|_| ())?
-                .remove(&handle)
+                .remove(&plan)
                 .ok_or(())?;
-            // The bytes come from the provider — see `unless_lent` (D-122). A refused
-            // write keeps its plan, so asking again writes the path that was shown.
-            let mut session = match unless_lent(layer, plan.message) {
-                Ok(session) => session,
-                Err(refused) => {
-                    if let Ok(mut plans) = layer.plans.lock() {
-                        plans.insert(handle, plan);
-                    }
-                    return Err(refused);
-                }
-            };
-            let (written, warning) = session.app_mut().write_attachment(&plan).map_err(|_| ())?;
-            Ok(SiftSaveOutcome {
-                written,
-                warning: warning_bits(warning),
-            })
+            request(
+                layer,
+                crate::layer::Reply::Save(callback),
+                context,
+                |app, ticket| app.request_save(ticket, plan),
+            )
         })
     }
 }
@@ -4830,6 +5010,9 @@ pub unsafe extern "C" fn sift_resource_begin(
 ) -> SiftStatus {
     unsafe {
         guard_out(out_mime, || {
+            // #262: blocking by contract, so never on the shell's loop. Inside the guard, so
+            // a debug build's panic is a status rather than an unwind across the boundary.
+            sift_foundation::shell_loop::assert_off("sift_resource_begin");
             let fetching = fetching(stream)?;
             let Fetching::Granted(grant) = core::mem::replace(fetching, Fetching::Finished) else {
                 return Err(());
@@ -4861,6 +5044,8 @@ pub unsafe extern "C" fn sift_resource_read(
 ) -> SiftStatus {
     unsafe {
         guard_out(out_len, || {
+            // #262: as `sift_resource_begin`.
+            sift_foundation::shell_loop::assert_off("sift_resource_read");
             if buf.is_null() || buf_len == 0 {
                 return Err(());
             }
@@ -6309,6 +6494,8 @@ mod tests {
         /// Media type, file name, display name and warning bits — the strings copied, because
         /// the rows are the callback's alone.
         attachments: Vec<(String, String, String, u32)>,
+        /// What a save wrote: its byte count and its warning bits.
+        saved: Option<(u64, u32)>,
     }
 
     /// The answers one test's requests were given — the callbacks' context, per test.
@@ -6353,6 +6540,91 @@ mod tests {
             document: None,
             source: None,
             attachments: Vec::new(),
+            saved: None,
+        }
+    }
+
+    extern "C" fn heard_save(
+        context: *mut c_void,
+        ticket: u64,
+        status: SiftStatus,
+        retry_after: u64,
+        outcome: *const SiftSaveOutcome,
+    ) {
+        let mut heard = answer(ticket, status, retry_after);
+        // SAFETY: non-null only with `Ok`, and valid for this callback.
+        heard.saved = (!outcome.is_null()).then(|| {
+            let outcome = unsafe { &*outcome };
+            (outcome.written, outcome.warning)
+        });
+        Heard::push(context, heard);
+    }
+
+    fn ask_save(app: *mut SiftApp, plan: u64, heard: &'static Heard) -> (SiftStatus, u64) {
+        let mut ticket = 0;
+        let status = unsafe {
+            sift_request_attachment_save(app, plan, heard_save, heard.context(), &raw mut ticket)
+        };
+        (status, ticket)
+    }
+
+    /// Run `work` on a thread that is not the shell's loop — where a job runs — and wait for
+    /// it. A test drives a job's steps by hand, and #262's guard fails any provider round
+    /// trip made on the thread that initialized the layer.
+    fn as_a_job<R: Send>(work: impl FnOnce() -> R + Send) -> R {
+        std::thread::scope(|scope| scope.spawn(work).join().expect("the job's thread"))
+    }
+
+    /// What one flush was answered with.
+    #[derive(Debug, Clone, Copy)]
+    struct FlushHeard {
+        ticket: u64,
+        status: SiftStatus,
+        flush: Option<SiftFlush>,
+    }
+
+    #[derive(Default)]
+    struct Flushes(std::sync::Mutex<Vec<FlushHeard>>);
+
+    extern "C" fn heard_flush(
+        context: *mut c_void,
+        ticket: u64,
+        status: SiftStatus,
+        flush: *const SiftFlush,
+    ) {
+        // SAFETY: the context is a test's leaked `Flushes`; `flush` is valid for this callback.
+        let flushes = unsafe { &*context.cast::<Flushes>() };
+        let flush = (!flush.is_null()).then(|| unsafe { *flush });
+        flushes.0.lock().expect("flushes").push(FlushHeard {
+            ticket,
+            status,
+            flush,
+        });
+    }
+
+    fn ask_flush(app: *mut SiftApp, name: &str, flushes: &'static Flushes) -> u64 {
+        let mut ticket = 0;
+        assert_eq!(
+            unsafe {
+                sift_request_flush(
+                    app,
+                    name.as_ptr(),
+                    name.len(),
+                    heard_flush,
+                    core::ptr::from_ref(flushes).cast_mut().cast(),
+                    &raw mut ticket,
+                )
+            },
+            SiftStatus::Ok
+        );
+        ticket
+    }
+
+    impl Flushes {
+        fn take(&self, ticket: u64) -> Option<FlushHeard> {
+            let mut heard = self.0.lock().expect("flushes");
+            let at = heard.iter().position(|f| f.ticket == ticket)?;
+            Some(heard.remove(at))
         }
     }
 
@@ -6973,8 +7245,41 @@ mod tests {
         let _ = unsafe { sift_shutdown(app) };
     }
 
+    /// Plan a save of `part` of `message` into `directory`, as the bar does once the person
+    /// chose one.
+    fn plan_save(
+        app: *mut SiftApp,
+        message: SiftId,
+        part: &str,
+        directory: &str,
+    ) -> (SiftStatus, SiftSavePlan<'static>) {
+        let mut plan = SiftSavePlan {
+            plan: 0,
+            final_path: SiftStr::null(),
+            renamed: 0,
+            declared_size: 0,
+        };
+        let status = unsafe {
+            sift_plan_attachment_save(
+                app,
+                message,
+                part.as_ptr(),
+                part.len(),
+                directory.as_ptr(),
+                directory.len(),
+                &raw mut plan,
+            )
+        };
+        (status, plan)
+    }
+
     /// NFR-53: the exact final path is resolved and shown **before** the write, and the write
     /// takes the plan rather than a path — so what is written is what was shown.
+    ///
+    /// #262: the plan is read from the open document's structure and asks no provider, and
+    /// the write is **asked, not made** — the call returns a ticket, the fetch and the write
+    /// happen on the worker (a round trip on this thread, the shell's loop, would fail the
+    /// guard), and the answer arrives through the callback.
     #[test]
     fn planning_a_save_writes_nothing_and_naming_the_plan_is_what_writes() {
         let directory = scratch();
@@ -6983,26 +7288,12 @@ mod tests {
         let part = "2";
         let path = directory.to_str().expect("utf-8");
 
-        let mut plan = SiftSavePlan {
-            plan: 0,
-            final_path: SiftStr::null(),
-            renamed: 0,
-            declared_size: 0,
-        };
-        assert_eq!(
-            unsafe {
-                sift_plan_attachment_save(
-                    app,
-                    message,
-                    part.as_ptr(),
-                    part.len(),
-                    path.as_ptr(),
-                    path.len(),
-                    &raw mut plan,
-                )
-            },
-            SiftStatus::Ok
-        );
+        // Nothing open, so no structure in hand, and no provider is asked for one.
+        assert_eq!(plan_save(app, message, part, path).0, SiftStatus::Failed);
+
+        let _document = open(app, message);
+        let (status, plan) = plan_save(app, message, part, path);
+        assert_eq!(status, SiftStatus::Ok);
         let shown = text(plan.final_path);
         assert!(shown.ends_with("invoicefdp.exe"), "{shown}");
         assert_eq!(plan.renamed, 1, "the name was derived, and it says so");
@@ -7012,14 +7303,12 @@ mod tests {
             "planning wrote a file"
         );
 
-        let mut outcome = SiftSaveOutcome {
-            written: 0,
-            warning: 0,
-        };
-        assert_eq!(
-            unsafe { sift_write_attachment(app, plan.plan, &raw mut outcome) },
-            SiftStatus::Ok
-        );
+        let heard: &'static Heard = Box::leak(Box::default());
+        let (status, ticket) = ask_save(app, plan.plan, heard);
+        assert_eq!(status, SiftStatus::Ok);
+        let saved = heard.answer(app, ticket);
+        assert_eq!(saved.status, SiftStatus::Ok);
+        let (written, warning) = saved.saved.expect("an outcome with Ok");
         assert_eq!(
             std::fs::read(std::path::Path::new(&shown))
                 .expect("written")
@@ -7027,14 +7316,12 @@ mod tests {
             Some(b"MZ".as_slice()),
             "written to exactly the path that was shown"
         );
+        assert!(written > 0);
         // The content is the fourth source, and it only exists once the bytes are here.
-        assert_ne!(outcome.warning & SIFT_WARN_DECLARED, 0);
+        assert_ne!(warning & SIFT_WARN_DECLARED, 0);
 
         // The plan is consumed: one plan writes one file, so a repeat cannot overwrite it.
-        assert_eq!(
-            unsafe { sift_write_attachment(app, plan.plan, &raw mut outcome) },
-            SiftStatus::Failed
-        );
+        assert_eq!(ask_save(app, plan.plan, heard).0, SiftStatus::Failed);
         let _ = unsafe { sift_shutdown(app) };
     }
 
@@ -8009,9 +8296,10 @@ mod tests {
             )
         };
         // Two sign-ins over the recorded corpus, whose profile names one mailbox — the path
-        // `sift_complete_authorization` takes once the token exchange is done.
-        {
-            let layer = unsafe { layer(app) }.expect("a layer");
+        // `sift_complete_authorization` takes once the token exchange is done. On a job's
+        // thread, because adding one asks its provider for the mailbox's address.
+        let layer = unsafe { layer(app) }.expect("a layer");
+        as_a_job(|| {
             let mut session = layer.session.lock().expect("the session");
             // The kind the corpus is recorded from: the register's first.
             let kind = sift_app::authorize::offered(|_| true)
@@ -8024,7 +8312,7 @@ mod tests {
                     .add_provider_account(name, kind, sift_app::authorize::replayed())
                     .expect("added");
             }
-        }
+        });
         assert_eq!(same("work again"), (SiftStatus::Ok, "work".to_owned()));
 
         // The recorded corpus added as itself is not a sign-in, and says nothing.
@@ -8209,22 +8497,15 @@ mod tests {
         );
         assert_eq!(do_action(app, "message.archive"), SiftStatus::Ok);
 
-        let mut flushed = SiftFlush {
-            authorized: 1,
-            held: 0,
-            issued: 0,
-            applied: 0,
-            refused: 0,
-            deferred: 0,
-            reconciling: 0,
-            quarantined: 0,
-            queued: 0,
-            failed: 0,
-        };
-        assert_eq!(
-            unsafe { sift_flush_account(app, name.as_ptr(), name.len(), &raw mut flushed) },
-            SiftStatus::Ok
-        );
+        // #262: asked, not made — the flush runs on the worker and is answered on the hop.
+        let flushes: &'static Flushes = Box::leak(Box::default());
+        let ticket = ask_flush(app, name, flushes);
+        settle(app);
+        let answered = flushes.take(ticket).expect("the flush was answered");
+        assert_eq!(answered.status, SiftStatus::Ok);
+        let flushed = answered
+            .flush
+            .expect("an answer with Ok carries its counts");
         assert_eq!(
             flushed.authorized, 0,
             "an account is added watching, so the one step that cannot be taken back is the \
@@ -9119,9 +9400,6 @@ mod tests {
     /// The accounts `account_returned` named, in order, for the test that reads them.
     type Returned = std::sync::Mutex<Vec<u128>>;
 
-    /// One entry point, driven with the message and the save plan it may need.
-    type Call = fn(*mut SiftApp, SiftId, u64) -> SiftStatus;
-
     extern "C" fn record_returned(context: *mut c_void, account: SiftId) {
         // SAFETY: the context is the test's own `Returned`, which is leaked and outlives the
         // layer.
@@ -9130,15 +9408,15 @@ mod tests {
     }
 
     /// #233, D-122 — while a job has an account's adapter out, no call the shell makes on its
-    /// loop waits for it. The two that still need the provider on that loop — a save and the
-    /// panel's flush — are refused as busy at once; a call that needs no provider goes ahead;
-    /// and once the adapter is back, the hop that follows names the account through
-    /// `account_returned`, once, and asking again succeeds.
+    /// loop waits for it.
     ///
-    /// #258 — and a body, a source or an attachment list asked for meanwhile is **queued
-    /// behind the job rather than refused**: each request returns at once, nothing borrows the
-    /// account out from under the job, and the job answers all three between two of its steps
-    /// through the adapter it already has, while it still has it.
+    /// #258, #262 — a body, a source, an attachment list and a save asked for meanwhile are
+    /// **queued behind the job rather than refused**: each request returns at once, nothing
+    /// borrows the account out from under the job, and the job answers all four between two of
+    /// its steps through the adapter it already has, while it still has it. The panel's flush
+    /// returns at once too; on the worker it finds the account lent and is answered busy rather
+    /// than queued behind the job's conversation, and once the adapter is back the hop that
+    /// follows names the account through `account_returned`, once, and asking again succeeds.
     #[test]
     fn no_call_on_the_shells_loop_waits_for_an_account_that_is_lent() {
         ephemeral();
@@ -9162,7 +9440,11 @@ mod tests {
             unsafe { sift_initialize(host, init, &raw mut app) },
             SiftStatus::Ok
         );
-        let message = ordinary_message(app);
+        let ends = synced_ends(app);
+        let message = SiftId::from_u128(ends.newest);
+        // The corpus's oldest message is the one whose attachment was recorded.
+        let attached = SiftId::from_u128(ends.oldest);
+        let directory = scratch();
         let name = "mail";
         let layer = unsafe { layer(app) }.expect("a live layer");
         let identity = {
@@ -9184,16 +9466,17 @@ mod tests {
             open.lent = true;
             open.adapter.take().expect("an adapter")
         };
-        // A plan resolved before the job began, so the write below has one to consume.
+        // A plan resolved before the job began, so the save below has one to consume.
         let plan = 4_000_000_001_u64;
+        let path = directory.join("saved-during-a-sync.pdf");
         layer.plans.lock().expect("plans").insert(
             plan,
             sift_app::attachment::SavePlan {
-                message: sift_foundation::identity::LocalId::from_u128(message.to_u128()),
+                message: sift_foundation::identity::LocalId::from_u128(attached.to_u128()),
                 part: "2".to_owned(),
                 media_type: "application/pdf".to_owned(),
-                file_name: "never-written.pdf".to_owned(),
-                final_path: std::path::PathBuf::from("/nonexistent/never-written.pdf"),
+                file_name: "saved-during-a-sync.pdf".to_owned(),
+                final_path: path.clone(),
                 renamed: false,
                 declared_size: 1,
             },
@@ -9201,7 +9484,7 @@ mod tests {
 
         let handle = app as usize;
 
-        // #258: the three body requests return at once and are queued, not refused.
+        // #258, #262: the four requests return at once and are queued, not refused.
         let heard: &'static Heard = Box::leak(Box::default());
         let tickets = {
             let (asked, asking) = std::sync::mpsc::channel();
@@ -9216,6 +9499,7 @@ mod tests {
                     ask_document(app, message, 0, 0, heard),
                     ask_source(app, message, heard),
                     ask_attachments(app, message, heard),
+                    ask_save(app, plan, heard).1,
                 ]);
             });
             asking
@@ -9242,12 +9526,17 @@ mod tests {
             );
             assert!(session.app().bodies_pending());
         }
-        // Between two of the job's held steps, the job serves them through its own adapter.
-        let served = sift_app::App::serve_bodies_held(
-            &mut crate::layer::Held::new(layer),
-            Some((identity, adapter.as_ref())),
-        );
-        assert_eq!(served, 3);
+        assert!(!path.exists(), "the save wrote before the job reached it");
+        // Between two of the job's held steps, the job serves them through its own adapter —
+        // on the job's thread, as a job does.
+        let (served, adapter) = as_a_job(move || {
+            let served = sift_app::App::serve_bodies_held(
+                &mut crate::layer::Held::new(layer),
+                Some((identity, adapter.as_ref())),
+            );
+            (served, adapter)
+        });
+        assert_eq!(served, 4);
         for ticket in tickets {
             assert_eq!(
                 heard.take(ticket).expect("answered by the job").status,
@@ -9255,6 +9544,7 @@ mod tests {
                 "ticket {ticket} was not answered"
             );
         }
+        assert!(path.exists(), "the save the job served wrote nothing");
         {
             let session = layer.session.lock().expect("session");
             let open = session
@@ -9269,33 +9559,24 @@ mod tests {
             );
         }
 
-        let calls: [(&str, Call); 2] = [
-            ("sift_write_attachment", |app, _, plan| {
-                let mut out = SiftSaveOutcome {
-                    written: 0,
-                    warning: 0,
-                };
-                unsafe { sift_write_attachment(app, plan, &raw mut out) }
-            }),
-            ("sift_flush_account", |app, _, _| {
-                let name = "mail";
-                let mut out = core::mem::MaybeUninit::uninit();
-                unsafe { sift_flush_account(app, name.as_ptr(), name.len(), out.as_mut_ptr()) }
-            }),
-        ];
-        for (entry, call) in calls {
-            let (answered, answer) = std::sync::mpsc::channel();
-            std::thread::spawn(move || {
-                let _ = answered.send(call(handle as *mut SiftApp, message, plan));
-            });
-            let status = answer
-                .recv_timeout(std::time::Duration::from_secs(1))
-                .unwrap_or_else(|_| panic!("{entry} waited for the account that is lent"));
-            assert_eq!(status, SiftStatus::Busy, "{entry} was not refused as busy");
-        }
-        assert!(
-            layer.plans.lock().expect("plans").contains_key(&plan),
-            "a refused write consumed its plan, so asking again would have nothing to write"
+        // The panel's flush is asked for and returns at once; the worker finds the account
+        // lent and answers busy rather than waiting for the job.
+        let flushes: &'static Flushes = Box::leak(Box::default());
+        let (asked, asking) = std::sync::mpsc::channel();
+        let at = core::ptr::from_ref(flushes) as usize;
+        std::thread::spawn(move || {
+            // SAFETY: leaked above, so it outlives the thread.
+            let flushes: &'static Flushes = unsafe { &*(at as *const Flushes) };
+            let _ = asked.send(ask_flush(handle as *mut SiftApp, "mail", flushes));
+        });
+        let ticket = asking
+            .recv_timeout(std::time::Duration::from_secs(1))
+            .expect("asking for a flush waited for the account that is lent");
+        settle(app);
+        assert_eq!(
+            flushes.take(ticket).expect("the flush was answered").status,
+            SiftStatus::Busy,
+            "a flush of a lent account was not answered busy"
         );
         assert!(
             returns_promptly(move || {
@@ -9366,7 +9647,7 @@ mod tests {
         // answer waits in the application for the hop, as it does between the worker and the
         // shell's loop.
         let older = ask_document(app, message, 0, 0, heard);
-        {
+        let adapter = as_a_job(move || {
             let mut session = layer.session.lock().expect("session");
             assert_eq!(
                 sift_app::App::serve_bodies_held(
@@ -9375,6 +9656,10 @@ mod tests {
                 ),
                 1
             );
+            adapter
+        });
+        {
+            let mut session = layer.session.lock().expect("session");
             assert_eq!(session.app().resources.live_documents(), 1);
             // The fetch kept the body; forgotten here so the newer request waits for the job as
             // the older did, rather than being answered from the cache at once.
@@ -9411,10 +9696,12 @@ mod tests {
         }
 
         // The newer one is answered with its own document.
-        sift_app::App::serve_bodies_held(
-            &mut crate::layer::Held::new(layer),
-            Some((identity, adapter.as_ref())),
-        );
+        as_a_job(move || {
+            sift_app::App::serve_bodies_held(
+                &mut crate::layer::Held::new(layer),
+                Some((identity, adapter.as_ref())),
+            );
+        });
         let fresh = heard.take(newer).expect("the newer request was answered");
         assert_eq!(fresh.status, SiftStatus::Ok);
         assert!(fresh.document.is_some());
@@ -9727,6 +10014,411 @@ mod tests {
         // diff against the folder's.
         assert_eq!(show(account, 0), Some(whole));
 
+        let _ = unsafe { sift_shutdown(app) };
+    }
+
+    /// An adapter that stops inside the round trips a test names until the test lets it go —
+    /// a slow provider, held at the one moment that matters — and otherwise is the account's
+    /// own.
+    struct Gated {
+        inner: sift_app::Live,
+        gates: &'static [&'static str],
+        entered: std::sync::mpsc::Sender<&'static str>,
+        release: std::sync::Mutex<std::sync::mpsc::Receiver<()>>,
+    }
+
+    impl Gated {
+        /// Put a gate in front of `account`'s adapter: the receiver hears each gated round trip
+        /// begin, and the sender lets one finish.
+        fn install(
+            layer: &Layer,
+            account: &str,
+            gates: &'static [&'static str],
+        ) -> (
+            std::sync::mpsc::Receiver<&'static str>,
+            std::sync::mpsc::Sender<()>,
+        ) {
+            let (entered, entering) = std::sync::mpsc::channel();
+            let (release, releasing) = std::sync::mpsc::channel();
+            let mut session = layer.session.lock().expect("session");
+            let open = session.app_mut().account(account).expect("open");
+            let inner = open.adapter.take().expect("an adapter");
+            open.adapter = Some(Box::new(Self {
+                inner,
+                gates,
+                entered,
+                release: std::sync::Mutex::new(releasing),
+            }));
+            (entering, release)
+        }
+
+        fn hold(&self, what: &'static str) {
+            if self.gates.contains(&what) {
+                let _ = self.entered.send(what);
+                // Bounded, so a test that never lets go fails rather than hangs.
+                let _ = self
+                    .release
+                    .lock()
+                    .expect("gate")
+                    .recv_timeout(std::time::Duration::from_secs(30));
+            }
+        }
+    }
+
+    impl sift_provider::erased::ErasedAdapter for Gated {
+        fn capabilities(&self) -> &sift_provider::capability::Capabilities {
+            self.inner.capabilities()
+        }
+        fn enumerate_folders(
+            &self,
+        ) -> Result<Vec<sift_provider::adapter::RemoteFolder>, sift_provider::erased::ProviderError>
+        {
+            self.inner.enumerate_folders()
+        }
+        fn delta(
+            &self,
+            folder: &sift_provider::adapter::RemoteFolderId,
+            cursor: Option<&sift_provider::adapter::Cursor>,
+        ) -> Result<sift_provider::adapter::Delta, sift_provider::erased::ProviderError> {
+            self.inner.delta(folder, cursor)
+        }
+        fn fetch_envelopes(
+            &self,
+            ids: &[sift_provider::adapter::RemoteMessageId],
+        ) -> Result<Vec<sift_provider::adapter::Envelope>, sift_provider::erased::ProviderError>
+        {
+            self.inner.fetch_envelopes(ids)
+        }
+        fn structure(
+            &self,
+            id: &sift_provider::adapter::RemoteMessageId,
+        ) -> Result<Vec<sift_provider::adapter::PartDescriptor>, sift_provider::erased::ProviderError>
+        {
+            self.inner.structure(id)
+        }
+        fn fetch_part(
+            &self,
+            id: &sift_provider::adapter::RemoteMessageId,
+            part: &str,
+        ) -> Result<Vec<u8>, sift_provider::erased::ProviderError> {
+            self.hold("fetch_part");
+            self.inner.fetch_part(id, part)
+        }
+        fn fetch_source(
+            &self,
+            id: &sift_provider::adapter::RemoteMessageId,
+        ) -> Result<Option<Vec<u8>>, sift_provider::erased::ProviderError> {
+            self.inner.fetch_source(id)
+        }
+        fn authentication(
+            &self,
+            id: &sift_provider::adapter::RemoteMessageId,
+        ) -> Result<
+            sift_provider::adapter::AuthenticationReport,
+            sift_provider::erased::ProviderError,
+        > {
+            self.inner.authentication(id)
+        }
+        fn apply(
+            &self,
+            batch: &[sift_provider::adapter::WireMutation],
+        ) -> Result<
+            Vec<sift_provider::adapter::MutationOutcome>,
+            sift_provider::erased::ProviderError,
+        > {
+            self.hold("apply");
+            self.inner.apply(batch)
+        }
+        fn watch(
+            &self,
+            folders: &[sift_provider::adapter::RemoteFolderId],
+        ) -> Result<(), sift_provider::erased::ProviderError> {
+            self.inner.watch(folders)
+        }
+        fn search(
+            &self,
+            terms: &[sift_provider::adapter::SearchTerm],
+            limit: usize,
+        ) -> Result<
+            Vec<sift_provider::adapter::RemoteMessageId>,
+            sift_provider::erased::ProviderError,
+        > {
+            self.hold("search");
+            self.inner.search(terms, limit)
+        }
+        fn present_credential(&self, secret: &str) {
+            self.inner.present_credential(secret);
+        }
+        fn mailbox_address(&self) -> Result<Option<String>, sift_provider::erased::ProviderError> {
+            self.inner.mailbox_address()
+        }
+        fn wire_bytes(&self) -> (u64, u64) {
+            self.inner.wire_bytes()
+        }
+    }
+
+    /// Wait for the gated round trip to begin — the worker is inside the provider now.
+    fn entered(entering: &std::sync::mpsc::Receiver<&'static str>, what: &str) {
+        assert_eq!(
+            entering
+                .recv_timeout(std::time::Duration::from_secs(10))
+                .expect("the round trip never began"),
+            what
+        );
+    }
+
+    /// One call a shell makes on its loop, driven with a message.
+    type LoopCall = fn(*mut SiftApp, SiftId) -> SiftStatus;
+
+    /// #262, #182, D-122 — a server search lets go of the session across its provider round
+    /// trip. While the worker is inside the provider's search, every call the shell's loop makes
+    /// that takes the session — the next keystroke's local search, a selection, a thread, a
+    /// query check, a gesture — returns at once.
+    ///
+    /// And correctness holds across the gap: a local search made meanwhile supersedes the
+    /// server half, whose answer is then never delivered; and an account removed while its
+    /// request was out contributes nothing and is written to by nothing, its half reported as
+    /// not completed rather than failing the search.
+    #[test]
+    fn a_server_search_lets_go_of_the_session_across_its_round_trip() {
+        let app = start(run_inline, ignored_root());
+        let message = hostile_message(app);
+        let layer = unsafe { layer(app) }.expect("a live layer");
+        let (entering, release) = Gated::install(layer, "mail", &["search"]);
+        let answers: &'static Answers = Box::leak(Box::default());
+
+        // The query changes while the provider is being asked.
+        let _ = ask_server(app, "quokka", answers);
+        entered(&entering, "search");
+        let handle = app as usize;
+        let calls: [(&str, LoopCall); 6] = [
+            ("sift_search", |app, _| {
+                let query = "quokka";
+                let mut out = core::mem::MaybeUninit::uninit();
+                unsafe {
+                    sift_search(
+                        app,
+                        query.as_ptr(),
+                        query.len(),
+                        SiftId::from_u128(0),
+                        0,
+                        20,
+                        out.as_mut_ptr(),
+                    )
+                }
+            }),
+            ("sift_select", |app, message| unsafe {
+                sift_select(app, &raw const message, 1)
+            }),
+            ("sift_thread_rows", |app, message| {
+                let mut out = core::mem::MaybeUninit::uninit();
+                unsafe { sift_thread_rows(app, message, 10, out.as_mut_ptr()) }
+            }),
+            ("sift_check_query", |app, _| {
+                let query = "from:alice";
+                let mut out = core::mem::MaybeUninit::uninit();
+                unsafe { sift_check_query(app, query.as_ptr(), query.len(), out.as_mut_ptr()) }
+            }),
+            ("sift_invoke_action", |app, _| {
+                do_action(app, "message.mark-read")
+            }),
+            ("sift_message_row", |app, message| {
+                let mut out = core::mem::MaybeUninit::uninit();
+                unsafe { sift_message_row(app, message, out.as_mut_ptr()) }
+            }),
+        ];
+        for (entry, call) in calls {
+            assert!(
+                returns_promptly(move || {
+                    let _ = call(handle as *mut SiftApp, message);
+                }),
+                "{entry} waited for a server search's round trip"
+            );
+        }
+        release.send(()).expect("released");
+        settle(app);
+        assert!(
+            answers.lock().expect("answers").is_empty(),
+            "an answer to a query superseded during its round trip was delivered"
+        );
+
+        // The account goes while the provider is being asked.
+        let account = {
+            let session = layer.session.lock().expect("session");
+            session
+                .app()
+                .accounts()
+                .find(|(n, _)| n.as_str() == "mail")
+                .expect("the account")
+                .1
+                .id
+                .as_u128()
+        };
+        let generation = ask_server(app, "quokka", answers);
+        entered(&entering, "search");
+        assert!(
+            returns_promptly(move || {
+                assert_eq!(
+                    unsafe {
+                        sift_forget_account(handle as *mut SiftApp, SiftId::from_u128(account))
+                    },
+                    SiftStatus::Ok
+                );
+            }),
+            "removing an account waited for its search's round trip"
+        );
+        release.send(()).expect("released");
+        settle(app);
+        let answers = answers.lock().expect("answers");
+        assert_eq!(answers.len(), 1, "{answers:?}");
+        assert_eq!(answers[0].generation, generation);
+        assert_eq!(answers[0].status, SiftStatus::Ok, "{answers:?}");
+        assert_eq!(
+            answers[0].rows, 0,
+            "the removed account's mail was answered"
+        );
+        assert_eq!(answers[0].failed, 1, "{answers:?}");
+        assert!(
+            layer
+                .session
+                .lock()
+                .expect("session")
+                .app()
+                .accounts()
+                .next()
+                .is_none(),
+            "the search brought the removed account back"
+        );
+        let _ = unsafe { sift_shutdown(app) };
+    }
+
+    /// #262 — the runtime panel's flush is asked, not made: the call returns at once, the
+    /// round trip runs on the worker with the session let go of, and the answer — with its
+    /// counts — arrives on the hop.
+    #[test]
+    fn a_flush_returns_at_once_and_is_answered_on_the_hop() {
+        let app = start(run_inline, ignored_root());
+        let name = "mail";
+        let message = hostile_message(app);
+        assert_eq!(
+            unsafe { sift_set_writes_enabled(app, name.as_ptr(), name.len(), 1) },
+            SiftStatus::Ok
+        );
+        assert_eq!(
+            unsafe { sift_select(app, &raw const message, 1) },
+            SiftStatus::Ok
+        );
+        assert_eq!(do_action(app, "message.archive"), SiftStatus::Ok);
+        let layer = unsafe { layer(app) }.expect("a live layer");
+        let (entering, release) = Gated::install(layer, name, &["apply"]);
+
+        let flushes: &'static Flushes = Box::leak(Box::default());
+        let ticket = ask_flush(app, name, flushes);
+        entered(&entering, "apply");
+        // The provider is being asked. Nothing has been answered, and the session is free.
+        assert!(
+            flushes.take(ticket).is_none(),
+            "answered before it was sent"
+        );
+        let handle = app as usize;
+        assert!(
+            returns_promptly(move || {
+                let live = unsafe { super::layer(handle as *mut SiftApp) }.expect("a live layer");
+                drop(live.session.lock().expect("session"));
+            }),
+            "the flush held the session across its round trip"
+        );
+        release.send(()).expect("released");
+        settle(app);
+        let answered = flushes.take(ticket).expect("the flush was answered");
+        assert_eq!(answered.status, SiftStatus::Ok);
+        let flushed = answered
+            .flush
+            .expect("an answer with Ok carries its counts");
+        assert_eq!(flushed.authorized, 1);
+        assert_eq!(flushed.issued, 1, "the archive was not sent");
+        let _ = unsafe { sift_shutdown(app) };
+    }
+
+    /// #262 — a save of an attachment returns before the part is fetched: the worker is held
+    /// inside the fetch, the call has already returned, the session is free, and nothing is on
+    /// disk until the provider answers. Then the file is written and the answer arrives.
+    #[test]
+    fn a_save_returns_before_its_fetch_and_is_written_off_the_loop() {
+        let directory = scratch();
+        let app = start(run_inline, ignored_root());
+        let message = hostile_message(app);
+        let _document = open(app, message);
+        let (status, plan) = plan_save(app, message, "2", directory.to_str().expect("utf-8"));
+        assert_eq!(status, SiftStatus::Ok);
+        let shown = std::path::PathBuf::from(text(plan.final_path));
+        let layer = unsafe { layer(app) }.expect("a live layer");
+        let (entering, release) = Gated::install(layer, "mail", &["fetch_part"]);
+
+        let heard: &'static Heard = Box::leak(Box::default());
+        let (status, ticket) = ask_save(app, plan.plan, heard);
+        assert_eq!(status, SiftStatus::Ok);
+        entered(&entering, "fetch_part");
+        assert!(
+            heard.take(ticket).is_none(),
+            "answered before it was fetched"
+        );
+        assert!(!shown.exists(), "written before the part arrived");
+        let handle = app as usize;
+        assert!(
+            returns_promptly(move || {
+                let live = unsafe { super::layer(handle as *mut SiftApp) }.expect("a live layer");
+                drop(live.session.lock().expect("session"));
+            }),
+            "the save held the session across its fetch"
+        );
+        release.send(()).expect("released");
+        let saved = heard.answer(app, ticket);
+        assert_eq!(saved.status, SiftStatus::Ok);
+        assert!(shown.exists(), "the shown path was not written");
+        let _ = unsafe { sift_shutdown(app) };
+    }
+
+    /// #262's guard — a provider round trip made on the thread that initialized the layer, the
+    /// shell's loop, fails a debug build; the same round trip on a job's thread does not. And a
+    /// blocking stream call made there is answered with the caught-panic status rather than
+    /// run.
+    #[test]
+    #[cfg(debug_assertions)]
+    fn a_round_trip_on_the_shells_loop_fails_a_debug_build() {
+        let app = start(run_inline, ignored_root());
+        let message = ordinary_message(app);
+        let id = sift_foundation::identity::LocalId::from_u128(message.to_u128());
+        let layer = unsafe { layer(app) }.expect("a live layer");
+
+        // The synchronous open the harness drives reaches the provider in the calling thread.
+        let on_the_loop = {
+            let previous = std::panic::take_hook();
+            std::panic::set_hook(Box::new(|_| {}));
+            let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let mut session = layer.session.lock().expect("session");
+                session.app_mut().open_document(id, false, false)
+            }));
+            std::panic::set_hook(previous);
+            caught
+        };
+        assert!(
+            on_the_loop.is_err(),
+            "a provider round trip on the shell's loop went unnoticed"
+        );
+        let in_a_job = as_a_job(move || {
+            let mut session = layer.session.lock().unwrap_or_else(|p| p.into_inner());
+            session.app_mut().open_document(id, false, false).is_ok()
+        });
+        assert!(in_a_job, "the same round trip off the loop was refused");
+
+        let mut mime = SiftStr::null();
+        let status = unsafe { sift_resource_begin(core::ptr::null_mut(), &raw mut mime) };
+        assert_eq!(
+            status,
+            SiftStatus::Panicked,
+            "a blocking stream call on the shell's loop was run"
+        );
         let _ = unsafe { sift_shutdown(app) };
     }
 }
