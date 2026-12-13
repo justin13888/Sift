@@ -11,6 +11,53 @@ is the specification, and an issue number is where a limitation is tracked.
 
 ---
 
+## 0.1.1 — alpha
+
+Fixes for what made 0.1.0 close to unusable on real mailboxes. Still an **alpha** for its maintainer.
+
+### Where it runs
+
+Unchanged from 0.1.0: macOS 13 or later, one universal app, signed, notarized and stapled. JMAP and
+Gmail are offered. Microsoft is not, because this build has no Microsoft OAuth client.
+[`CONNECTING.md`](../CONNECTING.md) says what each account needs.
+
+### What changed
+
+- **The window no longer freezes while an account syncs.** Opening a message, its source or its
+  attachments used to wait on the main thread for any sync in progress, which took seconds on every
+  poll and longer during a first download. Now Sift says "Syncing this account" and opens the message
+  as soon as that account's sync finishes, and a sync on one account never holds up another (#233).
+- **A message body can be scrolled.** Each refresh of the message list used to redraw the open message
+  and jump it back to the top (#234).
+- **The search field can be clicked.** It is in the toolbar now (#235).
+- **Quitting no longer crashes** (#236).
+- **A JMAP server that closes idle connections no longer fails every other poll.** Sift checks a kept
+  connection before reusing it and opens a new one if the server has closed it (#237).
+- **Gmail and Microsoft keep syncing past the first hour.** An expired access token is renewed once,
+  and the sync is retried. If the provider refuses the renewal, the account shows **Needs
+  authentication** (#240).
+- **The diagnostic log says why a sync failed**, as a fixed reason class with no addresses, tokens or
+  message content (#237).
+
+### Security
+
+None.
+
+### Known limitations
+
+Everything listed for 0.1.0 still applies, and also:
+
+- **Between a token's expiry and the next poll, saving queued changes or downloading a message can
+  fail once.** The next poll renews the token (#240).
+- **If Sift cannot open its own registry, it says only that it could not start** and records nothing
+  (#231, #232). This happens only if you ran a development build of Sift from before September 27.
+
+### Before you install
+
+Quit Sift from its menu-bar icon, then replace the app. Your accounts and mail carry over from 0.1.0.
+
+---
+
 ## 0.1.0 — alpha
 
 The first build of Sift offered for installation. It is an **alpha**: it exists so that its
