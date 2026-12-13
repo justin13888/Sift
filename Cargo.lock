@@ -1714,6 +1714,7 @@ version = "0.1.0"
 dependencies = [
  "getrandom 0.4.3",
  "rusqlite",
+ "sift-blobs",
  "sift-block",
  "sift-broker",
  "sift-credentials",

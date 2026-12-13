@@ -19,6 +19,7 @@
 
 pub mod attachment;
 pub mod authorize;
+pub mod body_cache;
 pub mod container;
 pub mod diagnostics;
 pub mod document;
@@ -564,6 +565,9 @@ pub struct App {
     /// Bounded by the broker's live documents: every refresh drops the tokens the broker no
     /// longer holds, whether navigation, a shed, or a render revoked them.
     document_owners: BTreeMap<String, String>,
+    /// NFR-14's body cache — its hit, miss and eviction counts. The entries themselves are in
+    /// each account's store; see [`body_cache`].
+    body_cache: body_cache::Counters,
     /// D-10's authority — the filter engine built from the bundled lists, or its absence.
     ///
     /// **Held only while a window is open and the governor is at L0**, which is NFR-42's
@@ -711,6 +715,7 @@ impl App {
             last_pressure: sift_governor::Pressure::Normal,
             allowed_once_message: None,
             document_owners: BTreeMap::new(),
+            body_cache: body_cache::Counters::default(),
             // Absent until a window opens: no window means no body view and so no caller.
             filter: sift_block::engine::Authority::Absent,
             network: sift_net::tier::Tier::Conservative,
@@ -2201,6 +2206,11 @@ impl App {
             if refreshed && matches!(&outcome, Ok(Ok(_))) && app.by_id(id).is_some() {
                 let _ = app.broker.confirm(id);
             }
+            // D-102, after the store step: the walk may have moved mail into Archive or Trash
+            // or out of every folder, so the retired marks are recomputed and the body cache
+            // is brought back under NFR-14's budget in one batch. Whatever the walk's outcome,
+            // because a walk that failed part-way has still written what it wrote.
+            app.tend_body_cache();
         });
         match outcome {
             Ok(outcome) => outcome.map_err(|e| match not_renewed {
