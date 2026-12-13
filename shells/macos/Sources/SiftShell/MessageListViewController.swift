@@ -425,7 +425,7 @@ final class MessageListViewController: NSViewController {
         // row sits at the index the old selection had.
         if replacing, let previous, !rows.contains(where: { $0 == previous }) {
             table.deselectAll(nil)
-            if !rows.isEmpty { table.selectRowIndexes([0], byExtendingSelection: false) }
+            if !rows.isEmpty { selectOnItsOwn(0) }
         }
         // An open thread's messages may have changed with the list — read, archived, or
         // joined by a reply. Asked again on the next turn of the loop, because asking from
@@ -436,11 +436,22 @@ final class MessageListViewController: NSViewController {
 
         // The newest message, on first fill. A reader that opens on "nothing selected" makes
         // a person click before the product does anything, and the top of the list is what
-        // they were going to click. It is safe to do here because opening a message is not
-        // marking it read — D-52 puts a dwell between those, and nothing has dwelled.
+        // they were going to click. Selected on the list's own account, so the reader shows it
+        // and never marks it read: D-52's dwell is for a message the person chose.
         if wasEmpty, previous == nil, !rows.isEmpty {
-            table.selectRowIndexes([0], byExtendingSelection: false)
+            selectOnItsOwn(0)
         }
+    }
+
+    /// Whether the selection being delivered to `onSelect` is one the list made on its own
+    /// rather than one the person made. Read by the window as it hands the row to the reader.
+    private(set) var selectingOnItsOwn = false
+
+    /// Select `index` without the person having chosen it.
+    private func selectOnItsOwn(_ index: Int) {
+        selectingOnItsOwn = true
+        defer { selectingOnItsOwn = false }
+        table.selectRowIndexes([index], byExtendingSelection: false)
     }
 
     /// What is selected, for the window's own surfaces.
