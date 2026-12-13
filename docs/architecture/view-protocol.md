@@ -98,10 +98,11 @@ collapses it into the same status as an ordinary failure, the count is unobtaina
 where a shell would otherwise report the defect. A caught panic is therefore its own status value,
 everywhere.
 
-**A fourth value is a refusal, not an outcome.** A call that needs an account's provider on the shell's
-own loop — a save, the panel's flush — while a job has that account's adapter is refused as *busy* under
-[D-122](lifecycle.md): nothing was done, it is not a failure to render, and the shell asks again when the
-eighth host callback below says the account is back.
+**A fourth value is a refusal, not an outcome.** The runtime panel's flush, asked while another job has
+that account's adapter, is answered *busy* under [D-122](lifecycle.md): nothing was done, it is not a
+failure to render, and the shell asks again when the eighth host callback below says the account is back.
+**Amended (#262):** the refusal now arrives as the flush's answer rather than as the call's return, and
+a save is no longer refused at all.
 
 **A fifth value is the provider's refusal, with a delay.** A read the provider throttled — asked Sift to
 wait, or said it is unavailable for a stated time — is answered *throttled* together with the delay it
@@ -110,7 +111,8 @@ delay, which it does not do after a failure (#258).
 
 ### A read that needs a provider is asked, not made
 
-**Opening a body, reading its source, and listing its attachments are requests** (#258). The call
+**Opening a body, reading its source, and listing its attachments are requests** (#258) — **and so,
+amended (#262), are saving an attachment and the runtime panel's flush**. The call
 returns at once with a ticket and never waits on a provider; the answer arrives on the shell's main loop,
 under D-48's rules, through a callback the request supplied, **exactly once per ticket** — with what was
 asked for, with *throttled* and its delay, or with a failure. A request is answered from the body cache
@@ -125,6 +127,15 @@ never saw it. A shell compares the ticket it is answered with against the one it
 discards the rest — the selection moved on while the answer was fetched — closing any document a
 discarded answer still carried.
 
+**A save is never superseded** (#262). Each is a file the person confirmed by its path, so a second save
+from the same context does not make the first stale: every save is answered with what it did, and a
+written file is never reported as failed. A save's plan is resolved first, in the call, from the
+structure the open document already holds — no provider is asked — so the path is shown before anything
+is written; the request then spends the plan, and a save that failed is asked again from a new plan,
+whose path is shown again. **Two asks for one account's flush** before it begins are one flush, answered
+to both; one asked once a flush is already out is answered by the next, which sends what was queued
+after the first began.
+
 These callbacks are **answers to calls, not host callbacks**: each belongs to one request, and nothing
 in [D-67](#d-67--the-boundary-has-a-second-direction-and-it-is-not-an-observation)'s closed set grows
 for them.
@@ -136,6 +147,36 @@ reader reports four facts about the message in front of it: the body view finish
 document (*rendered*), it moved to another message or closed (*left*), and its window resigned or became
 key (*unfocused*, *focused*). The layer arms and cancels the dwell on its own wheel from those, and a
 reader that never reports *rendered* — its load failed, or was superseded — never marks anything read.
+
+### What a call on the shell's loop may wait for
+
+**Amended (#262): a call on the shell's loop never waits on a provider, the network, or a disk write
+whose size someone else decides** ([D-19](overview.md) as amended). Everything that does is one of the
+requests above, or work the layer's worker does unasked. What a call may still do is bounded local work,
+and the boundary states which:
+
+- **Take the session.** [D-122](lifecycle.md) guarantees no job holds it across a provider round trip
+  — a sync, a flush and a server search each hold it only for their store steps — so a selection, a
+  thread, a query check, a gesture or the next keystroke's local search waits for a store step at
+  most, never for a slow server.
+- **Write a gesture's own rows.** A triage gesture journals its intent before it returns (D-51), and
+  *always allow this sender* writes one allowance row; each is a single bounded statement in the
+  account's own store, which is why both are answered in the call rather than through a request.
+- **Resolve a save's path.** One check that the directory the platform's chooser just returned is one,
+  and at most the disambiguation bound's name probes inside it.
+
+**The rule is checked, not hoped for.** The thread that initializes the boundary is the shell's loop
+by D-48's second rule, and in a debug build — every test — a provider round trip made on that thread
+fails, as does a call the boundary declares blocking (a granted resource's fetch and reads, which a
+shell makes off the engine's thread). A release build checks nothing. Two exceptions are known and
+stated in D-19: opening the container at launch, and the token exchange of a browser sign-in's
+completion.
+
+**A resource's bytes reach the engine without the loop waiting for them, and without the loop being
+what a load waits for.** A shell answers the engine on its main thread, so each chunk of a granted
+resource crosses to it; the crossing is posted rather than waited for, and at most one chunk is in
+flight to the main thread per load — the backpressure that keeps a slow main thread from accumulating
+a load's whole body in its queue.
 
 ### Strings are UTF-8 with an explicit length, and are never NUL-terminated
 
@@ -297,7 +338,10 @@ account's provider while a job has that account's adapter out, rather than letti
 for the job; a refusal is only half an answer unless something says when to ask again. **Amended
 (#258):** a read — a body, its source, an attachment list — is no longer refused but queued and answered
 through its own request, so the entry now serves only the gestures D-122 still refuses: a save, and the
-runtime panel's flush. The entry carries
+runtime panel's flush. **Amended (#262):** a save is queued like a read, so the entry serves the panel's
+flush alone, which is refused on the worker when another job has its account — and with today's single
+worker, which runs one job at a time, that does not arise; the entry stays so that a wider pool does not
+need a new one. The entry carries
 the account, and is called once per refused account on the first main-loop hop that finds its adapter
 home — never for an account nothing was refused for, so it costs nothing at idle.
 

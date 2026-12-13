@@ -1403,9 +1403,9 @@ private func hostCallbacks() -> SiftHostCallbacks {
             }
         },
         account_returned: { _, account in
-            // D-122 — the eighth. A call that needed this account's provider was refused while
-            // a sync had it, rather than freezing this loop for the sync's turn (#233). It is
-            // back, so every reader that could not open one of its messages asks again.
+            // D-122 — the eighth. A job asked for this account — the runtime panel's flush — was
+            // answered busy while another job had its provider (#233, #262). It is back, so
+            // every reader that could not open one of its messages asks again.
             DispatchQueue.main.async { ApplicationShell.shared.accountReturned(account) }
         }
     )

@@ -209,38 +209,82 @@ final class AttachmentBar: NSView {
         alert.addButton(withTitle: "Save")
         alert.addButton(withTitle: "Cancel")
         let handle = plan.plan
-        alert.beginSheetModal(for: window) { response in
+        alert.beginSheetModal(for: window) { [weak self] response in
             guard response == .alertFirstButtonReturn else { return }
-            var outcome = SiftSaveOutcome()
-            let status = sift_write_attachment(UnsafeMutablePointer(app), handle, &outcome)
-            guard status == Ok else {
-                // D-122: refused rather than waited for while a sync has the account's
-                // connection. The plan is kept, so saving again writes the path shown here.
-                AttachmentBar.report(
-                    status == Busy
-                        ? "This account is syncing, so nothing was written. Save again when it finishes."
-                        : "Sift could not write the file. Nothing was overwritten.",
-                    on: window)
-                return
-            }
-            // NFR-49: checked and applied on every save, and an absence is said rather than
-            // left for the user to assume they are protected. When the marking fails, FR-10's
-            // warning is the only protection left, so the two are said together, never one
-            // in place of the other.
-            let marked = Provenance.mark(URL(fileURLWithPath: finalPath))
-            var parts: [String] = []
-            if !marked {
-                parts.append(
-                    "Saved, but macOS did not accept the downloaded-from-the-internet marking, "
-                        + "so it will not check this file when you open it.")
-            }
-            if outcome.warning != 0 {
-                if marked { parts.append("Saved.") }
-                parts.append("\(AttachmentBar.why(outcome.warning)) Sift will not open it for you.")
-            }
-            if !parts.isEmpty {
-                AttachmentBar.report(parts.joined(separator: " "), on: window)
-            }
+            self?.write(app: app, plan: handle, finalPath: finalPath, window: window)
+        }
+    }
+
+    /// One save the layer is fetching and writing, waiting for its answer (#262).
+    private final class Saving {
+        let finalPath: String
+        weak var window: NSWindow?
+        init(finalPath: String, window: NSWindow) {
+            self.finalPath = finalPath
+            self.window = window
+        }
+    }
+
+    /// Ask the layer to fetch the part and write it to the path that was shown.
+    ///
+    /// **Asked, not made** (#262). The fetch is a provider round trip and the write is a disk
+    /// write of up to the part's whole size, so neither happens on this loop: the call returns
+    /// at once, and the answer arrives on a later turn through the callback. A save is never
+    /// superseded — two saves are two files — so each keeps its own context, retained for the
+    /// request and released by the one answer the layer guarantees it.
+    private func write(app: OpaquePointer, plan: UInt64, finalPath: String, window: NSWindow) {
+        let context = Unmanaged.passRetained(Saving(finalPath: finalPath, window: window))
+            .toOpaque()
+        var ticket: UInt64 = 0
+        let status = sift_request_attachment_save(
+            UnsafeMutablePointer(app), plan,
+            { context, _, status, _, outcome in
+                guard let context else { return }
+                let saving = Unmanaged<Saving>.fromOpaque(context).takeRetainedValue()
+                // **Receive, record, return** — D-48. The outcome is the callback's alone, so
+                // its numbers are copied out here.
+                let warning = status == Ok ? outcome?.pointee.warning : nil
+                AttachmentBar.saved(saving, status: status, warning: warning)
+            },
+            context, &ticket)
+        guard status == Ok else {
+            Unmanaged<Saving>.fromOpaque(context).release()
+            AttachmentBar.report(
+                "Sift could not write the file. Nothing was overwritten.", on: window)
+            return
+        }
+    }
+
+    /// The answer to `write`, on the main loop.
+    private static func saved(_ saving: Saving, status: SiftStatus, warning: UInt32?) {
+        guard let window = saving.window else { return }
+        guard status == Ok, let warning else {
+            // The plan was consumed by the request, so saving again asks for a new one — and
+            // shows the path it resolves before anything is written, as the first did.
+            AttachmentBar.report(
+                status == Throttled
+                    ? "The mail server asked Sift to wait, so nothing was written. Save again in a moment."
+                    : "Sift could not write the file. Nothing was overwritten.",
+                on: window)
+            return
+        }
+        // NFR-49: checked and applied on every save, and an absence is said rather than
+        // left for the user to assume they are protected. When the marking fails, FR-10's
+        // warning is the only protection left, so the two are said together, never one
+        // in place of the other.
+        let marked = Provenance.mark(URL(fileURLWithPath: saving.finalPath))
+        var parts: [String] = []
+        if !marked {
+            parts.append(
+                "Saved, but macOS did not accept the downloaded-from-the-internet marking, "
+                    + "so it will not check this file when you open it.")
+        }
+        if warning != 0 {
+            if marked { parts.append("Saved.") }
+            parts.append("\(AttachmentBar.why(warning)) Sift will not open it for you.")
+        }
+        if !parts.isEmpty {
+            AttachmentBar.report(parts.joined(separator: " "), on: window)
         }
     }
 

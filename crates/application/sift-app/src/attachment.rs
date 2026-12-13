@@ -24,6 +24,7 @@ use sift_provider::adapter::RemoteMessageId;
 use std::path::{Path, PathBuf};
 
 use crate::App;
+use crate::document::BodyTarget;
 
 /// One attachment, as the reader lists it.
 #[derive(Debug, Clone)]
@@ -238,39 +239,36 @@ impl App {
         part: &str,
         directory: &Path,
     ) -> Result<SavePlan, String> {
-        if !directory.is_dir() {
-            return Err(format!("{} is not a directory", directory.display()));
-        }
-        let attachment = self
-            .attachments(id)?
-            .into_iter()
-            .find(|a| a.part == part)
-            .ok_or("this message carries no such attachment")?;
-
-        let final_path = free_path(directory, &attachment.file_name)
-            .ok_or("every name in that directory is taken")?;
-        let renamed = attachment
-            .display_name
-            .as_str()
-            .trim_matches(|c| c == '\u{2068}' || c == '\u{2069}')
-            != attachment.file_name;
-
-        Ok(SavePlan {
-            message: id,
-            part: attachment.part,
-            media_type: attachment.media_type,
-            file_name: attachment.file_name,
-            final_path,
-            renamed,
-            declared_size: attachment.declared_size,
-        })
+        let listed = self.attachments(id)?;
+        plan_in(id, listed, part, directory)
     }
 
-    /// Fetch the part and write it to the planned path.
+    /// [`App::plan_attachment_save`] from the structure an open document of `id` already
+    /// holds, and **never** from a provider — the shell's loop asks this (#262).
     ///
-    /// **Nothing is overwritten**, and that is held by `create_new` rather than by a check —
-    /// a check before a write is a race, and the file that appears between the two is the one
-    /// somebody cared about.
+    /// A shell lists attachments under the body it drew, so the structure is in hand whenever
+    /// the person can press Save. What is left is bounded local work: one check that the
+    /// directory the platform's chooser just returned is one, and at most the disambiguation
+    /// bound's name probes inside it.
+    ///
+    /// # Errors
+    /// As [`App::plan_attachment_save`]; and no document of the message is open.
+    pub fn plan_opened_attachment_save(
+        &self,
+        id: LocalId,
+        part: &str,
+        directory: &Path,
+    ) -> Result<SavePlan, String> {
+        let parts = self
+            .opened_structure(id)
+            .ok_or("the message is no longer open")?;
+        plan_in(id, listed(parts), part, directory)
+    }
+
+    /// Fetch the part and write it to the planned path — in the calling thread, the
+    /// synchronous form the harness and the tests drive. A shell asks through
+    /// [`App::request_save`] instead, which never reaches a provider or the disk on the shell's
+    /// loop (#262).
     ///
     /// Returns the bytes written and the fourth classification source, now that the content
     /// exists to look at.
@@ -288,25 +286,21 @@ impl App {
         let bytes = adapter
             .fetch_part(&remote, &plan.part)
             .map_err(|e| e.to_string())?;
+        write_fetched(plan, &bytes)
+    }
 
-        use std::io::Write as _;
-        let mut file = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&plan.final_path)
-            .map_err(|e| format!("{}: {e}", plan.final_path.display()))?;
-        file.write_all(&bytes)
-            .map_err(|e| format!("{}: {e}", plan.final_path.display()))?;
-
-        let mut warning = classify(&plan.media_type, &plan.file_name);
-        if sniff_is_executable(&bytes) {
-            // The content is executable. Whether that *disagrees* with what was declared is
-            // the part worth reporting: a `.sh` that looks like a script is honest, and a
-            // `.pdf` that starts with `MZ` is the case FR-10 wrote the rule for.
-            warning.disagrees |= !warning.declared && !warning.extension;
-            warning.declared = true;
-        }
-        Ok((bytes.len() as u64, warning))
+    /// Where a save's part is asked for: the account holding the message, and its remote
+    /// identifier.
+    pub(crate) fn save_target(&mut self, id: LocalId) -> Result<BodyTarget, String> {
+        let (owner, remote) = self.remote_of(id)?;
+        let account = self.account(&owner)?;
+        account.may_send(&owner)?;
+        Ok(BodyTarget {
+            account: account.id,
+            owner,
+            remote,
+            authentication: false,
+        })
     }
 
     /// The remote identifier a stored message was fetched under, and the account holding it.
@@ -348,6 +342,69 @@ pub(crate) fn listed(parts: &[sift_provider::adapter::PartDescriptor]) -> Vec<At
             }
         })
         .collect()
+}
+
+/// A plan for `part` of `id`, among the attachments `listed`, in `directory`.
+fn plan_in(
+    id: LocalId,
+    listed: Vec<Attachment>,
+    part: &str,
+    directory: &Path,
+) -> Result<SavePlan, String> {
+    if !directory.is_dir() {
+        return Err(format!("{} is not a directory", directory.display()));
+    }
+    let attachment = listed
+        .into_iter()
+        .find(|a| a.part == part)
+        .ok_or("this message carries no such attachment")?;
+
+    let final_path = free_path(directory, &attachment.file_name)
+        .ok_or("every name in that directory is taken")?;
+    let renamed = attachment
+        .display_name
+        .as_str()
+        .trim_matches(|c| c == '\u{2068}' || c == '\u{2069}')
+        != attachment.file_name;
+
+    Ok(SavePlan {
+        message: id,
+        part: attachment.part,
+        media_type: attachment.media_type,
+        file_name: attachment.file_name,
+        final_path,
+        renamed,
+        declared_size: attachment.declared_size,
+    })
+}
+
+/// Write a fetched part to the planned path, and classify what it turned out to be.
+///
+/// **Nothing is overwritten**, and that is held by `create_new` rather than by a check — a
+/// check before a write is a race, and the file that appears between the two is the one
+/// somebody cared about.
+///
+/// # Errors
+/// The path was taken between planning and writing, or the write failed.
+pub(crate) fn write_fetched(plan: &SavePlan, bytes: &[u8]) -> Result<(u64, Warning), String> {
+    use std::io::Write as _;
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&plan.final_path)
+        .map_err(|e| format!("{}: {e}", plan.final_path.display()))?;
+    file.write_all(bytes)
+        .map_err(|e| format!("{}: {e}", plan.final_path.display()))?;
+
+    let mut warning = classify(&plan.media_type, &plan.file_name);
+    if sniff_is_executable(bytes) {
+        // The content is executable. Whether that *disagrees* with what was declared is
+        // the part worth reporting: a `.sh` that looks like a script is honest, and a
+        // `.pdf` that starts with `MZ` is the case FR-10 wrote the rule for.
+        warning.disagrees |= !warning.declared && !warning.extension;
+        warning.declared = true;
+    }
+    Ok((bytes.len() as u64, warning))
 }
 
 /// The first name in `directory` that is not taken, disambiguated the way a person expects.

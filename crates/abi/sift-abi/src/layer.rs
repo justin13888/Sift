@@ -268,6 +268,8 @@ pub(crate) struct Layer {
     /// FR-1's sign-in by password, between the call that asks for it, the worker that asks the
     /// server, and the hop that answers the shell (#248).
     pub(crate) sign_in: Mutex<SignIn>,
+    /// FR-34's flushes waiting for the worker or for the hop (#262).
+    pub(crate) flushes: Mutex<Flushes>,
     /// D-19's blocking pool, where a sync and a wheel fire's work run — #49.
     ///
     /// Set once, immediately after the layer is shared, because the thread holds a weak
@@ -297,9 +299,6 @@ pub(crate) struct Held<'a> {
     ///
     /// [`SiftStatus::Busy`]: crate::repr::SiftStatus::Busy
     pub(crate) busy: bool,
-    /// A call made on the shell's loop, which must not serve body requests between its round
-    /// trips: each one served there would be a round trip on the loop (#258).
-    on_shell_loop: bool,
 }
 
 impl<'a> Held<'a> {
@@ -309,20 +308,18 @@ impl<'a> Held<'a> {
             layer,
             refusing: None,
             busy: false,
-            on_shell_loop: false,
         }
     }
 
-    /// For a call that reaches a provider from the shell's loop: its first step finds `account`
-    /// lent or not under the same hold that would lend it, and a lent one ends the call there —
-    /// with [`Held::busy`] set and the refusal remembered — instead of waiting for the job in
-    /// flight on the shell's loop.
+    /// For a job asked for one account — the runtime panel's flush (#262): its first step finds
+    /// `account` lent or not under the same hold that would lend it, and a lent one ends the
+    /// job there — with [`Held::busy`] set and the refusal remembered — rather than queueing
+    /// behind another job's conversation.
     pub(crate) fn refusing_lent(layer: &'a Layer, account: &'a str) -> Self {
         Self {
             layer,
             refusing: Some(account),
             busy: false,
-            on_shell_loop: true,
         }
     }
 }
@@ -352,10 +349,6 @@ impl sift_app::Locked for Held<'_> {
             );
         });
     }
-
-    fn serves_bodies(&self) -> bool {
-        !self.on_shell_loop
-    }
 }
 
 impl Layer {
@@ -363,10 +356,10 @@ impl Layer {
     /// it, so the shell is told when to ask again (D-122). Called under the session, so the
     /// answer cannot change before the caller acts on it.
     ///
-    /// **Never waits.** Every caller is on the shell's loop, and the job holding the account
-    /// may hold it for a sync's whole turn; waiting for it there is the freeze D-122 exists to
-    /// remove. An account that is not lent — or is not there — is not refused: the call goes on
-    /// and reports whatever it finds.
+    /// **Never waits.** The job holding the account may hold it for a sync's whole turn, and a
+    /// job queued behind it would be a second conversation waiting for the first — D-122. An
+    /// account that is not lent — or is not there — is not refused: the job goes on and
+    /// reports whatever it finds.
     pub(crate) fn refuse_if_lent(&self, app: &sift_app::App, account: &str) -> bool {
         let Some((name, open)) = app.accounts().find(|(name, _)| name.as_str() == account) else {
             return false;
@@ -444,6 +437,10 @@ pub(crate) enum Job {
     /// [`Job::Search`] does: the requests are the application's queue, so the worker's holds at
     /// most one of these however many a reader makes.
     Bodies,
+    /// FR-34's runtime panel asked for one account's queue to be sent now (#262). The tickets
+    /// waiting for it are in [`Flushes`]; two asks for one account coalesce into one job, and
+    /// one asked after its flush began is served by another.
+    Flush(String),
 }
 
 /// Who each body request is answered to (#258).
@@ -477,6 +474,8 @@ pub(crate) enum Reply {
     Document(crate::entry::SiftDocumentCallback),
     Source(crate::entry::SiftSourceCallback),
     Attachments(crate::entry::SiftAttachmentsCallback),
+    /// NFR-53's save (#262).
+    Save(crate::entry::SiftSaveCallback),
 }
 
 impl Reply {
@@ -486,8 +485,50 @@ impl Reply {
             Self::Document(_) => 0,
             Self::Source(_) => 1,
             Self::Attachments(_) => 2,
+            Self::Save(_) => 3,
         }
     }
+
+    /// Whether a newer request of this kind from the same reader makes an older one stale.
+    ///
+    /// **A save never does.** Each is a file the person confirmed by its path, and two saves in
+    /// a row are two files: withdrawing the first would drop a write somebody asked for, and
+    /// answering a written file as failed would tell them the file is not there when it is.
+    pub(crate) const fn supersedes(self) -> bool {
+        !matches!(self, Self::Save(_))
+    }
+}
+
+/// FR-34's flushes asked for and not yet answered, by ticket (#262).
+///
+/// **Exactly one answer per ticket**, as for a body. A flush job answers the tickets that were
+/// waiting when it began, so one asked while a flush was already out is answered by the next
+/// flush — which sends what was queued after the first began — rather than by a flush that may
+/// not have included it.
+#[derive(Debug, Default)]
+pub(crate) struct Flushes {
+    /// The last ticket issued, shared with nothing else. Tickets start at one.
+    pub(crate) next: u64,
+    /// Every flush asked for and not yet begun, by ticket: the account, and who to answer.
+    pub(crate) waiting: BTreeMap<u64, (String, FlushSink)>,
+    /// Answers made on the worker, waiting for the hop.
+    pub(crate) done: Vec<(u64, FlushSink, FlushAnswer)>,
+}
+
+/// Who a flush is answered to.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct FlushSink {
+    pub(crate) callback: crate::entry::SiftFlushCallback,
+    pub(crate) context: usize,
+}
+
+/// What a flush came to, before it crosses.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum FlushAnswer {
+    Flushed(crate::entry::SiftFlush),
+    /// Another job had the account's adapter out — D-122 — and the job did not wait for it.
+    Busy,
+    Failed,
 }
 
 /// FR-1's sign-in by password, between the call, the worker and the hop (#248).
@@ -669,6 +710,8 @@ pub(crate) enum Task {
     SignedIn { layer: usize },
     /// Body requests were answered. Hand each to the reader that asked (#258).
     Answered { layer: usize },
+    /// A flush the runtime panel asked for finished on the worker. Answer it (#262).
+    Flushed { layer: usize },
 }
 
 struct Slab {
@@ -864,7 +907,8 @@ fn abandon_for(this: usize) {
             | Task::Tick { layer }
             | Task::Searched { layer }
             | Task::SignedIn { layer }
-            | Task::Answered { layer } => *layer != this,
+            | Task::Answered { layer }
+            | Task::Flushed { layer } => *layer != this,
         });
     }
 }

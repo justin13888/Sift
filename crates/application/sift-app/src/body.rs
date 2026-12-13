@@ -1,5 +1,6 @@
-//! Asking for a message's body, its source or its attachment list without the shell's loop
-//! waiting on a provider — #258, D-122 as amended.
+//! Asking for a message's body, its source or its attachment list — or saving one of its
+//! attachments — without the shell's loop waiting on a provider or a disk: #258 and #262,
+//! D-122 as amended.
 //!
 //! # Queued for whoever has the account, rather than refused
 //!
@@ -29,14 +30,14 @@
 //! each kind waiting per reader: a newer request supersedes an older one still waiting
 //! ([`App::withdraw_body`]). Answers wait here only until the next hop takes them.
 
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 
 use sift_foundation::identity::{AccountId, LocalId};
 use sift_mime::select::PartDescriptor;
 use sift_provider::adapter::Failure as ProviderFailure;
 use sift_provider::erased::{ErasedAdapter, ProviderError};
 
-use crate::attachment::Attachment;
+use crate::attachment::{Attachment, SavePlan};
 use crate::document::{BodyTarget, Document, Fetched};
 use crate::{App, Live, Locked};
 
@@ -52,6 +53,9 @@ pub enum Kind {
     Source,
     /// FR-10's attachment list.
     Attachments,
+    /// NFR-53's save: one part fetched and written to the path its plan showed (#262). The
+    /// plan travels beside the request, through [`App::request_save`].
+    Save,
 }
 
 /// One request, as a shell made it.
@@ -108,6 +112,12 @@ pub enum Answer {
     Document(Box<Document>),
     Source(String),
     Attachments(Vec<Attachment>),
+    /// The part was written: how many bytes, and FR-10's warning with the fourth source — the
+    /// content's own — now that the content exists.
+    Saved {
+        written: u64,
+        warning: crate::attachment::Warning,
+    },
 }
 
 /// One request's answer, waiting for the hop that hands it to the shell.
@@ -124,6 +134,9 @@ pub struct Answered {
 pub struct Bodies {
     pending: VecDeque<Request>,
     answered: VecDeque<Answered>,
+    /// The plan each waiting save writes, by ticket — bounded with `pending`, which holds one
+    /// request per plan and is taken from as it is served.
+    saves: BTreeMap<u64, SavePlan>,
 }
 
 /// What stage 2 left of a message, from a fetch or from NFR-14's body cache: the structure, the
@@ -140,12 +153,13 @@ enum Ask {
     Document(BodyTarget),
     Source(BodyTarget),
     Attachments(BodyTarget),
+    Save(BodyTarget, Box<SavePlan>),
 }
 
 impl Ask {
     const fn target(&self) -> &BodyTarget {
         match self {
-            Self::Document(t) | Self::Source(t) | Self::Attachments(t) => t,
+            Self::Document(t) | Self::Source(t) | Self::Attachments(t) | Self::Save(t, _) => t,
         }
     }
 }
@@ -155,6 +169,10 @@ enum Got {
     Document(Fetched),
     Source(String),
     Attachments(Vec<PartDescriptor>),
+    Saved {
+        written: u64,
+        warning: crate::attachment::Warning,
+    },
 }
 
 /// Whose adapter a served request is asked through.
@@ -195,8 +213,9 @@ impl App {
             Kind::Attachments => self
                 .opened_structure(request.message)
                 .map(|parts| Ok(Answer::Attachments(crate::attachment::listed(parts)))),
-            // D-126: a source is never kept, so it is always asked for.
-            Kind::Source => None,
+            // D-126: a source is never kept, so it is always asked for; and a save's bytes are
+            // the provider's, fetched when the person confirmed the path.
+            Kind::Source | Kind::Save => None,
         };
         let answered = answered.or_else(|| {
             self.owner_of_stored(request.message)
@@ -213,6 +232,31 @@ impl App {
                 true
             }
         }
+    }
+
+    /// Ask for one attachment to be fetched and written where `plan` said — NFR-53's save,
+    /// off the shell's loop (#262).
+    ///
+    /// **Queued, as a body is**: whoever has the account serves it — a sync between its pages
+    /// through the adapter it holds, or the worker borrowing a free account for it alone — and
+    /// the fetch and the write are both made with the application let go of. Returns whether it
+    /// was queued; a message no account holds is answered at once, as failed.
+    pub fn request_save(&mut self, ticket: u64, plan: SavePlan) -> bool {
+        let request = Request {
+            ticket,
+            message: plan.message,
+            kind: Kind::Save,
+        };
+        if self.owner_of_stored(plan.message).is_none() {
+            self.answer_body(
+                request,
+                Err(Failure::Failed("no account holds this message".to_owned())),
+            );
+            return false;
+        }
+        self.bodies.saves.insert(ticket, plan);
+        self.bodies.pending.push_back(request);
+        true
     }
 
     /// Withdraw a request still waiting — a newer one from the same reader supersedes it.
@@ -249,6 +293,8 @@ impl App {
     }
 
     fn answer_body(&mut self, request: Request, result: Result<Answer, Failure>) {
+        // A save answered without being served leaves no plan behind.
+        self.bodies.saves.remove(&request.ticket);
         self.bodies.answered.push_back(Answered {
             ticket: request.ticket,
             message: request.message,
@@ -341,6 +387,7 @@ impl App {
             let target = match request.kind {
                 Kind::Document { .. } | Kind::Attachments => self.body_target(request.message),
                 Kind::Source => self.source_target(request.message),
+                Kind::Save => self.save_target(request.message),
             };
             let target = match target {
                 Ok(target) => target,
@@ -371,6 +418,17 @@ impl App {
                 Kind::Document { .. } => Ask::Document(target),
                 Kind::Source => Ask::Source(target),
                 Kind::Attachments => Ask::Attachments(target),
+                Kind::Save => match self.bodies.saves.remove(&request.ticket) {
+                    Some(plan) => Ask::Save(target, Box::new(plan)),
+                    None => {
+                        // Never queued without its plan; answered rather than lost if it were.
+                        if let Via::Lent(live) = via {
+                            self.give_back(target.account, live);
+                        }
+                        self.answer_body(request, Err(Failure::Failed("no plan".to_owned())));
+                        continue;
+                    }
+                },
             };
             return Some(Step { request, ask, via });
         }
@@ -395,6 +453,7 @@ impl App {
             (Got::Attachments(parts), _) => {
                 Ok(Answer::Attachments(crate::attachment::listed(&parts)))
             }
+            (Got::Saved { written, warning }, _) => Ok(Answer::Saved { written, warning }),
             (Got::Document(_), _) => Err(Failure::Failed("an answer of the wrong kind".to_owned())),
         });
         self.answer_body(request, result);
@@ -412,6 +471,17 @@ fn ask_provider(adapter: &dyn ErasedAdapter, ask: &Ask) -> Result<Got, Failure> 
             .structure(&target.remote)
             .map(Got::Attachments)
             .map_err(|e| Failure::of(&e)),
+        // The write is the disk's and not the application's, so it is made here too, with
+        // nothing held: a forty-megabyte part written under the hold would be a gesture on the
+        // shell's loop waiting for a disk.
+        Ask::Save(target, plan) => {
+            let bytes = adapter
+                .fetch_part(&target.remote, &plan.part)
+                .map_err(|e| Failure::of(&e))?;
+            crate::attachment::write_fetched(plan, &bytes)
+                .map(|(written, warning)| Got::Saved { written, warning })
+                .map_err(Failure::Failed)
+        }
     }
 }
 
@@ -592,5 +662,65 @@ mod tests {
         let account = app.account("mail").expect("open");
         account.adapter = adapter;
         account.lent = false;
+    }
+
+    /// #262 — a save is queued like a body: it returns at once, is served by the worker with
+    /// the account borrowed for it alone, and writes exactly the path its plan showed, with
+    /// the application let go of across both the fetch and the write. A second request for a
+    /// plan already written finds the file there and overwrites nothing.
+    #[test]
+    fn a_save_is_queued_and_written_off_the_hold() {
+        /// Removed on success and on panic alike — #137.
+        struct Scratch(std::path::PathBuf);
+        impl Drop for Scratch {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+
+        let mut app = App::new();
+        app.add_replayed_account("mail").expect("added");
+        app.sync("mail", 5).expect("sync");
+        // The oldest message of the corpus is the one with an attachment recorded.
+        let listed = crate::list_messages(app.account("mail").expect("open")).expect("list");
+        let id = listed.last().expect("the corpus has a message").0;
+        let attachment = app
+            .attachments(id)
+            .expect("listed")
+            .into_iter()
+            .next()
+            .expect("the oldest message carries an attachment");
+        let part = &attachment.part;
+        let directory = Scratch(std::env::temp_dir().join(format!(
+            "sift-body-save-{}-{}",
+            std::process::id(),
+            id.as_u128()
+        )));
+        let directory = &directory.0;
+        std::fs::create_dir_all(directory).expect("scratch");
+        let plan = app
+            .plan_attachment_save(id, part, directory)
+            .expect("planned");
+        let path = plan.final_path.clone();
+
+        assert!(app.request_save(1, plan.clone()), "the save was not queued");
+        assert!(!path.exists(), "asking wrote before anything served it");
+        assert_eq!(App::serve_bodies_held(&mut app, None), 1);
+        let answered = app.take_answered();
+        assert!(
+            matches!(answered[0].result, Ok(Answer::Saved { .. })),
+            "{:?}",
+            answered[0].result
+        );
+        assert!(path.exists(), "the shown path was not written");
+        let account = app.account("mail").expect("open");
+        assert!(!account.lent && account.adapter.is_some());
+
+        assert!(app.request_save(2, plan));
+        App::serve_bodies_held(&mut app, None);
+        assert!(
+            matches!(app.take_answered()[0].result, Err(Failure::Failed(_))),
+            "a second write of one plan overwrote the first"
+        );
     }
 }

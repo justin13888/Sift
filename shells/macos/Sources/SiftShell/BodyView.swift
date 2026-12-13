@@ -571,19 +571,32 @@ private final class Load {
         answer(finished) { _ in }
     }
 
+    /// At most one answer on its way to the main thread at a time — the backpressure (#262).
+    /// Taken on the handler's queue before an answer is posted, and given back on the main
+    /// thread once the answer has been made.
+    private let outstanding = DispatchSemaphore(value: 1)
+
     /// Tell the task something on the main thread, if it is still live; then, where given,
     /// report the load finished.
     ///
-    /// Synchronous, which is the backpressure: the queue reads no further ahead of the engine
-    /// than one chunk, so a slow main thread cannot make a load hold its whole body in the
-    /// main queue. The main thread never waits on this queue, so it cannot deadlock.
-    private func answer(_ finished: (() -> Void)?, _ call: (WKURLSchemeTask) -> Void) {
-        DispatchQueue.main.sync {
+    /// **Posted, never waited for** (#262). This used to hop with `DispatchQueue.main.sync`
+    /// for every 64 KB chunk, which made each read wait for a turn of the main loop — and made
+    /// the main loop the thing a load's pace depended on. Now the queue posts the answer and
+    /// goes on, and **the backpressure is one outstanding answer**: before posting the next,
+    /// the queue waits for the main thread to have made the previous one. So a slow main
+    /// thread still cannot make a load hold its whole body in the main queue — at most one
+    /// chunk is ever in flight there — and the main thread never waits on this queue, so the
+    /// wait cannot deadlock. Answers keep their order, because each is posted only after the
+    /// one before it ran.
+    private func answer(_ finished: (() -> Void)?, _ call: @escaping (WKURLSchemeTask) -> Void) {
+        outstanding.wait()
+        DispatchQueue.main.async { [self] in
             if live {
                 call(task)
                 if finished != nil { live = false }
             }
             finished?()
+            outstanding.signal()
         }
     }
 }
