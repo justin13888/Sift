@@ -17,7 +17,8 @@
 
 use base64::Engine as _;
 use sift_provider::adapter::{
-    AuthenticationReport, Change, Envelope, Provenance, RemoteFolderId, RemoteMessageId, SearchTerm,
+    AuthenticationReport, Change, Denial, Envelope, Provenance, RemoteFolderId, RemoteMessageId,
+    SearchTerm,
 };
 use sift_provider::{authres, rfc5322};
 
@@ -58,8 +59,17 @@ pub enum Refusal {
     /// **Not an error.** D-82 moves the folder to `Invalidated` and NFR-18's recovery
     /// follows without asking the user anything.
     CursorInvalidated,
-    /// The provider refused in its own terms, with its own message.
-    Denied { status: u16, message: String },
+    /// The provider refused in its own terms, with its own message — and, where its error
+    /// document carries a machine reason this adapter's table holds, what that reason means.
+    ///
+    /// The message is the provider's prose and quotes project numbers and addresses back; it
+    /// is for the error a caller is handed, never for the diagnostic log. Only `denial`, a
+    /// closed-table value, travels to the log.
+    Denied {
+        status: u16,
+        message: String,
+        denial: Option<Denial>,
+    },
 }
 
 // ---------------------------------------------------------------------------
@@ -246,15 +256,57 @@ fn json(bytes: &[u8]) -> Result<serde_json::Value, Refusal> {
 /// rather than about the account. A captive portal's sign-in page arrives here.
 #[must_use]
 pub fn refusal(status: u16, body: &[u8]) -> Refusal {
-    let message = serde_json::from_slice::<serde_json::Value>(body)
-        .ok()
-        .and_then(|v| {
-            v.get("error")
-                .and_then(|e| e.get("message"))
-                .and_then(|m| m.as_str().map(str::to_owned))
-        })
+    let document = serde_json::from_slice::<serde_json::Value>(body).ok();
+    let error = document.as_ref().and_then(|v| v.get("error"));
+    let message = error
+        .and_then(|e| e.get("message"))
+        .and_then(|m| m.as_str().map(str::to_owned))
         .unwrap_or_else(|| "the provider refused and did not say why".to_owned());
-    Refusal::Denied { status, message }
+    let denial = error.and_then(machine_reason).map(denial_of);
+    Refusal::Denied {
+        status,
+        message,
+        denial,
+    }
+}
+
+/// The provider's machine-readable reason for a refusal, where its error document has one.
+///
+/// Two places carry it. The structured error detail — the entry in `details` whose type is
+/// the RPC error-info record — is the current form and the more specific, so it is read
+/// first; the older `errors` list's first `reason` is the fallback. The free-text `message`
+/// beside them is never read for this: it is prose, and it names the project.
+fn machine_reason(error: &serde_json::Value) -> Option<&str> {
+    let info = array(error, "details")
+        .iter()
+        .filter(|d| {
+            d.get("@type")
+                .and_then(serde_json::Value::as_str)
+                .is_some_and(|t| t.ends_with("google.rpc.ErrorInfo"))
+        })
+        .find_map(|d| d.get("reason").and_then(serde_json::Value::as_str));
+    info.or_else(|| {
+        array(error, "errors")
+            .first()
+            .and_then(|e| e.get("reason"))
+            .and_then(serde_json::Value::as_str)
+    })
+    .filter(|r| !r.is_empty())
+}
+
+/// A machine reason, matched against [`Denial`]'s closed table. Anything the table does not
+/// hold is [`Denial::Other`]: the string itself goes no further than this function.
+fn denial_of(reason: &str) -> Denial {
+    match reason {
+        // The API is not enabled in the project the OAuth client belongs to.
+        "SERVICE_DISABLED" | "API_DISABLED" | "accessNotConfigured" => Denial::ServiceDisabled,
+        // A permission was left unticked on the granular consent screen.
+        "ACCESS_TOKEN_SCOPE_INSUFFICIENT" | "insufficientPermissions" => Denial::ScopeInsufficient,
+        "RATE_LIMIT_EXCEEDED" | "rateLimitExceeded" | "userRateLimitExceeded" => {
+            Denial::RateLimited
+        }
+        _ => Denial::Other,
+    }
 }
 
 /// The account's current history identifier — the cursor a backfill takes **before** it
@@ -901,9 +953,72 @@ mod tests {
             refusal(403, body),
             Refusal::Denied {
                 status: 403,
-                message: "Insufficient Permission".into()
+                message: "Insufficient Permission".into(),
+                denial: None,
             }
         );
+    }
+
+    fn denial(body: &[u8]) -> Option<Denial> {
+        match refusal(403, body) {
+            Refusal::Denied { denial, .. } => denial,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_disabled_api_is_read_from_the_error_info_detail() {
+        let body = br#"{"error":{"code":403,
+            "message":"Gmail API has not been used in project 000000000000 before or it is disabled.",
+            "errors":[{"message":"...","domain":"usageLimits","reason":"accessNotConfigured"}],
+            "status":"PERMISSION_DENIED",
+            "details":[
+              {"@type":"type.googleapis.com/google.rpc.Help","links":[]},
+              {"@type":"type.googleapis.com/google.rpc.ErrorInfo","reason":"SERVICE_DISABLED",
+               "domain":"googleapis.com","metadata":{"consumer":"projects/000000000000"}}]}}"#;
+        assert_eq!(denial(body), Some(Denial::ServiceDisabled));
+    }
+
+    #[test]
+    fn an_unticked_scope_is_read_from_the_error_info_detail() {
+        let body = br#"{"error":{"code":403,
+            "message":"Request had insufficient authentication scopes.",
+            "errors":[{"message":"Insufficient Permission","domain":"global","reason":"insufficientPermissions"}],
+            "status":"PERMISSION_DENIED",
+            "details":[{"@type":"type.googleapis.com/google.rpc.ErrorInfo",
+              "reason":"ACCESS_TOKEN_SCOPE_INSUFFICIENT","domain":"googleapis.com"}]}}"#;
+        assert_eq!(denial(body), Some(Denial::ScopeInsufficient));
+    }
+
+    #[test]
+    fn without_the_detail_the_first_listed_reason_is_read() {
+        for (reason, expected) in [
+            ("accessNotConfigured", Denial::ServiceDisabled),
+            ("insufficientPermissions", Denial::ScopeInsufficient),
+            ("userRateLimitExceeded", Denial::RateLimited),
+            ("domainPolicy", Denial::Other),
+        ] {
+            let body = format!(
+                r#"{{"error":{{"code":403,"message":"m","errors":[{{"reason":"{reason}"}},{{"reason":"insufficientPermissions"}}]}}}}"#
+            );
+            assert_eq!(denial(body.as_bytes()), Some(expected), "{reason}");
+        }
+    }
+
+    #[test]
+    fn a_reason_outside_the_table_is_other_and_a_missing_one_is_none() {
+        let body = br#"{"error":{"code":403,"message":"m","details":[
+            {"@type":"type.googleapis.com/google.rpc.ErrorInfo","reason":"SOMETHING_NEW"}]}}"#;
+        assert_eq!(denial(body), Some(Denial::Other));
+        // An ErrorInfo-shaped record of another type is not read as one.
+        let body = br#"{"error":{"code":403,"message":"m","details":[
+            {"@type":"type.googleapis.com/google.rpc.Help","reason":"SERVICE_DISABLED"}]}}"#;
+        assert_eq!(denial(body), None);
+        assert_eq!(
+            denial(br#"{"error":{"code":403,"errors":[{"reason":""}]}}"#),
+            None
+        );
+        assert_eq!(denial(b"<html>Forbidden</html>"), None);
     }
 
     #[test]

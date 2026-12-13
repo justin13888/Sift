@@ -1109,10 +1109,13 @@ final class ApplicationShell: NSObject, NSApplicationDelegate, NSMenuDelegate {
         // the badge still says something to a person who cannot tell two tints apart.
         button.contentTintColor = look.colour
         button.toolTip = words.title
-        // #250 — an unreachable server is one account's, so the menu-bar item names which.
-        if state.condition == Annunciator.serverUnreachable {
+        // #250 — an unreachable or refusing server is one account's, so the menu-bar item
+        // names which.
+        if state.condition == Annunciator.serverUnreachable
+            || state.condition == Annunciator.accessRefused
+        {
             let names = Account.all(app: app)
-                .filter { $0.condition == Annunciator.serverUnreachable }
+                .filter { $0.condition == state.condition }
                 .map(\.name)
             if !names.isEmpty {
                 button.toolTip = "\(words.title): \(names.joined(separator: ", "))"

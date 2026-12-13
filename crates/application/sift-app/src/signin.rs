@@ -79,10 +79,17 @@ impl ServerCheck {
             | Reason::NoAnswer => Self::Unreachable,
             Reason::CertificateUntrusted => Self::CertificateUntrusted,
             // 403 too: at session discovery it is the server declining this credential.
-            Reason::CredentialRejected | Reason::Status(401 | 403) => Self::PasswordRefused,
+            Reason::CredentialRejected
+            | Reason::Status(401 | 403)
+            | Reason::Denied {
+                status: 401 | 403, ..
+            } => Self::PasswordRefused,
             Reason::Throttled => Self::ServerTrouble,
-            Reason::Status(status) if status >= 500 => Self::ServerTrouble,
+            Reason::Status(status) | Reason::Denied { status, .. } if status >= 500 => {
+                Self::ServerTrouble
+            }
             Reason::Status(_)
+            | Reason::Denied { .. }
             | Reason::Malformed
             | Reason::NotMail
             | Reason::CrossOrigin
