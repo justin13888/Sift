@@ -611,7 +611,11 @@ final class ReaderViewController: NSViewController {
             // FR-9: a body that cannot be rendered degrades to a stated absence rather than
             // to a blank pane, because a blank pane is indistinguishable from a bug.
             failure.isHidden = false
-            failure.stringValue = "This message could not be displayed."
+            // D-122: Busy is a refusal, not a failure. The account is mid-sync, and
+            // `accountReturned` opens the message again as soon as the job gives it back.
+            failure.stringValue = status == Busy
+                ? "Syncing this account. The message will appear in a moment."
+                : "This message could not be displayed."
             sealedNotice.isHidden = true
             // No text either: the failure stands in for every view, so the toggles are off.
             // The menu acts on an open message, and a body that failed to open is not one.
