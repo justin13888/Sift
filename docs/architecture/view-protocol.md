@@ -136,6 +136,14 @@ whose path is shown again. **Two asks for one account's flush** before it begins
 to both; one asked once a flush is already out is answered by the next, which sends what was queued
 after the first began.
 
+**Amended (#271): the account work that waits is asked, not made, too.** Opening the container at
+launch, completing a browser sign-in, removing an account and storing a new password each return at
+once with a ticket and are answered once, through the request's callback, with whether the work was done
+and the account it added or removed. They run in the order asked, on a lane of the pool of their own, so
+none waits behind a sync. The layer a launch hands back holds no accounts until its open is answered;
+a shell draws a starting state meanwhile, and calls nothing that changes the application until then,
+because the open replaces it. A refused open is a refused launch, as it always was.
+
 These callbacks are **answers to calls, not host callbacks**: each belongs to one request, and nothing
 in [D-67](#d-67--the-boundary-has-a-second-direction-and-it-is-not-an-observation)'s closed set grows
 for them.
@@ -168,9 +176,9 @@ and the boundary states which:
 **The rule is checked, not hoped for.** The thread that initializes the boundary is the shell's loop
 by D-48's second rule, and in a debug build — every test — a provider round trip made on that thread
 fails, as does a call the boundary declares blocking (a granted resource's fetch and reads, which a
-shell makes off the engine's thread). A release build checks nothing. Two exceptions are known and
-stated in D-19: opening the container at launch, and the token exchange of a browser sign-in's
-completion.
+shell makes off the engine's thread). A release build checks nothing. **Amended (#271):** there are
+no exceptions — opening the container, completing a browser sign-in, removing an account and storing a
+new password are requests (below), and the guard fails each of them made on the loop.
 
 **A resource's bytes reach the engine without the loop waiting for them, and without the loop being
 what a load waits for.** A shell answers the engine on its main thread, so each chunk of a granted

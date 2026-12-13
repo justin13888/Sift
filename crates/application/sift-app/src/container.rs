@@ -563,6 +563,16 @@ impl Container {
             }
         }
         remove_account_files(&self.root, id);
+        self.forget_row(id)
+    }
+
+    /// FR-4's last step: the account's registry and setting rows, once its credentials and its
+    /// files are gone — what [`Self::forget`] ends with, for a caller that erased those with
+    /// the application let go of (#271).
+    ///
+    /// # Errors
+    /// The registry refused.
+    pub fn forget_row(&mut self, id: AccountId) -> Result<(), String> {
         // **One transaction, which is what the schema comment above claims.** The settings
         // reference the row, so they go first — and both go or neither does, or a failure
         // between them leaves an account whose per-account decisions have been erased and

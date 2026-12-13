@@ -182,19 +182,37 @@ impl Session {
         &mut self,
         name: &str,
     ) -> Result<(sift_app::Forgotten, Vec<ObservationId>), String> {
-        let forgotten = self.app.forget_account(name)?;
+        let (forgetting, anchored) = self.begin_forget(name)?;
+        let revocation = forgetting.erase()?;
+        let forgotten = self.app.finish_forget(forgetting, revocation)?;
+        Ok((forgotten, anchored))
+    }
+
+    /// FR-4's first held step (#271): the account closed and out of the application, and every
+    /// observation anchored on it cancelled — so nothing names it while its credentials and
+    /// files are erased with the session let go of. [`sift_app::Forgetting::erase`] and
+    /// [`App::finish_forget`] are the rest.
+    ///
+    /// # Errors
+    /// There is no such account. Nothing is cancelled where the removal was refused.
+    pub fn begin_forget(
+        &mut self,
+        name: &str,
+    ) -> Result<(sift_app::Forgetting, Vec<ObservationId>), String> {
+        let forgetting = self.app.begin_forget(name)?;
+        let gone = forgetting.id();
         let anchored: Vec<ObservationId> = self
             .observations
             .iter()
             .filter(|(_, r)| {
-                matches!(r.watching, Watching::Messages { account: Some(a), .. } if a == forgotten.id)
+                matches!(r.watching, Watching::Messages { account: Some(a), .. } if a == gone)
             })
             .map(|(id, _)| ObservationId(*id))
             .collect();
         for id in &anchored {
             self.cancel(*id);
         }
-        Ok((forgotten, anchored))
+        Ok((forgetting, anchored))
     }
 
     #[must_use]

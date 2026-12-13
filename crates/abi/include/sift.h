@@ -851,7 +851,7 @@ typedef struct {
   uint32_t held;
   /**
    * Every intent not yet settled with the provider, held or not — what
-   * [`sift_forget_account`] would discard.
+   * [`sift_request_forget_account`] would discard.
    *
    * FR-4's confirmation states it **before** removal: D-32 notes a queued mutation is the
    * one thing a resync cannot restore, so removing an account with triage still pending is
@@ -953,6 +953,19 @@ typedef struct {
   const SiftFolder *ptr;
   size_t len;
 } SiftRows_SiftFolder;
+
+/**
+ * The answer to account work a shell asked for — [`sift_request_open`],
+ * [`sift_request_authorization`], [`sift_request_forget_account`] and
+ * [`sift_request_set_password`] — delivered on the shell's main loop (D-48), exactly once for
+ * the ticket the call wrote (#271).
+ *
+ * `status` is [`SiftStatus::Ok`] where the work was done, and otherwise
+ * [`SiftStatus::Failed`] or [`SiftStatus::Panicked`]. `account` is the account the work
+ * added or removed, and zero where it names none. D-48's rule holds inside: receive, record,
+ * return.
+ */
+typedef void (*SiftAnswerCallback)(void *context, uint64_t ticket, SiftStatus status, SiftId account);
 
 /**
  * What one turn of the flush did.
@@ -1798,6 +1811,14 @@ typedef struct {
  * is unregistered only at shutdown, because a host callback has no observation and therefore
  * no generation to discard by.
  *
+ * **It opens nothing** (#271). Opening the container reads every account's key from the
+ * credential store and opens every account's files, and a launch that did that here made the
+ * shell's loop wait for it before anything was drawn. The layer is handed back at once over
+ * an application with no accounts; the shell draws its starting state and asks for the open
+ * with [`sift_request_open`], whose answer says the accounts are there — or that the launch
+ * is refused. Until that answer, a shell calls nothing that changes the application: what it
+ * calls reads one with no accounts, and the open replaces it.
+ *
  * # Safety
  * `out` must be a valid writable pointer to a `*mut SiftApp`.
  */
@@ -1892,8 +1913,36 @@ SiftStatus sift_accounts(SiftApp *app, SiftRows_SiftAccount *out);
 SiftStatus sift_folders(SiftApp *app, SiftId account, SiftRows_SiftFolder *out);
 
 /**
+ * Open the container the launch named, and everything the last run left in it — on the
+ * layer's worker (#271).
+ *
+ * **Returns at once.** The accounts are read from the registry, each one's key from the
+ * credential store, and each one's files opened sealed with its queue rebuilt from its journal
+ * — none of it on the shell's loop, which draws its starting state meanwhile. The answer
+ * arrives through `callback` once, on the shell's main loop: `Ok` once the accounts are there
+ * to list and the wheel is armed for them, `Failed` for a **refused launch**.
+ *
+ * A refused launch rather than a degraded one, as it always was: an empty application over a
+ * container that is there would look like the person's mail had gone, and a scratch root
+ * beside it would quietly start a second installation. D-71's rule is the same shape — a
+ * security guarantee that is absent refuses.
+ *
+ * Asked once per layer. `Failed` from this call itself means it was already asked, or the
+ * layer is shutting down.
+ *
+ * # Safety
+ * `app` and `ticket` must be valid; `context` must stay valid until the callback for this
+ * ticket has returned.
+ */
+SiftStatus sift_request_open(SiftApp *app,
+                             SiftAnswerCallback callback,
+                             void *context,
+                             uint64_t *ticket);
+
+/**
  * FR-4 — remove an account, by D-89's identity: its files, its credentials, its per-account
- * settings, and everything in this process that still names it.
+ * settings, and everything in this process that still names it — on the layer's worker
+ * (#271).
  *
  * **By identity rather than by label**, unlike every other account-taking entry point here.
  * A confirmation is on screen for as long as the person reading it likes, and a label can come
@@ -1901,14 +1950,18 @@ SiftStatus sift_folders(SiftApp *app, SiftId account, SiftRows_SiftFolder *out);
  * mailbox again is exactly that. The one call that cannot be undone takes the one handle that
  * cannot be reused.
  *
+ * **Returns at once**, and the answer arrives through `callback` on the shell's main loop.
+ * Erasing reaches the credential store and the disk, so none of it is made on the loop.
+ *
  * # The teardown, in order
  *
- * Taking the session waits for any sync or flush already running, because each holds it for
- * its whole duration — so work for this account has finished before anything is erased, and
- * work queued for it afterwards finds no account and does nothing. Then the application closes
- * it, erases it, and re-arms the wheel without it; the observations anchored on it are
- * cancelled and their sinks dropped; and what this boundary remembered about it — the last
- * condition told, new mail not yet announced — is forgotten, so no callback names it again.
+ * A job already running for this account is not waited for: a sync or a flush holds the
+ * session only across its store steps (D-122), so its next one finds no account with this
+ * identity, writes nothing, and drops the adapter it was lent. The first held step closes the
+ * account, re-arms the wheel without it, cancels the observations anchored on it and forgets
+ * what this boundary remembered about it — the last condition told, new mail not yet
+ * announced — so no callback names it again. Then, with the session let go of, its
+ * credentials and files are erased; then its registry rows go, in one transaction.
  *
  * **This is the confirmed call.** It removes; asking is the shell's, through D-98's
  * `app.remove-account`, and the confirmation states what is lost from [`SiftAccount`]'s
@@ -1917,13 +1970,18 @@ SiftStatus sift_folders(SiftApp *app, SiftId account, SiftRows_SiftFolder *out);
  * # Revocation
  *
  * Where it is possible and safe, the account's grant is then revoked at the provider — on the
- * worker, after the erasure, and never in its way. `Ok` does not wait for it and does not
- * report on it: the account is gone whether or not the provider answers.
+ * worker, after the erasure, and never in its way. The answer does not wait for it and does
+ * not report on it: the account is gone whether or not the provider answers.
  *
  * # Safety
- * `app` must be valid.
+ * `app` and `ticket` must be valid; `context` must stay valid until the callback for this
+ * ticket has returned.
  */
-SiftStatus sift_forget_account(SiftApp *app, SiftId account);
+SiftStatus sift_request_forget_account(SiftApp *app,
+                                       SiftId account,
+                                       SiftAnswerCallback callback,
+                                       void *context,
+                                       uint64_t *ticket);
 
 /**
  * Authorize, or withdraw authorization for, writes to one account.
@@ -2053,22 +2111,32 @@ SiftStatus sift_begin_authorization(SiftApp *app,
                                     SiftStr *out);
 
 /**
- * Finish an authorization from the address the system handed back, and add the account.
+ * Finish an authorization from the address the system handed back, and add the account —
+ * on the layer's worker (#271).
  *
  * The callback arrives through the registered URI scheme — **not a socket**, because NFR-24
  * admits none for any purpose. It is also one of only two local attack surfaces Sift has, so
- * a callback whose state matches no flow in progress is discarded without comment: D-88's
- * state parameter is doing real work here rather than being ceremony.
+ * a callback whose state matches no flow in progress is answered as failed and nothing else:
+ * D-88's state parameter is doing real work here rather than being ceremony.
+ *
+ * **Returns at once.** The code is redeemed at the token endpoint, the pair stored in the
+ * credential store and the mailbox's address asked for with the session let go of; only the
+ * account's creation is held. The answer arrives through `callback` on the shell's main loop,
+ * with the account added. `Failed` from this call itself means a string is not UTF-8, no
+ * browser sign-in was begun, or the layer is shutting down.
  *
  * # Safety
- * `app` and `out` must be valid; both strings must point to their lengths in UTF-8.
+ * `app` and `ticket` must be valid; both strings must point to their lengths in UTF-8;
+ * `context` must stay valid until the callback for this ticket has returned.
  */
-SiftStatus sift_complete_authorization(SiftApp *app,
-                                       const uint8_t *callback,
-                                       size_t callback_len,
-                                       const uint8_t *display_name,
-                                       size_t display_name_len,
-                                       SiftId *out);
+SiftStatus sift_request_authorization(SiftApp *app,
+                                      const uint8_t *callback_url,
+                                      size_t callback_url_len,
+                                      const uint8_t *display_name,
+                                      size_t display_name_len,
+                                      SiftAnswerCallback callback,
+                                      void *context,
+                                      uint64_t *ticket);
 
 /**
  * FR-1 — add an account of a kind reached at a server the person names, as a user name with a
@@ -2128,21 +2196,28 @@ SiftStatus sift_cancel_sign_in(SiftApp *app);
 
 /**
  * FR-2 for an account added by password — enter a new one, for an account whose password its
- * server refused, or that was changed there.
+ * server refused, or that was changed there — on the layer's worker (#271).
  *
- * It replaces the stored password and ends *needs authentication*. Nothing is sent here: the
- * next sync, on the worker, is what learns whether the server accepts it. `Failed` where
- * there is no such account, it does not sign in with a password, the password is empty, or
- * the credential store refused.
+ * It replaces the stored password and ends *needs authentication*. **Returns at once**: the
+ * write to the credential store is made with the session let go of, and the answer arrives
+ * through `callback` on the shell's main loop. Nothing is sent to the server: the next sync,
+ * on the worker, is what learns whether it accepts the password. The answer is `Failed`
+ * where there is no such account, it does not sign in with a password, the password is
+ * empty, or the credential store refused. `Failed` from this call itself means a string is
+ * not UTF-8 or the layer is shutting down.
  *
  * # Safety
- * `app` must be valid; `label` and `password` must point to their lengths in UTF-8.
+ * `app` and `ticket` must be valid; `label` and `password` must point to their lengths in
+ * UTF-8; `context` must stay valid until the callback for this ticket has returned.
  */
-SiftStatus sift_set_password(SiftApp *app,
-                             const uint8_t *label,
-                             size_t label_len,
-                             const uint8_t *password,
-                             size_t password_len);
+SiftStatus sift_request_set_password(SiftApp *app,
+                                     const uint8_t *label,
+                                     size_t label_len,
+                                     const uint8_t *password,
+                                     size_t password_len,
+                                     SiftAnswerCallback callback,
+                                     void *context,
+                                     uint64_t *ticket);
 
 /**
  * D-89 — the label of another account that appears to be the same mailbox as this one, or

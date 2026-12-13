@@ -101,6 +101,7 @@ final class SettingsWindow: NSWindowController {
 
         edits.removeAll()
         removals.removeAll()
+        removeButtons.removeAll()
         let all = (0..<rows.len).map { ptr[$0] }
 
         // D-58's tier, as the layer is planning against it, and FR-35's override beside it:
@@ -144,6 +145,8 @@ final class SettingsWindow: NSWindowController {
                 action: #selector(removeAccount(_:)))
             remove.bezelStyle = .rounded
             removals[ObjectIdentifier(remove)] = account.id
+            removeButtons.append(remove)
+            if ApplicationShell.shared.isRemoving(account.id) { showRemoving(remove) }
             stack.addArrangedSubview(remove)
         }
     }
@@ -219,9 +222,27 @@ final class SettingsWindow: NSWindowController {
     /// Which account each removal button names. By identity, which is what removal takes.
     private var removals: [ObjectIdentifier: SiftId] = [:]
 
+    /// The Remove buttons, so one can say its account is being removed (#271).
+    private var removeButtons: [NSButton] = []
+
     @objc private func removeAccount(_ sender: NSButton) {
         guard let id = removals[ObjectIdentifier(sender)] else { return }
         ApplicationShell.shared.confirmRemoval(of: id)
+    }
+
+    /// An account's removal was asked for: its button says so, and is not offered again while
+    /// the layer erases it. The redraw when it is answered takes the button away.
+    func markRemoving(_ id: SiftId) {
+        for button in removeButtons {
+            if let account = removals[ObjectIdentifier(button)], account.same(as: id) {
+                showRemoving(button)
+            }
+        }
+    }
+
+    private func showRemoving(_ button: NSButton) {
+        button.isEnabled = false
+        button.title = "Removing\u{2026}"
     }
 
     /// Add a row and give it the stack's width.

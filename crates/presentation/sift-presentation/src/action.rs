@@ -240,7 +240,7 @@ pub const ACTIONS: &[Action] = &[
     // FR-4. **Not a mutation in D-98's sense**, which is why it carries no intent: it changes
     // nothing in any mailbox. It erases what this installation holds, and the queue that every
     // mailbox change passes through is one of the things it erases. The shell confirms, stating
-    // what is lost, and then crosses through `sift_forget_account` by identity.
+    // what is lost, and then crosses through `sift_request_forget_account` by identity.
     act("app.remove-account", Scope::Application),
     act("app.open-settings", Scope::Application),
     act("app.open-message-debug-view", Scope::OpenMessage),

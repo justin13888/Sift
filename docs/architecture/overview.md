@@ -119,9 +119,26 @@ platform's own chooser just returned, take the session that [D-122](lifecycle.md
 holds across a round trip. The rule is held by more than review: the thread that initializes the
 boundary is the shell's loop by D-48's second rule, and in a debug build — every test — a provider round
 trip made on that thread fails, as does a call the boundary declares blocking. A release build checks
-nothing. Two exceptions are known and stated rather than hidden: a launch opens the container on the
-loop before it has anything to draw, and completing a browser sign-in still exchanges its code at the
-token endpoint inside the call that delivers the callback.
+nothing.
+
+**Amended (#271): there are no exceptions.** The first amendment left four pieces of account work in the
+call that asked, and a fifth under the session every call on the loop takes: opening the container at
+launch, completing a browser sign-in — its code exchange at the token endpoint and its mailbox-address
+lookup — removing an account, which erases its credentials and its files, storing a new password, and the
+reconnect that rebuilds a restored account's adapter. Each is now a request answered through the hop, or
+a job's step, and each is split as a flush is: a held step that reads and decides, a step with the
+session let go of that waits on the credential store, the disk or the provider, and a held step that
+records what came of it. A launch hands the shell its layer at once, over an application with no
+accounts, and the shell draws a starting state until the open is answered. The debug-build guard covers
+all five: each fails on the shell's loop before it reaches the credential store, the disk or the
+network.
+
+**The pool has a second thread, for account work.** One thread was enough while every job held the
+session for its whole length; under D-122 two jobs run beside each other without contending, and a
+removal or a sign-in queued behind a sync would wait for the sync's whole turn — the wait D-122 removed
+from the loop, moved onto the person. So the account work a shell asks for runs on a lane of its own,
+which lends no adapter, and everything that does stays on the first. Each lane is a thread parked on a
+condition variable, which takes no wakeups at idle.
 
 The runtime's own timer is used only for short I/O timeouts. **All periodic work goes through the
 scheduler's timing wheel instead** — a general-purpose runtime timer knows nothing about platform wakeup

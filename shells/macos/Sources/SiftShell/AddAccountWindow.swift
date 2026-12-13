@@ -88,6 +88,14 @@ final class AddAccountWindow: NSWindowController {
     /// The label of the account the server accepted and the layer added. The flow has added
     /// an account however it ends from here — Done, or the window's close button.
     private var added: String?
+    /// A browser sign-in the layer is completing on its worker (#271): the ticket its answer
+    /// arrives under, and the label it adds. The screen is locked while it is set, and never
+    /// waits for it — the token exchange and the mailbox lookup are the worker's.
+    private var completing: (ticket: UInt64, name: String)?
+    /// The provider buttons, locked with the name field while a sign-in completes.
+    private var connectButtons: [NSButton] = []
+    /// Shown while a browser sign-in completes (#271).
+    private let completingProgress = NSProgressIndicator()
 
     /// Sift's prose for a provider's display key — D-56 and D-68 keep it out of the core.
     ///
@@ -302,6 +310,7 @@ final class AddAccountWindow: NSWindowController {
             button.tag = index
             return button
         }
+        connectButtons = connects
         let hasBrowserSignIn = choices.contains { !$0.takesPassword }
         buildPasswordForm()
         // Return starts the first, as it did when there was one; a second is a click away.
@@ -334,8 +343,13 @@ final class AddAccountWindow: NSWindowController {
                 "Sift will open your browser to sign in. The reply comes back to Sift directly."
         }
 
+        completingProgress.style = .spinning
+        completingProgress.controlSize = .small
+        completingProgress.isDisplayedWhenStopped = false
+        completingProgress.setAccessibilityLabel("Finishing the sign-in")
+
         // The providers on a row of their own, so a third does not push the window wider.
-        let providers = NSStackView(views: connects)
+        let providers = NSStackView(views: connects + [completingProgress])
         providers.orientation = .horizontal
         providers.spacing = 12
 
@@ -369,7 +383,7 @@ final class AddAccountWindow: NSWindowController {
         guard session == nil else { return }
         // Nor while a server is being asked, or once it has said yes: the screen is about that
         // sign-in until it ends.
-        guard signingIn == nil, added == nil else { return }
+        guard signingIn == nil, added == nil, completing == nil else { return }
         let choice = choices[sender.tag]
         if choice.takesPassword {
             showPasswordForm(for: choice)
@@ -693,32 +707,83 @@ final class AddAccountWindow: NSWindowController {
     /// bundle still registers the scheme under D-109 and a callback arriving that way should be
     /// answered rather than dropped.
     func callbackArrived(_ url: String) {
-        var id = SiftId.zero
+        // One completion at a time: a second callback while the first is being redeemed is for
+        // the same flow, whose verifier the first already spent.
+        guard completing == nil, added == nil, !finished else { return }
         let name = chosenName()
-        let ok = SiftText.withBytes(url) { urlPtr, urlLen in
+        // **Asked, not made** (#271). The code is redeemed at the provider's token endpoint and
+        // the mailbox's address asked for on the layer's worker; the answer arrives through the
+        // callback on a later turn of the loop. This screen is retained for the request and
+        // released by the one answer the layer guarantees it.
+        let context = Unmanaged.passRetained(self).toOpaque()
+        var ticket: UInt64 = 0
+        let status = SiftText.withBytes(url) { urlPtr, urlLen in
             SiftText.withBytes(name) { namePtr, nameLen in
-                sift_complete_authorization(
-                    UnsafeMutablePointer(app), urlPtr, urlLen, namePtr, nameLen, &id) == Ok
+                sift_request_authorization(
+                    UnsafeMutablePointer(app), urlPtr, urlLen, namePtr, nameLen,
+                    { context, ticket, status, account in
+                        guard let context else { return }
+                        let me = Unmanaged<AddAccountWindow>.fromOpaque(context)
+                            .takeRetainedValue()
+                        // **Receive, record, return** — D-48.
+                        me.authorizationAnswered(ticket: ticket, status: status, account: account)
+                    },
+                    context, &ticket)
             }
         }
-        guard ok else {
-            // A callback whose state matches no flow in progress is discarded without comment
-            // at the layer — any local process can invoke a registered scheme, so a message
-            // here would tell an attacker their guess was received.
-            status.stringValue = "That sign-in did not complete. You can try again."
+        guard status == Ok else {
+            Unmanaged<AddAccountWindow>.fromOpaque(context).release()
+            self.status.stringValue = "That sign-in did not complete. You can try again."
+            return
+        }
+        completing = (ticket, name)
+        setCompleting(true)
+        self.status.stringValue = "Finishing the sign-in\u{2026}"
+    }
+
+    /// Lock the screen while a sign-in completes, and unlock it when it is answered.
+    private func setCompleting(_ busy: Bool) {
+        for button in connectButtons { button.isEnabled = !busy }
+        nameField.isEnabled = !busy
+        if busy {
+            completingProgress.startAnimation(nil)
+        } else {
+            completingProgress.stopAnimation(nil)
+        }
+    }
+
+    /// The answer to `callbackArrived`, on the main loop.
+    private func authorizationAnswered(ticket: UInt64, status: SiftStatus, account: SiftId) {
+        guard let pending = completing, pending.ticket == ticket else { return }
+        completing = nil
+        setCompleting(false)
+        guard status == Ok else {
+            // A callback whose state matches no flow in progress is answered as failed and
+            // nothing else at the layer — any local process can invoke a registered scheme, so a
+            // message here would tell an attacker their guess was received.
+            guard !finished else { return }
+            self.status.stringValue = "That sign-in did not complete. You can try again."
+            NSAccessibility.post(
+                element: self.status, notification: .announcementRequested,
+                userInfo: [.announcement: self.status.stringValue,
+                           .priority: NSAccessibilityPriorityLevel.high.rawValue])
             return
         }
         // **The first sync is asked for here**, so the account a person just signed in to
         // fills now rather than at the wheel's next aligned fire, up to a minute away.
         //
         // It returns at once: the walk runs on the layer's worker (D-19, #49), and what it
-        // finds arrives through D-48's hop like every other delivery.
-        status.stringValue = "Signed in. Fetching your mail…"
-        status.displayIfNeeded()
-        _ = SiftText.withBytes(name) { ptr, len in
+        // finds arrives through D-48's hop like every other delivery. Asked even where the
+        // screen was closed meanwhile: the account was added either way.
+        _ = SiftText.withBytes(pending.name) { ptr, len in
             sift_sync_account(UnsafeMutablePointer(app), ptr, len)
         }
-        finish(added: true, signedIn: name)
+        if finished {
+            onAdded(pending.name)
+            return
+        }
+        self.status.stringValue = "Signed in. Fetching your mail\u{2026}"
+        finish(added: true, signedIn: pending.name)
     }
 
     /// The label to add the account under.

@@ -107,6 +107,14 @@ pub type SiftRowsCallback = extern "C" fn(
 /// is unregistered only at shutdown, because a host callback has no observation and therefore
 /// no generation to discard by.
 ///
+/// **It opens nothing** (#271). Opening the container reads every account's key from the
+/// credential store and opens every account's files, and a launch that did that here made the
+/// shell's loop wait for it before anything was drawn. The layer is handed back at once over
+/// an application with no accounts; the shell draws its starting state and asks for the open
+/// with [`sift_request_open`], whose answer says the accounts are there — or that the launch
+/// is refused. Until that answer, a shell calls nothing that changes the application: what it
+/// calls reads one with no accounts, and the open replaces it.
+///
 /// # Safety
 /// `out` must be a valid writable pointer to a `*mut SiftApp`.
 #[unsafe(no_mangle)]
@@ -125,15 +133,23 @@ pub unsafe extern "C" fn sift_initialize(
                 return Err(());
             }
             let mut app = sift_app::App::new();
-            // The container, and everything the last run left in it: the accounts, sealed
-            // under their own keys, with each queue rebuilt from its journal.
-            //
-            // A failure here is a **refused launch** rather than a degraded one. The
-            // alternatives are all worse than not starting: an empty application over a
-            // container that is there would look like the user's mail had gone, and a
-            // scratch root beside it would quietly start a second installation. D-71's rule
-            // is the same shape — a security guarantee that is absent refuses.
-            //
+            // D-36, D-71 and D-109 in one place, and deliberately *here* rather than in the
+            // shell that reported the facts. The shell says which clients it was configured
+            // with and which schemes its bundle claims; which scheme each client requires is
+            // the derivation in `sift-foundation`, and whether it is among them is arithmetic.
+            // A shell has nothing left to assert, which is what stops the previous failure —
+            // a hardcoded `true` beside a bundle that registered no such scheme — recurring.
+            let oauth_clients = init.oauth_clients.as_str().unwrap_or("").to_owned();
+            let registered_schemes: Vec<String> = init
+                .registered_schemes
+                .as_str()
+                .unwrap_or("")
+                .lines()
+                .map(|claimed| claimed.trim().to_owned())
+                .filter(|claimed| !claimed.is_empty())
+                .collect();
+            app.configure_oauth_clients(&oauth_clients);
+            app.registered_schemes.clone_from(&registered_schemes);
             // The tests run without a credential store, which on a machine with one would
             // prompt. `SIFT_EPHEMERAL` is what they set; a shell never does.
             //
@@ -143,35 +159,24 @@ pub unsafe extern "C" fn sift_initialize(
             // not have — and the collision surfaces as an account that silently fails to be
             // added and a first-run screen where a mailbox should be. Which is how it was
             // found.
-            // D-36, D-71 and D-109 in one place, and deliberately *here* rather than in the
-            // shell that reported the facts. The shell says which clients it was configured
-            // with and which schemes its bundle claims; which scheme each client requires is
-            // the derivation in `sift-foundation`, and whether it is among them is arithmetic.
-            // A shell has nothing left to assert, which is what stops the previous failure —
-            // a hardcoded `true` beside a bundle that registered no such scheme — recurring.
-            app.configure_oauth_clients(init.oauth_clients.as_str().unwrap_or(""));
-            app.registered_schemes = init
-                .registered_schemes
-                .as_str()
-                .unwrap_or("")
-                .lines()
-                .map(|claimed| claimed.trim().to_owned())
-                .filter(|claimed| !claimed.is_empty())
-                .collect();
-            if std::env::var_os("SIFT_EPHEMERAL").is_none() {
-                app.open_container(std::path::Path::new(root))
-                    .map_err(|_| ())?;
-            } else {
-                // **Owned by the `App`, and removed with it** — #137. This used to make a
-                // directory nothing ever removed, so every ephemeral session left one behind
-                // and the temporary directory grew without bound until the disk filled. The
-                // `App` now holds it and deletes it when [`sift_shutdown`] frees the layer.
+            //
+            // **Opened here rather than by the open**, because it waits on nothing: a temporary
+            // directory, no registry and no credential store. **Owned by the `App`, and removed
+            // with it** — #137. The `App` deletes it when [`sift_shutdown`] frees the layer.
+            let ephemeral = std::env::var_os("SIFT_EPHEMERAL").is_some();
+            if ephemeral {
                 app.open_scratch("sift-ephemeral").map_err(|_| ())?;
+                // NFR-55's log. **Never a refused launch:** a log Sift cannot write is a
+                // missing diagnostic, not a missing application.
+                let _ = app.open_diagnostic_log(init.core_dumps_disabled != 0);
             }
-            // NFR-55's log, under `<root>/Diagnostics` beside D-35's crash report, with the
-            // launch and the core-dump readback the shell measured. **Never a refused launch:**
-            // a log Sift cannot write is a missing diagnostic, not a missing application.
-            let _ = app.open_diagnostic_log(init.core_dumps_disabled != 0);
+            let launch = crate::layer::Launch {
+                root: root.to_owned(),
+                oauth_clients,
+                registered_schemes,
+                core_dumps_disabled: init.core_dumps_disabled != 0,
+                ephemeral,
+            };
 
             // **Shared, not boxed** — #49. The worker can be inside a provider round trip
             // when the shell quits, and D-70 forbids waiting for it, so the layer cannot be
@@ -216,7 +221,10 @@ pub unsafe extern "C" fn sift_initialize(
                 server_search: std::sync::Mutex::new(crate::layer::ServerSearch::default()),
                 sign_in: std::sync::Mutex::new(crate::layer::SignIn::default()),
                 flushes: std::sync::Mutex::new(crate::layer::Flushes::default()),
+                accounts: std::sync::Mutex::new(crate::layer::AccountRequests::default()),
+                launch: std::sync::Mutex::new(Some(launch)),
                 worker: std::sync::OnceLock::new(),
+                account_worker: std::sync::OnceLock::new(),
                 live: std::sync::Mutex::new(true),
             });
             // The worker holds the layer **weakly**. A strong reference would be a cycle —
@@ -234,6 +242,15 @@ pub unsafe extern "C" fn sift_initialize(
             // the constraint forbids.
             .map_err(|_| ())?;
             let _ = layer.worker.set(worker);
+            // The account work's own lane (#271), held weakly for the same reason.
+            let weak = std::sync::Arc::downgrade(&layer);
+            let account_worker = sift_runtime::worker::Worker::spawn("sift-accounts", move |job| {
+                if let Some(layer) = weak.upgrade() {
+                    run_job(&layer, job);
+                }
+            })
+            .map_err(|_| ())?;
+            let _ = layer.account_worker.set(account_worker);
             let layer = std::sync::Arc::into_raw(layer).cast_mut();
 
             // **Arm the wheel before handing the layer back.** Everything periodic in the
@@ -472,7 +489,7 @@ pub struct SiftAccount<'a> {
     /// Intents recorded and held because writes are not authorized. Zero once they are.
     pub held: u32,
     /// Every intent not yet settled with the provider, held or not — what
-    /// [`sift_forget_account`] would discard.
+    /// [`sift_request_forget_account`] would discard.
     ///
     /// FR-4's confirmation states it **before** removal: D-32 notes a queued mutation is the
     /// one thing a resync cannot restore, so removing an account with triage still pending is
@@ -730,8 +747,95 @@ struct Gathered {
     last_synced: i64,
 }
 
+/// The answer to account work a shell asked for — [`sift_request_open`],
+/// [`sift_request_authorization`], [`sift_request_forget_account`] and
+/// [`sift_request_set_password`] — delivered on the shell's main loop (D-48), exactly once for
+/// the ticket the call wrote (#271).
+///
+/// `status` is [`SiftStatus::Ok`] where the work was done, and otherwise
+/// [`SiftStatus::Failed`] or [`SiftStatus::Panicked`]. `account` is the account the work
+/// added or removed, and zero where it names none. D-48's rule holds inside: receive, record,
+/// return.
+pub type SiftAnswerCallback =
+    extern "C" fn(context: *mut c_void, ticket: u64, status: SiftStatus, account: SiftId);
+
+/// Queue one piece of account work for the worker, and hand back its ticket.
+fn ask_worker(
+    layer: &Layer,
+    request: crate::layer::AccountRequest,
+    callback: SiftAnswerCallback,
+    context: *mut c_void,
+) -> Result<u64, ()> {
+    let issued = {
+        let mut accounts = layer.accounts.lock().map_err(|_| ())?;
+        accounts.next += 1;
+        let issued = accounts.next;
+        accounts.waiting.push_back((
+            issued,
+            request,
+            crate::layer::AnswerSink {
+                callback,
+                context: context as usize,
+            },
+        ));
+        issued
+    };
+    if layer.dispatch(crate::layer::Job::Accounts) {
+        Ok(issued)
+    } else {
+        // Nothing will run it, which happens only once the layer is shutting down.
+        if let Ok(mut accounts) = layer.accounts.lock() {
+            accounts.waiting.retain(|(t, _, _)| *t != issued);
+        }
+        Err(())
+    }
+}
+
+/// Open the container the launch named, and everything the last run left in it — on the
+/// layer's worker (#271).
+///
+/// **Returns at once.** The accounts are read from the registry, each one's key from the
+/// credential store, and each one's files opened sealed with its queue rebuilt from its journal
+/// — none of it on the shell's loop, which draws its starting state meanwhile. The answer
+/// arrives through `callback` once, on the shell's main loop: `Ok` once the accounts are there
+/// to list and the wheel is armed for them, `Failed` for a **refused launch**.
+///
+/// A refused launch rather than a degraded one, as it always was: an empty application over a
+/// container that is there would look like the person's mail had gone, and a scratch root
+/// beside it would quietly start a second installation. D-71's rule is the same shape — a
+/// security guarantee that is absent refuses.
+///
+/// Asked once per layer. `Failed` from this call itself means it was already asked, or the
+/// layer is shutting down.
+///
+/// # Safety
+/// `app` and `ticket` must be valid; `context` must stay valid until the callback for this
+/// ticket has returned.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sift_request_open(
+    app: *mut SiftApp,
+    callback: SiftAnswerCallback,
+    context: *mut c_void,
+    ticket: *mut u64,
+) -> SiftStatus {
+    unsafe {
+        guard_out(ticket, || {
+            let layer = layer(app).ok_or(())?;
+            {
+                let mut accounts = layer.accounts.lock().map_err(|_| ())?;
+                if accounts.open_asked {
+                    return Err(());
+                }
+                accounts.open_asked = true;
+            }
+            ask_worker(layer, crate::layer::AccountRequest::Open, callback, context)
+        })
+    }
+}
+
 /// FR-4 — remove an account, by D-89's identity: its files, its credentials, its per-account
-/// settings, and everything in this process that still names it.
+/// settings, and everything in this process that still names it — on the layer's worker
+/// (#271).
 ///
 /// **By identity rather than by label**, unlike every other account-taking entry point here.
 /// A confirmation is on screen for as long as the person reading it likes, and a label can come
@@ -739,14 +843,18 @@ struct Gathered {
 /// mailbox again is exactly that. The one call that cannot be undone takes the one handle that
 /// cannot be reused.
 ///
+/// **Returns at once**, and the answer arrives through `callback` on the shell's main loop.
+/// Erasing reaches the credential store and the disk, so none of it is made on the loop.
+///
 /// # The teardown, in order
 ///
-/// Taking the session waits for any sync or flush already running, because each holds it for
-/// its whole duration — so work for this account has finished before anything is erased, and
-/// work queued for it afterwards finds no account and does nothing. Then the application closes
-/// it, erases it, and re-arms the wheel without it; the observations anchored on it are
-/// cancelled and their sinks dropped; and what this boundary remembered about it — the last
-/// condition told, new mail not yet announced — is forgotten, so no callback names it again.
+/// A job already running for this account is not waited for: a sync or a flush holds the
+/// session only across its store steps (D-122), so its next one finds no account with this
+/// identity, writes nothing, and drops the adapter it was lent. The first held step closes the
+/// account, re-arms the wheel without it, cancels the observations anchored on it and forgets
+/// what this boundary remembered about it — the last condition told, new mail not yet
+/// announced — so no callback names it again. Then, with the session let go of, its
+/// credentials and files are erased; then its registry rows go, in one transaction.
 ///
 /// **This is the confirmed call.** It removes; asking is the shell's, through D-98's
 /// `app.remove-account`, and the confirmation states what is lost from [`SiftAccount`]'s
@@ -755,53 +863,168 @@ struct Gathered {
 /// # Revocation
 ///
 /// Where it is possible and safe, the account's grant is then revoked at the provider — on the
-/// worker, after the erasure, and never in its way. `Ok` does not wait for it and does not
-/// report on it: the account is gone whether or not the provider answers.
+/// worker, after the erasure, and never in its way. The answer does not wait for it and does
+/// not report on it: the account is gone whether or not the provider answers.
 ///
 /// # Safety
-/// `app` must be valid.
+/// `app` and `ticket` must be valid; `context` must stay valid until the callback for this
+/// ticket has returned.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn sift_forget_account(app: *mut SiftApp, account: SiftId) -> SiftStatus {
-    guard(|| {
-        // SAFETY: the caller's obligation.
-        let layer = (unsafe { layer(app) }).ok_or(())?;
-        let wanted = account.to_u128();
-        let (forgotten, cancelled) = {
-            let mut session = layer.session.lock().map_err(|_| ())?;
-            let name = session
-                .app()
-                .accounts()
-                .find(|(_, a)| a.id.as_u128() == wanted)
-                .map(|(name, _)| name.clone())
-                .ok_or(())?;
-            session.forget_account(&name).map_err(|_| ())?
-        };
-        {
-            let mut sinks = layer.sinks.lock().map_err(|_| ())?;
-            for observation in &cancelled {
-                sinks.remove(&observation.0);
-            }
-        }
-        // Forgotten rather than left to go stale. A condition remembered for an identity that
-        // no longer exists is harmless until a comparison reads it; new mail held for one is an
-        // announcement that would open nothing.
-        layer.conditions.lock().map_err(|_| ())?.remove(&wanted);
-        layer.new_mail.lock().map_err(|_| ())?.remove(&wanted);
+pub unsafe extern "C" fn sift_request_forget_account(
+    app: *mut SiftApp,
+    account: SiftId,
+    callback: SiftAnswerCallback,
+    context: *mut c_void,
+    ticket: *mut u64,
+) -> SiftStatus {
+    unsafe {
+        guard_out(ticket, || {
+            let layer = layer(app).ok_or(())?;
+            ask_worker(
+                layer,
+                crate::layer::AccountRequest::Forget(account.to_u128()),
+                callback,
+                context,
+            )
+        })
+    }
+}
 
-        rearm_accounts(layer);
-        crate::layer::post(
-            layer,
-            Task::Deliver {
-                layer: app as usize,
-            },
-        );
-        if let Some(revocation) = forgotten.revocation {
-            // `false` is a layer shutting down, and a revocation nobody sends is a grant the
-            // person can still revoke from the provider's own console.
-            let _ = layer.dispatch(crate::layer::Job::Revoke(revocation));
+/// FR-4's removal, on the worker: three steps, and the session let go of for the middle one.
+fn forget_now(layer: &Layer, wanted: u128) -> Result<u128, ()> {
+    let (forgetting, cancelled) = {
+        let mut session = layer.session.lock().map_err(|_| ())?;
+        let name = session
+            .app()
+            .accounts()
+            .find(|(_, a)| a.id.as_u128() == wanted)
+            .map(|(name, _)| name.clone())
+            .ok_or(())?;
+        session.begin_forget(&name).map_err(|_| ())?
+    };
+    {
+        let mut sinks = layer.sinks.lock().map_err(|_| ())?;
+        for observation in &cancelled {
+            sinks.remove(&observation.0);
         }
-        Ok(())
-    })
+    }
+    // Forgotten rather than left to go stale. A condition remembered for an identity that
+    // no longer exists is harmless until a comparison reads it; new mail held for one is an
+    // announcement that would open nothing.
+    layer.conditions.lock().map_err(|_| ())?.remove(&wanted);
+    layer.new_mail.lock().map_err(|_| ())?.remove(&wanted);
+    // The wheel is armed through the shell, so only while it is here.
+    layer.while_live(|| rearm_accounts(layer));
+
+    // With the session let go of: the credential store and the disk.
+    let revocation = forgetting.erase().map_err(|_| ())?;
+
+    let forgotten = {
+        let mut session = layer.session.lock().map_err(|_| ())?;
+        session
+            .app_mut()
+            .finish_forget(forgetting, revocation)
+            .map_err(|_| ())?
+    };
+    if let Some(revocation) = forgotten.revocation {
+        // `false` is a layer shutting down, and a revocation nobody sends is a grant the
+        // person can still revoke from the provider's own console.
+        let _ = layer.dispatch(crate::layer::Job::Revoke(revocation));
+    }
+    Ok(wanted)
+}
+
+/// The account work the shell asked for, on the worker, in the order asked — each answered
+/// through the hop as it is done, so a slow one does not hold back the answer to the one
+/// before it.
+fn accounts_now(layer: &Layer) {
+    loop {
+        let Some((ticket, request, sink)) = layer
+            .accounts
+            .lock()
+            .ok()
+            .and_then(|mut accounts| accounts.waiting.pop_front())
+        else {
+            return;
+        };
+        let answered = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match request {
+            crate::layer::AccountRequest::Open => open_now(layer).map(|()| 0),
+            crate::layer::AccountRequest::Authorize {
+                callback,
+                display_name,
+                kind,
+                client_id,
+            } => authorize_now(layer, &callback, &display_name, kind, &client_id),
+            crate::layer::AccountRequest::Forget(account) => forget_now(layer, account),
+            crate::layer::AccountRequest::SetPassword { label, password } => {
+                sift_app::App::set_password_held(
+                    &mut crate::layer::Held::new(layer),
+                    &label,
+                    &password,
+                )
+                .map(|()| 0)
+                .map_err(|_| ())
+            }
+        }));
+        let (status, account) = match answered {
+            Ok(Ok(account)) => (SiftStatus::Ok, account),
+            Ok(Err(())) => (SiftStatus::Failed, 0),
+            Err(_) => (SiftStatus::Panicked, 0),
+        };
+        if let Ok(mut accounts) = layer.accounts.lock() {
+            accounts.done.push((ticket, sink, status, account));
+        }
+        layer.while_live(|| {
+            crate::layer::post(
+                layer,
+                Task::Accounted {
+                    layer: core::ptr::from_ref(layer) as usize,
+                },
+            );
+        });
+    }
+}
+
+/// The launch's open, on the worker (#271): the container opened into an application of its
+/// own, with the session let go of, then put in place of the one the layer started with.
+fn open_now(layer: &Layer) -> Result<(), ()> {
+    let launch = layer.launch.lock().map_err(|_| ())?.take().ok_or(())?;
+    if !launch.ephemeral {
+        let mut app = sift_app::App::new();
+        app.configure_oauth_clients(&launch.oauth_clients);
+        app.registered_schemes = launch.registered_schemes;
+        // The container, and everything the last run left in it: the accounts, sealed under
+        // their own keys, with each queue rebuilt from its journal.
+        app.open_container(std::path::Path::new(&launch.root))
+            .map_err(|_| ())?;
+        // NFR-55's log, under `<root>/Diagnostics` beside D-35's crash report, with the launch
+        // and the core-dump readback the shell measured. **Never a refused launch:** a log
+        // Sift cannot write is a missing diagnostic, not a missing application.
+        let _ = app.open_diagnostic_log(launch.core_dumps_disabled);
+        let mut session = layer.session.lock().map_err(|_| ())?;
+        *session.app_mut() = app;
+    }
+    // The wheel learns the accounts the container held. Through the shell, so only while it is
+    // here.
+    layer.while_live(|| rearm_accounts(layer));
+    Ok(())
+}
+
+/// Hand every finished piece of account work to whoever asked — on the shell's loop, every
+/// lock let go of first, for the reason [`deliver`] gives.
+fn deliver_accounts(layer: &Layer) {
+    let done = match layer.accounts.lock() {
+        Ok(mut accounts) => core::mem::take(&mut accounts.done),
+        Err(_) => return,
+    };
+    for (ticket, sink, status, account) in done {
+        (sink.callback)(
+            sink.context as *mut c_void,
+            ticket,
+            status,
+            SiftId::from_u128(account),
+        );
+    }
 }
 
 /// Authorize, or withdraw authorization for, writes to one account.
@@ -1246,28 +1469,38 @@ pub unsafe extern "C" fn sift_begin_authorization(
     }
 }
 
-/// Finish an authorization from the address the system handed back, and add the account.
+/// Finish an authorization from the address the system handed back, and add the account —
+/// on the layer's worker (#271).
 ///
 /// The callback arrives through the registered URI scheme — **not a socket**, because NFR-24
 /// admits none for any purpose. It is also one of only two local attack surfaces Sift has, so
-/// a callback whose state matches no flow in progress is discarded without comment: D-88's
-/// state parameter is doing real work here rather than being ceremony.
+/// a callback whose state matches no flow in progress is answered as failed and nothing else:
+/// D-88's state parameter is doing real work here rather than being ceremony.
+///
+/// **Returns at once.** The code is redeemed at the token endpoint, the pair stored in the
+/// credential store and the mailbox's address asked for with the session let go of; only the
+/// account's creation is held. The answer arrives through `callback` on the shell's main loop,
+/// with the account added. `Failed` from this call itself means a string is not UTF-8, no
+/// browser sign-in was begun, or the layer is shutting down.
 ///
 /// # Safety
-/// `app` and `out` must be valid; both strings must point to their lengths in UTF-8.
+/// `app` and `ticket` must be valid; both strings must point to their lengths in UTF-8;
+/// `context` must stay valid until the callback for this ticket has returned.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn sift_complete_authorization(
+pub unsafe extern "C" fn sift_request_authorization(
     app: *mut SiftApp,
-    callback: *const u8,
-    callback_len: usize,
+    callback_url: *const u8,
+    callback_url_len: usize,
     display_name: *const u8,
     display_name_len: usize,
-    out: *mut SiftId,
+    callback: SiftAnswerCallback,
+    context: *mut c_void,
+    ticket: *mut u64,
 ) -> SiftStatus {
     unsafe {
-        guard_out(out, || {
-            let callback = borrowed(callback, callback_len)?;
-            let display_name = borrowed(display_name, display_name_len)?;
+        guard_out(ticket, || {
+            let url = borrowed(callback_url, callback_url_len)?.to_owned();
+            let display_name = borrowed(display_name, display_name_len)?.to_owned();
             let layer = layer(app).ok_or(())?;
             // The kind and client the flow was **begun** with. The broker matches the callback
             // to its flow by state; these say which provider's token endpoint that flow's code
@@ -1280,35 +1513,52 @@ pub unsafe extern "C" fn sift_complete_authorization(
                 }
                 (kind, flows.client_id.clone())
             };
-
-            // **Scoped, because `rearm_accounts` takes this same lock.** `std::sync::Mutex`
-            // is not reentrant, so holding the guard across that call is a hard hang on the
-            // shell's main thread at the moment a user finishes signing in — no error, no
-            // status, just a beachball on the one path that most needs to work.
-            let id = {
-                let mut session = layer.session.lock().map_err(|_| ())?;
-                // One call, so the token pair is stored under the identity the account is
-                // recorded under.
-                session
-                    .app_mut()
-                    .complete_authorization(display_name, kind, &client_id, callback, now_millis())
-                    .map_err(|_| ())?
-            };
-            // The flow is spent. A verifier that outlived its exchange would be one a second
-            // callback could be replayed against.
-            {
-                let mut flows = layer.flows.lock().map_err(|_| ())?;
-                flows.kind = None;
-                flows.client_id.clear();
-                flows.url.clear();
-            }
-            // A real account is the one that most needs polling, and it is added here rather
-            // than through the replayed path — so without this the first account a person
-            // ever connects would be the one the wheel never learned about.
-            rearm_accounts(layer);
-            Ok(SiftId::from_u128(id.as_u128()))
+            ask_worker(
+                layer,
+                crate::layer::AccountRequest::Authorize {
+                    callback: url,
+                    display_name,
+                    kind,
+                    client_id,
+                },
+                callback,
+                context,
+            )
         })
     }
+}
+
+/// A browser sign-in's completion, on the worker.
+fn authorize_now(
+    layer: &Layer,
+    callback: &str,
+    display_name: &str,
+    kind: sift_app::authorize::ProviderKind,
+    client_id: &str,
+) -> Result<u128, ()> {
+    // One call, so the token pair is stored under the identity the account is recorded under.
+    // Held for its two store steps, and let go of across the exchange (#271).
+    let id = sift_app::App::complete_authorization_held(
+        &mut crate::layer::Held::new(layer),
+        display_name,
+        kind,
+        client_id,
+        callback,
+        now_millis(),
+    )
+    .map_err(|_| ())?;
+    // The flow is spent. A verifier that outlived its exchange would be one a second callback
+    // could be replayed against.
+    if let Ok(mut flows) = layer.flows.lock() {
+        flows.kind = None;
+        flows.client_id.clear();
+        flows.url.clear();
+    }
+    // A real account is the one that most needs polling, and it is added here rather than
+    // through the replayed path — so without this the first account a person ever connects
+    // would be the one the wheel never learned about.
+    layer.while_live(|| rearm_accounts(layer));
+    Ok(id.as_u128())
 }
 
 /// FR-1 — add an account of a kind reached at a server the person names, as a user name with a
@@ -1462,36 +1712,43 @@ const fn sign_in_outcome(check: sift_app::signin::ServerCheck) -> u32 {
 }
 
 /// FR-2 for an account added by password — enter a new one, for an account whose password its
-/// server refused, or that was changed there.
+/// server refused, or that was changed there — on the layer's worker (#271).
 ///
-/// It replaces the stored password and ends *needs authentication*. Nothing is sent here: the
-/// next sync, on the worker, is what learns whether the server accepts it. `Failed` where
-/// there is no such account, it does not sign in with a password, the password is empty, or
-/// the credential store refused.
+/// It replaces the stored password and ends *needs authentication*. **Returns at once**: the
+/// write to the credential store is made with the session let go of, and the answer arrives
+/// through `callback` on the shell's main loop. Nothing is sent to the server: the next sync,
+/// on the worker, is what learns whether it accepts the password. The answer is `Failed`
+/// where there is no such account, it does not sign in with a password, the password is
+/// empty, or the credential store refused. `Failed` from this call itself means a string is
+/// not UTF-8 or the layer is shutting down.
 ///
 /// # Safety
-/// `app` must be valid; `label` and `password` must point to their lengths in UTF-8.
+/// `app` and `ticket` must be valid; `label` and `password` must point to their lengths in
+/// UTF-8; `context` must stay valid until the callback for this ticket has returned.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn sift_set_password(
+pub unsafe extern "C" fn sift_request_set_password(
     app: *mut SiftApp,
     label: *const u8,
     label_len: usize,
     password: *const u8,
     password_len: usize,
+    callback: SiftAnswerCallback,
+    context: *mut c_void,
+    ticket: *mut u64,
 ) -> SiftStatus {
-    guard(|| {
-        // SAFETY: the caller's obligation.
-        let name = unsafe { borrowed(label, label_len)? };
-        // SAFETY: as above.
-        let password = unsafe { borrowed(password, password_len)? };
-        // SAFETY: as above.
-        let layer = (unsafe { layer(app) }).ok_or(())?;
-        let mut session = layer.session.lock().map_err(|_| ())?;
-        session
-            .app_mut()
-            .set_password(name, password)
-            .map_err(|_| ())
-    })
+    unsafe {
+        guard_out(ticket, || {
+            let label = borrowed(label, label_len)?.to_owned();
+            let password = borrowed(password, password_len)?.to_owned();
+            let layer = layer(app).ok_or(())?;
+            ask_worker(
+                layer,
+                crate::layer::AccountRequest::SetPassword { label, password },
+                callback,
+                context,
+            )
+        })
+    }
 }
 
 /// D-89 — the label of another account that appears to be the same mailbox as this one, or
@@ -2993,6 +3250,18 @@ pub extern "C" fn sift_run_scheduled(ticket: u64) {
                 deliver_sign_in(layer);
                 Ok(())
             }
+            crate::layer::Task::Accounted { layer } => {
+                if layer == 0 {
+                    return Ok(());
+                }
+                // SAFETY: as above.
+                let layer = unsafe { &*(layer as *const Layer) };
+                // An account added, removed or opened is a list and a condition to deliver
+                // before the answer that says so.
+                deliver(layer);
+                deliver_accounts(layer);
+                Ok(())
+            }
         }
     });
 }
@@ -3246,6 +3515,11 @@ fn run_job(layer: &Layer, job: crate::layer::Job) {
         // The queue flush the panel asked for is the wheel's flush, asked for now.
         crate::layer::Job::Flush(name) => {
             sift_alloc::tagged(Subsystem::Mutations, || flush_now(layer, &name));
+        }
+        // Opening the container, completing a sign-in, a removal and a new password are the
+        // credential store's and the store's work, and a sign-in's adapter's conversation.
+        crate::layer::Job::Accounts => {
+            sift_alloc::tagged(Subsystem::Adapters, || accounts_now(layer));
         }
         // **Not under the session, and not reported.** It touches nothing the session holds —
         // the account is already gone — so taking the lock would only make a gesture wait on
@@ -5283,11 +5557,90 @@ mod tests {
     /// Bounded, so a worker that never finishes fails the test instead of hanging it.
     fn settle(app: *mut SiftApp) {
         let layer = unsafe { layer(app) }.expect("a live layer");
-        let worker = layer.worker.get().expect("a worker");
-        assert!(
-            worker.wait_idle(std::time::Duration::from_secs(30)),
-            "the worker did not finish its work"
+        // The account lane first: a removal it finishes hands a revocation to the other.
+        for worker in [&layer.account_worker, &layer.worker, &layer.account_worker] {
+            let worker = worker.get().expect("a worker");
+            assert!(
+                worker.wait_idle(std::time::Duration::from_secs(30)),
+                "the worker did not finish its work"
+            );
+        }
+    }
+
+    /// What one piece of account work was answered with (#271).
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    struct AccountAnswer {
+        ticket: u64,
+        status: SiftStatus,
+        account: u128,
+    }
+
+    #[derive(Default)]
+    struct AccountAnswers(std::sync::Mutex<Vec<AccountAnswer>>);
+
+    extern "C" fn heard_answer(context: *mut c_void, ticket: u64, status: SiftStatus, id: SiftId) {
+        // SAFETY: the context is a test's leaked `AccountAnswers`.
+        let answers = unsafe { &*context.cast::<AccountAnswers>() };
+        answers.0.lock().expect("answers").push(AccountAnswer {
+            ticket,
+            status,
+            account: id.to_u128(),
+        });
+    }
+
+    impl AccountAnswers {
+        fn context(&'static self) -> *mut c_void {
+            core::ptr::from_ref(self).cast_mut().cast()
+        }
+
+        fn take(&self, ticket: u64) -> Option<AccountAnswer> {
+            let mut heard = self.0.lock().expect("answers");
+            let at = heard.iter().position(|a| a.ticket == ticket)?;
+            Some(heard.remove(at))
+        }
+
+        /// Wait for the answer to `ticket`, without waiting for the other lane — which may be
+        /// held inside a round trip on purpose. Bounded, so a lost answer fails the test.
+        fn wait(&self, ticket: u64) -> AccountAnswer {
+            let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            loop {
+                if let Some(answered) = self.take(ticket) {
+                    return answered;
+                }
+                assert!(
+                    std::time::Instant::now() < until,
+                    "ticket {ticket} was never answered"
+                );
+                std::thread::yield_now();
+            }
+        }
+    }
+
+    /// Ask for an account's removal, and the ticket it will be answered under.
+    fn ask_forget(app: *mut SiftApp, account: u128, answers: &'static AccountAnswers) -> u64 {
+        let mut ticket = 0;
+        assert_eq!(
+            unsafe {
+                sift_request_forget_account(
+                    app,
+                    SiftId::from_u128(account),
+                    heard_answer,
+                    answers.context(),
+                    &raw mut ticket,
+                )
+            },
+            SiftStatus::Ok
         );
+        assert_ne!(ticket, 0);
+        ticket
+    }
+
+    /// Remove an account and wait for the answer — what a confirmation that blocks nothing
+    /// comes to, once the hop has run.
+    fn forget(app: *mut SiftApp, account: u128) -> SiftStatus {
+        let answers: &'static AccountAnswers = Box::leak(Box::default());
+        let ticket = ask_forget(app, account, answers);
+        answers.wait(ticket).status
     }
 
     /// Sync one account and wait for it, as the tests that read its mail need.
@@ -5853,15 +6206,29 @@ mod tests {
             Err(SiftStatus::Failed)
         );
 
+        // #271: asked, not made — the write to the credential store is the worker's, and the
+        // answer arrives through the callback.
         let password = "another-password";
-        let set = |label: &str| unsafe {
-            sift_set_password(
-                app,
-                label.as_ptr(),
-                label.len(),
-                password.as_ptr(),
-                password.len(),
-            )
+        let answers: &'static AccountAnswers = Box::leak(Box::default());
+        let set = |label: &str| {
+            let mut ticket = 0;
+            assert_eq!(
+                unsafe {
+                    sift_request_set_password(
+                        app,
+                        label.as_ptr(),
+                        label.len(),
+                        password.as_ptr(),
+                        password.len(),
+                        heard_answer,
+                        answers.context(),
+                        &raw mut ticket,
+                    )
+                },
+                SiftStatus::Ok,
+                "the call itself refused {label}"
+            );
+            answers.wait(ticket).status
         };
         assert_eq!(set("home"), SiftStatus::Ok);
         assert_eq!(set("nobody"), SiftStatus::Failed);
@@ -8352,7 +8719,7 @@ mod tests {
             )
         };
         // Two sign-ins over the recorded corpus, whose profile names one mailbox — the path
-        // `sift_complete_authorization` takes once the token exchange is done. On a job's
+        // `sift_request_authorization` takes once the token exchange is done. On a job's
         // thread, because adding one asks its provider for the mailbox's address.
         let layer = unsafe { layer(app) }.expect("a layer");
         as_a_job(|| {
@@ -8498,10 +8865,8 @@ mod tests {
         };
         assert!(!naming().is_empty(), "the account wrote nothing to remove");
 
-        assert_eq!(
-            unsafe { sift_forget_account(app, SiftId::from_u128(mail)) },
-            SiftStatus::Ok
-        );
+        assert_eq!(forget(app, mail), SiftStatus::Ok);
+        settle(app);
 
         assert!(naming().is_empty(), "files survived: {:?}", naming());
         let after = listed(app);
@@ -8530,10 +8895,7 @@ mod tests {
 
         // The identity is spent. A second removal is a refusal rather than an erasure of
         // something else.
-        assert_eq!(
-            unsafe { sift_forget_account(app, SiftId::from_u128(mail)) },
-            SiftStatus::Failed
-        );
+        assert_eq!(forget(app, mail), SiftStatus::Failed);
         assert_eq!(unsafe { sift_shutdown(app) }, SiftStatus::Ok);
     }
 
@@ -10204,6 +10566,7 @@ mod tests {
             folder: &sift_provider::adapter::RemoteFolderId,
             cursor: Option<&sift_provider::adapter::Cursor>,
         ) -> Result<sift_provider::adapter::Delta, sift_provider::erased::ProviderError> {
+            self.hold("delta");
             self.inner.delta(folder, cursor)
         }
         fn fetch_envelopes(
@@ -10380,17 +10743,18 @@ mod tests {
         };
         let generation = ask_server(app, "quokka", answers);
         entered(&entering, "search");
+        let removals: &'static AccountAnswers = Box::leak(Box::default());
+        let (asked, asking) = std::sync::mpsc::channel();
         assert!(
             returns_promptly(move || {
-                assert_eq!(
-                    unsafe {
-                        sift_forget_account(handle as *mut SiftApp, SiftId::from_u128(account))
-                    },
-                    SiftStatus::Ok
-                );
+                let _ = asked.send(ask_forget(handle as *mut SiftApp, account, removals));
             }),
-            "removing an account waited for its search's round trip"
+            "asking for an account's removal waited for its search's round trip"
         );
+        // #271: the removal runs on its own lane, beside the search, and is answered while the
+        // search is still inside the provider.
+        let removal = asking.recv().expect("a ticket");
+        assert_eq!(removals.wait(removal).status, SiftStatus::Ok);
         release.send(()).expect("released");
         settle(app);
         let answers = answers.lock().expect("answers");
@@ -10544,5 +10908,308 @@ mod tests {
             "a blocking stream call on the shell's loop was run"
         );
         let _ = unsafe { sift_shutdown(app) };
+    }
+
+    // ── #271: account work is asked, not made ─────────────────────────────────────────────
+
+    /// A layer whose hops wait for the test to run them, configured with one browser kind's
+    /// client and the scheme it returns on.
+    fn start_holding_configured(posted: &'static Posted, kind: &str) -> *mut SiftApp {
+        ephemeral();
+        let clients: &'static str = Box::leak(format!("{kind}={DERIVED_CLIENT}").into_boxed_str());
+        let schemes: &'static str = Box::leak(
+            sift_foundation::identifiers::callback_scheme_for(DERIVED_CLIENT).into_boxed_str(),
+        );
+        let mut app: *mut SiftApp = core::ptr::null_mut();
+        let init = SiftInit {
+            container_root: SiftStr::new(ignored_root()),
+            schedule: hold_post,
+            schedule_context: core::ptr::from_ref(posted).cast_mut().cast(),
+            arm_timer: never_fires,
+            oauth_clients: SiftStr::new(clients),
+            registered_schemes: SiftStr::new(schemes),
+            core_dumps_disabled: 1,
+        };
+        assert_eq!(
+            unsafe { sift_initialize(callbacks(), init, &raw mut app) },
+            SiftStatus::Ok
+        );
+        app
+    }
+
+    /// The launch's open is a request: answered on the hop, and asked once.
+    #[test]
+    fn the_launch_is_opened_on_the_worker_and_answered_on_the_hop() {
+        let posted: &'static Posted = Box::leak(Box::default());
+        let app = start_holding(posted);
+        let answers: &'static AccountAnswers = Box::leak(Box::default());
+        let mut ticket = 0;
+        assert_eq!(
+            unsafe { sift_request_open(app, heard_answer, answers.context(), &raw mut ticket) },
+            SiftStatus::Ok
+        );
+        settle(app);
+        assert!(
+            answers.take(ticket).is_none(),
+            "the open was answered somewhere other than the shell's loop"
+        );
+        run_posted(posted);
+        assert_eq!(answers.wait(ticket).status, SiftStatus::Ok);
+        let mut again = 0;
+        assert_eq!(
+            unsafe { sift_request_open(app, heard_answer, answers.context(), &raw mut again) },
+            SiftStatus::Failed,
+            "the container was opened twice"
+        );
+        assert_eq!(unsafe { sift_shutdown(app) }, SiftStatus::Ok);
+    }
+
+    /// A browser sign-in's completion returns at once with a ticket, runs on the worker, and is
+    /// answered on the hop. A callback that matches no flow adds nothing and reaches no token
+    /// endpoint; one with no flow begun is refused in the call.
+    #[test]
+    fn a_sign_in_is_completed_on_the_worker_and_answered_on_the_hop() {
+        let kind = kinds()[0];
+        let posted: &'static Posted = Box::leak(Box::default());
+        let app = start_holding_configured(posted, kind);
+        let answers: &'static AccountAnswers = Box::leak(Box::default());
+        let ask = |callback: &str| {
+            let name = "Work";
+            let mut ticket = 0;
+            let status = unsafe {
+                sift_request_authorization(
+                    app,
+                    callback.as_ptr(),
+                    callback.len(),
+                    name.as_ptr(),
+                    name.len(),
+                    heard_answer,
+                    answers.context(),
+                    &raw mut ticket,
+                )
+            };
+            (status, ticket)
+        };
+        let forged = format!(
+            "{}?state=not-the-state&code=a-code",
+            sift_app::authorize::redirect_uri(DERIVED_CLIENT)
+        );
+
+        // No flow begun: nothing to complete, and nothing queued.
+        assert_eq!(ask(&forged).0, SiftStatus::Failed);
+
+        begin(app, kind).expect("began");
+        let (status, ticket) = ask(&forged);
+        assert_eq!(status, SiftStatus::Ok, "the call itself refused");
+        assert_ne!(ticket, 0);
+        settle(app);
+        assert!(
+            answers.take(ticket).is_none(),
+            "the completion was answered somewhere other than the shell's loop"
+        );
+        run_posted(posted);
+        let answered = answers.wait(ticket);
+        assert_eq!(answered.status, SiftStatus::Failed);
+        assert_eq!(answered.account, 0);
+        assert_eq!(
+            unsafe { sift_account_count(app) },
+            0,
+            "a forged callback added an account"
+        );
+        assert_eq!(unsafe { sift_shutdown(app) }, SiftStatus::Ok);
+    }
+
+    /// A new password is written on the worker and answered on the hop, and a label no account
+    /// has is answered as failed there rather than refused in the call.
+    #[test]
+    fn a_new_password_is_written_on_the_worker_and_answered_on_the_hop() {
+        let posted: &'static Posted = Box::leak(Box::default());
+        let app = start_holding(posted);
+        replayed_servers(app);
+        let kind = sift_app::authorize::password_kinds()
+            .next()
+            .expect("a password kind")
+            .kind
+            .as_str();
+        let signins: &'static SignIns = Box::leak(Box::default());
+        assert_eq!(
+            begin_password_account(
+                app,
+                kind,
+                "mail.example.com",
+                "someone",
+                "a-password",
+                "home",
+                signins
+            ),
+            SiftStatus::Ok
+        );
+        settle(app);
+        run_posted(posted);
+        assert_eq!(unsafe { sift_account_count(app) }, 1);
+
+        let answers: &'static AccountAnswers = Box::leak(Box::default());
+        let set = |label: &str| {
+            let password = "another-password";
+            let mut ticket = 0;
+            assert_eq!(
+                unsafe {
+                    sift_request_set_password(
+                        app,
+                        label.as_ptr(),
+                        label.len(),
+                        password.as_ptr(),
+                        password.len(),
+                        heard_answer,
+                        answers.context(),
+                        &raw mut ticket,
+                    )
+                },
+                SiftStatus::Ok
+            );
+            ticket
+        };
+        let home = set("home");
+        let nobody = set("nobody");
+        settle(app);
+        assert!(
+            answers.take(home).is_none() && answers.take(nobody).is_none(),
+            "a new password was answered somewhere other than the shell's loop"
+        );
+        run_posted(posted);
+        assert_eq!(answers.wait(home).status, SiftStatus::Ok);
+        assert_eq!(answers.wait(nobody).status, SiftStatus::Failed);
+        assert_eq!(unsafe { sift_shutdown(app) }, SiftStatus::Ok);
+    }
+
+    /// FR-4 while a sync has the account lent: the removal runs on its own lane, beside the
+    /// sync that is inside a round trip, and is answered before that round trip ends. The sync
+    /// then finds no account, writes nothing, and drops its adapter.
+    #[test]
+    fn a_removal_is_made_beside_a_lent_sync_and_is_safe() {
+        let app = start(run_inline, ignored_root());
+        let _ = hostile_message(app);
+        let layer = unsafe { layer(app) }.expect("a live layer");
+        let (account, root) = {
+            let session = layer.session.lock().expect("session");
+            let id = session
+                .app()
+                .accounts()
+                .find(|(n, _)| n.as_str() == "mail")
+                .expect("the account")
+                .1
+                .id
+                .as_u128();
+            (id, session.app().root.clone().expect("a scratch root"))
+        };
+        let naming = move || -> Vec<String> {
+            let stem = format!(
+                "{}",
+                sift_foundation::identity::AccountId::from_u128(account)
+            );
+            std::fs::read_dir(&root)
+                .expect("readable")
+                .filter_map(|e| e.ok()?.file_name().into_string().ok())
+                .filter(|n| n.starts_with(&stem))
+                .collect()
+        };
+        assert!(!naming().is_empty(), "the account wrote nothing to remove");
+
+        let (entering, release) = Gated::install(layer, "mail", &["delta"]);
+        let name = "mail";
+        assert_eq!(
+            unsafe { sift_sync_account(app, name.as_ptr(), name.len()) },
+            SiftStatus::Ok
+        );
+        entered(&entering, "delta");
+        assert!(
+            layer.session.lock().expect("session").app().any_lent(),
+            "the sync did not have the account lent"
+        );
+
+        let answers: &'static AccountAnswers = Box::leak(Box::default());
+        let ticket = ask_forget(app, account, answers);
+        // Answered while the sync is still inside the provider: nothing on the loop, and
+        // nothing on the account lane, waited for it.
+        assert_eq!(answers.wait(ticket).status, SiftStatus::Ok);
+        assert_eq!(unsafe { sift_account_count(app) }, 0);
+        assert!(naming().is_empty(), "files survived: {:?}", naming());
+
+        // The sync comes back to nothing.
+        for _ in 0..16 {
+            let _ = release.send(());
+        }
+        settle(app);
+        assert_eq!(unsafe { sift_account_count(app) }, 0);
+        assert!(
+            !layer.session.lock().expect("session").app().any_lent(),
+            "the removed account's adapter is still counted as out"
+        );
+        assert!(
+            naming().is_empty(),
+            "the sync wrote into the removed account: {:?}",
+            naming()
+        );
+        assert_eq!(unsafe { sift_shutdown(app) }, SiftStatus::Ok);
+    }
+
+    /// #262's guard covers the work the requests above moved (#271): made directly on the
+    /// thread that initialized the layer — the shell's loop — a removal and a new password
+    /// fail a debug build before they reach the disk or the credential store. Asked for
+    /// through their requests, the same work runs on the worker and succeeds.
+    #[test]
+    #[cfg(debug_assertions)]
+    fn account_work_on_the_shells_loop_fails_a_debug_build() {
+        let app = start(run_inline, ignored_root());
+        replayed_servers(app);
+        let kind = sift_app::authorize::password_kinds()
+            .next()
+            .expect("a password kind")
+            .kind
+            .as_str();
+        let (outcome, ..) = add_password_account(
+            app,
+            kind,
+            "mail.example.com",
+            "someone",
+            "a-password",
+            "home",
+        )
+        .expect("asked");
+        assert_eq!(outcome, SIFT_SIGN_IN_ADDED);
+        let layer = unsafe { layer(app) }.expect("a live layer");
+        let on_the_loop = |work: &dyn Fn() -> Result<(), String>| -> String {
+            let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(work))
+                .expect_err("it ran on the shell's loop and nothing failed");
+            caught.downcast_ref::<String>().cloned().unwrap_or_default()
+        };
+        let why = on_the_loop(&|| {
+            sift_app::App::set_password_held(
+                &mut crate::layer::Held::new(layer),
+                "home",
+                "another-password",
+            )
+        });
+        assert!(why.contains("shell's loop"), "{why}");
+        let why = on_the_loop(&|| {
+            sift_app::App::forget_account_held(&mut crate::layer::Held::new(layer), "home")
+                .map(|_| ())
+        });
+        assert!(why.contains("shell's loop"), "{why}");
+
+        // The account the failed removal had already closed is gone from the application; the
+        // request path erases what is left of a second one without tripping anything.
+        let (outcome, second, _) = add_password_account(
+            app,
+            kind,
+            "mail.example.com",
+            "someone",
+            "a-password",
+            "work",
+        )
+        .expect("asked");
+        assert_eq!(outcome, SIFT_SIGN_IN_ADDED);
+        assert_eq!(forget(app, second), SiftStatus::Ok);
+        assert_eq!(unsafe { sift_shutdown(app) }, SiftStatus::Ok);
     }
 }
