@@ -105,6 +105,7 @@ where
     }
 
     fn enumerate_folders(&self) -> Result<Vec<RemoteFolder>, ProviderError> {
+        round_trip();
         Adapter::enumerate_folders(self).map_err(|e| self.erase(&e))
     }
 
@@ -113,34 +114,42 @@ where
         folder: &RemoteFolderId,
         cursor: Option<&Cursor>,
     ) -> Result<Delta, ProviderError> {
+        round_trip();
         Adapter::delta(self, folder, cursor).map_err(|e| self.erase(&e))
     }
 
     fn fetch_envelopes(&self, ids: &[RemoteMessageId]) -> Result<Vec<Envelope>, ProviderError> {
+        round_trip();
         Adapter::fetch_envelopes(self, ids).map_err(|e| self.erase(&e))
     }
 
     fn structure(&self, id: &RemoteMessageId) -> Result<Vec<PartDescriptor>, ProviderError> {
+        round_trip();
         Adapter::structure(self, id).map_err(|e| self.erase(&e))
     }
 
     fn fetch_part(&self, id: &RemoteMessageId, part: &str) -> Result<Vec<u8>, ProviderError> {
+        round_trip();
         Adapter::fetch_part(self, id, part).map_err(|e| self.erase(&e))
     }
 
     fn fetch_source(&self, id: &RemoteMessageId) -> Result<Option<Vec<u8>>, ProviderError> {
+        round_trip();
         Adapter::fetch_source(self, id).map_err(|e| self.erase(&e))
     }
 
     fn authentication(&self, id: &RemoteMessageId) -> Result<AuthenticationReport, ProviderError> {
+        round_trip();
         Adapter::authentication(self, id).map_err(|e| self.erase(&e))
     }
 
     fn apply(&self, batch: &[WireMutation]) -> Result<Vec<MutationOutcome>, ProviderError> {
+        round_trip();
         Adapter::apply(self, batch).map_err(|e| self.erase(&e))
     }
 
     fn watch(&self, folders: &[RemoteFolderId]) -> Result<(), ProviderError> {
+        round_trip();
         Adapter::watch(self, folders).map_err(|e| self.erase(&e))
     }
 
@@ -149,6 +158,7 @@ where
         terms: &[SearchTerm],
         limit: usize,
     ) -> Result<Vec<RemoteMessageId>, ProviderError> {
+        round_trip();
         Adapter::search(self, terms, limit).map_err(|e| self.erase(&e))
     }
 
@@ -157,12 +167,21 @@ where
     }
 
     fn mailbox_address(&self) -> Result<Option<String>, ProviderError> {
+        round_trip();
         Adapter::mailbox_address(self).map_err(|e| self.erase(&e))
     }
 
     fn wire_bytes(&self) -> (u64, u64) {
         Adapter::wire_bytes(self)
     }
+}
+
+/// Every call that may reach the provider asks this first — #262's guard. A round trip on the
+/// shell's loop is the freeze D-122 exists to prevent, and a debug build — every test — fails
+/// where one is made there. A release build checks nothing.
+#[track_caller]
+fn round_trip() {
+    sift_foundation::shell_loop::assert_off("a provider round trip");
 }
 
 /// The erasure itself, kept in one place so no method can forget to classify.

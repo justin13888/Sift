@@ -257,24 +257,55 @@ final class RuntimePanel: NSWindowController {
         refresh()
     }
 
+    /// The flush asked for and not yet answered (#262). An answer to any other ticket is for
+    /// a flush this panel has stopped waiting for.
+    private var flushing: UInt64?
+
     /// Send what is queued for the chosen account, once.
     ///
-    /// **This blocks while it runs**, which is stated rather than hidden: the work belongs on
-    /// a worker under D-19 and the boundary does not carry one yet.
+    /// **Asked, not made** (#262). The flush is a provider round trip, so it runs on the
+    /// layer's worker and this returns at once; the answer arrives through the callback on a
+    /// later turn of the loop. The panel is retained for the request and released by the one
+    /// answer the layer guarantees it.
     @objc private func send() {
         guard let chosen = selected() else { return }
-        var flushed = SiftFlush()
+        let context = Unmanaged.passRetained(self).toOpaque()
+        var ticket: UInt64 = 0
         let status = SiftText.withBytes(chosen.name) { ptr, len in
-            sift_flush_account(UnsafeMutablePointer(app), ptr, len, &flushed)
+            sift_request_flush(
+                UnsafeMutablePointer(app), ptr, len,
+                { context, ticket, status, flushed in
+                    guard let context else { return }
+                    let me = Unmanaged<RuntimePanel>.fromOpaque(context).takeRetainedValue()
+                    // **Receive, record, return** — D-48. The counts are the callback's alone,
+                    // so they are copied out here.
+                    me.flushed(ticket: ticket, status: status, flushed: flushed?.pointee)
+                },
+                context, &ticket)
         }
         guard status == Ok else {
-            // D-122: refused rather than waited for while a sync has the account's connection.
+            Unmanaged<RuntimePanel>.fromOpaque(context).release()
+            summary.stringValue = "Sift could not send anything for this account."
+            return
+        }
+        flushing = ticket
+        sendButton.isEnabled = false
+        summary.stringValue = "Sending…"
+    }
+
+    /// The answer to `send`, on the main loop.
+    private func flushed(ticket: UInt64, status: SiftStatus, flushed: SiftFlush?) {
+        guard ticket == flushing else { return }
+        flushing = nil
+        refresh()
+        guard status == Ok, let flushed else {
+            // D-122: another job had the account's connection, and the flush did not queue a
+            // second conversation behind it.
             summary.stringValue = status == Busy
                 ? "This account is syncing. Nothing was sent; try again when it finishes."
                 : "Sift could not send anything for this account."
             return
         }
-        refresh()
         // D-56: the layer returns counts and identified states, and every word here is this
         // shell's. Said after the refresh so it is not overwritten by it.
         summary.stringValue = sentence(flushed)
