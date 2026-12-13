@@ -12,8 +12,8 @@
 # service and access-group names, a change to which breaks zap cleanup for every existing user.
 
 cask "sift" do
-  version "0.1.2"
-  sha256 "bfb04582cd82fd2064201c86ca18c23c1f2c8f51017d0dfbc5c8db29ebce7bca"
+  version "0.1.3"
+  sha256 "8a16c3506dec173037dd93c14424532d2ecc65ace850d8aac5ba3d64bfac0de5"
 
   url "https://github.com/justin13888/Sift/releases/download/v#{version}/Sift-#{version}.dmg"
   name "Sift"
