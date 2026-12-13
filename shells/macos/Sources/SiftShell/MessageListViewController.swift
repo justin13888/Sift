@@ -49,6 +49,8 @@ final class MessageListViewController: NSViewController {
     /// getting nothing, and concluding they have no attachments has been misled by a filter
     /// that never ran.
     private var searching = false
+    /// Whether the list is showing results rather than the folder.
+    var isSearching: Bool { searching }
 
     /// `folder` narrows to one of `account`'s folders, and zero is the whole account (#196).
     func search(_ query: String, app: OpaquePointer, account: SiftId = .zero, folder: Int64 = 0) {
@@ -57,6 +59,7 @@ final class MessageListViewController: NSViewController {
             return
         }
         self.app = app
+        lastSearch = (query, account, folder)
         // A local search supersedes any server half still out; the layer will not deliver it.
         pendingServer = nil
         var found = SiftSearch()
@@ -65,7 +68,17 @@ final class MessageListViewController: NSViewController {
                 UnsafeMutablePointer(app), ptr, len, account, folder, Self.searchLimit, &found)
                 == Ok
         }
-        guard ok else { return }
+        guard ok else {
+            // **Said, not swallowed.** This used to return here and leave the list exactly as
+            // it was, so a search that could not run looked like one that matched the folder.
+            // The list stands — it is still the folder's — and the report says the search
+            // did not happen and offers it again.
+            onSearchReport?(
+                SearchOutcome(
+                    query: query, count: base.count, interpretation: "", caveats: "",
+                    server: .notAsked, localFailed: true))
+            return
+        }
 
         // The observation keeps delivering while a search is on screen, and its batches would
         // fight the results for the same table. Cancelling is synchronous: when it returns, no
@@ -80,7 +93,7 @@ final class MessageListViewController: NSViewController {
         let caveats = SiftText.string(found.caveats)
         let asking = found.delegable_accounts
         // `base`, not `rows`: an open thread's members are drawn rows, not results.
-        onSearchReport?(interpretation, caveats, base.count, asking)
+        report(interpretation, caveats, asking > 0 ? .asking(asking) : .notAsked)
         onSelect?(nil)
 
         // FR-21's second half, once the first is on screen: only where some account's server
@@ -105,7 +118,8 @@ final class MessageListViewController: NSViewController {
                         generation: generation,
                         rows: status == Ok ? MessageListViewController.copy(result) : nil,
                         interpretation: SiftText.string(result.interpretation),
-                        caveats: SiftText.string(result.caveats))
+                        caveats: SiftText.string(result.caveats),
+                        failed: result.failed_accounts)
                 },
                 context, &generation) == Ok
         }
@@ -114,12 +128,57 @@ final class MessageListViewController: NSViewController {
         } else {
             // Not asked after all: the local rows stand, and the report says why there is no
             // second half rather than leaving "asking" on screen forever.
-            onSearchReport?(
-                interpretation,
-                [caveats, "The server search could not be started."].filter { !$0.isEmpty }
-                    .joined(separator: "\n"),
-                base.count, 0)
+            report(interpretation, caveats, .couldNotAsk)
         }
+    }
+
+    /// What one search came to, for the window to put into words.
+    struct SearchOutcome {
+        /// Where the server half stands.
+        enum Server: Equatable {
+            /// No account's server could add anything to this query.
+            case notAsked
+            /// This many servers are being asked.
+            case asking(UInt32)
+            /// Every server asked answered.
+            case answered
+            /// This many servers were asked and did not answer; the rest did.
+            case failed(UInt32)
+            /// The request could not be made, or the store refused the merged answer.
+            case couldNotAsk
+        }
+        let query: String
+        /// Results drawn — `base`, not `rows`: an open thread's members are not results.
+        let count: Int
+        /// How each term was read, joined by `; `.
+        let interpretation: String
+        /// What the search could not answer, one per line.
+        let caveats: String
+        let server: Server
+        /// The local search itself did not run, and the list still shows the folder.
+        let localFailed: Bool
+    }
+
+    /// The query, account and folder last searched, for asking again.
+    private var lastSearch: (query: String, account: SiftId, folder: Int64)?
+
+    /// Run the last search again, both halves — the retry a failed search offers.
+    func retrySearch() {
+        guard let app, let last = lastSearch else { return }
+        search(last.query, app: app, account: last.account, folder: last.folder)
+    }
+
+    private func report(
+        _ interpretation: String, _ caveats: String, _ server: SearchOutcome.Server
+    ) {
+        guard let last = lastSearch else { return }
+        var asking = false
+        if case .asking = server { asking = true }
+        updateEmptyState(query: last.query, asking: asking)
+        onSearchReport?(
+            SearchOutcome(
+                query: last.query, count: base.count, interpretation: interpretation,
+                caveats: caveats, server: server, localFailed: false))
     }
 
     /// How many results either half shows.
@@ -144,16 +203,14 @@ final class MessageListViewController: NSViewController {
     /// providers found — so it replaces the list rather than adding to it.
     private func serverAnswered(
         generation: UInt64, rows answered: [MessageRow]?, interpretation: String,
-        caveats: String
+        caveats: String, failed: UInt32
     ) {
         guard searching, pendingServer == generation else { return }
         pendingServer = nil
         guard let answered else {
-            // The store refused. The local rows are still right; say the rest is missing.
-            onSearchReport?(
-                interpretation,
-                "The server search did not complete, so only the mail Sift holds was searched.",
-                base.count, 0)
+            // The store refused. The local rows are still right; the report says the rest is
+            // missing and offers to ask again.
+            report(interpretation, "", .couldNotAsk)
             return
         }
         let previous = selection
@@ -161,13 +218,44 @@ final class MessageListViewController: NSViewController {
         rebuild()
         table.reloadData()
         restore(previous)
-        onSearchReport?(interpretation, caveats, base.count, 0)
+        report(interpretation, caveats, failed > 0 ? .failed(failed) : .answered)
     }
 
-    /// Where the interpretation and the caveats go, with how many servers are still being
-    /// asked. The list draws rows; the window draws sentences about them.
-    var onSearchReport: ((String, String, Int, UInt32) -> Void)?
+    /// Where the outcome goes. The list draws rows; the window draws sentences about them.
+    var onSearchReport: ((SearchOutcome) -> Void)?
     var onSearchCleared: (() -> Void)?
+
+    /// `Escape` in the list while it shows results: back to the folder.
+    override func cancelOperation(_ sender: Any?) {
+        if searching { clearSearch() } else { super.cancelOperation(sender) }
+    }
+
+    // MARK: - The empty result
+
+    /// Said in the list itself, where the rows would be. An empty table under a search is
+    /// otherwise indistinguishable from a list that has not loaded.
+    private let emptyTitle = NSTextField(labelWithString: "")
+    private let emptyDetail = NSTextField(wrappingLabelWithString: "")
+    private let emptyState = NSStackView()
+
+    private func updateEmptyState(query: String, asking: Bool) {
+        let show = searching && base.isEmpty
+        emptyState.isHidden = !show
+        guard show else { return }
+        emptyTitle.stringValue = "No messages match \u{201C}\(query)\u{201D}"
+        emptyDetail.stringValue =
+            asking
+            ? "Nothing in the mail Sift holds. Asking the server\u{2026}"
+            : "The bar above says how the search was read and what it could not look at."
+        emptyState.setAccessibilityLabel(
+            "\(emptyTitle.stringValue). \(emptyDetail.stringValue)")
+    }
+
+    // MARK: - The status strip's slot
+
+    /// The view the window puts its search status in, above the rows. It takes its own
+    /// height in the column rather than floating over the list, and is absent when hidden.
+    let statusSlot = NSStackView()
 
     /// Stop waiting for a server half. Synchronous: once this returns, no answer arrives, so
     /// the context handed with the request is never reached again.
@@ -181,10 +269,12 @@ final class MessageListViewController: NSViewController {
         guard searching else { return }
         cancelServerSearch()
         searching = false
+        lastSearch = nil
         openThread = nil
         base = []
         rebuild()
         table.reloadData()
+        emptyState.isHidden = true
         onSearchCleared?()
     }
 
@@ -217,7 +307,54 @@ final class MessageListViewController: NSViewController {
         // reflow mid-drag.
         scroll.contentView.postsBoundsChangedNotifications = false
 
-        view = scroll
+        // The search status strip above the rows, then the rows. A column, not an overlay:
+        // the strip used to be a label floated over the list, and over a full list it was
+        // text on text.
+        let stack = NSStackView(views: [statusSlot, scroll])
+        stack.orientation = .vertical
+        stack.spacing = 0
+        stack.alignment = .leading
+        stack.setHuggingPriority(.defaultLow, for: .vertical)
+        statusSlot.orientation = .vertical
+        statusSlot.spacing = 0
+        // Nothing in it is shown: it detaches the hidden strip and hugs down to no height, so
+        // the rows start where they always did.
+        statusSlot.setHuggingPriority(.required, for: .vertical)
+
+        emptyTitle.font = .preferredFont(forTextStyle: .title3)
+        emptyTitle.textColor = .secondaryLabelColor
+        emptyTitle.alignment = .center
+        emptyTitle.lineBreakMode = .byTruncatingMiddle
+        emptyDetail.font = .preferredFont(forTextStyle: .callout)
+        emptyDetail.textColor = .tertiaryLabelColor
+        emptyDetail.alignment = .center
+        emptyState.orientation = .vertical
+        emptyState.spacing = 6
+        emptyState.addArrangedSubview(emptyTitle)
+        emptyState.addArrangedSubview(emptyDetail)
+        emptyState.isHidden = true
+        emptyState.setAccessibilityElement(true)
+        emptyState.setAccessibilityRole(.staticText)
+
+        let container = NSView()
+        for v in [stack, emptyState] as [NSView] {
+            v.translatesAutoresizingMaskIntoConstraints = false
+            container.addSubview(v)
+        }
+        NSLayoutConstraint.activate([
+            stack.topAnchor.constraint(equalTo: container.safeAreaLayoutGuide.topAnchor),
+            stack.leadingAnchor.constraint(equalTo: container.leadingAnchor),
+            stack.trailingAnchor.constraint(equalTo: container.trailingAnchor),
+            stack.bottomAnchor.constraint(equalTo: container.bottomAnchor),
+            statusSlot.widthAnchor.constraint(equalTo: stack.widthAnchor),
+            scroll.widthAnchor.constraint(equalTo: stack.widthAnchor),
+            emptyState.centerXAnchor.constraint(equalTo: scroll.centerXAnchor),
+            emptyState.centerYAnchor.constraint(equalTo: scroll.centerYAnchor),
+            emptyState.widthAnchor.constraint(lessThanOrEqualTo: scroll.widthAnchor, constant: -48),
+            emptyTitle.widthAnchor.constraint(lessThanOrEqualTo: emptyState.widthAnchor),
+            emptyDetail.widthAnchor.constraint(equalTo: emptyState.widthAnchor),
+        ])
+        view = container
     }
 
     /// Register the observation. **Anchored, not a range** — D-18.

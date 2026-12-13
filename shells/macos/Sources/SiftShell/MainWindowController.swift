@@ -35,7 +35,14 @@ final class MainWindowController: NSObject, NSWindowDelegate {
     /// mean *show me this mailbox* are what fetch it.
     private var synced: Set<String> = []
     private let searchField = NSSearchField()
-    private let searchReport = NSTextField(labelWithString: "")
+    /// FR-19's search status, in the list's column above the rows — see `SearchStatusBar`.
+    private let searchStatus = SearchStatusBar(frame: .zero)
+    /// FR-20's completion and the query's reading as it is typed.
+    private lazy var assistant = SearchAssistant(field: searchField, app: app)
+    /// The last search's outcome, while one is on screen.
+    private var outcome: MessageListViewController.SearchOutcome?
+    /// What the query in the field will be misread as, as sentences.
+    private var queryNotes: [String] = []
     private let undoBar = UndoBar(frame: .zero)
 
     /// Told when the last window closes, so FR-25's distinction can be honoured: closing a
@@ -94,14 +101,28 @@ final class MainWindowController: NSObject, NSWindowDelegate {
         // FR-19's search is in the window's own chrome rather than in a pane: it replaces
         // what the list shows, so it cannot live inside the thing it replaces. The toolbar's
         // search item is handed this field, so every reference to it here is to what is drawn.
-        searchField.placeholderString = "Search — from: subject: is:unread in:inbox"
+        // Every operator named here is one the grammar accepts (`sift_query_operators`); the
+        // rest are a Tab away once one is begun.
+        searchField.placeholderString = "Search — from: to: subject: is:unread in: before:"
         searchField.target = self
         searchField.action = #selector(runSearch)
         searchField.sendsSearchStringImmediately = false
-        searchReport.font = .preferredFont(forTextStyle: .caption1)
-        searchReport.textColor = .secondaryLabelColor
-        searchReport.lineBreakMode = .byWordWrapping
-        searchReport.isHidden = true
+        searchField.delegate = assistant
+        assistant.folderNames = { [weak self] in self?.folderVocabulary() ?? [] }
+        assistant.onNotes = { [weak self] notes in
+            guard let self, notes != self.queryNotes else { return }
+            self.queryNotes = notes
+            self.renderSearchStatus(announce: false)
+        }
+        // Escape with no suggestions showing: back to the folder, if a search is showing.
+        assistant.onEscape = { [weak self] in
+            guard let self, self.outcome != nil else { return false }
+            self.clearSearch()
+            return true
+        }
+        searchStatus.onRetry = { [weak self] in self?.list.retrySearch() }
+        searchStatus.onClose = { [weak self] in self?.clearSearch() }
+        list.statusSlot.addArrangedSubview(searchStatus)
 
         // **FR-19's search field lives in a toolbar (#235).** It used to be a subview of the
         // content view, placed six points from the top of a full-size-content window with no
@@ -116,24 +137,20 @@ final class MainWindowController: NSObject, NSWindowDelegate {
         window.toolbar = toolbar
         window.toolbarStyle = .unified
 
-        list.onSearchReport = { [weak self] interpretation, caveats, count, asking in
+        list.onSearchReport = { [weak self] outcome in
             guard let self else { return }
-            self.searchReport.isHidden = false
-            // Both, and in this order. The interpretation answers "did it read what I meant",
-            // and the caveats answer "is nothing there, or was nothing looked at".
-            var text = "\(count) result(s) · read as: \(interpretation)"
-            // FR-21: while the server half is out, the caveats below describe the local half
-            // only, and saying a server is being asked keeps them from reading as final.
-            if asking > 0 {
-                text += " · asking \(asking == 1 ? "1 server" : "\(asking) servers")…"
-            }
-            if !caveats.isEmpty { text += "\n\(caveats)" }
-            self.searchReport.stringValue = text
+            self.outcome = outcome
+            // The notes describe the query that ran, caret or no caret.
+            self.queryNotes = self.assistant.currentNotes()
+            self.renderSearchStatus(announce: true)
         }
         list.onSearchCleared = { [weak self] in
             guard let self else { return }
-            self.searchReport.isHidden = true
+            self.outcome = nil
+            self.queryNotes = []
+            self.assistant.dismiss()
             self.searchField.stringValue = ""
+            self.renderSearchStatus(announce: false)
             // Back to what the sidebar is showing, not to the unified inbox — clearing a
             // search inside one account and landing in every account is a retarget the user
             // did not ask for.
@@ -145,7 +162,7 @@ final class MainWindowController: NSObject, NSWindowDelegate {
         // blank when there is nothing to say.
         let container = NSView()
         let splitView = split.view
-        for view in [splitView, annunciator, undoBar, searchReport] as [NSView] {
+        for view in [splitView, annunciator, undoBar] as [NSView] {
             view.translatesAutoresizingMaskIntoConstraints = false
             // **Every one of them, before any constraint mentions one.** A constraint between
             // two views with no common ancestor raises, and AppKit catches that exception at
@@ -159,14 +176,8 @@ final class MainWindowController: NSObject, NSWindowDelegate {
             splitView.leadingAnchor.constraint(equalTo: container.leadingAnchor),
             splitView.trailingAnchor.constraint(equalTo: container.trailingAnchor),
             splitView.bottomAnchor.constraint(equalTo: container.bottomAnchor),
-            // Below the toolbar rather than under it: the safe area is what the title bar and
-            // toolbar leave of a full-size content view. The report describes the list, so it
-            // sits over the list's column; the badge takes clicks, so it is kept out of the
-            // title bar's area for the reason the search field was moved.
-            searchReport.topAnchor.constraint(
-                equalTo: container.safeAreaLayoutGuide.topAnchor, constant: 4),
-            searchReport.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 250),
-            searchReport.widthAnchor.constraint(equalToConstant: 460),
+            // The badge takes clicks, so it is kept below the title bar's area for the reason
+            // the search field was moved.
             annunciator.topAnchor.constraint(
                 equalTo: container.safeAreaLayoutGuide.topAnchor, constant: 6),
             annunciator.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -12),
@@ -214,7 +225,9 @@ final class MainWindowController: NSObject, NSWindowDelegate {
             let sameAccount = account.same(as: self.account)
             self.account = account
             self.folder = folder
-            self.list.clearSearch()
+            // The window's clear, not the list's: a search that could not run has a strip to
+            // take down and no results for the list to drop.
+            self.clearSearch()
             self.list.observe(app: self.app, account: account, folder: folder)
             // A folder of the account already shown fetches nothing new: the walk is per
             // account, and this one has had its walk.
@@ -299,7 +312,128 @@ final class MainWindowController: NSObject, NSWindowDelegate {
     /// `search.clear`: back to the list the observation maintains.
     func clearSearch() {
         narrowed = .none
+        if outcome != nil, !(list.isSearching) {
+            // A search that could not run left the folder on screen; there is nothing for the
+            // list to clear, only the strip saying so and the field.
+            outcome = nil
+            queryNotes = []
+            searchField.stringValue = ""
+            renderSearchStatus(announce: false)
+        }
         list.clearSearch()
+    }
+
+    /// The words `in:` completes to: each watched folder's role, then its name, across the
+    /// accounts in the window — what the sidebar lists, read through the same ABI call.
+    ///
+    /// The role is offered lower-cased (`inbox`), because the search matches it in any case and
+    /// it means the same thing in every locale and every provider (FR-5).
+    private func folderVocabulary() -> [String] {
+        let accounts =
+            account.same(as: .zero)
+            ? Account.all(app: app).map(\.id) : [account]
+        var seen = Set<String>()
+        var words: [String] = []
+        for id in accounts {
+            for folder in Folder.all(app: app, account: id) where folder.watched {
+                for word in [folder.role.lowercased(), folder.name] where !word.isEmpty {
+                    if seen.insert(word.lowercased()).inserted { words.append(word) }
+                }
+            }
+        }
+        return words
+    }
+
+    /// The layer's `name` markup as typographic quotes.
+    private static func unquote(_ text: String) -> String {
+        let parts = text.split(separator: "`", omittingEmptySubsequences: false)
+        return parts.enumerated().map { index, part in
+            index == 0 ? String(part) : (index % 2 == 1 ? "\u{201C}" : "\u{201D}") + part
+        }.joined()
+    }
+
+    /// Put the search's state into words in the strip above the list.
+    ///
+    /// The headline is the scope: what the list is showing instead of the folder, how many,
+    /// and where from. Then what in the query was not understood, then the server's trouble in
+    /// plain words with a way to ask again, then what the search could not look at.
+    private func renderSearchStatus(announce: Bool) {
+        let notes = queryNotes.map { ($0, SearchStatusBar.Tone.warning) }
+        guard let outcome else {
+            if notes.isEmpty {
+                searchStatus.hide()
+            } else {
+                searchStatus.show(
+                    title: "", lines: notes, retry: false, closable: false, announce: false)
+            }
+            return
+        }
+        if outcome.localFailed {
+            searchStatus.show(
+                title: "Search didn\u{2019}t run",
+                lines: [
+                    (
+                        "Sift couldn\u{2019}t search the mail it holds, so the list still shows "
+                            + "the folder. Try again, or change the search and press Return.",
+                        .failure
+                    )
+                ] + notes,
+                retry: true, closable: true, announce: announce)
+            return
+        }
+
+        let scope =
+            switch narrowed {
+            case .none: "all accounts"
+            case .account: "this account"
+            case .folder: "this folder"
+            }
+        let count = outcome.count == 1 ? "1 message" : "\(outcome.count) messages"
+        let title = "\u{201C}\(outcome.query)\u{201D} in \(scope) \u{2014} \(count)"
+
+        var lines: [(String, SearchStatusBar.Tone)] = []
+        var retry = false
+        switch outcome.server {
+        case .notAsked:
+            lines.append(("From the mail Sift holds.", .note))
+        case .asking(let n):
+            lines.append(
+                (
+                    "From the mail Sift holds so far \u{2014} asking "
+                        + (n == 1 ? "the server" : "\(n) servers") + " for more\u{2026}", .note
+                ))
+        case .answered:
+            lines.append(("From the mail Sift holds and the server.", .note))
+        case .failed(let n):
+            lines.append(
+                (
+                    (n == 1 ? "A server" : "\(n) servers")
+                        + " didn\u{2019}t answer, so some results may be missing. "
+                        + "What you see is from the mail Sift holds"
+                        + (n == 1
+                            ? " and any server that did answer." : " and the servers that did."),
+                    .failure
+                ))
+            retry = true
+        case .couldNotAsk:
+            lines.append(
+                (
+                    "Sift couldn\u{2019}t ask the server, so these results are only from the mail "
+                        + "Sift holds.", .failure
+                ))
+            retry = true
+        }
+        lines += notes
+        if !outcome.interpretation.isEmpty {
+            lines.append(("Read as: \(outcome.interpretation)", .note))
+        }
+        // The caveats are the layer's sentences; the backticks around account names are its
+        // markup, not something to show.
+        for caveat in outcome.caveats.split(separator: "\n") where !caveat.isEmpty {
+            lines.append((Self.unquote(String(caveat)), .note))
+        }
+        searchStatus.show(
+            title: title, lines: lines, retry: retry, closable: true, announce: announce)
     }
 
     // MARK: - The gestures this window owns
