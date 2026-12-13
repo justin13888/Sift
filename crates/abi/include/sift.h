@@ -36,6 +36,63 @@
 #define SIFT_SOURCE_SERVER 1
 
 /**
+ * An operator whose value is any text — a name, an address, a word.
+ */
+#define SIFT_QUERY_VALUES_TEXT 0
+
+/**
+ * An operator whose value is one of the words in its `choices`, and nothing else.
+ */
+#define SIFT_QUERY_VALUES_ONE_OF 1
+
+/**
+ * An operator whose value is a date, written `YYYY-MM-DD`.
+ */
+#define SIFT_QUERY_VALUES_DATE 2
+
+/**
+ * An operator whose value is a folder: its role (`inbox`) or its name, quoted where it has
+ * spaces — the names [`sift_folders`] lists.
+ */
+#define SIFT_QUERY_VALUES_FOLDER 3
+
+/**
+ * A word, searched for everywhere.
+ */
+#define SIFT_TOKEN_TEXT 0
+
+/**
+ * A quoted phrase.
+ */
+#define SIFT_TOKEN_PHRASE 1
+
+/**
+ * An operator and a value it accepts.
+ */
+#define SIFT_TOKEN_OPERATOR 2
+
+/**
+ * An operator with nothing after its colon — a query still being typed, searched as the word.
+ */
+#define SIFT_TOKEN_NEEDS_VALUE 3
+
+/**
+ * `name:value` where `name` is no operator: searched as text.
+ */
+#define SIFT_TOKEN_UNKNOWN_OPERATOR 4
+
+/**
+ * An operator with a value it does not accept (`is:flagged`, `before:yesterday`): searched
+ * as text.
+ */
+#define SIFT_TOKEN_UNACCEPTED_VALUE 5
+
+/**
+ * An opening quote with no closing one: the words after it are searched as words.
+ */
+#define SIFT_TOKEN_UNCLOSED_QUOTE 6
+
+/**
  * A usable path.
  */
 #define SIFT_REACH_ONLINE 0
@@ -881,6 +938,12 @@ typedef struct {
    * list row and a shell draws both with one code path.
    */
   SiftRows_u32 sources;
+  /**
+   * How many accounts' servers were asked and did not answer. Always zero from
+   * [`sift_search`]. Non-zero is the shell's cue to offer asking again: the caveats say
+   * which, and why, and this says that asking again is worth offering.
+   */
+  uint32_t failed_accounts;
 } SiftSearch;
 
 /**
@@ -895,6 +958,93 @@ typedef void (*SiftSearchCallback)(void *context,
                                    uint64_t generation,
                                    SiftStatus status,
                                    SiftSearch result);
+
+/**
+ * One operator name FR-20's grammar accepts.
+ *
+ * These are words of the query language, not of prose: the same in every locale, and what
+ * the parser itself matches against, so a shell that completes from them cannot offer one the
+ * search would read as text. Describing an operator to a person is the shell's job (D-56).
+ */
+typedef struct {
+  /**
+   * The name, without its colon.
+   */
+  SiftStr name;
+  /**
+   * What its value is drawn from — one of the `SIFT_QUERY_VALUES_*` constants.
+   */
+  uint32_t values;
+  /**
+   * For [`SIFT_QUERY_VALUES_ONE_OF`], every accepted value, one per line; empty otherwise.
+   */
+  SiftStr choices;
+  /**
+   * Non-zero for the name to offer. An alias (`sender` for `from`) is accepted where typed
+   * and not worth offering beside the name it duplicates.
+   */
+  uint8_t canonical;
+} SiftQueryOperator;
+
+/**
+ * A contiguous, borrowed array of fixed-layout records.
+ *
+ * The alternative — an opaque row handle with a per-field accessor — was excluded
+ * arithmetically rather than on taste. FR-6's list row carries about ten fields, and
+ * NFR-6 requires 60 fps with **zero dropped frames over a 10,000-row fling**. That is a
+ * hundred thousand boundary crossings per fling, against one delivery.
+ *
+ * # Safety
+ *
+ * Borrowed for the duration of the delivery. Each record's text fields are [`SiftStr`]
+ * pointing into layer-owned storage with the same lifetime.
+ */
+typedef struct {
+  const SiftQueryOperator *ptr;
+  size_t len;
+} SiftRows_SiftQueryOperator;
+
+/**
+ * One token of a query, and how the search will read it.
+ */
+typedef struct {
+  /**
+   * Byte offset of the token in the UTF-8 query the shell passed.
+   */
+  size_t start;
+  /**
+   * Its length in bytes.
+   */
+  size_t len;
+  /**
+   * One of the `SIFT_TOKEN_*` constants.
+   */
+  uint32_t reading;
+  /**
+   * For an unknown operator, the operator name it is probably a typo of; for an unaccepted
+   * value, the accepted value it is probably a typo of; empty where nothing is close. A word
+   * of the grammar, so a shell may show it as it is.
+   */
+  SiftStr suggestion;
+} SiftQueryToken;
+
+/**
+ * A contiguous, borrowed array of fixed-layout records.
+ *
+ * The alternative — an opaque row handle with a per-field accessor — was excluded
+ * arithmetically rather than on taste. FR-6's list row carries about ten fields, and
+ * NFR-6 requires 60 fps with **zero dropped frames over a 10,000-row fling**. That is a
+ * hundred thousand boundary crossings per fling, against one delivery.
+ *
+ * # Safety
+ *
+ * Borrowed for the duration of the delivery. Each record's text fields are [`SiftStr`]
+ * pointing into layer-owned storage with the same lifetime.
+ */
+typedef struct {
+  const SiftQueryToken *ptr;
+  size_t len;
+} SiftRows_SiftQueryToken;
 
 /**
  * D-14's report: what the platform's path monitor observed, as the shell read it.
@@ -1839,6 +1989,37 @@ SiftStatus sift_search_server(SiftApp *app,
  * `app` must be valid.
  */
 SiftStatus sift_cancel_search(SiftApp *app);
+
+/**
+ * FR-20's vocabulary — every operator name the search accepts, canonical names first.
+ *
+ * Does not take the session, so it never waits on a sync or a server search. The rows are
+ * borrowed like every other row array here, and live in the layer until the next call.
+ *
+ * # Safety
+ * `app` and `out` must be valid.
+ */
+SiftStatus sift_query_operators(SiftApp *app, SiftRows_SiftQueryOperator *out);
+
+/**
+ * FR-20 — how each token of a query will be read, before it is run.
+ *
+ * [`sift_search`] never rejects a query: a term it does not understand is searched as text,
+ * which is right for the results and wrong for the person typing, because `form:alice` read
+ * as a word looks exactly like a search that found nothing. This is the other half, cheap
+ * enough for every keystroke — it parses and nothing else, and does not take the session, so
+ * it never waits on a sync or a server search.
+ *
+ * The rows are borrowed like every other row array here and live in the layer until the next
+ * call. The offsets are into the bytes passed.
+ *
+ * # Safety
+ * `app` and `out` must be valid; the query must point to its length in UTF-8.
+ */
+SiftStatus sift_check_query(SiftApp *app,
+                            const uint8_t *query,
+                            size_t query_len,
+                            SiftRows_SiftQueryToken *out);
 
 /**
  * Record what the platform's path monitor observed — D-14, NFR-30.
