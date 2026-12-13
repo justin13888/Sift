@@ -314,14 +314,39 @@ impl<S: CredentialStore> Broker<S> {
 
     /// Refresh an account's pair — D-88's third and fourth points together.
     ///
+    /// [`Broker::begin_refresh`], [`Refreshing::exchange`] and [`Broker::finish_refresh`] in
+    /// one call, for a caller with nothing to let go of while the token endpoint answers.
+    ///
     /// # Errors
     /// See [`AuthError`].
-    pub fn refresh<T: Transport>(
+    pub fn refresh<T: Transport + ?Sized>(
         &mut self,
         transport: &mut T,
         registration: &Registration,
         account: AccountId,
     ) -> Result<Pair, AuthError> {
+        let refreshing = self.begin_refresh(registration, account)?;
+        let answer = refreshing.exchange(transport);
+        self.finish_refresh(refreshing, answer)
+    }
+
+    /// The first of a refresh's three steps: take the account's single-flight slot and read
+    /// the refresh token to present.
+    ///
+    /// **Split so the round trip can run with nothing else held** (D-122): the store work is
+    /// here and in [`Broker::finish_refresh`], and only [`Refreshing::exchange`] reaches the
+    /// network. The slot is held from here until `finish_refresh` is given the answer, so a
+    /// second refresh of the account in between is refused rather than sent — D-88's third
+    /// point, which a rotating provider punishes by invalidating the grant.
+    ///
+    /// # Errors
+    /// [`AuthError::Failed`] with a transient kind where a refresh of this account is already
+    /// out; and anything reading the held pair can answer.
+    pub fn begin_refresh(
+        &mut self,
+        registration: &Registration,
+        account: AccountId,
+    ) -> Result<Refreshing, AuthError> {
         // Concurrent refusals otherwise produce concurrent refreshes, and against a provider
         // that rotates refresh tokens the second presents a spent token and the grant is
         // invalidated. "The uncoordinated implementation logs the user out by trying too
@@ -329,31 +354,50 @@ impl<S: CredentialStore> Broker<S> {
         if !self.in_flight.begin(account.as_u128()) {
             return Err(AuthError::Failed(FailureKind::Transport));
         }
-        let outcome = self.refresh_inner(transport, registration, account);
-        self.in_flight.finish(account.as_u128());
-        outcome
+        match self.usable(account) {
+            Ok(held) => Ok(Refreshing {
+                account,
+                profile: registration.profile.clone(),
+                body: refresh_body(&registration.client_id, &held.refresh),
+                held_refresh: held.refresh,
+            }),
+            Err(e) => {
+                self.in_flight.finish(account.as_u128());
+                Err(e)
+            }
+        }
     }
 
-    fn refresh_inner<T: Transport>(
+    /// The last of a refresh's three steps: store what was granted, before anything uses it,
+    /// and give the account's single-flight slot back whatever the answer was.
+    ///
+    /// # Errors
+    /// See [`AuthError`]. Only [`FailureKind::ProviderDeniedTheGrant`] is non-transient.
+    pub fn finish_refresh(
         &mut self,
-        transport: &mut T,
-        registration: &Registration,
-        account: AccountId,
+        refreshing: Refreshing,
+        answer: Result<TokenAnswer, AuthError>,
     ) -> Result<Pair, AuthError> {
-        let held = self.usable(account)?;
-        let body = refresh_body(&registration.client_id, &held.refresh);
-        let answer = self.post_token(transport, &registration.profile, body.as_bytes())?;
-        let TokenAnswer::Granted(grant) = answer else {
-            return Err(AuthError::Failed(classify(&answer)));
-        };
-        let pair = Pair {
-            access: grant.access,
-            // A provider that does not rotate returns no new refresh token, and the one
-            // held is still good. Treating the absence as a loss would break the account.
-            refresh: grant.refresh.unwrap_or(held.refresh),
-        };
-        self.store_pair(account, &pair)?;
-        Ok(pair)
+        let Refreshing {
+            account,
+            held_refresh,
+            ..
+        } = refreshing;
+        let outcome = answer.and_then(|answer| {
+            let TokenAnswer::Granted(grant) = answer else {
+                return Err(AuthError::Failed(classify(&answer)));
+            };
+            let pair = Pair {
+                access: grant.access,
+                // A provider that does not rotate returns no new refresh token, and the one
+                // held is still good. Treating the absence as a loss would break the account.
+                refresh: grant.refresh.unwrap_or(held_refresh),
+            };
+            self.store_pair(account, &pair)?;
+            Ok(pair)
+        });
+        self.in_flight.finish(account.as_u128());
+        outcome
     }
 
     /// D-88's fourth point: **the write precedes the use, and the previous pair is kept.**
@@ -404,14 +448,63 @@ impl<S: CredentialStore> Broker<S> {
         profile: &OAuthProfile,
         body: &[u8],
     ) -> Result<TokenAnswer, AuthError> {
-        let request = Request::new("POST", &profile.token.path)
-            .header("content-type", "application/x-www-form-urlencoded")
-            .header("accept", "application/json")
-            .body(body);
-        match transport.exchange(&request) {
-            Ok(response) => Ok(oauth::read_token_answer(response.status, &response.body)),
-            Err(e) => Err(AuthError::Failed(classify_transport(&e))),
-        }
+        post_token(transport, profile, body)
+    }
+}
+
+/// A refresh begun by [`Broker::begin_refresh`] and not yet finished: the request to send, and
+/// the account whose single-flight slot it holds.
+///
+/// **Holds the refresh token**, because the request body is made of it — so it has no
+/// `Debug` that prints it, and lives only for the one round trip.
+pub struct Refreshing {
+    account: AccountId,
+    profile: OAuthProfile,
+    body: String,
+    held_refresh: String,
+}
+
+impl core::fmt::Debug for Refreshing {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("Refreshing")
+            .field("account", &self.account)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Refreshing {
+    /// The host the token endpoint is on, which the caller binds a transport to.
+    #[must_use]
+    pub fn host(&self) -> &str {
+        &self.profile.token.host
+    }
+
+    /// The middle step, and the only one that reaches the network: present the refresh token
+    /// to the token endpoint. Needs nothing from the broker, so nothing need be held across it.
+    ///
+    /// # Errors
+    /// [`AuthError::Failed`] where the request did not reach the provider; what the provider
+    /// answered is read by [`Broker::finish_refresh`].
+    pub fn exchange<T: Transport + ?Sized>(
+        &self,
+        transport: &mut T,
+    ) -> Result<TokenAnswer, AuthError> {
+        post_token(transport, &self.profile, self.body.as_bytes())
+    }
+}
+
+fn post_token<T: Transport + ?Sized>(
+    transport: &mut T,
+    profile: &OAuthProfile,
+    body: &[u8],
+) -> Result<TokenAnswer, AuthError> {
+    let request = Request::new("POST", &profile.token.path)
+        .header("content-type", "application/x-www-form-urlencoded")
+        .header("accept", "application/json")
+        .body(body);
+    match transport.exchange(&request) {
+        Ok(response) => Ok(oauth::read_token_answer(response.status, &response.body)),
+        Err(e) => Err(AuthError::Failed(classify_transport(&e))),
     }
 }
 
@@ -661,6 +754,65 @@ mod tests {
         );
         b.confirm(account()).unwrap();
         assert!(b.store().read(account(), Item::SupersededRefresh).is_err());
+    }
+
+    #[test]
+    fn a_refresh_split_around_its_round_trip_stays_single_flight() {
+        // D-122 lets the token endpoint's round trip run with the application let go of, so
+        // the slot D-88's third point needs has to span the gap rather than one call.
+        let mut b = broker();
+        b.store_pair(
+            account(),
+            &Pair {
+                access: "old-at".into(),
+                refresh: "old-rt".into(),
+            },
+        )
+        .unwrap();
+        let out = b.begin_refresh(&registration(), account()).unwrap();
+        assert_eq!(out.host(), "token.example.test");
+        assert!(
+            !format!("{out:?}").contains("old-rt"),
+            "a begun refresh printed its token"
+        );
+        assert_eq!(
+            b.begin_refresh(&registration(), account()).unwrap_err(),
+            AuthError::Failed(FailureKind::Transport),
+            "a second refresh began while one was out"
+        );
+
+        let mut t = granting(r#"{"access_token":"new-at"}"#);
+        let answer = out.exchange(&mut t);
+        let sent = String::from_utf8(t.bodies[0].clone()).unwrap();
+        assert!(sent.contains("refresh_token=old-rt"), "{sent}");
+        let pair = b.finish_refresh(out, answer).unwrap();
+        assert_eq!(pair.access, "new-at");
+        assert_eq!(
+            pair.refresh, "old-rt",
+            "a non-rotating provider lost the token"
+        );
+        assert_eq!(b.store().read(account(), Item::Access).unwrap(), "new-at");
+
+        // Finished, whatever the answer, so the next one may begin.
+        let again = b.begin_refresh(&registration(), account()).unwrap();
+        b.finish_refresh(again, Err(AuthError::Failed(FailureKind::Timeout)))
+            .unwrap_err();
+        assert!(b.begin_refresh(&registration(), account()).is_ok());
+    }
+
+    #[test]
+    fn a_refresh_that_cannot_read_its_token_gives_its_slot_back() {
+        let mut b = broker();
+        assert!(b.begin_refresh(&registration(), account()).is_err());
+        b.store_pair(
+            account(),
+            &Pair {
+                access: "at".into(),
+                refresh: "rt".into(),
+            },
+        )
+        .unwrap();
+        assert!(b.begin_refresh(&registration(), account()).is_ok());
     }
 
     #[test]
