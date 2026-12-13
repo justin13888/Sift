@@ -331,6 +331,10 @@ pub enum Reason {
     /// The provider answered with an HTTP status that is neither a success nor one of the
     /// statuses above. The number is the status, which says nothing about the mailbox.
     Status(u16),
+    /// The provider refused with an HTTP status and said, in its machine-readable error, why —
+    /// which the adapter matched against [`Denial`]'s closed table. Named by the status's class,
+    /// as [`Reason::Status`] is; the denial travels beside it.
+    Denied { status: u16, denial: Denial },
     /// The answer did not have the shape the protocol gives it.
     Malformed,
     /// A method call answered with an error of its own, which the adapter matched against
@@ -344,6 +348,44 @@ pub enum Reason {
     NotMail,
     /// Something this adapter will not do.
     Unsupported,
+}
+
+/// Why a provider refused, where its error document says so in a machine-readable field —
+/// the account-level reasons a person can act on, and nothing finer.
+///
+/// **A closed table, matched rather than copied**, as [`MethodError`] is: the provider's own
+/// reason is a string it chose, and its prose message quotes project numbers and addresses back,
+/// so neither crosses here. Provider-neutral (D-12): each variant is a meaning, and an adapter
+/// maps its provider's vocabulary onto it.
+///
+/// Unlike [`Reason`], the layers above **may** branch on this: a refusal for an account-level
+/// reason is a standing condition of the account (D-49), not a failed poll.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Denial {
+    /// The API the account is reached through is turned off for the application Sift signed
+    /// in as — a switch on the application's side, not the person's, and the same for every
+    /// account signed in through it.
+    ServiceDisabled,
+    /// The grant does not cover mail: a permission was declined at the consent screen. Signing
+    /// in again and granting it is the remedy.
+    ScopeInsufficient,
+    /// The provider is limiting the rate of requests. It passes on its own.
+    RateLimited,
+    /// A machine reason the table does not hold.
+    Other,
+}
+
+impl Denial {
+    /// The denial's name, as the log writes it.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::ServiceDisabled => "service_disabled",
+            Self::ScopeInsufficient => "scope_insufficient",
+            Self::RateLimited => "rate_limited",
+            Self::Other => "other",
+        }
+    }
 }
 
 /// The kind of a method-level error, for a provider whose requests carry several method calls
@@ -424,7 +466,7 @@ impl Reason {
             Self::NoFixture => "no_fixture",
             Self::Throttled => "throttled",
             Self::CredentialRejected => "credential_rejected",
-            Self::Status(status) => match status / 100 {
+            Self::Status(status) | Self::Denied { status, .. } => match status / 100 {
                 1 => "http_1xx",
                 2 => "http_2xx",
                 3 => "http_3xx",
@@ -667,6 +709,10 @@ mod tests {
         Reason::Status(502),
         Reason::Status(302),
         Reason::Status(999),
+        Reason::Denied {
+            status: 403,
+            denial: Denial::ServiceDisabled,
+        },
         Reason::Malformed,
         Reason::Method(MethodError::Other),
         Reason::CursorInvalidated,
@@ -739,5 +785,33 @@ mod tests {
         assert_eq!(Reason::Status(502).name(), "http_5xx");
         assert_eq!(Reason::Status(302).name(), "http_3xx");
         assert_eq!(Reason::Status(42).name(), "http_status");
+        assert_eq!(
+            Reason::Denied {
+                status: 403,
+                denial: Denial::ScopeInsufficient
+            }
+            .name(),
+            "http_4xx"
+        );
+    }
+
+    #[test]
+    fn every_denial_is_named_in_the_logs_alphabet() {
+        for denial in [
+            Denial::ServiceDisabled,
+            Denial::ScopeInsufficient,
+            Denial::RateLimited,
+            Denial::Other,
+        ] {
+            let name = denial.name();
+            assert!(
+                !name.is_empty()
+                    && name.len() <= 32
+                    && name
+                        .bytes()
+                        .all(|b| matches!(b, b'a'..=b'z' | b'0'..=b'9' | b'_')),
+                "{denial:?} is named `{name}`"
+            );
+        }
     }
 }

@@ -29,6 +29,8 @@ struct Account: Equatable {
     let queued: UInt32
     /// Why the server is unreachable, where the condition says it is — a `SIFT_UNREACHABLE_*`.
     let unreachable: UInt32
+    /// Why the server refused access, where the condition says it did — a `SIFT_REFUSED_*`.
+    let refused: UInt32
     /// A sync or a flush has the account's server in conversation right now.
     let syncing: Bool
     /// The network path is down — the network's, so the same on every account (D-49).
@@ -45,6 +47,7 @@ struct Account: Equatable {
         held = raw.held
         queued = raw.queued
         unreachable = raw.unreachable
+        refused = raw.refused
         syncing = raw.syncing != 0
         networkOffline = raw.network_offline != 0
         lastSynced = raw.last_synced > 0 ? Date(timeIntervalSince1970: TimeInterval(raw.last_synced)) : nil
@@ -63,6 +66,7 @@ struct Account: Equatable {
     static func == (a: Account, b: Account) -> Bool {
         a.name == b.name && a.writesEnabled == b.writesEnabled && a.held == b.held
             && a.condition == b.condition && a.unreachable == b.unreachable
+            && a.refused == b.refused
             && a.syncing == b.syncing && a.networkOffline == b.networkOffline
             && a.lastSynced == b.lastSynced
     }
@@ -107,6 +111,10 @@ struct AccountStatus: Equatable {
             return AccountStatus(
                 text: "Server unreachable \u{2014} \(unreachableReason(account.unreachable))",
                 symbol: "wifi.exclamationmark", tint: .systemOrange)
+        case Annunciator.accessRefused:
+            return AccountStatus(
+                text: "The server refused access \u{2014} \(refusedReason(account.refused))",
+                symbol: "lock.trianglebadge.exclamationmark", tint: .systemOrange)
         default:
             break
         }
@@ -145,6 +153,16 @@ struct AccountStatus: Equatable {
             return "the connection dropped or timed out."
         default:
             return "it didn\u{2019}t answer."
+        }
+    }
+
+    /// D-56: the layer says why the server refused; the words are this shell's.
+    static func refusedReason(_ reason: UInt32) -> String {
+        switch reason {
+        case UInt32(SIFT_REFUSED_SERVICE_DISABLED):
+            return "the provider\u{2019}s API is turned off for this app."
+        default:
+            return "it won\u{2019}t let this app read the mailbox."
         }
     }
 

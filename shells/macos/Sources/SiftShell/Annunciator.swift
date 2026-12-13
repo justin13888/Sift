@@ -13,7 +13,7 @@ import CSift
 /// Presenting a backfill as a fault would be dishonest, and a user who learns that the badge
 /// sometimes means nothing stops reading it for the times it means something.
 enum Annunciator {
-    // The header emits the nine as `#define`s, which arrive in Swift as `Int32`. Narrowing
+    // The header emits the ten as `#define`s, which arrive in Swift as `Int32`. Narrowing
     // them once, here, keeps every use below a comparison between two `SiftCondition`s rather
     // than a cast repeated eight times — and leaves one place to look when the set grows.
     static let needsAuthentication = SiftCondition(SiftCondition_NEEDS_AUTHENTICATION)
@@ -21,6 +21,7 @@ enum Annunciator {
     static let pausedByUser = SiftCondition(SiftCondition_PAUSED_BY_USER)
     static let pausedByDataCap = SiftCondition(SiftCondition_PAUSED_BY_DATA_CAP)
     static let serverUnreachable = SiftCondition(SiftCondition_SERVER_UNREACHABLE)
+    static let accessRefused = SiftCondition(SiftCondition_ACCESS_REFUSED)
     static let recovering = SiftCondition(SiftCondition_RECOVERING)
     static let degraded = SiftCondition(SiftCondition_DEGRADED)
     static let attention = SiftCondition(SiftCondition_ATTENTION)
@@ -73,6 +74,12 @@ enum Annunciator {
                 many ? "\(state.accounts) servers can't be reached" : "Server can't be reached",
                 "The network is up, but \(many ? "these accounts' servers" : "this account's server") did not answer. Connect to the VPN or network that reaches it, or check its address."
             )
+        case Annunciator.accessRefused:
+            // The server answered and said no: nothing here fixes it, and the words say where.
+            return (
+                many ? "\(state.accounts) servers refused access" : "The server refused access",
+                "\(many ? "These accounts' servers" : "This account's server") answered and refused Sift access to the mailbox. The account list says why."
+            )
         case Annunciator.recovering:
             // Progress, not a fault. The user action is nothing, and the words say so.
             return ("Catching up…", "Sift is fetching mail it does not have yet. Nothing to do.")
@@ -99,6 +106,7 @@ enum Annunciator {
         case Annunciator.pausedByUser: return ("pause.circle", .secondaryLabelColor)
         case Annunciator.pausedByDataCap: return ("pause.circle", .systemOrange)
         case Annunciator.serverUnreachable: return ("wifi.exclamationmark", .systemOrange)
+        case Annunciator.accessRefused: return ("lock.trianglebadge.exclamationmark", .systemOrange)
         case Annunciator.recovering: return ("arrow.triangle.2.circlepath", .secondaryLabelColor)
         case Annunciator.degraded: return ("exclamationmark.triangle", .systemOrange)
         case Annunciator.attention: return ("exclamationmark.circle", .systemOrange)
