@@ -20,6 +20,9 @@ sift-registry.workspace = true
 # The transport an authorization's token exchange runs over. One host, one request.
 sift-http.workspace = true
 sift-store.workspace = true
+# NFR-14 and D-102's eviction order — retired first, then least recently opened, sparing what
+# is open or queued — decided once in the storage layer, and applied to the body cache here.
+sift-blobs.workspace = true
 # FR-20's operator grammar. The parser is the index's; executing it is the application's.
 sift-index.workspace = true
 sift-sync.workspace = true

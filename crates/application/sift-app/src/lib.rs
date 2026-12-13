@@ -20,10 +20,12 @@
 pub mod attachment;
 pub mod authorize;
 pub mod body;
+pub mod body_cache;
 pub mod container;
 pub mod diagnostics;
 pub mod document;
 pub mod folder;
+mod prefetch;
 pub mod relevance;
 pub mod rows;
 pub mod search;
@@ -655,9 +657,9 @@ pub struct App {
     structures: BTreeMap<String, (LocalId, Vec<sift_mime::select::PartDescriptor>)>,
     /// Bodies, sources and attachment lists asked for and not yet handed over (#258).
     bodies: body::Bodies,
-    /// The seam an open consults before it asks a provider — #259's body cache, or by default
-    /// one that holds nothing.
-    body_cache: Box<dyn body::BodyCache>,
+    /// NFR-14's body cache — its hit, miss and eviction counts. The entries themselves are in
+    /// each account's store; see [`body_cache`].
+    body_cache: body_cache::Counters,
     /// D-10's authority — the filter engine built from the bundled lists, or its absence.
     ///
     /// **Held only while a window is open and the governor is at L0**, which is NFR-42's
@@ -807,7 +809,7 @@ impl App {
             document_owners: BTreeMap::new(),
             structures: BTreeMap::new(),
             bodies: body::Bodies::default(),
-            body_cache: Box::new(body::NoBodyCache),
+            body_cache: body_cache::Counters::default(),
             // Absent until a window opens: no window means no body view and so no caller.
             filter: sift_block::engine::Authority::Absent,
             network: sift_net::tier::Tier::Conservative,
@@ -2273,6 +2275,11 @@ impl App {
         let address = (address_unknown && matches!(&outcome, Ok(Ok(_))))
             .then(|| adapter.mailbox_address().ok().flatten())
             .flatten();
+        // D-73, while the adapter is still lent: the newest unread inbox bodies, where the
+        // tier, the governor and the cache allow it. After a walk that succeeded only.
+        if matches!(&outcome, Ok(Ok(_))) {
+            let _ = prefetch::after_sync(hold.lock, id, adapter.as_ref());
+        }
         let reached = match &outcome {
             Ok(Ok(_)) => Reached::Answered {
                 synced: true,
@@ -2313,6 +2320,11 @@ impl App {
             if refreshed && matches!(&outcome, Ok(Ok(_))) && app.by_id(id).is_some() {
                 let _ = app.broker.confirm(id);
             }
+            // D-102, after the store step: the walk may have moved mail into Archive or Trash
+            // or out of every folder, so the retired marks are recomputed and the body cache
+            // is brought back under NFR-14's budget in one batch. Whatever the walk's outcome,
+            // because a walk that failed part-way has still written what it wrote.
+            app.tend_body_cache();
         });
         match outcome {
             Ok(outcome) => outcome.map_err(|e| match not_renewed {

@@ -89,7 +89,7 @@ pub struct Document {
 /// A sealed message is handed to the pipeline as an empty plain-text body rather than refused,
 /// so it still gets a document and a token: the reader's lifetime is the same for every
 /// message, and nothing of the ciphertext is rendered as text, which D-39 rejects.
-fn select_or_seal(
+pub(crate) fn select_or_seal(
     parts: &[sift_mime::select::PartDescriptor],
     mut fetch: impl FnMut(&str) -> Result<Vec<u8>, String>,
 ) -> Result<(sift_pipeline::Selected, Option<sift_mime::select::Sealed>), String> {
@@ -296,7 +296,7 @@ impl App {
         dark: bool,
         increased_contrast: bool,
     ) -> Result<Document, String> {
-        if let Some(document) = self.open_cached(id, dark, increased_contrast) {
+        if let Some(document) = self.open_cached(id, dark, increased_contrast, true) {
             return document;
         }
         let target = self.body_target(id)?;
@@ -309,28 +309,95 @@ impl App {
         self.render_fetched(id, &target.owner, fetched, dark, increased_contrast)
     }
 
-    /// Open a message from the body cache, where the cache holds it — `None` where it does
-    /// not, and nothing was asked of anyone. No adapter is lent and none is read (#258).
+    /// Open a message from NFR-14's body cache, where it holds everything the open needs —
+    /// `None` where it does not, and nothing was asked of anyone. **No adapter is lent and none
+    /// is read** (#258): a hit renders under the hold from what the store keeps, and is the one
+    /// open a lent account, a refused password or no network does not delay.
+    ///
+    /// An entry missing a part stage 2 now chooses is a miss: the fetch that follows asks for
+    /// the structure and the part afresh, and keeps them.
+    ///
+    /// `authenticate` is for the synchronous open alone, which already runs off the shell's
+    /// loop: where FR-28's verdict is still to be read and the account's adapter is free, it is
+    /// asked for that and nothing else. A shell's request passes `false` — its hit asks nobody,
+    /// and opens all the same, as a cached body read where the provider cannot be asked does.
     pub(crate) fn open_cached(
         &mut self,
         id: LocalId,
         dark: bool,
         increased_contrast: bool,
+        authenticate: bool,
     ) -> Option<Result<Document, String>> {
         let owner = self.owner_of_stored(id)?;
-        let account = self.accounts.get(&owner)?.id;
-        let body = self.body_cache.body(account, id)?;
+        let now = self.clock.wall_millis();
+        let cached = self
+            .accounts
+            .get(&owner)
+            .and_then(|a| crate::body_cache::get(&a.store.store, id, now));
+        let selected = cached.and_then(|cached| {
+            // Any part stage 2 asks for that the entry does not hold makes it a miss: a fallback
+            // `select_or_seal` took because the cache lacked a part is not this message's body.
+            let mut missed = false;
+            let chosen = select_or_seal(&cached.structure, |part| {
+                cached.part(part).map(<[u8]>::to_vec).ok_or_else(|| {
+                    missed = true;
+                    "not held".to_owned()
+                })
+            })
+            .ok()?;
+            (!missed).then_some((cached.structure, chosen))
+        });
+        self.count_lookup(selected.is_some());
+        let (parts, (selected, sealed)) = selected?;
+        let authentication = authenticate
+            .then(|| self.cached_authentication(&owner, id))
+            .flatten();
         Some(self.render_fetched(
             id,
             &owner,
             Fetched {
-                body,
-                authentication: None,
+                body: crate::body::Body {
+                    parts,
+                    selected,
+                    sealed,
+                },
+                authentication,
                 cached: true,
+                kept: Vec::new(),
             },
             dark,
             increased_contrast,
         ))
+    }
+
+    /// FR-28's verdict for a cached body, where it is still to be read and the account's own
+    /// adapter is free to be asked — `None` otherwise, which withholds nothing.
+    fn cached_authentication(
+        &self,
+        owner: &str,
+        id: LocalId,
+    ) -> Option<sift_provider::adapter::AuthenticationReport> {
+        let account = self.accounts.get(owner)?;
+        let store = &account.store.store;
+        if account.lent
+            || account.may_send(owner).is_err()
+            || sift_sync::ingest::holds_authentication(store, id).unwrap_or(true)
+        {
+            return None;
+        }
+        let remote: String = store
+            .query_row(
+                "SELECT remote_id FROM message WHERE id = ?1",
+                rusqlite::params![id.to_bytes().to_vec()],
+                |r| r.get::<_, Option<String>>(0),
+            )
+            .ok()
+            .flatten()?;
+        account
+            .adapter
+            .as_ref()?
+            .authentication(&sift_provider::adapter::RemoteMessageId(remote))
+            .ok()
     }
 
     /// What a body fetch needs to ask its provider, read under the hold: the account, the
@@ -388,9 +455,9 @@ impl App {
             body,
             authentication,
             cached,
+            kept,
         } = fetched;
         let account = self.account(&owner)?;
-        let account_id = account.id;
 
         // FR-28: an adapter that does not offer the read answers `Unasked`, and that answer
         // stores nothing. A read that found nothing is stored as a row attesting nothing, so it
@@ -425,19 +492,20 @@ impl App {
         // D-81: body text and attachment filenames enter the index at first fetch, from the
         // sanitized tree — and again on a later fetch, which after an eviction is what puts a
         // body back. A write that fails does not withhold the message from the person who
-        // asked to read it; the next open writes it again. A body the cache answered was
-        // indexed when it was fetched.
+        // asked to read it; the next open writes it again.
+        let names: Vec<&str> = body
+            .parts
+            .iter()
+            .filter_map(|p| p.filename.as_deref())
+            .collect();
+        if let Some(account) = self.accounts.get(&owner) {
+            let _ = index_body(account, id, &rendered.text, &names);
+        }
+        // NFR-14: what a fetch brought back is kept, under the budget. A write that fails leaves
+        // the message uncached — an FR-12 state, never a reason to withhold it. A body the
+        // cache answered is already there.
         if !cached {
-            let names: Vec<&str> = body
-                .parts
-                .iter()
-                .filter_map(|p| p.filename.as_deref())
-                .collect();
-            if let Some(account) = self.accounts.get(&owner) {
-                let _ = index_body(account, id, &rendered.text, &names);
-            }
-            // #259's cache keeps what a fetch brought back; the seam's default keeps nothing.
-            self.body_cache.keep(account_id, id, &body);
+            let _ = self.cache_body(id, &body.parts, &kept);
         }
 
         // Nothing keys a durable allowance unless the origin is attested, so the control that
@@ -720,6 +788,8 @@ pub(crate) struct Fetched {
     pub(crate) authentication: Option<sift_provider::adapter::AuthenticationReport>,
     /// Whether the body cache answered rather than a provider.
     pub(crate) cached: bool,
+    /// The parts the provider was asked for, with their bytes — what NFR-14's cache keeps.
+    pub(crate) kept: Vec<(String, Vec<u8>)>,
 }
 
 /// L-36's refusal, in the reader's terms.
@@ -749,13 +819,16 @@ pub(crate) fn fetch_body(
     // The part fetch's own failure is a sentence to `select_or_seal`, which has its own
     // fallbacks; a throttle among them is remembered so the answer can say so.
     let mut throttled = None;
+    let mut kept = Vec::new();
     let chosen = select_or_seal(&parts, |part| {
-        adapter.fetch_part(&target.remote, part).map_err(|e| {
+        let bytes = adapter.fetch_part(&target.remote, part).map_err(|e| {
             if let Failure::Throttled { .. } = Failure::of(&e) {
                 throttled = Some(Failure::of(&e));
             }
             e.to_string()
-        })
+        })?;
+        kept.push((part.to_owned(), bytes.clone()));
+        Ok(bytes)
     });
     let (selected, sealed) = match chosen {
         Ok(chosen) => chosen,
@@ -774,6 +847,7 @@ pub(crate) fn fetch_body(
         },
         authentication,
         cached: false,
+        kept,
     })
 }
 

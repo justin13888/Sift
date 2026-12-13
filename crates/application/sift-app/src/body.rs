@@ -19,9 +19,9 @@
 //!
 //! # Cache first
 //!
-//! A body the cache holds needs no provider and no lend at all, so [`App::request_body`]
-//! answers it at once. The cache itself is #259's; what is here is the seam it plugs into
-//! ([`BodyCache`]), with a default that holds nothing.
+//! A body NFR-14's cache holds ([`crate::body_cache`]) needs no provider and no lend at all, so
+//! [`App::request_body`] answers it at once; a miss is fetched by whoever has the account, and
+//! what the fetch brought back is kept.
 //!
 //! # Bounded
 //!
@@ -126,40 +126,13 @@ pub struct Bodies {
     answered: VecDeque<Answered>,
 }
 
-/// What the body cache keeps of a message: the structure, the part the open chose, and
-/// D-39's state — everything stages 3 to 7 need, so a cached body renders with no request.
+/// What stage 2 left of a message, from a fetch or from NFR-14's body cache: the structure, the
+/// part the open chose, and D-39's state — everything stages 3 to 7 need.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Body {
     pub parts: Vec<PartDescriptor>,
     pub selected: sift_pipeline::Selected,
     pub sealed: Option<sift_mime::select::Sealed>,
-}
-
-/// The seam an open consults before it asks a provider — #259's body cache.
-///
-/// A cache behind it must keep the hard constraint every cache does: an explicit byte budget,
-/// an eviction policy, and its live size reported through [`BodyCache::bytes`].
-pub trait BodyCache: Send {
-    /// The body of `message` in `account`, where the cache holds it.
-    fn body(&mut self, account: AccountId, message: LocalId) -> Option<Body>;
-    /// Offer a body a provider just answered with. A cache may decline it.
-    fn keep(&mut self, account: AccountId, message: LocalId, body: &Body);
-    /// What the cache holds now, in bytes.
-    fn bytes(&self) -> u64;
-}
-
-/// The default: holds nothing, so every open asks its provider, exactly as before the seam.
-#[derive(Debug, Default, Clone, Copy)]
-pub struct NoBodyCache;
-
-impl BodyCache for NoBodyCache {
-    fn body(&mut self, _: AccountId, _: LocalId) -> Option<Body> {
-        None
-    }
-    fn keep(&mut self, _: AccountId, _: LocalId, _: &Body) {}
-    fn bytes(&self) -> u64 {
-        0
-    }
 }
 
 /// What one served request asks its provider.
@@ -200,17 +173,6 @@ struct Step {
 }
 
 impl App {
-    /// Replace the body cache — #259's, or a test's.
-    pub fn set_body_cache(&mut self, cache: Box<dyn BodyCache>) {
-        self.body_cache = cache;
-    }
-
-    /// What the body cache holds now, in bytes.
-    #[must_use]
-    pub fn body_cache_bytes(&self) -> u64 {
-        self.body_cache.bytes()
-    }
-
     /// Ask for a body, a source or an attachment list — #258.
     ///
     /// **Answered at once where no provider is needed** — a body the cache holds, an
@@ -224,7 +186,7 @@ impl App {
                 dark,
                 increased_contrast,
             } => self
-                .open_cached(request.message, dark, increased_contrast)
+                .open_cached(request.message, dark, increased_contrast, false)
                 .map(|opened| {
                     opened
                         .map(|d| Answer::Document(Box::new(d)))
@@ -476,45 +438,17 @@ mod tests {
         }
     }
 
-    /// A cache holding one body, and counting how often it was offered one.
-    struct Holding {
-        body: Option<Body>,
-        offered: std::sync::Arc<std::sync::atomic::AtomicUsize>,
-    }
-
-    impl BodyCache for Holding {
-        fn body(&mut self, _: AccountId, _: LocalId) -> Option<Body> {
-            self.body.clone()
-        }
-        fn keep(&mut self, _: AccountId, _: LocalId, _: &Body) {
-            self.offered
-                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        }
-        fn bytes(&self) -> u64 {
-            0
-        }
-    }
-
-    /// #258 — a body the cache holds opens with no provider asked and no adapter lent: the
-    /// account's adapter is out with a job the whole time, and the request is still answered
-    /// at once, with the body, and the job's lend is untouched.
+    /// #258 — a body NFR-14's cache holds opens with no provider asked and no adapter lent:
+    /// the account's adapter is out with a job the whole time, and the request is still
+    /// answered at once, with the body, and the job's lend is untouched.
     #[test]
     fn a_cached_body_opens_without_a_lend() {
         let mut app = App::new();
         let id = a_synced_message(&mut app);
-        let target = app.body_target(id).expect("a target");
-        let body = {
-            let account = app.account("mail").expect("open");
-            let adapter = account.adapter.as_ref().expect("an adapter");
-            crate::document::fetch_body(adapter.as_ref(), &target)
-                .expect("fetched")
-                .body
-        };
-        let offered = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        app.set_body_cache(Box::new(Holding {
-            body: Some(body),
-            offered: offered.clone(),
-        }));
+        // The first open fetches, and keeps what it fetched.
+        let first = app.open_document(id, false, false).expect("opened");
+        assert!(app.close_document(&first.token));
+        let hits = app.body_cache_report().hits;
 
         // A job has the account: its adapter is out.
         let account = app.account("mail").expect("open");
@@ -530,7 +464,11 @@ mod tests {
         let Ok(Answer::Document(opened)) = &answered[0].result else {
             panic!("the cached body did not open: {:?}", answered[0].result);
         };
-        assert!(!opened.html.is_empty());
+        assert_eq!(
+            opened.html, first.html,
+            "the cache rendered a different body"
+        );
+        assert_eq!(app.body_cache_report().hits, hits + 1);
         // And the attachment list under it is read from the structure the open used.
         assert!(!app.request_body(Request {
             ticket: 2,
@@ -546,11 +484,6 @@ mod tests {
         assert!(
             account.lent && account.adapter.is_none(),
             "the job's lend was touched"
-        );
-        assert_eq!(
-            offered.load(std::sync::atomic::Ordering::Relaxed),
-            0,
-            "a body the cache answered was offered back to it"
         );
         account.adapter = adapter;
         account.lent = false;
@@ -640,11 +573,16 @@ mod tests {
             "the borrow was not given back"
         );
 
-        // A newer request withdraws a waiting one, which is answered rather than lost.
+        // A newer request withdraws a waiting one, which is answered rather than lost. A source,
+        // because the body is cached now and would be answered at once.
         let account = app.account("mail").expect("open");
         account.lent = true;
         let adapter = account.adapter.take();
-        assert!(app.request_body(document(2, id)));
+        assert!(app.request_body(Request {
+            ticket: 2,
+            message: id,
+            kind: Kind::Source,
+        }));
         assert!(app.withdraw_body(2));
         assert!(!app.bodies_pending());
         assert!(matches!(

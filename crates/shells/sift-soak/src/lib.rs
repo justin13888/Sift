@@ -235,10 +235,12 @@ impl Load {
 /// The sum of every declared cache's live bytes.
 ///
 /// **Zero today, and that is a gap rather than a measurement.** memory-pressure.md requires
-/// every cache to report itself, and no cache in the assembled application yet produces a
-/// [`sift_observe::cache::Report`] — so the residual this run records is the whole footprint.
-/// When one does, it is summed here, and the residual starts meaning what the specification
-/// says it means.
+/// every cache to report itself, and no *in-memory* cache in the assembled application yet
+/// produces a [`sift_observe::cache::Report`] — so the residual this run records is the whole
+/// footprint. NFR-14's body cache does report, through `App::body_cache_report`, but it holds
+/// its entries on disk, and a disk figure summed here would shrink a memory residual by bytes
+/// that were never in memory. When an in-memory cache reports, it is summed here, and the
+/// residual starts meaning what the specification says it means.
 #[must_use]
 pub const fn declared_cache_bytes() -> u64 {
     0

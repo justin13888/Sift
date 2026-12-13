@@ -41,7 +41,8 @@ use rusqlite::{Connection, Result as SqlResult};
 /// Version 2 is [`STORE_MIGRATION_V2`]: the two lookups ingest makes per message, indexed.
 /// Version 3 is [`STORE_MIGRATION_V3`]: D-80's full-text index.
 /// Version 4 is [`STORE_MIGRATION_V4`]: D-44's held departures, indexed.
-pub const CURRENT_VERSION: u32 = 4;
+/// Version 5 is [`STORE_MIGRATION_V5`]: NFR-14's body cache.
+pub const CURRENT_VERSION: u32 = 5;
 
 /// The oldest version this build can migrate forward from — D-62's migration floor.
 ///
@@ -449,6 +450,43 @@ pub const STORE_MIGRATION_V4: &str = r"
 CREATE INDEX message_held ON message(remote_id) WHERE remote_id IS NULL;
 ";
 
+/// Version 5 of the store: NFR-14's body cache, one row per message whose body was fetched.
+///
+/// **Its own table rather than the message row's `mime_structure` and `body_blob` columns**,
+/// which version 1 declared and nothing ever wrote. A body is kilobytes to megabytes, and a
+/// value that large in the message row spills to overflow pages that every list read whose
+/// columns sit after it would walk — the envelope table is what NFR-1's scrolling reads, and
+/// it should not pay for bodies it is not showing. Here the bodies are read only on open and
+/// on eviction, and the two unwritten columns stay null, as FR-12's "not cached" already reads.
+///
+/// Inlined in the account database rather than written to D-77's content-addressed files:
+/// a body part is bounded by L-1, which is the "small parts inlined" case the blob store's
+/// own description makes, and the database is already sealed page by page under D-76, so a
+/// body at rest is encrypted exactly as the envelope beside it is.
+///
+/// - `structure` is the provider's description of the parts, and `parts` the bytes of the
+///   parts the open fetched — never an attachment, which is fetched only when asked for.
+/// - `bytes` is what the entry costs against NFR-14's budget, recorded so the live size and
+///   an eviction pass read one column rather than every body.
+/// - `opened_millis` is wall-clock, the clock NFR-14's ninety days is measured on.
+/// - `retired` is D-102's mark: the message is held only in Archive or Trash, or in no folder,
+///   and is evicted before anything least-recently-used.
+///
+/// Cascades with its message, so an envelope evicted under NFR-52 takes its body with it.
+pub const STORE_MIGRATION_V5: &str = r"
+CREATE TABLE body_cache (
+    message_id          BLOB PRIMARY KEY NOT NULL REFERENCES message(id) ON DELETE CASCADE,
+    structure           BLOB NOT NULL,
+    parts               BLOB NOT NULL,
+    bytes               INTEGER NOT NULL,
+    stored_millis       INTEGER NOT NULL,
+    opened_millis       INTEGER NOT NULL,
+    retired             INTEGER NOT NULL DEFAULT 0
+) STRICT;
+
+CREATE INDEX body_cache_eviction ON body_cache(retired DESC, opened_millis);
+";
+
 /// The columns D-44's settle reads for a held row, in this order: id, thread id, the thread's
 /// remote conversation identifier, `Message-ID`, fallback digest, digest rule version.
 macro_rules! held_select {
@@ -485,6 +523,7 @@ const fn step(version: u32) -> (&'static str, &'static str) {
         2 => ("", STORE_MIGRATION_V2),
         3 => ("", STORE_MIGRATION_V3),
         4 => ("", STORE_MIGRATION_V4),
+        5 => ("", STORE_MIGRATION_V5),
         _ => ("", ""),
     }
 }

@@ -64,7 +64,7 @@ fn dispatch(session: &mut Session, verb: &str, rest: &[&str]) -> Output {
         "queue" => queue(app, &rest),
         "flush" => flush(app, &rest),
         "restart" => restart(app, &rest),
-        "memory" => memory(),
+        "memory" => memory(app),
         "folders" => folders(app, &rest),
         "folder-list" => folder_list(app, &rest),
         "watch" => watch(app, &rest),
@@ -123,7 +123,7 @@ fn help() -> Vec<String> {
         "queue [account]                                  the durable queue, by state",
         "flush <account> [--leave-in-flight]              issue one batch; optionally stop there",
         "restart <account>                                what a crash leaves: Issued -> Reconciling",
-        "memory                                           per-subsystem attribution (D-24)",
+        "memory                                           per-subsystem attribution (D-24), and the caches",
     ]
     .into_iter()
     .map(str::to_owned)
@@ -728,7 +728,7 @@ fn restart(app: &mut App, args: &[&str]) -> Output {
     )])
 }
 
-fn memory() -> Output {
+fn memory(app: &App) -> Output {
     let mut out = Vec::new();
     for s in Subsystem::ALL {
         let bytes = sift_alloc::live_bytes(*s);
@@ -744,6 +744,19 @@ fn memory() -> Output {
     out.push(
         "   (the residual — footprint minus this — is what the soak gate sends you to)".to_owned(),
     );
+    // The declared caches, each by its own report. The body cache is on disk, so it is listed
+    // beside the attribution rather than counted in it.
+    let body = app.body_cache_report();
+    out.push(format!(
+        "{:<14} {:>12} of {} ({} entries, {} hits, {} misses, {} evicted; on disk)",
+        body.name,
+        body.live_bytes,
+        body.capacity_bytes,
+        body.entries,
+        body.hits,
+        body.misses,
+        body.evictions
+    ));
     Ok(out)
 }
 
