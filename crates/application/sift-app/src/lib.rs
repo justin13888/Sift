@@ -46,8 +46,12 @@ use std::path::PathBuf;
 /// What one sync came to, as D-49's *server unreachable* reads it.
 #[derive(Debug, Clone, Copy)]
 enum Reached {
-    /// The server answered — with the mail, or with a refusal of its own.
-    Answered { synced: bool },
+    /// The server answered — with the mail, or with a refusal of its own, which is the
+    /// account-level refusal D-49's *access refused* reads where it is one.
+    Answered {
+        synced: bool,
+        refused: Option<AccessRefusal>,
+    },
     /// It could not be reached, and how.
     Not(OutOfReach),
     /// The sync ended for a reason that says nothing about the server.
@@ -208,6 +212,55 @@ impl OutOfReach {
     }
 }
 
+/// Why an account's server, having answered, refused it access for a reason that holds for
+/// the whole account — D-49's *access refused*, or for a grant that does not cover mail, its
+/// *needs authentication*.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AccessRefusal {
+    /// The grant does not cover mail: a permission was declined at the consent screen.
+    /// *Needs authentication*, because signing in again and granting it is the remedy.
+    NotGranted,
+    /// The provider's API is turned off for the application Sift signs in as.
+    ServiceDisabled,
+    /// Refused for some other stated reason — a policy, an account the provider has closed
+    /// to this kind of access.
+    Other,
+}
+
+impl AccessRefusal {
+    /// The account-level refusal a failed sync states, where it states one.
+    ///
+    /// **Only a settled refusal with the provider's own machine reason** — the adapter's
+    /// [`Denial`](sift_provider::adapter::Denial), matched from a closed table. A bare status
+    /// says nothing about whether the refusal is of the account or of one request, and a
+    /// stated rate limit passes on its own; neither is a standing condition.
+    #[must_use]
+    pub const fn of(
+        failure: sift_provider::adapter::Failure,
+        reason: sift_provider::adapter::Reason,
+    ) -> Option<Self> {
+        use sift_provider::adapter::{Denial, Failure, Reason};
+        if !matches!(failure, Failure::Permanent | Failure::CredentialRefused) {
+            return None;
+        }
+        match reason {
+            Reason::Denied {
+                denial: Denial::ScopeInsufficient,
+                ..
+            } => Some(Self::NotGranted),
+            Reason::Denied {
+                denial: Denial::ServiceDisabled,
+                ..
+            } => Some(Self::ServiceDisabled),
+            Reason::Denied {
+                status: 401 | 403,
+                denial: Denial::Other,
+            } => Some(Self::Other),
+            _ => None,
+        }
+    }
+}
+
 /// One account, as the harness holds it.
 pub struct OpenAccount {
     pub id: AccountId,
@@ -244,6 +297,11 @@ pub struct OpenAccount {
     /// Consecutive syncs that failed in transport while the network path was up — what
     /// `server_unreachable` counts towards. Reset by any exchange the server answers.
     pub transport_failures: u64,
+    /// D-49's *access refused* — or, for [`AccessRefusal::NotGranted`], *needs
+    /// authentication* — from the last sync that the server refused for an account-level
+    /// reason. Cleared by the next sync that succeeds. Not persisted: the first sync of a launch
+    /// asks again.
+    pub access_refused: Option<AccessRefusal>,
     /// When the last sync that succeeded ended, by the wall clock — what a shell says as
     /// *synced N minutes ago*. Not persisted: a launch has not synced yet.
     pub last_synced: Option<std::time::SystemTime>,
@@ -881,6 +939,7 @@ impl App {
                     credentials_unavailable: false,
                     server_unreachable: None,
                     transport_failures: 0,
+                    access_refused: None,
                     last_synced: None,
                     writes_enabled: row.writes_enabled,
                     address: row.address.clone(),
@@ -1488,6 +1547,7 @@ impl App {
                 credentials_unavailable: false,
                 server_unreachable: None,
                 transport_failures: 0,
+                access_refused: None,
                 last_synced: None,
                 // Read-only until somebody says otherwise. The safe state is the default,
                 // and it is the default at construction rather than at a call site that
@@ -2171,10 +2231,19 @@ impl App {
             .then(|| adapter.mailbox_address().ok().flatten())
             .flatten();
         let reached = match &outcome {
-            Ok(Ok(_)) => Reached::Answered { synced: true },
-            Ok(Err(sift_sync::run::RunError::Provider { reason, .. })) => {
-                OutOfReach::of(*reason).map_or(Reached::Answered { synced: false }, Reached::Not)
-            }
+            Ok(Ok(_)) => Reached::Answered {
+                synced: true,
+                refused: None,
+            },
+            Ok(Err(sift_sync::run::RunError::Provider {
+                reason, failure, ..
+            })) => OutOfReach::of(*reason).map_or(
+                Reached::Answered {
+                    synced: false,
+                    refused: AccessRefusal::of(*failure, *reason),
+                },
+                Reached::Not,
+            ),
             // A store refusal or a panic says nothing about the server.
             Ok(Err(_)) | Err(_) => Reached::Unknown,
         };
@@ -2395,11 +2464,18 @@ impl App {
             return;
         };
         match reached {
-            Reached::Answered { synced } => {
+            Reached::Answered { synced, refused } => {
                 account.transport_failures = 0;
                 account.server_unreachable = None;
                 if synced {
                     account.last_synced = Some(std::time::SystemTime::now());
+                    account.access_refused = None;
+                }
+                // D-49's *access refused*: a settled refusal of the whole account. Any other
+                // failure leaves it as it was — a server error says nothing about whether the
+                // refusal has been lifted, and only a sync that succeeds does.
+                if refused.is_some() {
+                    account.access_refused = refused;
                 }
             }
             Reached::Not(why) if up => {
@@ -3497,6 +3573,18 @@ impl App {
         }
         if account.server_unreachable.is_some() {
             applicable.push(AccountCondition::ServerUnreachable);
+        }
+        // A server that answered and refused the account. A grant that does not cover mail is
+        // FR-2's *needs authentication*, because signing in again is what fixes it; any other
+        // account-level refusal is fixed outside Sift, and is *access refused*.
+        match account.access_refused {
+            Some(AccessRefusal::NotGranted) => {
+                applicable.push(AccountCondition::NeedsAuthentication);
+            }
+            Some(AccessRefusal::ServiceDisabled | AccessRefusal::Other) => {
+                applicable.push(AccountCondition::AccessRefused);
+            }
+            None => {}
         }
 
         let quarantined = account

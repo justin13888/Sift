@@ -769,6 +769,44 @@ fn a_rejected_token_is_reported_rather_than_confused_with_a_denied_grant() {
 }
 
 #[test]
+fn a_refused_sync_carries_the_providers_machine_reason_and_not_its_words() {
+    // The two refusals a freshly added account meets: the API turned off in the client's
+    // project, and the mail permission left unticked at consent. Both are well-formed and
+    // settled, and each names why by a neutral meaning — the prose, which names the project,
+    // stays in the error the caller is handed.
+    use sift_provider::adapter::{Denial, Failure, Reason};
+    for (detail, denial) in [
+        ("SERVICE_DISABLED", Denial::ServiceDisabled),
+        ("ACCESS_TOKEN_SCOPE_INSUFFICIENT", Denial::ScopeInsufficient),
+    ] {
+        let mut r = Replay::new();
+        r.respond(
+            "GET",
+            &wire::labels_target(),
+            Response {
+                status: 403,
+                headers: vec![],
+                body: format!(
+                    r#"{{"error":{{"code":403,"message":"project 000000000000 refused","status":"PERMISSION_DENIED","details":[{{"@type":"type.googleapis.com/google.rpc.ErrorInfo","reason":"{detail}"}}]}}}}"#
+                )
+                .into_bytes(),
+            },
+        );
+        let g = gmail(r);
+        let error = g.enumerate_folders().unwrap_err();
+        assert_eq!(g.classify(&error), Failure::Permanent, "{detail}");
+        assert_eq!(
+            g.reason(&error),
+            Reason::Denied {
+                status: 403,
+                denial
+            },
+            "{detail}"
+        );
+    }
+}
+
+#[test]
 fn the_mailbox_address_is_the_profiles_and_costs_one_request_it_already_makes() {
     // D-89: read once at sign-in, from the document D-82's cursor comes from — so the
     // endpoint list gains nothing and the answer is the provider's, not the user's label.
@@ -1390,7 +1428,7 @@ fn every_failure_names_its_reason_and_keeps_its_class() {
     // #237: an account that failed every poll in milliseconds left only `transient` in the
     // log. Each kind that class covers now names itself.
     use sift_gmail::wire::Refusal;
-    use sift_provider::adapter::{Failure, Reason};
+    use sift_provider::adapter::{Denial, Failure, Reason};
     let g = gmail(Replay::new());
     for (error, failure, reason) in [
         (
@@ -1427,9 +1465,47 @@ fn every_failure_names_its_reason_and_keeps_its_class() {
             GmailError::Refusal(Refusal::Denied {
                 status: 403,
                 message: "whatever the provider said".into(),
+                denial: None,
             }),
             Failure::Permanent,
             Reason::Status(403),
+        ),
+        (
+            GmailError::Refusal(Refusal::Denied {
+                status: 403,
+                message: "whatever the provider said".into(),
+                denial: Some(Denial::ServiceDisabled),
+            }),
+            Failure::Permanent,
+            Reason::Denied {
+                status: 403,
+                denial: Denial::ServiceDisabled,
+            },
+        ),
+        (
+            GmailError::Refusal(Refusal::Denied {
+                status: 403,
+                message: "whatever the provider said".into(),
+                denial: Some(Denial::ScopeInsufficient),
+            }),
+            Failure::Permanent,
+            Reason::Denied {
+                status: 403,
+                denial: Denial::ScopeInsufficient,
+            },
+        ),
+        (
+            // A rate limit stated as a refusal passes on its own.
+            GmailError::Refusal(Refusal::Denied {
+                status: 403,
+                message: "whatever the provider said".into(),
+                denial: Some(Denial::RateLimited),
+            }),
+            Failure::Transient,
+            Reason::Denied {
+                status: 403,
+                denial: Denial::RateLimited,
+            },
         ),
     ] {
         assert_eq!(g.classify(&error), failure, "{error:?}");
