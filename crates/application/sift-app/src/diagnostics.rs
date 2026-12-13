@@ -13,6 +13,10 @@
 //!   error's name from the adapter's closed table where the reason has one. A class alone
 //!   could not tell a name that did not resolve from a server error, and both are transient;
 //!   *why* is what a person reading the log needs, and it is a name, never a sentence;
+//! - **a sync that did not begin**, by a fixed [`Skip`] reason beside its class: an
+//!   account restored with no adapter is reconnected before it can be walked, and every way
+//!   that can stop — no stored token pair, no configured client, a credential store that
+//!   refused — used to end the attempt with nothing written at all;
 //! - **D-88 token refreshes that failed**, by the refresh's own failure kind;
 //! - **D-93 tier changes**, by ordinal.
 //!
@@ -77,6 +81,83 @@ impl Local {
     }
 }
 
+/// Why a sync did not begin.
+///
+/// A sync is lent the account's adapter before it walks anything, and an account the last run
+/// left behind is reconnected to get one. Each way that can stop is named here, so the line
+/// says *which* rather than nothing: the restored token account that never synced again wrote
+/// no line on any launch, because its token pair could not be found and nothing said so.
+///
+/// Names, never sentences: the sentence the caller gets back can name the account, and this
+/// cannot.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Skip {
+    /// D-95: the person paused it. Not a failure, and written so a silent account in the log
+    /// can be told from a paused one.
+    Paused,
+    /// D-122: its adapter is already lent to another conversation.
+    Busy,
+    /// D-88: its password was refused, and nothing is sent until a new one is entered.
+    PasswordRefused,
+    /// The credential store has no token pair or password for it.
+    NoCredentials,
+    /// The credential store refused the read — locked, or before first unlock.
+    CredentialStore,
+    /// This build has no OAuth client configured for its kind.
+    NoClient,
+    /// This build has no adapter for its kind, or the kind does not authorize.
+    UnknownKind,
+    /// A password account with no server recorded.
+    NoServer,
+    /// A capability shape — a planner fixture with no provider behind it.
+    NotAProvider,
+    /// D-88's refresh at reconnect failed; its own `refresh` line says how, and this carries
+    /// its class.
+    Refresh(Outcome),
+    /// The token endpoint could not be reached from here at all.
+    TokenTransport,
+    /// The adapter could not be built.
+    Connect,
+}
+
+impl Skip {
+    const fn name(self) -> &'static str {
+        match self {
+            Self::Paused => "paused",
+            Self::Busy => "busy",
+            Self::PasswordRefused => "password_refused",
+            Self::NoCredentials => "no_credentials",
+            Self::CredentialStore => "credential_store",
+            Self::NoClient => "no_client",
+            Self::UnknownKind => "unknown_kind",
+            Self::NoServer => "no_server",
+            Self::NotAProvider => "not_a_provider",
+            Self::Refresh(_) => "refresh_failed",
+            Self::TokenTransport => "token_transport",
+            Self::Connect => "connect_failed",
+        }
+    }
+
+    /// The class the line carries. A pause and a busy account are `skipped`: nothing failed,
+    /// and the next fire asks again. The rest are D-88's two classes — non-transient where
+    /// retrying changes nothing until a person or a build acts.
+    const fn word(self) -> Word {
+        match self {
+            Self::Paused | Self::Busy => Word::new("skipped"),
+            Self::PasswordRefused
+            | Self::NoCredentials
+            | Self::NoClient
+            | Self::UnknownKind
+            | Self::NoServer
+            | Self::NotAProvider => Outcome::NonTransient.word(),
+            Self::Refresh(outcome) => outcome.word(),
+            Self::CredentialStore | Self::TokenTransport | Self::Connect => {
+                Outcome::Transient.word()
+            }
+        }
+    }
+}
+
 /// How a sync or flush ended, as the log records it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Ended {
@@ -85,6 +166,8 @@ pub(crate) enum Ended {
     /// A provider failure: its class, and the adapter's reason for it.
     Failed(Outcome, Reason),
     Local(Local),
+    /// It never began.
+    NotBegun(Skip),
 }
 
 impl Ended {
@@ -92,6 +175,7 @@ impl Ended {
         match self {
             Self::Class(outcome) | Self::Failed(outcome, _) => outcome.word(),
             Self::Local(local) => local.word(),
+            Self::NotBegun(skip) => skip.word(),
         }
     }
 }
@@ -119,6 +203,9 @@ pub(crate) fn reason_fields(reason: Reason) -> (Word, Option<(Word, Value)>) {
 /// The outcome, then the reason where there is one, then whatever `rest` adds.
 fn ended_fields(event: Event, ended: Ended) -> Event {
     let event = event.field(Word::new("outcome"), Value::Word(ended.word()));
+    if let Ended::NotBegun(skip) = ended {
+        return event.field(Word::new("reason"), Value::Word(Word::new(skip.name())));
+    }
     let Ended::Failed(_, reason) = ended else {
         return event;
     };
@@ -135,7 +222,7 @@ pub(crate) fn sync_event(account: u128, ended: Ended, elapsed: Duration) -> Even
         Ended::Class(outcome) => Event::sync(account, outcome, elapsed),
         // The same line `Event::sync` writes, with the reason, or the one word it has no
         // class for.
-        Ended::Failed(..) | Ended::Local(_) => ended_fields(
+        Ended::Failed(..) | Ended::Local(_) | Ended::NotBegun(_) => ended_fields(
             Event::new(Subsystem::Sync, Word::new("sync")).account(account),
             ended,
         )
@@ -147,7 +234,7 @@ pub(crate) fn flush_event(account: u128, ended: Ended, issued: usize, elapsed: D
     let issued = u64::try_from(issued).unwrap_or(u64::MAX);
     match ended {
         Ended::Class(outcome) => Event::flush(account, outcome, issued, elapsed),
-        Ended::Failed(..) | Ended::Local(_) => ended_fields(
+        Ended::Failed(..) | Ended::Local(_) | Ended::NotBegun(_) => ended_fields(
             Event::new(Subsystem::Mutations, Word::new("flush")).account(account),
             ended,
         )
@@ -189,6 +276,16 @@ pub(crate) fn refresh_event(account: u128, error: &sift_credentials::oauth::Auth
         .account(account)
         .field(Word::new("outcome"), Value::Word(outcome.word()))
         .field(Word::new("reason"), Value::Word(Word::new(reason)))
+}
+
+/// The class a failed refresh is logged under — the same one [`refresh_event`] writes.
+pub(crate) fn refresh_outcome(error: &sift_credentials::oauth::AuthError) -> Outcome {
+    match error {
+        sift_credentials::oauth::AuthError::Failed(kind) if kind.is_non_transient() => {
+            Outcome::NonTransient
+        }
+        _ => Outcome::Transient,
+    }
 }
 
 /// D-88 — a token refresh that renewed the account's access token mid-run (#240): one line an
@@ -268,6 +365,19 @@ impl App {
         if let Some(log) = self.diagnostics.as_mut() {
             let _ = log.record(now, event);
         }
+    }
+
+    /// A sync of `name` that did not begin, and why. An account that is not open has
+    /// nothing to attribute a line to, and writes none.
+    pub(crate) fn diagnose_not_begun(&mut self, name: &str, skip: Skip) {
+        let Some(id) = self.accounts.get(name).map(|a| a.id) else {
+            return;
+        };
+        self.diagnose(&sync_event(
+            id.as_u128(),
+            Ended::NotBegun(skip),
+            Duration::ZERO,
+        ));
     }
 
     /// D-49 — an account's condition changed, or was first computed (`from` is `None`).

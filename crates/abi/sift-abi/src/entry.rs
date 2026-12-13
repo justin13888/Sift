@@ -1089,19 +1089,11 @@ pub unsafe extern "C" fn sift_complete_authorization(
             // status, just a beachball on the one path that most needs to work.
             let id = {
                 let mut session = layer.session.lock().map_err(|_| ())?;
-                let app_ref = session.app_mut();
-                let identity = app_ref.reserve_identity();
-                let adapter = sift_app::authorize::complete(
-                    &mut app_ref.broker,
-                    kind,
-                    &client_id,
-                    identity,
-                    callback,
-                    now_millis(),
-                )
-                .map_err(|_| ())?;
-                app_ref
-                    .add_provider_account(display_name, kind, adapter)
+                // One call, so the token pair is stored under the identity the account is
+                // recorded under.
+                session
+                    .app_mut()
+                    .complete_authorization(display_name, kind, &client_id, callback, now_millis())
                     .map_err(|_| ())?
             };
             // The flow is spent. A verifier that outlived its exchange would be one a second

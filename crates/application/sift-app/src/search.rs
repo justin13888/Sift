@@ -576,7 +576,7 @@ impl App {
                     Ok(app
                         .lend(name)
                         .map(|(id, adapter)| (id, adapter, batch))
-                        .map_err(|why| failed(&why)))
+                        .map_err(|unreached| failed(&unreached.why)))
                 },
             )
             .ok_or(UNREACHABLE)??;
