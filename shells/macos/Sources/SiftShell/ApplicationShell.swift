@@ -507,7 +507,15 @@ final class ApplicationShell: NSObject, NSApplicationDelegate, NSMenuDelegate {
             palette?.present(over: NSApp.keyWindow)
             return
         case "app.quit":
-            quit()
+            // **The one way out, and it does not come back here.** Every quit gesture — ⌘Q,
+            // the tray's and the application menu's "Quit Sift entirely", the palette, the
+            // restart prompt — reaches this case, and it ends in the platform's own
+            // termination. Nothing is torn down here: `applicationWillTerminate` is where the
+            // timers, the pressure and path sources and the layer go, so a quit the system
+            // starts (log-out, the Dock) takes the same teardown as one the user asked for.
+            // The selector below used to call back into this method, which called it, until
+            // the stack ran out (#236).
+            NSApp.terminate(nil)
             return
         case "read.open-in-standalone-reader":
             guard let row = windows.first?.selectedRow else { return }
@@ -1109,7 +1117,8 @@ final class ApplicationShell: NSObject, NSApplicationDelegate, NSMenuDelegate {
         item?.title = paused ? "Resume syncing" : "Pause syncing"
         refreshStatusItem()
     }
-    @objc private func quit() { invoke("app.quit"); NSApp.terminate(nil) }
+    /// The menu items' selector. It only names the action; `invoke` owns what quitting does.
+    @objc private func quit() { invoke("app.quit") }
 
     /// Whether the re-authentication alert is on screen. Five accounts whose grants expired
     /// together are five announcements and must not be five stacked alerts.
