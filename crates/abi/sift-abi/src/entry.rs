@@ -2288,6 +2288,11 @@ fn now_millis() -> u64 {
 /// and zero is the whole account (#196). A folder under the unified anchor is an error: its
 /// identity means something only within one account.
 ///
+/// **A new observation's window starts empty**, and every delivery is a change against the
+/// window last delivered — so the first fills it, and a scope that holds nothing delivers
+/// nothing at all. A shell that re-observes to show another account or folder starts its list
+/// from empty rather than keeping the rows of the observation it cancelled (#249).
+///
 /// # Safety
 /// `app` and `out` must be valid.
 #[unsafe(no_mangle)]
@@ -8002,5 +8007,145 @@ mod tests {
         let mut small = [0u8; 8];
         let n = unsafe { sift_crash_counters(small.as_mut_ptr(), small.len()) };
         assert!(n == 0 || small[n - 1] == b'\n');
+    }
+
+    /// Every delivery's rows, by identity, in the order they arrived. Travels as the callback's
+    /// context, so tests running in parallel do not share it.
+    extern "C" fn collect_windows(
+        context: *mut c_void,
+        _: SiftObservation,
+        _: Generation,
+        rows: SiftRows<'_, SiftMessageRow<'_>>,
+    ) {
+        // SAFETY: the context is a live `Vec` for the duration of the call that ran the hop,
+        // and the rows are live for the duration of the callback.
+        let windows = unsafe { &mut *context.cast::<Vec<Vec<u128>>>() };
+        windows.push(
+            unsafe { rows.as_slice() }
+                .iter()
+                .map(|r| r.id.to_u128())
+                .collect(),
+        );
+    }
+
+    #[test]
+    fn re_observing_for_a_sidebar_row_delivers_that_scope_and_an_empty_one_delivers_nothing() {
+        // #249: the sidebar shows another mailbox by cancelling the list's observation and
+        // registering one anchored on the account or folder clicked. What arrives has to be
+        // that scope's rows and no other's — and a scope holding nothing must deliver nothing,
+        // because that is the contract the shell relies on to start a new list from empty
+        // rather than leave the last mailbox on screen.
+        let app = start(run_inline, ignored_root());
+        let name = "mail";
+        let mut account = SiftId::from_u128(0);
+        assert_eq!(
+            unsafe { sift_add_replayed_account(app, name.as_ptr(), name.len(), &raw mut account) },
+            SiftStatus::Ok
+        );
+        sync_and_settle(app, name);
+
+        // Folders by role, as a shell picks its icons — never by name or by number.
+        let mut listed = SiftRows::<SiftFolder<'static>>::empty();
+        assert_eq!(
+            unsafe { sift_folders(app, account, &raw mut listed) },
+            SiftStatus::Ok
+        );
+        let folder = |role: &str| {
+            unsafe { listed.as_slice() }
+                .iter()
+                .find(|f| unsafe { f.role.as_str() } == Some(role))
+                .map(|f| f.id)
+                .unwrap_or_else(|| panic!("the replayed account lists no {role} folder"))
+        };
+        let (inbox, sent, trash) = (folder("Inbox"), folder("Sent"), folder("Trash"));
+
+        // The newest message, recorded in Sent instead of the Inbox, so the two folders and
+        // the account are three different lists.
+        let moved: Vec<u8> = {
+            let layer = unsafe { layer(app) }.expect("a layer");
+            let mut session = layer.session.lock().expect("the session");
+            let store = &session.app_mut().account(name).expect("open").store.store;
+            let moved: Vec<u8> = store
+                .query_row(
+                    "SELECT id FROM message ORDER BY received_at_millis DESC, id DESC LIMIT 1",
+                    [],
+                    |r| r.get(0),
+                )
+                .expect("a message");
+            store
+                .execute(
+                    "UPDATE message_location SET folder_id = ?1 WHERE message_id = ?2",
+                    (sent, &moved),
+                )
+                .expect("move");
+            moved
+        };
+        let moved = u128::from_be_bytes(moved.try_into().expect("sixteen bytes"));
+
+        // Each sidebar row in turn, the way the shell walks them: cancel, then observe.
+        let mut windows: Vec<Vec<u128>> = Vec::new();
+        let mut observation = SiftObservation::NONE;
+        let mut show = |anchor: SiftId, folder: i64| -> Option<Vec<u128>> {
+            if observation.is_valid() {
+                assert_eq!(
+                    unsafe { sift_cancel_observation(app, observation) },
+                    SiftStatus::Ok
+                );
+            }
+            let before = windows.len();
+            assert_eq!(
+                unsafe {
+                    sift_observe_messages(
+                        app,
+                        anchor,
+                        folder,
+                        500,
+                        collect_windows,
+                        (&raw mut windows).cast::<c_void>(),
+                        &raw mut observation,
+                    )
+                },
+                SiftStatus::Ok
+            );
+            assert!(
+                windows.len() <= before + 1,
+                "one registration delivered more than once"
+            );
+            windows.get(before).cloned()
+        };
+
+        let unified = show(SiftId::from_u128(0), 0).expect("the unified inbox delivered");
+        let whole = show(account, 0).expect("the account delivered");
+        assert_eq!(
+            whole, unified,
+            "one account is the whole of the unified inbox"
+        );
+        assert!(whole.contains(&moved) && whole.len() > 1);
+
+        let in_inbox = show(account, inbox).expect("the Inbox delivered");
+        assert!(
+            !in_inbox.contains(&moved),
+            "the Inbox lists a message recorded only in Sent"
+        );
+        assert_eq!(in_inbox.len(), whole.len() - 1);
+
+        assert_eq!(
+            show(account, sent),
+            Some(vec![moved]),
+            "Sent is not exactly the message recorded there"
+        );
+
+        // Nothing in the bin, so nothing arrives — the shell, not the layer, empties the list.
+        assert_eq!(
+            show(account, trash),
+            None,
+            "an empty folder delivered a window"
+        );
+
+        // And back to the whole account after a folder, which is a fresh window rather than a
+        // diff against the folder's.
+        assert_eq!(show(account, 0), Some(whole));
+
+        let _ = unsafe { sift_shutdown(app) };
     }
 }
