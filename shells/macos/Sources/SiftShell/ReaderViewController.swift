@@ -331,7 +331,7 @@ final class ReaderViewController: NSViewController {
     /// Re-render the open message with the transform flipped.
     func toggleDarkTransform(app: OpaquePointer?) {
         dark.toggle()
-        show(showing, app: app)
+        render(showing, app: app)
     }
 
     /// FR-9's plain-text view, per message, like the transform: a different message opens
@@ -358,7 +358,7 @@ final class ReaderViewController: NSViewController {
         // One text view serves both, so asking for one view leaves the other.
         if wanted { raw = false }
         closeFindBar()
-        show(showing, app: app)
+        render(showing, app: app)
         if wanted && !plain {
             NSSound.beep()
         }
@@ -368,8 +368,8 @@ final class ReaderViewController: NSViewController {
     private var raw = false
 
     /// The message whose source the text view holds now, `nil` whenever it holds anything
-    /// else or nothing. A `show` of that same message with `raw` still on — a list delivery
-    /// that moved its row, a change of display options — keeps the text already drawn rather
+    /// else or nothing. A `render` of that same message with `raw` still on — a change of
+    /// display options (a list delivery no longer renders at all) — keeps the text drawn rather
     /// than fetching it again: D-126 fetches a source only when the person asks for it, and a
     /// re-selection nobody made is not asking. Cleared by every path that empties or replaces
     /// the text, so the next request a person makes fetches afresh.
@@ -395,7 +395,7 @@ final class ReaderViewController: NSViewController {
         raw = wanted
         if wanted { plain = false }
         closeFindBar()
-        show(showing, app: app)
+        render(showing, app: app)
         if wanted && !raw {
             NSSound.beep()
         }
@@ -459,7 +459,7 @@ final class ReaderViewController: NSViewController {
     @objc private func displayOptionsChanged(_: Notification) {
         guard dark, let app = openApp, let row = showing,
               openContrast != ReaderViewController.increasedContrast else { return }
-        show(row, app: app)
+        render(row, app: app)
     }
 
     /// FR-8 — the user accepted the withheld content, once or for this sender.
@@ -481,7 +481,7 @@ final class ReaderViewController: NSViewController {
             NSSound.beep()
             return
         }
-        show(showing, app: app)
+        render(showing, app: app)
     }
 
     /// `read.allow-remote-content-for-sender` — the bar's *Always Load From This Sender*,
@@ -500,7 +500,45 @@ final class ReaderViewController: NSViewController {
     /// The token of the document on screen, for the consent calls above.
     private var openToken: String?
 
+    /// The list's selection, handed to the reader — every time the list delivers, not only
+    /// when the person picks a row.
+    ///
+    /// **The same message, still open, is not opened again (#234).** A delivery replaces the
+    /// list and restores its selection, and restoring a selection is a selection change: each
+    /// sync and each read-state change used to reach here and re-open the document, which
+    /// reloaded the body view and threw its scroll position away — so the body could not be
+    /// scrolled while anything was syncing. What a delivery can change about a message on
+    /// screen is its envelope, so that is all it redraws. The document, its token, the
+    /// per-message toggles and the open find bar stay as they are.
+    ///
+    /// Only where a document is actually open: a message whose open failed, or one shown with
+    /// no layer, is tried again, as it always was. A re-render the person asked for — the
+    /// transform, a contrast change, loading withheld content, the plain or raw view — goes
+    /// through `render` and opens the document again.
     func show(_ row: MessageRow?, app: OpaquePointer?) {
+        _ = view
+        if let row, let app, let current = showing, current.id.same(as: row.id),
+            openToken != nil, openApp == app
+        {
+            showing = row
+            showEnvelope(row)
+            return
+        }
+        render(row, app: app)
+    }
+
+    /// The envelope in the native chrome above the body.
+    private func showEnvelope(_ row: MessageRow) {
+        subject.stringValue = row.subject.isEmpty ? "(no subject)" : row.subject
+        // NFR-54 requires the address be shown beside the display name rather than instead of
+        // it: a display name alone is a sender's own claim about who they are.
+        sender.stringValue = row.sender
+        received.stringValue = ReaderViewController.absolute(row.receivedMillis)
+        view.setAccessibilityLabel("\(row.subject), from \(row.sender)")
+    }
+
+    /// Open `row`'s document and draw everything from it — the one path that reloads the body.
+    private func render(_ row: MessageRow?, app: OpaquePointer?) {
         // Force the load *first*, so it cannot happen part-way through this method and undo
         // it on the way out. `loadViewIfNeeded()` says this more clearly and is macOS 14; the
         // deployment target is 13 under D-46, and reading `view` is the same gesture.
@@ -532,12 +570,7 @@ final class ReaderViewController: NSViewController {
         received.isHidden = false
         body.isHidden = false
 
-        subject.stringValue = row.subject.isEmpty ? "(no subject)" : row.subject
-        // NFR-54 requires the address be shown beside the display name rather than instead of
-        // it: a display name alone is a sender's own claim about who they are.
-        sender.stringValue = row.sender
-        received.stringValue = ReaderViewController.absolute(row.receivedMillis)
-        view.setAccessibilityLabel("\(row.subject), from \(row.sender)")
+        showEnvelope(row)
 
         guard let app else {
             failure.isHidden = true
