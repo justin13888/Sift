@@ -42,6 +42,17 @@ use sift_store::account::{Account, AccountPaths};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
+/// What one sync came to, as D-49's *server unreachable* reads it.
+#[derive(Debug, Clone, Copy)]
+enum Reached {
+    /// The server answered — with the mail, or with a refusal of its own.
+    Answered { synced: bool },
+    /// It could not be reached, and how.
+    Not(OutOfReach),
+    /// The sync ended for a reason that says nothing about the server.
+    Unknown,
+}
+
 /// What an account registered as a real mailbox was recorded as **before its kind was**.
 ///
 /// No longer written: a real account now records the register's opaque kind, because that is
@@ -169,6 +180,33 @@ impl sift_mutations::flush::Resolve for Remote<'_> {
     }
 }
 
+/// Which transport failure kept an account's server out of reach — D-49's *server
+/// unreachable*, with its reason.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OutOfReach {
+    /// The host name did not resolve.
+    NameUnresolved,
+    /// The name resolved, and no address it named accepted a connection.
+    NoAddressAnswered,
+    /// A connection was made and closed, reset or timed out before an answer came back.
+    NoAnswer,
+}
+
+impl OutOfReach {
+    /// The transport failure a provider reason names, where it names one. Every other reason
+    /// is an answer from the server — a refusal is one — or not about reaching it at all.
+    #[must_use]
+    pub const fn of(reason: sift_provider::adapter::Reason) -> Option<Self> {
+        use sift_provider::adapter::Reason;
+        match reason {
+            Reason::NameUnresolved => Some(Self::NameUnresolved),
+            Reason::Unreachable => Some(Self::NoAddressAnswered),
+            Reason::NoAnswer => Some(Self::NoAnswer),
+            _ => None,
+        }
+    }
+}
+
 /// One account, as the harness holds it.
 pub struct OpenAccount {
     pub id: AccountId,
@@ -197,6 +235,17 @@ pub struct OpenAccount {
     /// reconnect that succeeds. Before it, such an account read as healthy while nothing ever
     /// synced it.
     pub unreachable: bool,
+    /// D-49's *server unreachable* — which transport failure the server's last
+    /// [`L37_UNREACHABLE_AFTER`](sift_foundation::limits::L37_UNREACHABLE_AFTER) syncs ended in,
+    /// once that many in a row have, while the network path was up. Cleared by any exchange
+    /// the server answers.
+    pub server_unreachable: Option<OutOfReach>,
+    /// Consecutive syncs that failed in transport while the network path was up — what
+    /// `server_unreachable` counts towards. Reset by any exchange the server answers.
+    pub transport_failures: u64,
+    /// When the last sync that succeeded ended, by the wall clock — what a shell says as
+    /// *synced N minutes ago*. Not persisted: a launch has not synced yet.
+    pub last_synced: Option<std::time::SystemTime>,
     /// D-49's *storage unavailable*, for an account whose credential store refused to answer —
     /// locked, or before first unlock. Cleared by the next reconnect that reads it.
     pub credentials_unavailable: bool,
@@ -826,6 +875,9 @@ impl App {
                     needs_authentication: false,
                     unreachable: false,
                     credentials_unavailable: false,
+                    server_unreachable: None,
+                    transport_failures: 0,
+                    last_synced: None,
                     writes_enabled: row.writes_enabled,
                     address: row.address.clone(),
                     server: row.server.clone(),
@@ -1371,6 +1423,9 @@ impl App {
                 needs_authentication: false,
                 unreachable: false,
                 credentials_unavailable: false,
+                server_unreachable: None,
+                transport_failures: 0,
+                last_synced: None,
                 // Read-only until somebody says otherwise. The safe state is the default,
                 // and it is the default at construction rather than at a call site that
                 // could be forgotten.
@@ -2052,10 +2107,19 @@ impl App {
         let address = (address_unknown && matches!(&outcome, Ok(Ok(_))))
             .then(|| adapter.mailbox_address().ok().flatten())
             .flatten();
+        let reached = match &outcome {
+            Ok(Ok(_)) => Reached::Answered { synced: true },
+            Ok(Err(sift_sync::run::RunError::Provider { reason, .. })) => {
+                OutOfReach::of(*reason).map_or(Reached::Answered { synced: false }, Reached::Not)
+            }
+            // A store refusal or a panic says nothing about the server.
+            Ok(Err(_)) | Err(_) => Reached::Unknown,
+        };
         hold.lock.with(|app| {
             if refused {
                 app.password_refused(id);
             }
+            app.reached(id, reached);
             if let Some(address) = address
                 && let Some(name) = app
                     .accounts
@@ -2257,6 +2321,53 @@ impl App {
 
     /// Return a lent adapter. An account removed while it was out has nothing to return it to,
     /// and the adapter is dropped.
+    /// D-49's *server unreachable*, from what one sync came to — L-37.
+    ///
+    /// **Counted only while the network path is up.** With no path every account fails at
+    /// once, and that is offline's, which is the network's and not an account's: such a failure
+    /// neither counts nor clears. Any answer from the server — a refusal is one — clears it.
+    fn reached(&mut self, id: AccountId, reached: Reached) {
+        let up = self.network_up();
+        let Some(account) = self.by_id(id) else {
+            return;
+        };
+        match reached {
+            Reached::Answered { synced } => {
+                account.transport_failures = 0;
+                account.server_unreachable = None;
+                if synced {
+                    account.last_synced = Some(std::time::SystemTime::now());
+                }
+            }
+            Reached::Not(why) if up => {
+                account.transport_failures = account.transport_failures.saturating_add(1);
+                if account.transport_failures >= sift_foundation::limits::L37_UNREACHABLE_AFTER {
+                    account.server_unreachable = Some(why);
+                }
+            }
+            Reached::Not(_) | Reached::Unknown => {}
+        }
+    }
+
+    /// Whether the network path was last reported up — online, rather than offline, limited
+    /// or behind a portal. Unreported is not up: nothing is concluded about a server from a
+    /// path nobody has described.
+    #[must_use]
+    pub fn network_up(&self) -> bool {
+        self.observed
+            .as_ref()
+            .is_some_and(|c| c.reachability == sift_net::condition::Reachability::Online)
+    }
+
+    /// Whether the network path was last reported as no path at all — what a shell draws as
+    /// *offline*, beside every account at once.
+    #[must_use]
+    pub fn network_offline(&self) -> bool {
+        self.observed
+            .as_ref()
+            .is_some_and(|c| c.reachability == sift_net::condition::Reachability::Offline)
+    }
+
     fn give_back(&mut self, id: AccountId, adapter: Live) {
         if let Some(account) = self.by_id(id) {
             if let Some(password) = account.fresh_password.take() {
@@ -3320,6 +3431,9 @@ impl App {
         }
         if account.unreachable {
             applicable.push(AccountCondition::Degraded);
+        }
+        if account.server_unreachable.is_some() {
+            applicable.push(AccountCondition::ServerUnreachable);
         }
 
         let quarantined = account

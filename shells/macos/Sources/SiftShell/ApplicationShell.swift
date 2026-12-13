@@ -308,6 +308,8 @@ final class ApplicationShell: NSObject, NSApplicationDelegate, NSMenuDelegate {
             // The settings window shows the tier, and it has just changed under it. Only that
             // section is redrawn: rebuilding the window would take a half-typed value with it.
             self.settingsWindow?.refreshNetwork()
+            // Offline is drawn beside every account (#250), and the path is what decides it.
+            for window in self.windows { window.refreshAccountStatus() }
         }
         monitor.start(queue: .main)
         pathMonitor = monitor
@@ -1092,6 +1094,8 @@ final class ApplicationShell: NSObject, NSApplicationDelegate, NSMenuDelegate {
             reachesTheUserWithoutAWindow: out.reaches_the_user_without_a_window != 0)
         // `healthy` has no appearance, because it draws nothing — which here means the
         // envelope Sift has always had.
+        // Set again below where a condition names its accounts; otherwise the image speaks.
+        button.setAccessibilityLabel(nil)
         guard let look = Annunciator.appearance(state) else {
             button.image = NSImage(systemSymbolName: "envelope", accessibilityDescription: "Sift")
             button.contentTintColor = nil
@@ -1105,6 +1109,16 @@ final class ApplicationShell: NSObject, NSApplicationDelegate, NSMenuDelegate {
         // the badge still says something to a person who cannot tell two tints apart.
         button.contentTintColor = look.colour
         button.toolTip = words.title
+        // #250 — an unreachable server is one account's, so the menu-bar item names which.
+        if state.condition == Annunciator.serverUnreachable {
+            let names = Account.all(app: app)
+                .filter { $0.condition == Annunciator.serverUnreachable }
+                .map(\.name)
+            if !names.isEmpty {
+                button.toolTip = "\(words.title): \(names.joined(separator: ", "))"
+                button.setAccessibilityLabel(button.toolTip)
+            }
+        }
     }
 
     /// The tray offers the verb that is not currently true.
@@ -1696,7 +1710,12 @@ extension ApplicationShell {
     /// none of them is — which is the whole reason the condition arrives as a callback rather
     /// than as something a window polls.
     func refreshAnnunciator() {
-        for window in windows { window.refreshChrome() }
+        for window in windows {
+            window.refreshChrome()
+            // #250 — each account's own status, beside the one badge: the condition callback
+            // also arrives when only the status changed, once a sync ends.
+            window.refreshAccountStatus()
+        }
         refreshStatusItem()
     }
 

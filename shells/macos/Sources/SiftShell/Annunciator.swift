@@ -13,13 +13,14 @@ import CSift
 /// Presenting a backfill as a fault would be dishonest, and a user who learns that the badge
 /// sometimes means nothing stops reading it for the times it means something.
 enum Annunciator {
-    // The header emits the eight as `#define`s, which arrive in Swift as `Int32`. Narrowing
+    // The header emits the nine as `#define`s, which arrive in Swift as `Int32`. Narrowing
     // them once, here, keeps every use below a comparison between two `SiftCondition`s rather
     // than a cast repeated eight times — and leaves one place to look when the set grows.
     static let needsAuthentication = SiftCondition(SiftCondition_NEEDS_AUTHENTICATION)
     static let storageUnavailable = SiftCondition(SiftCondition_STORAGE_UNAVAILABLE)
     static let pausedByUser = SiftCondition(SiftCondition_PAUSED_BY_USER)
     static let pausedByDataCap = SiftCondition(SiftCondition_PAUSED_BY_DATA_CAP)
+    static let serverUnreachable = SiftCondition(SiftCondition_SERVER_UNREACHABLE)
     static let recovering = SiftCondition(SiftCondition_RECOVERING)
     static let degraded = SiftCondition(SiftCondition_DEGRADED)
     static let attention = SiftCondition(SiftCondition_ATTENTION)
@@ -66,6 +67,12 @@ enum Annunciator {
                 "Paused — data limit reached",
                 "Syncing resumes on its own when the period rolls over, or when you raise the limit."
             )
+        case Annunciator.serverUnreachable:
+            // Per account, and not offline: the network is up and this server is not answering.
+            return (
+                many ? "\(state.accounts) servers can't be reached" : "Server can't be reached",
+                "The network is up, but \(many ? "these accounts' servers" : "this account's server") did not answer. Connect to the VPN or network that reaches it, or check its address."
+            )
         case Annunciator.recovering:
             // Progress, not a fault. The user action is nothing, and the words say so.
             return ("Catching up…", "Sift is fetching mail it does not have yet. Nothing to do.")
@@ -91,6 +98,7 @@ enum Annunciator {
         case Annunciator.storageUnavailable: return ("externaldrive.badge.xmark", .systemRed)
         case Annunciator.pausedByUser: return ("pause.circle", .secondaryLabelColor)
         case Annunciator.pausedByDataCap: return ("pause.circle", .systemOrange)
+        case Annunciator.serverUnreachable: return ("wifi.exclamationmark", .systemOrange)
         case Annunciator.recovering: return ("arrow.triangle.2.circlepath", .secondaryLabelColor)
         case Annunciator.degraded: return ("exclamationmark.triangle", .systemOrange)
         case Annunciator.attention: return ("exclamationmark.circle", .systemOrange)

@@ -583,6 +583,12 @@ final class MainWindowController: NSObject, NSWindowDelegate {
         refreshChrome()
     }
 
+    /// An account's condition, or the status beside it, changed (#250): redraw the sidebar's
+    /// status lines in place, leaving the selection and the list alone.
+    func refreshAccountStatus() {
+        sidebar.refreshStatus(app: app)
+    }
+
     func windowWillClose(_ notification: Notification) {
         // Cancellation **first**, and it is synchronous: when it returns no delivery for
         // these observations can arrive, on any thread, ever. Tearing the views down first

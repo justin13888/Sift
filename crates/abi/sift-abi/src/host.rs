@@ -98,6 +98,11 @@ pub struct SiftHostCallbacks {
     /// position in its `ALL`, and under D-66 the shell handles it **exhaustively at build
     /// time** — there is no runtime fallback for an unrecognised value and one must not be
     /// added.
+    ///
+    /// **Also called, with the condition unchanged, when what a shell draws beside it
+    /// changed** — the minute the account last synced, or its *server unreachable* reason
+    /// (#250). Both change only at the main-loop hop that ends a sync, so this adds no wakeup;
+    /// a shell redraws the account's status from `sift_accounts` either way.
     pub account_condition_changed: extern "C" fn(HostContext, account: SiftId, condition: u32),
 
     /// **An authorization callback arrived** — D-36.

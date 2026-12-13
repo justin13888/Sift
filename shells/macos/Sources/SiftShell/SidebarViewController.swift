@@ -26,6 +26,9 @@ final class SidebarViewController: NSViewController {
         /// which is not an account and has no condition of its own, and for a folder row,
         /// whose account row already carries it.
         let condition: SiftCondition?
+        /// What the account row says about the account at a glance (#250) — `nil` on the rows
+        /// that are not accounts.
+        var status: AccountStatus?
 
         var isFolder: Bool { folder != 0 }
     }
@@ -33,6 +36,8 @@ final class SidebarViewController: NSViewController {
     override func loadView() {
         outline.headerView = nil
         outline.rowSizeStyle = .default
+        // An account row carries its status on a second line; a folder row is one line.
+        outline.usesAutomaticRowHeights = true
         outline.floatsGroupRows = false
         outline.indentationPerLevel = 14
         outline.dataSource = self
@@ -82,6 +87,7 @@ final class SidebarViewController: NSViewController {
         entries = [
             Entry(title: "All Inboxes", symbol: "tray.2", account: .zero, folder: 0, condition: nil)
         ]
+        let now = Date()
         for account in Account.all(app: app) {
             entries.append(
                 Entry(
@@ -89,7 +95,8 @@ final class SidebarViewController: NSViewController {
                     symbol: "person.crop.circle",
                     account: account.id,
                     folder: 0,
-                    condition: account.condition))
+                    condition: account.condition,
+                    status: AccountStatus.of(account, now: now)))
             for folder in Folder.all(app: app, account: account.id) where folder.watched {
                 entries.append(
                     Entry(
@@ -106,6 +113,34 @@ final class SidebarViewController: NSViewController {
             ?? entries.firstIndex { $0.account.same(as: previous.account) && !$0.isFolder }
             ?? 0
         outline.selectRowIndexes([row], byExtendingSelection: false)
+    }
+
+    /// Redraw each account's status line in place (#250) — the account's condition, or what is
+    /// said beside it, changed.
+    ///
+    /// **In place, so the selection and the list it drives are left alone**: a status that
+    /// changes once a minute must not re-anchor the message list once a minute. Where the set of
+    /// accounts itself changed, that is a reload's job and this hands over to it.
+    func refreshStatus(app: OpaquePointer?) {
+        let accounts = Account.all(app: app)
+        let rows = entries.indices.filter { !entries[$0].isFolder && !entries[$0].account.same(as: .zero) }
+        guard rows.count == accounts.count,
+            zip(rows, accounts).allSatisfy({ entries[$0.0].account.same(as: $0.1.id) })
+        else {
+            reload(app: app)
+            return
+        }
+        let now = Date()
+        var changed = IndexSet()
+        for (row, account) in zip(rows, accounts) {
+            let status = AccountStatus.of(account, now: now)
+            if entries[row].status != status {
+                entries[row].status = status
+                changed.insert(row)
+            }
+        }
+        guard !changed.isEmpty else { return }
+        outline.reloadData(forRowIndexes: changed, columnIndexes: [0])
     }
 
     /// Where the keyboard goes when the sidebar is asked for — `navigate.focus-sidebar`.
@@ -221,14 +256,40 @@ extension SidebarViewController: NSOutlineViewDataSource, NSOutlineViewDelegate 
             ? .systemOrange : .labelColor
         cell.imageView?.image = NSImage(
             systemSymbolName: entry.symbol, accessibilityDescription: entry.title)
+        // #250 — the account's status at a glance: words, a symbol beside them, and the tint
+        // last, so nothing is said by colour alone. VoiceOver reads the row as one sentence.
+        cell.show(status: entry.status)
+        if let status = entry.status {
+            cell.setAccessibilityLabel("\(entry.title), \(status.text)")
+            cell.toolTip = status.text
+        } else {
+            cell.setAccessibilityLabel(entry.title)
+            cell.toolTip = nil
+        }
         return cell
     }
 }
 
-/// One sidebar row: a symbol and a title, indented by how deep the row sits.
+/// One sidebar row: a symbol and a title, indented by how deep the row sits — and, on an
+/// account's row, its status beneath the title (#250).
 private final class SidebarCell: NSTableCellView {
     private let stack: NSStackView
     private var leading: NSLayoutConstraint?
+    private let statusIcon = NSImageView()
+    private let statusText = NSTextField(labelWithString: "")
+    private let statusLine: NSStackView
+
+    /// Show an account's status beneath its title, or nothing on a row that is not an account.
+    func show(status: AccountStatus?) {
+        guard let status else {
+            statusLine.isHidden = true
+            return
+        }
+        statusLine.isHidden = false
+        statusText.stringValue = status.text
+        statusIcon.image = NSImage(systemSymbolName: status.symbol, accessibilityDescription: nil)
+        statusIcon.contentTintColor = status.tint
+    }
 
     var indent: CGFloat {
         get { leading?.constant ?? 0 }
@@ -240,8 +301,24 @@ private final class SidebarCell: NSTableCellView {
         let text = NSTextField(labelWithString: "")
         text.font = .preferredFont(forTextStyle: .body)
         text.lineBreakMode = .byTruncatingTail
-        stack = NSStackView(views: [image, text])
+        statusText.font = .preferredFont(forTextStyle: .caption1)
+        statusText.textColor = .secondaryLabelColor
+        statusText.lineBreakMode = .byTruncatingTail
+        statusIcon.symbolConfiguration = NSImage.SymbolConfiguration(textStyle: .caption1)
+        // The row speaks for itself as one sentence; its parts are not read twice.
+        statusIcon.setAccessibilityElement(false)
+        statusText.setAccessibilityElement(false)
+        statusLine = NSStackView(views: [statusIcon, statusText])
+        statusLine.orientation = .horizontal
+        statusLine.spacing = 3
+        statusLine.isHidden = true
+        let lines = NSStackView(views: [text, statusLine])
+        lines.orientation = .vertical
+        lines.alignment = .leading
+        lines.spacing = 1
+        stack = NSStackView(views: [image, lines])
         stack.orientation = .horizontal
+        stack.alignment = .centerY
         stack.spacing = 6
         stack.translatesAutoresizingMaskIntoConstraints = false
         super.init(frame: .zero)
@@ -253,6 +330,8 @@ private final class SidebarCell: NSTableCellView {
         NSLayoutConstraint.activate([
             leading,
             stack.centerYAnchor.constraint(equalTo: centerYAnchor),
+            stack.topAnchor.constraint(greaterThanOrEqualTo: topAnchor, constant: 3),
+            stack.bottomAnchor.constraint(lessThanOrEqualTo: bottomAnchor, constant: -3),
             stack.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -4),
         ])
         self.leading = leading

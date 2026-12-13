@@ -207,6 +207,7 @@ pub unsafe extern "C" fn sift_initialize(
                 account_setting_value: std::sync::Mutex::new(String::new()),
                 same_mailbox: std::sync::Mutex::new(String::new()),
                 conditions: std::sync::Mutex::new(std::collections::BTreeMap::new()),
+                statuses: std::sync::Mutex::new(std::collections::BTreeMap::new()),
                 new_mail: std::sync::Mutex::new(std::collections::BTreeMap::new()),
                 looked_up: std::sync::Mutex::new(None),
                 thread: std::sync::Mutex::new(crate::layer::ThreadRows::default()),
@@ -470,6 +471,47 @@ pub struct SiftAccount<'a> {
     /// one thing a resync cannot restore, so removing an account with triage still pending is
     /// the one removal that loses something the provider does not also hold.
     pub queued: u32,
+    /// Why the server is unreachable, where the condition is [`SiftCondition::SERVER_UNREACHABLE`]
+    /// — one of the `SIFT_UNREACHABLE_*` values; [`SIFT_UNREACHABLE_NONE`] otherwise (#250).
+    pub unreachable: u32,
+    /// Whether a job has the account's adapter out right now — a sync or a flush talking to
+    /// its server (D-122).
+    pub syncing: u8,
+    /// Whether the network path was last reported as no path at all. The network's, not the
+    /// account's (D-49), so every row carries the same value; it is here so a shell draws one
+    /// status per account from one read.
+    pub network_offline: u8,
+    /// When the account last synced successfully, in seconds since the Unix epoch by the wall
+    /// clock — zero where it has not since launch.
+    pub last_synced: i64,
+}
+
+/// The account's server is not unreachable.
+pub const SIFT_UNREACHABLE_NONE: u32 = 0;
+/// The server's host name did not resolve — a mistyped address, or a name only a VPN or
+/// another network resolves.
+pub const SIFT_UNREACHABLE_NAME_UNRESOLVED: u32 = 1;
+/// The name resolved and no address it named accepted a connection: refused, or timed out.
+pub const SIFT_UNREACHABLE_NO_ADDRESS_ANSWERED: u32 = 2;
+/// A connection was made and closed, reset or timed out before the server answered.
+pub const SIFT_UNREACHABLE_NO_ANSWER: u32 = 3;
+
+/// The wire value of an account's *server unreachable* reason.
+const fn unreachable_wire(why: Option<sift_app::OutOfReach>) -> u32 {
+    match why {
+        None => SIFT_UNREACHABLE_NONE,
+        Some(sift_app::OutOfReach::NameUnresolved) => SIFT_UNREACHABLE_NAME_UNRESOLVED,
+        Some(sift_app::OutOfReach::NoAddressAnswered) => SIFT_UNREACHABLE_NO_ADDRESS_ANSWERED,
+        Some(sift_app::OutOfReach::NoAnswer) => SIFT_UNREACHABLE_NO_ANSWER,
+    }
+}
+
+/// When an account last synced, as a row carries it: Unix seconds, or zero.
+fn synced_secs(account: &sift_app::OpenAccount) -> i64 {
+    account
+        .last_synced
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
 }
 
 /// Every account the container holds.
@@ -504,10 +546,15 @@ pub unsafe extern "C" fn sift_accounts(
                     .map_or(SiftCondition::HEALTHY, SiftCondition::of);
                 let app = session.app();
                 let held = u32::try_from(app.held(name)).unwrap_or(u32::MAX);
+                let offline = app.network_offline();
                 let Some((_, account)) = app.accounts().find(|(n, _)| *n == name) else {
                     continue;
                 };
                 gathered.push(Gathered {
+                    unreachable: unreachable_wire(account.server_unreachable),
+                    syncing: account.lent,
+                    offline,
+                    last_synced: synced_secs(account),
                     id: account.id.as_u128(),
                     name: name.clone(),
                     kind: account.kind.clone(),
@@ -544,6 +591,10 @@ pub unsafe extern "C" fn sift_accounts(
                     writes_enabled: u8::from(g.writes_enabled),
                     held: g.held,
                     queued: g.queued,
+                    unreachable: g.unreachable,
+                    syncing: u8::from(g.syncing),
+                    network_offline: u8::from(g.offline),
+                    last_synced: g.last_synced,
                 })
                 .collect();
             Ok(SiftRows::new(extend_rows(&table)))
@@ -641,6 +692,10 @@ struct Gathered {
     held: u32,
     queued: u32,
     condition: SiftCondition,
+    unreachable: u32,
+    syncing: bool,
+    offline: bool,
+    last_synced: i64,
 }
 
 /// FR-4 — remove an account, by D-89's identity: its files, its credentials, its per-account
@@ -2287,7 +2342,7 @@ pub unsafe extern "C" fn sift_annunciator(
     }
 }
 
-/// D-49's eight conditions, in precedence order. Lower is worse.
+/// D-49's nine conditions, in precedence order. Lower is worse.
 ///
 /// A `#[repr(transparent)]` newtype with constants rather than a C enum, because cbindgen
 /// emits an enum as both a tagged type and a typedef and Swift then sees the name twice.
@@ -2305,15 +2360,18 @@ impl SiftCondition {
     pub const PAUSED_BY_USER: Self = Self(2);
     /// FR-36. Resumes when the accounting period rolls over.
     pub const PAUSED_BY_DATA_CAP: Self = Self(3);
+    /// The account's server could not be reached on L-37 consecutive syncs while the network
+    /// was up (#250). [`SiftAccount::unreachable`] says how.
+    pub const SERVER_UNREACHABLE: Self = Self(4);
     /// **Progress, not a fault.** The user action is nothing, and presenting it as a fault
     /// would be dishonest.
-    pub const RECOVERING: Self = Self(4);
+    pub const RECOVERING: Self = Self(5);
     /// NFR-29. A capability went away, or resynchronization has no efficient path.
-    pub const DEGRADED: Self = Self(5);
+    pub const DEGRADED: Self = Self(6);
     /// A quarantined intent, or triage held on an account that is watched but not written to.
-    pub const ATTENTION: Self = Self(6);
+    pub const ATTENTION: Self = Self(7);
     /// Draws nothing.
-    pub const HEALTHY: Self = Self(7);
+    pub const HEALTHY: Self = Self(8);
 
     const fn of(condition: sift_foundation::condition::AccountCondition) -> Self {
         use sift_foundation::condition::AccountCondition as C;
@@ -2322,6 +2380,7 @@ impl SiftCondition {
             C::StorageUnavailable => Self::STORAGE_UNAVAILABLE,
             C::PausedByUser => Self::PAUSED_BY_USER,
             C::PausedByDataCap => Self::PAUSED_BY_DATA_CAP,
+            C::ServerUnreachable => Self::SERVER_UNREACHABLE,
             C::Recovering => Self::RECOVERING,
             C::Degraded => Self::DEGRADED,
             C::Attention => Self::ATTENTION,
@@ -2876,19 +2935,34 @@ fn announce_conditions(layer: &Layer) {
         let Some((_, account)) = session.app().accounts().find(|(n, _)| *n == name) else {
             continue;
         };
-        now.push((account.id.as_u128(), condition));
+        // By the minute, which is the most a status line says of it — *synced 3 min ago* — so
+        // two syncs in one minute restate nothing.
+        let status = (
+            synced_secs(account) / 60,
+            unreachable_wire(account.server_unreachable),
+        );
+        now.push((account.id.as_u128(), condition, status));
     }
 
     let Ok(mut last) = layer.conditions.lock() else {
         return;
     };
+    let Ok(mut statuses) = layer.statuses.lock() else {
+        return;
+    };
     let mut changed = Vec::new();
-    for (id, condition) in now {
+    // #250 — the status beside an unchanged condition: told, never logged as a transition.
+    let mut restated = Vec::new();
+    for (id, condition, status) in now {
         let previous = last.insert(id, condition);
+        let said = statuses.insert(id, status);
         if previous != Some(condition) {
             changed.push((id, previous, condition));
+        } else if said.is_some_and(|said| said != status) {
+            restated.push((id, condition));
         }
     }
+    drop(statuses);
     drop(last);
     // NFR-55 — each D-49 transition, by the condition's own identifier and the account's local
     // one, written while the session is still held and before any callback can reenter it.
@@ -2909,6 +2983,13 @@ fn announce_conditions(layer: &Layer) {
         if condition == SiftCondition::NEEDS_AUTHENTICATION.0 {
             (layer.host.reauthentication_needed)(layer.host.context, account);
         }
+    }
+    for (id, condition) in restated {
+        (layer.host.account_condition_changed)(
+            layer.host.context,
+            SiftId::from_u128(id),
+            SiftCondition::of(condition).0,
+        );
     }
 }
 
@@ -7446,17 +7527,88 @@ mod tests {
             "the condition the shell was told is not the one that is now true"
         );
 
-        // An unchanged condition is not re-announced. A callback that fires on every delivery
-        // with the same answer is a wakeup NFR-11 counts and a badge that redraws for nothing.
+        // An unchanged condition is not re-announced as a transition. A callback that fires on
+        // every delivery with the same answer is a wakeup NFR-11 counts and a badge that redraws
+        // for nothing — the one exception is the status beside it (#250): a sync that ends in a
+        // new minute restates the same condition once, so *synced N min ago* stays true.
         let before = SEEN.load(Ordering::Relaxed);
         let name = "mail";
         sync_and_settle(app, name);
+        assert!(
+            SEEN.load(Ordering::Relaxed) <= before + 1,
+            "the same condition was announced more than once for one sync"
+        );
         assert_eq!(
-            SEEN.load(Ordering::Relaxed),
-            before,
-            "the same condition was announced twice"
+            CONDITION.load(Ordering::Relaxed),
+            SiftCondition::ATTENTION.0,
+            "a restatement carried another condition"
         );
 
+        assert_eq!(unsafe { sift_shutdown(app) }, SiftStatus::Ok);
+    }
+
+    /// #250 — an account whose server is out of reach says so in its row, with the reason, and
+    /// the shell is told; a later minute of syncing restates the status without a transition.
+    #[test]
+    fn an_unreachable_server_reaches_the_row_and_the_shell_with_its_reason() {
+        use std::sync::atomic::{AtomicU32, Ordering};
+        static CONDITION: AtomicU32 = AtomicU32::new(u32::MAX);
+        extern "C" fn note(_: *mut c_void, _: SiftId, condition: u32) {
+            CONDITION.store(condition, Ordering::Relaxed);
+        }
+        ephemeral();
+        let mut app: *mut SiftApp = core::ptr::null_mut();
+        let mut callbacks = callbacks();
+        callbacks.account_condition_changed = note;
+        let init = SiftInit {
+            container_root: SiftStr::new(ignored_root()),
+            schedule: run_inline,
+            schedule_context: core::ptr::null_mut(),
+            arm_timer: never_fires,
+            oauth_clients: SiftStr::new(""),
+            registered_schemes: SiftStr::new(""),
+            core_dumps_disabled: 1,
+        };
+        assert_eq!(
+            unsafe { sift_initialize(callbacks, init, &raw mut app) },
+            SiftStatus::Ok
+        );
+        let _ = hostile_message(app);
+        let row = |app: *mut SiftApp| {
+            let mut out = SiftRows::new(&[]);
+            assert_eq!(unsafe { sift_accounts(app, &raw mut out) }, SiftStatus::Ok);
+            let row = &unsafe { out.as_slice() }[0];
+            (
+                row.condition,
+                row.unreachable,
+                row.last_synced,
+                row.network_offline,
+            )
+        };
+        let (condition, unreachable, synced, offline) = row(app);
+        assert_eq!(condition, SiftCondition::HEALTHY);
+        assert_eq!(unreachable, SIFT_UNREACHABLE_NONE);
+        assert!(synced > 0, "a synced account says when");
+        assert_eq!(offline, 0, "no path was reported as down");
+
+        let layer = unsafe { layer(app) }.expect("a live layer");
+        layer
+            .session
+            .lock()
+            .expect("session")
+            .app_mut()
+            .account("mail")
+            .expect("open")
+            .server_unreachable = Some(sift_app::OutOfReach::NameUnresolved);
+        let (condition, unreachable, _, _) = row(app);
+        assert_eq!(condition, SiftCondition::SERVER_UNREACHABLE);
+        assert_eq!(unreachable, SIFT_UNREACHABLE_NAME_UNRESOLVED);
+        announce_conditions(layer);
+        assert_eq!(
+            CONDITION.load(Ordering::Relaxed),
+            SiftCondition::SERVER_UNREACHABLE.0,
+            "the shell was not told"
+        );
         assert_eq!(unsafe { sift_shutdown(app) }, SiftStatus::Ok);
     }
 

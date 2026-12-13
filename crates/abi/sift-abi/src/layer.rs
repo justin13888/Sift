@@ -234,6 +234,10 @@ pub(crate) struct Layer {
     /// Held as the condition itself rather than its wire value, so a change can be written to
     /// NFR-55's log by name, from and to.
     pub(crate) conditions: Mutex<BTreeMap<u128, sift_foundation::condition::AccountCondition>>,
+    /// What each account's status line last said beside its condition — when it last synced,
+    /// and why its server is unreachable — so a change to either is pushed like a condition's
+    /// (#250), and only on a change.
+    pub(crate) statuses: Mutex<BTreeMap<u128, (i64, u32)>>,
     /// FR-23's new mail, computed on the worker and waiting for the main-loop hop that
     /// announces it — by account, so that two fires landing before one hop merge into one
     /// announcement rather than two.
