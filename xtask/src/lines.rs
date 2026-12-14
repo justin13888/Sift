@@ -20,6 +20,9 @@
 //!
 //! The same file carries the exclusion list. Only a generated or vendored file may be
 //! excluded, and each entry states why.
+//!
+//! The rule's decision record is not written yet: #325 adds its D entry to
+//! `docs/build/verification.md` and `docs/decisions.md`, and names that identifier here.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};

@@ -10,6 +10,9 @@
 #
 # The list must be empty before 0.1.4 ships.
 #
+# The rule's decision record is not written yet: #325 adds its D entry to
+# docs/build/verification.md and docs/decisions.md, and names that identifier here.
+#
 # An exclusion is written `exclude PATH REASON`. Only a generated or vendored file qualifies,
 # and the reason says which it is. None does today.
 #
