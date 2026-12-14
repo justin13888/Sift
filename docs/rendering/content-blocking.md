@@ -238,8 +238,8 @@ script, so metadata is inert there.
 
 **Contestable because:** universal transcoding would give one decoder path facing hostile bytes, one
 format to test, and metadata stripped by construction. It would also have to decode every format mail
-carries, which the memory-safety constraint below does not permit. If the fidelity corpus shows the engine's decoders
-are the weak point rather than Sift's, that argument wins.
+carries, which the memory-safety constraint below does not permit. If the fidelity corpus shows the
+engine's decoders are the weak point rather than Sift's, that argument wins.
 
 **The placement question is separate from the transcoding question, and it is the sharper of the two.**
 Decoding "in the broker" means decoding in the core, and under [D-2](../architecture/process-model.md) the
@@ -306,11 +306,12 @@ or time a correct decoder is persuaded to spend.
 disposable half of the system, and it costs a process that [D-2](../architecture/process-model.md) is
 built to avoid, for a feature FR-31 leaves off by default. The engine's content process cannot be borrowed
 for it either: script is off there, so it can compute nothing on Sift's behalf, and
-[D-50](webview-isolation.md) leaves no channel out of the body view to return an answer on. **Why this over accepting the placement.** Accepting it would leave
-the one hostile input without a backstop as a known and permanent property of the resident process, when
-the cost of closing it is a narrower set of images the transform can reason about — a cost paid only by
-users who switched the transform on, only on formats nobody has a safe decoder for, and only as an
-untransformed image.
+[D-50](webview-isolation.md) leaves no channel out of the body view to return an answer on.
+
+**Why this over accepting the placement.** Accepting it would leave the one hostile input without a
+backstop as a known and permanent property of the resident process, when the cost of closing it is a
+narrower set of images the transform can reason about — a cost paid only by users who switched the
+transform on, only on formats nobody has a safe decoder for, and only as an untransformed image.
 
 **What it costs, and why it is still contestable.** Memory safety is a weaker boundary than a sandbox. It
 excludes memory corruption; it does not exclude a logic defect that misclassifies, nor resource exhaustion

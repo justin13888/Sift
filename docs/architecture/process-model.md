@@ -30,6 +30,16 @@ toolkit residue rather than by a process that never linked a toolkit — see
 [memory pressure](../runtime/memory-pressure.md). A crash in shell code now takes sync down with it,
 bounded by NFR-16 in [mutations](../mail/mutations.md).
 
+**Hostile image bytes do not add a process.** The resource broker reads image bytes in this process to
+classify them for the dark transform, which puts attacker-controlled input in the half of the system that
+holds sync state and credential material. That was [Q-14](../open-questions.md), and one of its answers
+was a sandboxed decode helper — this decision's second process, arrived at from the rendering side. It is
+answered instead by a constraint on [D-29](../rendering/content-blocking.md#where-the-bytes-are-decoded):
+every decoder on that path is memory-safe, a format without one is served to the engine unclassified, and
+a decoder panic is caught per image request under D-47. The process count stays one; the backstop is
+weaker than a sandbox, and if the formats mail carries turn out to be mostly ones without a safe decoder,
+that answer reopens here.
+
 **Contestable because:** the toolkit-residue figure is unmeasured, and the Linux figure is the weakest
 number in this documentation set — GTK4's renderer loads a graphics driver stack with no clean
 in-process release path. If P0 measurement shows Linux residue far above the macOS figure, the

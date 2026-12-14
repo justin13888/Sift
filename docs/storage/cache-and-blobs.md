@@ -204,7 +204,9 @@ something about their intent.
 **Previewing an attachment through the platform's own preview facility is permitted and preferred over
 building one.** It decodes hostile bytes out of process, in a component maintained by the platform, which
 is strictly better than the alternative of teaching Sift to render more formats. This is a *different*
-decode path from the classification decode [Q-14](../open-questions.md) is about, and does not wait on it.
+decode path from the classification decode [Q-14](../open-questions.md) was about, and the memory-safe
+constraint [D-29](../rendering/content-blocking.md#where-the-bytes-are-decoded) places on that decode does
+not reach it.
 Dragging an attachment out to the file system is likewise permitted, and MUST carry NFR-49's provenance
 marking exactly as a save does — it is the same act of writing sender-controlled bytes to disk.
 
