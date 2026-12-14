@@ -23,7 +23,7 @@ import CSift
 /// in it until the user says otherwise, and saying that up front is what makes the first sync
 /// against a real mailbox something a person can watch without anxiety.
 final class AddAccountWindow: NSWindowController {
-    private let app: OpaquePointer
+    let app: OpaquePointer
     /// Told when an account was added, with its label where it was a **sign-in** rather than
     /// the recorded corpus — only a sign-in can be the same mailbox as an account it replaces,
     /// or as one already configured (D-89).
@@ -35,19 +35,19 @@ final class AddAccountWindow: NSWindowController {
     /// Told when the flow ends, added or not, so the shell releases this controller — and so a
     /// callback arriving afterwards is not handed to a screen that is gone.
     private let onDismissed: () -> Void
-    private let status = NSTextField(labelWithString: "")
+    let status = NSTextField(labelWithString: "")
     /// A sheet has no chrome, so it needs a way out that a window of its own gets from the
     /// platform. Hidden in the window frame, where the close button already says this.
     private let dismissButton = NSButton(title: "Not Now", target: nil, action: nil)
     /// Ends the flow exactly once. `close()` re-enters through the window delegate.
-    private var finished = false
+    var finished = false
     /// What to call this mailbox.
     ///
     /// **A name the user chooses, because it is the handle.** Every account-taking call across
     /// the boundary names an account by this label, so a hardcoded one — this was `"Mail"` —
     /// makes a second account collide with the first and gives a person no way to tell two
     /// mailboxes apart in the sidebar they both appear in.
-    private let nameField = NSTextField(string: "")
+    let nameField = NSTextField(string: "")
 
     /// One provider this build can add, as the core listed it.
     ///
@@ -72,22 +72,22 @@ final class AddAccountWindow: NSWindowController {
     private let choices: [Choice]
 
     /// The kind the password form is open for, where it is.
-    private var passwordChoice: Choice?
+    var passwordChoice: Choice?
     /// FR-1's server form, shown when a kind added by password is chosen.
-    private let passwordForm = NSStackView()
-    private let serverField = NSTextField(string: "")
-    private let userField = NSTextField(string: "")
-    private let passwordField = NSSecureTextField(string: "")
+    let passwordForm = NSStackView()
+    let serverField = NSTextField(string: "")
+    let userField = NSTextField(string: "")
+    let passwordField = NSSecureTextField(string: "")
     /// Adds the account, and — once the server has accepted it — closes the screen.
-    private let addButton = NSButton(title: "Add Account", target: nil, action: nil)
+    let addButton = NSButton(title: "Add Account", target: nil, action: nil)
     /// Shown while the server is being asked (#248).
-    private let progress = NSProgressIndicator()
+    let progress = NSProgressIndicator()
     /// The sign-in the layer is asking the server about, by the label it will be added under.
     /// While it is set the form is locked, and the flow must cancel it before it ends.
-    private var signingIn: String?
+    var signingIn: String?
     /// The label of the account the server accepted and the layer added. The flow has added
     /// an account however it ends from here — Done, or the window's close button.
-    private var added: String?
+    var added: String?
     /// A browser sign-in the layer is completing on its worker (#271): the ticket its answer
     /// arrives under, and the label it adds. The screen is locked while it is set, and never
     /// waits for it — the token exchange and the mailbox lookup are the worker's.
@@ -101,7 +101,7 @@ final class AddAccountWindow: NSWindowController {
     ///
     /// A key this table does not know is shown as itself rather than hidden: a provider a newer
     /// core offers is still one a person can choose.
-    private static func label(for displayKey: String) -> String {
+    static func label(for displayKey: String) -> String {
         switch displayKey {
         case "provider.gmail": return "Google"
         case "provider.graph": return "Microsoft"
@@ -234,7 +234,7 @@ final class AddAccountWindow: NSWindowController {
         onDismissed()
     }
 
-    @objc private func dismissWithoutAdding() {
+    @objc func dismissWithoutAdding() {
         if let added {
             finish(added: true, signedIn: added)
         } else {
@@ -480,179 +480,8 @@ final class AddAccountWindow: NSWindowController {
         }
     }
 
-    // MARK: FR-1's server sign-in
-
-    /// The server form: an address, a user name and a password, and the button that adds them.
-    /// Hidden until a kind added by password is chosen.
-    private func buildPasswordForm() {
-        serverField.placeholderString = "https://mail.example.com"
-        userField.placeholderString = "you@example.com"
-        passwordField.placeholderString = "An app password, if your server issues them"
-        for field in [serverField, userField, passwordField] as [NSTextField] {
-            field.widthAnchor.constraint(equalToConstant: 320).isActive = true
-        }
-        let rows: [(String, NSTextField)] = [
-            ("Server address", serverField), ("User name", userField), ("Password", passwordField),
-        ]
-        let grid = NSGridView(
-            views: rows.map { label, field in
-                let text = NSTextField(labelWithString: label)
-                text.font = .preferredFont(forTextStyle: .body)
-                return [text, field]
-            })
-        grid.rowSpacing = 8
-        grid.columnSpacing = 10
-
-        let note = NSTextField(
-            wrappingLabelWithString: """
-                Sift connects to this address over HTTPS only, and sends the password to it and \
-                nowhere else. The password is kept in your keychain. A server on your own \
-                network or VPN works too.
-                """)
-        note.font = .preferredFont(forTextStyle: .callout)
-        note.textColor = .secondaryLabelColor
-        note.preferredMaxLayoutWidth = 560
-
-        addButton.target = self
-        addButton.action = #selector(addPasswordAccount)
-        addButton.bezelStyle = .rounded
-        progress.style = .spinning
-        progress.controlSize = .small
-        progress.isDisplayedWhenStopped = false
-        progress.setAccessibilityLabel("Connecting to the server")
-        let acting = NSStackView(views: [addButton, progress])
-        acting.orientation = .horizontal
-        acting.spacing = 8
-
-        passwordForm.setViews([grid, note, acting], in: .leading)
-        passwordForm.orientation = .vertical
-        passwordForm.alignment = .leading
-        passwordForm.spacing = 10
-        passwordForm.isHidden = true
-    }
-
-    private func showPasswordForm(for choice: Choice) {
-        passwordChoice = choice
-        passwordForm.isHidden = false
-        status.stringValue =
-            "Enter your \(AddAccountWindow.label(for: choice.displayKey)) server's address and your sign-in."
-        window?.makeFirstResponder(serverField)
-    }
-
-    /// Add the account — **once the server has accepted it** (#248).
-    ///
-    /// The layer asks the server on its worker and answers on this loop (D-48), so nothing
-    /// here waits on the network: the form is locked and a spinner says the server is being
-    /// asked. A failure leaves the screen open with the form as it was and the reason in plain
-    /// words; success says which mailbox was added and asks for its first sync. The password is
-    /// stored only by an add the server accepted (D-88).
-    @objc private func addPasswordAccount() {
-        guard let choice = passwordChoice, !finished, signingIn == nil, added == nil else {
-            return
-        }
-        let server = serverField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
-        let user = userField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
-        let password = passwordField.stringValue
-        guard !server.isEmpty, !user.isEmpty, !password.isEmpty else {
-            status.stringValue = "Enter the server's address, your user name and your password."
-            return
-        }
-        let name = chosenName()
-        let context = Unmanaged.passUnretained(self).toOpaque()
-        let began = SiftText.withBytes(choice.kind) { kindPtr, kindLen in
-            SiftText.withBytes(server) { serverPtr, serverLen in
-                SiftText.withBytes(user) { userPtr, userLen in
-                    SiftText.withBytes(password) { passwordPtr, passwordLen in
-                        SiftText.withBytes(name) { namePtr, nameLen in
-                            sift_add_password_account(
-                                UnsafeMutablePointer(app), kindPtr, kindLen, serverPtr,
-                                serverLen, userPtr, userLen, passwordPtr, passwordLen, namePtr,
-                                nameLen,
-                                { context, outcome, _, address in
-                                    guard let context else { return }
-                                    let me = Unmanaged<AddAccountWindow>
-                                        .fromOpaque(context).takeUnretainedValue()
-                                    // **Receive, record, return** — D-48. The address is
-                                    // borrowed for this call only, so it is copied here.
-                                    me.signInAnswered(
-                                        outcome: outcome, address: SiftText.string(address))
-                                },
-                                context) == Ok
-                        }
-                    }
-                }
-            }
-        }
-        guard began else {
-            status.stringValue = """
-                Sift could not add this account. The server address must be an https address \
-                — a host name, with a port at most, and no path — and the user name cannot \
-                contain a colon.
-                """
-            return
-        }
-        signingIn = name
-        setFormLocked(true)
-        progress.startAnimation(nil)
-        status.stringValue = "Connecting to \(AddAccountWindow.host(of: server))\u{2026}"
-    }
-
-    /// The server's answer, on the main loop.
-    private func signInAnswered(outcome: UInt32, address: String) {
-        guard let name = signingIn, !finished else { return }
-        signingIn = nil
-        progress.stopAnimation(nil)
-        let server = serverField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
-        let user = userField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard outcome == UInt32(SIFT_SIGN_IN_ADDED) else {
-            setFormLocked(false)
-            status.stringValue = AddAccountWindow.signInFailure(
-                outcome, host: AddAccountWindow.host(of: server),
-                kind: passwordChoice.map { AddAccountWindow.label(for: $0.displayKey) } ?? "mail")
-            // Read out rather than only redrawn: the answer arrives while the person may be
-            // anywhere else on the screen.
-            NSAccessibility.post(
-                element: status, notification: .announcementRequested,
-                userInfo: [.announcement: status.stringValue, .priority: NSAccessibilityPriorityLevel.high.rawValue])
-            window?.makeFirstResponder(
-                outcome == UInt32(SIFT_SIGN_IN_PASSWORD_REFUSED) ? passwordField : serverField)
-            return
-        }
-        // Not held by this screen any longer than it has to be.
-        passwordField.stringValue = ""
-        added = name
-        let mailbox = address.isEmpty ? user : address
-        status.stringValue = """
-            Connected. \u{201C}\(name)\u{201D} is \(mailbox) on \(AddAccountWindow.host(of: server)). \
-            Fetching your mail\u{2026}
-            """
-        NSAccessibility.post(
-            element: status, notification: .announcementRequested,
-            userInfo: [.announcement: status.stringValue, .priority: NSAccessibilityPriorityLevel.high.rawValue])
-        _ = SiftText.withBytes(name) { ptr, len in
-            sift_sync_account(UnsafeMutablePointer(app), ptr, len)
-        }
-        // The form has done its work; what is left is to say so and let the person go.
-        for field in [serverField, userField, passwordField] as [NSTextField] {
-            field.isEnabled = false
-        }
-        addButton.title = "Done"
-        addButton.action = #selector(dismissWithoutAdding)
-        addButton.isEnabled = true
-        addButton.keyEquivalent = "\r"
-        window?.makeFirstResponder(addButton)
-    }
-
-    /// Lock the form while the server is asked, so what is on screen is what is being asked.
-    private func setFormLocked(_ locked: Bool) {
-        for field in [serverField, userField, passwordField, nameField] as [NSTextField] {
-            field.isEnabled = !locked
-        }
-        addButton.isEnabled = !locked
-    }
-
     /// The host a person typed, for a sentence — the address without its scheme or slash.
-    private static func host(of server: String) -> String {
+    static func host(of server: String) -> String {
         var host = server
         for prefix in ["https://", "http://"] where host.lowercased().hasPrefix(prefix) {
             host = String(host.dropFirst(prefix.count))
@@ -796,7 +625,7 @@ final class AddAccountWindow: NSWindowController {
     /// refuses *after* the provider has issued a grant — so a second "Mail", or a re-sign-in
     /// under the name of the account it replaces, used to consume the consent and add nothing.
     /// A taken name is numbered instead: two mailboxes a person can tell apart in the sidebar.
-    private func chosenName() -> String {
+    func chosenName() -> String {
         let typed = nameField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
         let wanted = typed.isEmpty ? "Mail" : typed
         let taken = Set(Account.all(app: app).map(\.name))
