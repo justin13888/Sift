@@ -53,6 +53,3 @@
 877 crates/storage/sift-store/src/account.rs
 1148 crates/storage/sift-store/src/vfs.rs
 1060 crates/storage/sift-store/tests/sealed_vfs.rs
-851 shells/macos/Sources/SiftShell/AddAccountWindow.swift
-2098 shells/macos/Sources/SiftShell/ApplicationShell.swift
-1244 shells/macos/Sources/SiftShell/ReaderViewController.swift
