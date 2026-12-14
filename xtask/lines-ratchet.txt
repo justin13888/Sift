@@ -18,11 +18,7 @@
 # Format: `COUNT PATH`, sorted by path.
 
 1059 crates/abi/sift-abi/src/layer.rs
-945 crates/application/sift-app/src/container.rs
-2288 crates/application/sift-app/src/document.rs
 5844 crates/application/sift-app/src/lib.rs
-935 crates/application/sift-app/src/released.rs
-2209 crates/application/sift-app/src/search.rs
 1151 crates/application/sift-credentials/src/oauth.rs
 1164 crates/application/sift-sync/src/ingest.rs
 1799 crates/application/sift-sync/tests/ingest.rs
