@@ -1,8 +1,8 @@
 # NFR-40 method 4 — fuzzing the MIME parser, seeded with the fidelity corpus.
 #
 # A workspace of its own rather than a member of the root one (D-120). libFuzzer needs a
-# nightly toolchain and coverage instrumentation, and the root workspace builds on a pinned
-# stable release; a member here would put `libfuzzer-sys` in every build, and in the graph the
+# nightly toolchain and coverage instrumentation, and the root workspace builds on the
+# stable channel; a member here would put `libfuzzer-sys` in every build, and in the graph the
 # dependency gates approve, for a harness no shipped binary contains. Its lockfile is
 # committed so a fuzz run is reproducible.
 #

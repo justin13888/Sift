@@ -25,6 +25,6 @@ echo "check-floor: the stated floor is $floor"
 # ever runs `cargo check` — it needs no rustfmt, no clippy, no docs.
 rustup toolchain install --profile minimal "$floor"
 
-# `+$floor` overrides rust-toolchain.toml's pinned channel for this invocation only, which is
+# `+$floor` overrides rust-toolchain.toml's stable channel for this invocation only, which is
 # the whole point: the development toolchain and the floor are different promises.
 exec cargo "+$floor" check --workspace

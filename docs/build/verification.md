@@ -91,7 +91,7 @@ fixed random seed and the seed corpus alone, so the same commit explores the sam
 and the leg blocks a merge. **Continuously**, on a dedicated host, each target draws a fresh seed, keeps
 the corpus it discovers between runs, and runs until stopped; a finding there is minimized, fixed, and
 admitted to the corpus as a fixed vector. The targets build on a dated nightly compiler, in workspaces of
-their own beside the crates they exercise, while everything else builds on the pinned stable toolchain.
+their own beside the crates they exercise, while everything else builds on the latest stable toolchain.
 **Rejected:** a per-change run bounded by wall-clock time; fuzzing as a continuous-tier gate only;
 fuzz targets as members of the main workspace.
 
@@ -109,9 +109,11 @@ dependency graph gate 3 reviews, for a harness no shipped binary contains, and w
 to build it on a toolchain that cannot. Each fuzz workspace commits its own lockfile, so a fuzz run is as
 reproducible as the build beside it.
 
-**What it costs:** a second toolchain to keep, pinned by date for the reason the stable one is pinned
-exactly — a compiler that moves under the harness makes a new finding indistinguishable from a new
-compiler — and a per-change leg that proves only the inputs its seed reaches.
+**What it costs:** a second toolchain to keep, pinned by date because the per-change leg is a fixed-seed
+gate that blocks a merge — a compiler that moves under the harness changes which inputs the seed reaches
+and makes a new finding indistinguishable from a new compiler — and a per-change leg that proves only the
+inputs its seed reaches. The stable toolchain everything else builds on floats; the dated nightly is the
+one exception.
 
 **Contestable because:** a fixed seed explores the same neighbourhood on every change, so the per-change
 leg finds regressions near the seed corpus and little else; everything it misses waits for the continuous
