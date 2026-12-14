@@ -2,7 +2,7 @@
 
 The gates, the machines that run them, what a pass means, and the harnesses that cannot be added later.
 
-**Owns:** D-63, D-64, D-65, D-120.
+**Owns:** D-63, D-64, D-65, D-120, D-128.
 
 [Reference environment](../product/reference-environment.md) fixes the rig, the corpora and the
 measurement protocol. [Sanitizer invariants](../rendering/sanitizer-invariants.md) fixes how I1–I10 are
@@ -284,6 +284,54 @@ already puts there. P0 is now most of the project's testing infrastructure and n
 against a design that then moves, and the honest counter-argument is that a harness written after the
 subsystem fits it better. The answer is the roadmap's own: fitting better is worth less than existing at
 all, for properties that are unobservable in any single run.
+
+## D-128 — No source file over 800 lines, and the list of files already over it only shrinks
+
+**Chosen:** a per-change gate refuses any tracked source file longer than **800 lines**. Source means
+every Rust and Swift file and every executable project script, and tests count as source: a test module
+inside a file and a file of tests beside a crate are both held to the limit. Tracked means under version
+control, so build output and scratch files never count. **Only a generated or vendored file may be
+excluded**, by an explicit list in which each entry states which of the two it is; adding an entry is
+reviewed like any other change. The files that were already over the limit when the gate arrived are
+recorded on a checked-in list, each at the count it had then, and that list **can only shrink**: a listed
+file that grows fails, and so does an entry whose file is back within the limit or no longer exists, so
+the change that splits a file also removes its entry. The list is edited by hand and is never regenerated
+from the tree. It MUST be empty before the release it was seeded for ships.
+**Rejected:** no limit, leaving size to review; a limit that warns and blocks nothing; a per-language or
+per-crate limit; excluding tests; splitting every oversized file before the gate exists; a command that
+rewrites the over-limit list from the current tree.
+
+**Why a limit at all.** When the gate was seeded, 41 tracked source files were over 800 lines, 23 of them
+over a thousand, and the largest held more than eleven thousand. A file that size cannot be reviewed as a
+unit: unrelated changes collide in it, and a change to one concern drags the rest of the file into its
+diff. Review is what every other gate in this document leans on to catch what the gate cannot, so a file
+too large to review weakens all of them at once.
+
+**Why tests count.** A test file grows by accretion — each fixed defect adds a case beside the last —
+and is reviewed less carefully than the code it exercises, which makes it the likeliest file to cross
+the limit unnoticed. Excluding tests would exempt exactly the files that grow fastest.
+
+**Why only generated or vendored files are excluded.** Those are the two kinds of file nobody reviews
+line by line, because their content is decided elsewhere. Any other exclusion is a limit waived for one
+file by the change that wanted it waived, which is the move D-64 forbids for thresholds.
+
+**Why a list that only shrinks, and why it is never regenerated.** The gate arrived before the oversized
+files were split, so it must pass on a tree that does not yet meet it without passing on one that gets
+worse. Recording each file at the count it had makes growth a failure from the first day, and failing a
+stale entry means the list cannot outlive the files on it. A command that rewrote the list from the tree
+would let any growth through as a regeneration — the mechanism [R-13](../open-questions.md) names for
+snapshots — and a hand edit that raises a recorded count is visible in review as exactly that.
+
+**What it costs:** a file that would be clearest whole — a long table, a wire format with many cases — is
+split anyway, and the split costs navigation and some duplication of imports and context. The number
+itself is judgement rather than measurement: about one tracked file in six was over 800 lines when it
+was chosen, which describes the tree as it was rather than any property of review.
+
+**Contestable because:** line count is a proxy for reviewability, and a poor one at the edges: an
+800-line file of declarations is easier to review than a 300-line file of dense control flow, and a limit
+invites splits along line count rather than along concern. The defence is that the proxy is cheap,
+mechanical and uncontroversial to apply, and that a split forced at the wrong seam is still reviewed as a
+change of its own.
 
 ## Traceability
 
