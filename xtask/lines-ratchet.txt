@@ -22,7 +22,6 @@
 907 crates/application/sift-app/src/body_cache.rs
 945 crates/application/sift-app/src/container.rs
 2288 crates/application/sift-app/src/document.rs
-5844 crates/application/sift-app/src/lib.rs
 824 crates/application/sift-app/src/prefetch.rs
 935 crates/application/sift-app/src/released.rs
 850 crates/application/sift-app/src/rows.rs
