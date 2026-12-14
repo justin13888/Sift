@@ -463,7 +463,6 @@ pub struct Span {
 
 /// The entry point both binaries share for `workload <rounds> [accounts]`: print the timed
 /// span as `<wall nanoseconds> <cpu units>` and nothing else, because the parent reads it.
-#[must_use]
 pub fn workload_main(args: &[String]) -> std::process::ExitCode {
     let parse = |i: usize, default: u32| -> Result<u32, String> {
         args.get(i).map_or(Ok(default), |s| {

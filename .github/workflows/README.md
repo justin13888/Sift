@@ -37,6 +37,26 @@ obligation rather than a permanent option:
 - **NFR-26**'s perceptual diff, whose metric is recorded and whose number is not — #95.
 - **NFR-47**'s contrast threshold — #26.
 
+## Toolchain
+
+**Every gate builds on the latest stable Rust, and no file names a release.**
+`rust-toolchain.toml` names the `stable` channel and mise.toml's `rust` names the same one, so
+a new release reaches every job without a commit. Rust 1.x is forward-compatible; what a new
+stable can bring is a new lint under `RUSTFLAGS=-D warnings`, and that is fixed in the repository
+when it lands rather than held off by a pin. A per-change failure that appears on a commit that
+did not touch the code it names is that case: fix the lint, do not pin.
+
+Two toolchains are deliberately not that one:
+
+- **The floor.** `toolchain-floor` builds on Cargo.toml's `rust-version`, derived by
+  `mise run check-floor`, so the minimum Sift promises is checked on every change.
+- **The fuzz nightly** stays dated (D-120): the per-change fuzz leg is a fixed-seed gate that
+  blocks a merge, and a moving compiler would move the inputs that seed reaches.
+
+R-13 applies to the compiler as well as the image: a stable release moves the toolchain under
+every gate with no Sift commit. `Swatinem/rust-cache` keys on the `rustc` version, so a new
+release starts a fresh cache rather than reusing an incompatible one.
+
 ## What is deliberately not here
 
 **Three per-change gates need a real macOS session rather than a runner image**, and each
