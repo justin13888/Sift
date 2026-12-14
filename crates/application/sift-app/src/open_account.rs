@@ -1,0 +1,422 @@
+//! One open account, the adapter it is reached through, and the hold a job reaches the
+//! application through — D-122.
+
+use crate::{App, container, diagnostics, takes_password};
+use sift_foundation::identity::{AccountId, LocalId, LocalIdGenerator};
+use sift_mutations::queue::Queue;
+use sift_provider::capability::Capabilities;
+use sift_provider::erased::ErasedAdapter;
+use sift_store::account::Account;
+use std::collections::BTreeMap;
+
+/// What an account registered as a real mailbox was recorded as **before its kind was**.
+///
+/// No longer written: a real account now records the register's opaque kind, because that is
+/// what the next run refreshes its token against. Still read, and resolved by the register to
+/// the only kind there was when it was written — see
+/// [`sift_registry::LEGACY_PROVIDER_KIND`].
+pub const PROVIDER_KIND: &str = sift_registry::LEGACY_PROVIDER_KIND;
+
+/// The same for D-65's recorded corpus, which reconnects to no network and no credential.
+pub const REPLAYED_KIND: &str = "replayed";
+
+/// The adapter an account is reached through.
+///
+/// Its error is erased, which is what lets this crate hold one at all: a
+/// `Box<dyn Adapter<Error = E>>` would force this layer to name `E`, and naming `E` names the
+/// provider D-12 forbids it from knowing.
+pub type Live = Box<dyn ErasedAdapter>;
+
+/// Insert an ingested message, and put it in the inbox.
+///
+/// Locations are a relation rather than a column, because D-12 makes cardinality a declared
+/// capability: a message may be in one folder or several.
+pub fn insert_message(
+    account: &OpenAccount,
+    id: LocalId,
+    subject: &str,
+    received_millis: u64,
+) -> Result<(), String> {
+    let key = id.to_bytes().to_vec();
+    account
+        .store
+        .store
+        .execute(
+            "INSERT INTO message (id, fallback_digest, digest_rule_version,
+                                  received_at_millis, sender, recipients, subject, provenance)
+             VALUES (?1, ?2, 1, ?3, 'someone@example.test', '', ?4, 'Delivered')",
+            rusqlite::params![
+                key,
+                vec![0u8; 32],
+                i64::try_from(received_millis).unwrap_or(0),
+                subject
+            ],
+        )
+        .map_err(|e| e.to_string())?;
+    account
+        .store
+        .store
+        .execute(
+            "INSERT INTO message_location (message_id, folder_id) VALUES (?1, 1)",
+            rusqlite::params![id.to_bytes().to_vec()],
+        )
+        .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+/// Read the list back out of the store, in D-55's order.
+///
+/// **Received time, tiebroken on local identity** — and the same comparator has to serve
+/// this query and the in-memory unified-inbox merge, because D-4 assembles that merge from
+/// streams this produces.
+pub fn list_messages(account: &OpenAccount) -> Result<Vec<(LocalId, String)>, String> {
+    let mut stmt = account
+        .store
+        .store
+        .prepare(
+            "SELECT id, subject FROM message
+             ORDER BY received_at_millis DESC, id DESC",
+        )
+        .map_err(|e| e.to_string())?;
+    let rows = stmt
+        .query_map([], |r| {
+            let key: Vec<u8> = r.get(0)?;
+            let subject: Option<String> = r.get(1)?;
+            Ok((key, subject.unwrap_or_default()))
+        })
+        .map_err(|e| e.to_string())?;
+    let mut out = Vec::new();
+    for row in rows {
+        let (key, subject) = row.map_err(|e| e.to_string())?;
+        let bytes: [u8; 16] = key.try_into().map_err(|_| "identity is not 16 bytes")?;
+        out.push((LocalId::from_bytes(bytes), subject));
+    }
+    Ok(out)
+}
+
+/// A message's and a folder's provider identifiers, read out of the store.
+///
+/// The mutation queue cannot reach the store — they sit side by side in the application
+/// layer and D-59 gives neither an edge to the other — so the lookup crosses as a trait the
+/// shell implements. That is the same reason the durable `Issued` marker crosses as a
+/// callback rather than being something the flush does for itself.
+pub struct Remote<'a>(pub &'a rusqlite::Connection);
+
+impl std::fmt::Debug for Remote<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // A connection has no useful debug form and printing one is how a path or a
+        // statement ends up in a log NFR-23 says nothing may reach.
+        f.write_str("Remote(..)")
+    }
+}
+
+impl sift_mutations::flush::Resolve for Remote<'_> {
+    fn message(&self, local: LocalId) -> Option<sift_provider::adapter::RemoteMessageId> {
+        self.0
+            .query_row(
+                "SELECT remote_id FROM message WHERE id = ?1",
+                rusqlite::params![local.to_bytes().to_vec()],
+                |r| r.get::<_, Option<String>>(0),
+            )
+            .ok()
+            .flatten()
+            .map(sift_provider::adapter::RemoteMessageId)
+    }
+
+    fn folder(&self, local: i64) -> Option<sift_provider::adapter::RemoteFolderId> {
+        self.0
+            .query_row(
+                "SELECT remote_id FROM folder WHERE id = ?1",
+                rusqlite::params![local],
+                |r| r.get::<_, Option<String>>(0),
+            )
+            .ok()
+            .flatten()
+            .map(sift_provider::adapter::RemoteFolderId)
+    }
+}
+
+/// Which transport failure kept an account's server out of reach — D-49's *server
+/// unreachable*, with its reason.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OutOfReach {
+    /// The host name did not resolve.
+    NameUnresolved,
+    /// The name resolved, and no address it named accepted a connection.
+    NoAddressAnswered,
+    /// A connection was made and closed, reset or timed out before an answer came back.
+    NoAnswer,
+}
+
+impl OutOfReach {
+    /// The transport failure a provider reason names, where it names one. Every other reason
+    /// is an answer from the server — a refusal is one — or not about reaching it at all.
+    #[must_use]
+    pub const fn of(reason: sift_provider::adapter::Reason) -> Option<Self> {
+        use sift_provider::adapter::Reason;
+        match reason {
+            Reason::NameUnresolved => Some(Self::NameUnresolved),
+            Reason::Unreachable => Some(Self::NoAddressAnswered),
+            Reason::NoAnswer => Some(Self::NoAnswer),
+            _ => None,
+        }
+    }
+}
+
+/// Why an account's server, having answered, refused it access for a reason that holds for
+/// the whole account — D-49's *access refused*, or for a grant that does not cover mail, its
+/// *needs authentication*.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AccessRefusal {
+    /// The grant does not cover mail: a permission was declined at the consent screen.
+    /// *Needs authentication*, because signing in again and granting it is the remedy.
+    NotGranted,
+    /// The provider's API is turned off for the application Sift signs in as.
+    ServiceDisabled,
+    /// Refused for some other stated reason — a policy, an account the provider has closed
+    /// to this kind of access.
+    Other,
+}
+
+impl AccessRefusal {
+    /// The account-level refusal a failed sync states, where it states one.
+    ///
+    /// **Only a settled refusal with the provider's own machine reason** — the adapter's
+    /// [`Denial`](sift_provider::adapter::Denial), matched from a closed table. A bare status
+    /// says nothing about whether the refusal is of the account or of one request, and a
+    /// stated rate limit passes on its own; neither is a standing condition.
+    #[must_use]
+    pub const fn of(
+        failure: sift_provider::adapter::Failure,
+        reason: sift_provider::adapter::Reason,
+    ) -> Option<Self> {
+        use sift_provider::adapter::{Denial, Failure, Reason};
+        if !matches!(failure, Failure::Permanent | Failure::CredentialRefused) {
+            return None;
+        }
+        match reason {
+            Reason::Denied {
+                denial: Denial::ScopeInsufficient,
+                ..
+            } => Some(Self::NotGranted),
+            Reason::Denied {
+                denial: Denial::ServiceDisabled,
+                ..
+            } => Some(Self::ServiceDisabled),
+            Reason::Denied {
+                status: 401 | 403,
+                denial: Denial::Other,
+            } => Some(Self::Other),
+            _ => None,
+        }
+    }
+}
+
+/// One account, as the harness holds it.
+pub struct OpenAccount {
+    pub id: AccountId,
+    /// What this account was registered as, and what a later run reconnects it by.
+    ///
+    /// `"provider"` reaches a real mailbox through the credential store; `"replayed"` is
+    /// D-65's recorded corpus; anything else is a capability shape with no provider at all.
+    /// It is persisted in the container registry, because the alternative is a restored
+    /// account that opens, shows the mail the last run left, and can never fetch another.
+    pub kind: String,
+    /// FR-2's re-authentication, latched.
+    ///
+    /// **Set only on a well-formed provider denial** — D-88's rule, and the whole of NFR-34's
+    /// cascade defence: a captive portal answering a refresh with a login page produces an
+    /// unparseable response, and treating that as authoritative would put every account into
+    /// this state at once and tell a person Sift had lost their credentials when they were on
+    /// a hotel network.
+    ///
+    /// Latched rather than recomputed, because the failure happens inside a refresh nothing
+    /// else observes, and the condition has to outlive the call that discovered it.
+    pub needs_authentication: bool,
+    /// D-49's *degraded*, for an account this build cannot reach at all: no OAuth client for
+    /// its kind, no adapter for its kind, or no server recorded.
+    ///
+    /// Set where a sync could not begin for one of those reasons, and cleared by the next
+    /// reconnect that succeeds. Before it, such an account read as healthy while nothing ever
+    /// synced it.
+    pub unreachable: bool,
+    /// D-49's *server unreachable* — which transport failure the server's last
+    /// [`L37_UNREACHABLE_AFTER`](sift_foundation::limits::L37_UNREACHABLE_AFTER) syncs ended in,
+    /// once that many in a row have, while the network path was up. Cleared by any exchange
+    /// the server answers.
+    pub server_unreachable: Option<OutOfReach>,
+    /// Consecutive syncs that failed in transport while the network path was up — what
+    /// `server_unreachable` counts towards. Reset by any exchange the server answers.
+    pub transport_failures: u64,
+    /// D-49's *access refused* — or, for [`AccessRefusal::NotGranted`], *needs
+    /// authentication* — from the last sync that the server refused for an account-level
+    /// reason. Cleared by the next sync that succeeds. Not persisted: the first sync of a launch
+    /// asks again.
+    pub access_refused: Option<AccessRefusal>,
+    /// When the last sync that succeeded ended, by the wall clock — what a shell says as
+    /// *synced N minutes ago*. Not persisted: a launch has not synced yet.
+    pub last_synced: Option<std::time::SystemTime>,
+    /// D-49's *storage unavailable*, for an account whose credential store refused to answer —
+    /// locked, or before first unlock. Cleared by the next reconnect that reads it.
+    pub credentials_unavailable: bool,
+    pub capabilities: Capabilities,
+    pub store: Account,
+    pub queue: Queue,
+    pub ids: LocalIdGenerator,
+    /// The adapter, where this account has one.
+    ///
+    /// `None` is the capability-shape account: a store and a queue with no provider behind
+    /// them, which is what the planner tests are driven against. **Nothing below the
+    /// `account` command knows which provider a live one is** — that question is asked once,
+    /// when the user adds it, and after that every command plans against what the account
+    /// declares.
+    pub adapter: Option<Live>,
+    /// The adapter is out, lent to the one job having a conversation with the provider —
+    /// D-122.
+    ///
+    /// **Not the same as having no adapter**, and the difference is what this field is for:
+    /// an account with none is reconnected, and one whose adapter is lent must not be — that
+    /// would be a second conversation with the provider, and a token refresh on the thread
+    /// that asked, for an account that is reachable and busy. A second sync or flush of a
+    /// lent account is refused as busy instead.
+    pub lent: bool,
+    /// Whether Sift may issue this account's mutations to the provider — the read-only
+    /// posture.
+    ///
+    /// **A new account starts `false`.** Triage still works in every respect a person can
+    /// see: intents are built, checked against declared capabilities, given their D-85 undo
+    /// group, written durably to the journal and applied optimistically to the view. What
+    /// does not happen is the one thing that cannot be taken back — the request leaving the
+    /// process.
+    ///
+    /// The point is that a mailbox can be connected, synced, read and triaged *before*
+    /// anything is authorized to change it, and the person can look at what Sift intends to
+    /// do before it does any of it. It is not a D-49 condition: the conditions table has
+    /// *paused by the user*, which means sync stopped, and this is not that — consuming the
+    /// account's one condition slot with a posture the user chose would hide a real fault
+    /// behind it.
+    pub writes_enabled: bool,
+    /// The address the provider said this mailbox answers to when it was signed in to — D-89.
+    ///
+    /// **Corroboration, never identity** (D-44): it raises the "appears to be already
+    /// configured" warning and lets FR-4's revocation tell a second mailbox of one provider
+    /// from the same one, and nothing is keyed on it. `None` is unknown — a capability shape,
+    /// the recorded corpus, an adapter that cannot say, or an account added before this was
+    /// read — and both readers treat unknown as "might be the same mailbox".
+    pub address: Option<String>,
+    /// FR-1's server and user name, for an account of a kind added by server address and
+    /// password — what a later run reconnects it to. `None` for every other kind.
+    pub server: Option<container::Server>,
+    /// A password entered while the adapter was lent to a job, presented to it when the job
+    /// gives it back — so the conversation in flight is not the one that learns it.
+    pub fresh_password: Option<String>,
+    /// The subject of each ingested message, so the harness can print something a person
+    /// recognises. A shell would read this from the store; keeping it here keeps the
+    /// harness's own printing out of the store's query paths.
+    pub subjects: BTreeMap<LocalId, String>,
+}
+
+impl OpenAccount {
+    /// D-127: plan against what this account's adapter declares, and keep it for the next launch —
+    /// #275.
+    ///
+    /// Called wherever an adapter is handed to the account: a reconnect, and the end of every
+    /// job it was lent to. **Only a change is written**, so the cost of calling it on every
+    /// return is one comparison. An account with no adapter — a capability shape, or one not
+    /// yet reconnected — keeps what it has.
+    ///
+    /// A write that fails leaves the declaration in force for this run and the stored set as
+    /// it was. The next reconnect tries again, and nothing here is worth failing the job
+    /// that has just ended for.
+    pub(crate) fn adopt_declared(&mut self) {
+        let Some(adapter) = self.adapter.as_ref() else {
+            return;
+        };
+        let declared = adapter.capabilities();
+        if *declared == self.capabilities {
+            return;
+        }
+        self.capabilities = declared.clone();
+        let _ = self.store.store.execute(
+            "UPDATE account SET capabilities = ?1",
+            rusqlite::params![self.capabilities.encode().into_bytes()],
+        );
+    }
+}
+
+impl std::fmt::Debug for OpenAccount {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("OpenAccount")
+            .field("id", &self.id)
+            .finish_non_exhaustive()
+    }
+}
+
+/// How a job that reaches a provider reaches the application — D-122.
+///
+/// Each call is one short, held step. The work that reaches the provider — a sync, a flush,
+/// a fire — is written against this rather than against `&mut App`, so that a caller keeping
+/// the application behind a lock the shell's loop also takes can let go of it for every round
+/// trip. A caller that owns the application outright passes it: [`App`] is its own hold.
+pub trait Locked {
+    /// Run `step` against the application, or answer `None` where it can no longer be reached
+    /// — a lock poisoned by a panic in another step.
+    fn with<R>(&mut self, step: impl FnOnce(&mut App) -> R) -> Option<R>;
+
+    /// A body request was answered (#258) and is waiting to be handed over. A caller with a
+    /// shell to tell posts the hop that tells it; the default — the application held outright,
+    /// as a test holds it — has nobody to tell, and the answer waits to be taken.
+    fn answered(&mut self) {}
+
+    /// Whether a job through this hold may serve waiting body requests between its round
+    /// trips (#258). A job running on the shell's own loop — FR-34's deliberate flush — must
+    /// not: a request served there would be a round trip on the loop the queue exists to keep
+    /// them off.
+    fn serves_bodies(&self) -> bool {
+        true
+    }
+}
+
+impl Locked for App {
+    fn with<R>(&mut self, step: impl FnOnce(&mut App) -> R) -> Option<R> {
+        Some(step(self))
+    }
+}
+
+/// What a job says when the application it was working against can no longer be reached.
+pub(crate) const UNREACHABLE: &str = "the application could not be reached";
+
+/// Why an account could not be lent an adapter: the sentence its caller is given, and the
+/// class NFR-55's log and D-49's condition are decided from.
+#[derive(Debug)]
+pub(crate) struct Unreached {
+    pub(crate) skip: diagnostics::Skip,
+    pub(crate) why: String,
+}
+
+impl From<Unreached> for String {
+    fn from(unreached: Unreached) -> Self {
+        unreached.why
+    }
+}
+
+impl OpenAccount {
+    /// Refuse a conversation with the provider while this account's password stands refused.
+    ///
+    /// A refused password is refused again on every try, and a server that counts failed
+    /// sign-ins locks the account out for them. So nothing is sent — no sync, no flush, no
+    /// message opened, no attachment listed or saved — until a new one is entered
+    /// ([`App::set_password`]). Every path that reaches the adapter, lent or held, asks this
+    /// first.
+    ///
+    /// # Errors
+    /// The account signs in with a password and that password was refused.
+    pub fn may_send(&self, name: &str) -> Result<(), String> {
+        if self.needs_authentication && takes_password(&self.kind) {
+            return Err(format!(
+                "`{name}`'s password was refused, so nothing is sent until a new one is entered"
+            ));
+        }
+        Ok(())
+    }
+}
