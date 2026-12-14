@@ -55,4 +55,3 @@
 1148 crates/storage/sift-store/src/vfs.rs
 1060 crates/storage/sift-store/tests/sealed_vfs.rs
 2098 shells/macos/Sources/SiftShell/ApplicationShell.swift
-1244 shells/macos/Sources/SiftShell/ReaderViewController.swift
