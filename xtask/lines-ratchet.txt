@@ -1,0 +1,60 @@
+# The ratchet list of `cargo xtask lines` (#297): no tracked source file over 800 lines.
+#
+# Every file below was over the limit when the gate landed, recorded at the line count it
+# had then. An entry may only go down: a listed file that grows fails the gate, and so does
+# an entry whose file is back within the limit or no longer exists, so the split that brings
+# a file under the limit removes its line here in the same change. Nothing new is added.
+#
+# This file is edited by hand. There is deliberately no bless path: regenerating it from the
+# tree would let growth through as a regeneration.
+#
+# The list must be empty before 0.1.4 ships.
+#
+# The rule is D-128, recorded in docs/build/verification.md.
+#
+# An exclusion is written `exclude PATH REASON`. Only a generated or vendored file qualifies,
+# and the reason says which it is. None does today.
+#
+# Format: `COUNT PATH`, sorted by path.
+
+11367 crates/abi/sift-abi/src/entry.rs
+1059 crates/abi/sift-abi/src/layer.rs
+899 crates/application/sift-app/src/body.rs
+907 crates/application/sift-app/src/body_cache.rs
+945 crates/application/sift-app/src/container.rs
+2288 crates/application/sift-app/src/document.rs
+5844 crates/application/sift-app/src/lib.rs
+824 crates/application/sift-app/src/prefetch.rs
+935 crates/application/sift-app/src/released.rs
+850 crates/application/sift-app/src/rows.rs
+2209 crates/application/sift-app/src/search.rs
+1151 crates/application/sift-credentials/src/oauth.rs
+1164 crates/application/sift-sync/src/ingest.rs
+1799 crates/application/sift-sync/tests/ingest.rs
+878 crates/foundation/sift-foundation/src/limits.rs
+817 crates/foundation/sift-observe/src/log.rs
+1365 crates/providers/sift-gmail/src/wire.rs
+1514 crates/providers/sift-gmail/tests/replay.rs
+804 crates/providers/sift-graph/src/adapter.rs
+1282 crates/providers/sift-graph/src/wire.rs
+1830 crates/providers/sift-graph/tests/replay.rs
+853 crates/providers/sift-http/src/lib.rs
+895 crates/providers/sift-jmap/src/adapter.rs
+1488 crates/providers/sift-jmap/src/wire.rs
+1488 crates/providers/sift-jmap/tests/replay.rs
+817 crates/providers/sift-provider/src/adapter.rs
+911 crates/providers/sift-provider/src/capability.rs
+1564 crates/rendering/sift-broker/src/broker.rs
+849 crates/rendering/sift-broker/src/stream.rs
+896 crates/rendering/sift-css/src/cascade.rs
+1664 crates/rendering/sift-sanitize/src/sanitize.rs
+1739 crates/shells/sift-harness/src/command.rs
+1546 crates/shells/sift-harness/tests/sessions.rs
+860 crates/shells/sift-soak/src/lib.rs
+1333 crates/storage/sift-crypto/src/page.rs
+877 crates/storage/sift-store/src/account.rs
+1148 crates/storage/sift-store/src/vfs.rs
+1060 crates/storage/sift-store/tests/sealed_vfs.rs
+851 shells/macos/Sources/SiftShell/AddAccountWindow.swift
+2098 shells/macos/Sources/SiftShell/ApplicationShell.swift
+1244 shells/macos/Sources/SiftShell/ReaderViewController.swift

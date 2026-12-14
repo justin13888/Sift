@@ -45,7 +45,7 @@ jobs:
   # code-review rules. These run first and are cheap: a wrong crate edge should not wait
   # behind a compile.
   #
-  # Kept as five steps rather than the one `mise run gates` a contributor would use locally,
+  # Kept as six steps rather than the one `mise run gates` a contributor would use locally,
   # because `cargo xtask all` short-circuits on the first failure and a named step is how a
   # reviewer sees which gate failed without opening the log.
   architecture:
@@ -65,6 +65,8 @@ jobs:
         run: mise run header
       - name: Traceability — every requirement is named in the source
         run: mise run trace
+      - name: "#297 — no tracked source file over 800 lines"
+        run: mise run lines
 
   # Gates 1 and 2 of the dependency policy. Each fails the build rather than warning.
   #
