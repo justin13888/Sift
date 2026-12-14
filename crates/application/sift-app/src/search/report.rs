@@ -1,0 +1,71 @@
+//! The report's words: what the search covered, what it could not, and how each term was read.
+
+use super::*;
+
+/// What the server half managed to cover, across every account in scope.
+#[derive(Debug, Clone, Copy, Default)]
+pub(super) struct Coverage {
+    /// Every account's server searched the text, so unopened bodies were reached.
+    pub(super) bodies: bool,
+    /// And every one evaluated attachment presence itself.
+    pub(super) attachments: bool,
+}
+
+/// What this build cannot answer about a particular query.
+///
+/// Keyed on the terms actually used rather than listed unconditionally: a caveat printed under
+/// every search is one nobody reads, and the one that matters is the one about the operator the
+/// user just typed.
+///
+/// `coverage` is what the server half reached for every account in scope; each caveat it
+/// makes untrue is dropped, and none is dropped on the strength of a server that was not asked.
+pub(super) fn caveats(query: &Query, coverage: Coverage) -> Vec<String> {
+    let mut out = Vec::new();
+    if !coverage.bodies
+        && query.terms.iter().any(|t| {
+            t.text_scope()
+                .is_some_and(|s| s.columns.contains(&Column::Body))
+        })
+    {
+        out.push(
+            "Message bodies are searched only for messages you have opened. Sift indexes a \
+             body when it is first fetched, so mail nobody has opened was matched on its \
+             sender, recipients, subject and preview."
+                .to_owned(),
+        );
+    }
+    if !coverage.attachments
+        && query
+            .terms
+            .iter()
+            .any(|t| matches!(t, Term::HasAttachment(_)))
+    {
+        out.push(
+            "`has:attachment` matched nothing. Sync records the envelope, which does not say \
+             whether a message carries attachments — the structure is fetched only when a \
+             message is opened, which is what keeps a forty-megabyte part free until asked for."
+                .to_owned(),
+        );
+    }
+    out
+}
+
+/// How a term was read, in words a person can check against what they typed.
+pub(super) fn describe(term: &Term) -> String {
+    match term {
+        Term::Word(t) => format!("anywhere: {t}"),
+        Term::Phrase(t) => format!("the exact phrase: {t}"),
+        Term::Sender(t) => format!("from: {t}"),
+        Term::Recipient(t) => format!("to: {t}"),
+        Term::Subject(t) => format!("subject: {t}"),
+        Term::HasAttachment(true) => "with an attachment".to_owned(),
+        Term::HasAttachment(false) => "without an attachment".to_owned(),
+        Term::Unread(true) => "unread".to_owned(),
+        Term::Unread(false) => "already read".to_owned(),
+        Term::Location(t) => format!("in: {t}"),
+        Term::Before(t) => format!("before: {t}"),
+        Term::After(t) => format!("after: {t}"),
+        // The one worth showing plainly: it looks like an operator and was read as text.
+        Term::Unknown(t) => format!("anywhere: {t} — read as text, not as an operator"),
+    }
+}
