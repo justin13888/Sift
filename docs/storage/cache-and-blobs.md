@@ -79,7 +79,10 @@ reference count already recorded there — see [data model](data-model.md). The 
 cache is a read-through cache over that record, declared and budgeted and sheddable like any other; the
 record beneath it is not. It is a few bytes per distinct image, it is evicted with the blob it describes
 rather than on its own schedule, and it is encrypted under the per-installation secret with the rest of
-the index under [D-43](encryption.md).
+the index under [D-43](encryption.md). A recorded outcome that is not a classification — no safe
+decoder, a failed or refused decode, a caught panic — is not a function of the bytes alone, so it is held
+with the build that reached it and is re-attempted once by any other build, as
+[D-29](../rendering/content-blocking.md) states.
 
 Reference counting is what makes [account removal](../mail/accounts.md) correct rather than approximate.
 

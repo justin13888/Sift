@@ -278,7 +278,12 @@ explicit outcome for *not classified because no memory-safe decoder exists for t
 a decode that failed, a decode refused by a bound, a decode that panicked, and a classification that ran.
 Each is recorded against
 the content hash, so a format is not retried every time it is seen, and each is surfaced with its reason in
-the [debug view](../runtime/observability.md). The set of classifiable formats is therefore whatever the
+the [debug view](../runtime/observability.md). Only a classification that ran is a pure function of the
+bytes. Every other outcome is a fact about the build that recorded it, and a build that adds a decoder or
+repairs one would otherwise inherit its predecessor's verdict forever. So an outcome other than a
+classification is recorded together with the build that reached it, and a different build attempts the
+image once more on its next request, with all the same bounds and the same catch boundary, before its own
+outcome replaces the old one. The set of classifiable formats is therefore whatever the
 build can decode safely, and it is a property a reader can inspect rather than infer.
 
 **A decoder defect is then a degradation, which is what the threat model requires of every other layer.**
@@ -297,8 +302,8 @@ classified*, since D-47 forbids absorbing a caught panic as an ordinary parse fa
 message renders; only that image is missing. Because the outcome is recorded, a later request for the same
 content hash does not repeat the work that panicked: where structural validation had completed, the image
 is served unclassified and left untransformed, and where validation itself panicked, the request is
-answered *unavailable* without the bytes being parsed again. The panic is paid once per image, not once
-per render, and it never reaches the process NFR-19 protects as memory corruption.
+answered *unavailable* without the bytes being parsed again. The panic is paid once per image per build,
+not once per render, and it never reaches the process NFR-19 protects as memory corruption.
 The bounds above remain what stops a decode bomb, because memory safety says nothing about how much memory
 or time a correct decoder is persuaded to spend.
 
