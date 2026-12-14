@@ -88,12 +88,32 @@ pub struct Descriptor {
     pub needs_manual_configuration: bool,
     /// The authorization endpoints, where this kind uses OAuth.
     profile: Option<fn() -> OAuthProfile>,
-    /// The API host a live adapter reaches.
-    api_host: &'static str,
-    /// Build a live adapter over a real socket, given a bearer token.
-    live: fn(&str, &str) -> Connected,
+    /// Where a live adapter connects, and with what.
+    live: Live,
     /// Build one over the recorded corpus instead — D-65.
     replay: fn() -> Box<dyn ErasedAdapter>,
+}
+
+/// Where a live adapter of one kind connects, and what it presents there.
+///
+/// Two shapes, matching [`Authentication`]: a provider with a fixed API host reached with a
+/// bearer token, or a server the person names themselves and reaches with a user name and a
+/// password. A kind is one or the other, so asking a kind for the wrong one is refused here
+/// rather than guessed at.
+#[derive(Clone, Copy)]
+enum Live {
+    /// A fixed API host and a bearer token.
+    Bearer {
+        api_host: &'static str,
+        connect: fn(&str, &str) -> Connected,
+    },
+    /// A server address the person typed in, a user name and a password.
+    Server {
+        /// Read what the person typed as an address, and write it out in the one form an
+        /// account records.
+        address: fn(&str) -> Result<String, String>,
+        connect: fn(&str, &str, &str) -> Connected,
+    },
 }
 
 impl core::fmt::Debug for Descriptor {
@@ -112,13 +132,54 @@ impl Descriptor {
         self.profile.map(|f| f())
     }
 
-    /// Reach the provider over the network.
+    /// Reach the provider over the network, with a bearer token.
     ///
     /// # Errors
     /// The transport could not be established — a name that does not resolve, a TLS
-    /// handshake that failed. Never a credential problem: this does not authenticate.
+    /// handshake that failed — or this kind is reached with a password rather than a token.
+    /// Never a credential problem: this does not authenticate.
     pub fn connect(&self, access_token: &str) -> Connected {
-        (self.live)(self.api_host, access_token)
+        match self.live {
+            Live::Bearer { api_host, connect } => connect(api_host, access_token),
+            Live::Server { .. } => Err(format!(
+                "{} is reached at a server address with a password, not with a token",
+                self.kind
+            )),
+        }
+    }
+
+    /// The address an account of this kind records for what the person typed — FR-1's server
+    /// address, normalised once so the same server is the same text.
+    ///
+    /// # Errors
+    /// The text is not an address this kind can reach — for every kind that takes one, an
+    /// HTTPS address with a host and at most a port — or this kind has a fixed host and
+    /// takes no address at all.
+    pub fn server_address(&self, typed: &str) -> Result<String, String> {
+        match self.live {
+            Live::Server { address, .. } => address(typed),
+            Live::Bearer { .. } => Err(format!("{} takes no server address", self.kind)),
+        }
+    }
+
+    /// Reach a server the person named, as `username` with `password`.
+    ///
+    /// `server` is what [`Self::server_address`] wrote out. **The transport may dial an address
+    /// on the person's own machine or network**, because they typed this host themselves; no
+    /// host a message names is ever reached through here. Nothing is sent until the adapter's
+    /// first operation, so this neither authenticates nor touches the network.
+    ///
+    /// # Errors
+    /// The address is not one this kind can reach, the platform's trust store cannot be
+    /// consulted, or this kind is reached with a token rather than a password.
+    pub fn connect_to_server(&self, server: &str, username: &str, password: &str) -> Connected {
+        match self.live {
+            Live::Server { connect, .. } => connect(server, username, password),
+            Live::Bearer { .. } => Err(format!(
+                "{} is reached with a token, not with a password",
+                self.kind
+            )),
+        }
     }
 
     /// Reach the recorded corpus instead of a socket — D-65.
@@ -135,26 +196,123 @@ impl Descriptor {
 
 /// Everything a user can add.
 ///
-/// The four adapters D-12 names; three are not yet buildable and are absent rather than
-/// listed-and-broken, which is the same rule the capability model applies to affordances.
-pub static KINDS: &[Descriptor] = &[Descriptor {
-    kind: ProviderKind("gmail"),
-    display_key: "provider.gmail",
-    authentication: Authentication::OAuth,
-    needs_manual_configuration: false,
-    profile: Some(sift_gmail::oauth::profile),
-    api_host: sift_gmail::oauth::API_HOST,
-    live: connect_gmail,
-    replay: replay_gmail,
-}];
+/// Three of the four adapters D-12 names; generic IMAP is not yet buildable and is absent
+/// rather than listed-and-broken, which is the same rule the capability model applies to
+/// affordances.
+///
+/// **Order is not meaning.** Nothing may treat a position here as a provider. The one place
+/// order is read is an account the container recorded before a second kind existed, which can
+/// only have been the first — and that is resolved by [`by_persisted`], here, rather than by a
+/// caller indexing the slice.
+pub static KINDS: &[Descriptor] = &[
+    Descriptor {
+        kind: ProviderKind("gmail"),
+        display_key: "provider.gmail",
+        authentication: Authentication::OAuth,
+        needs_manual_configuration: false,
+        profile: Some(sift_gmail::oauth::profile),
+        live: Live::Bearer {
+            api_host: sift_gmail::oauth::API_HOST,
+            connect: connect_gmail,
+        },
+        replay: replay_gmail,
+    },
+    Descriptor {
+        kind: ProviderKind("graph"),
+        display_key: "provider.graph",
+        authentication: Authentication::OAuth,
+        needs_manual_configuration: false,
+        profile: Some(sift_graph::oauth::profile),
+        live: Live::Bearer {
+            api_host: sift_graph::oauth::API_HOST,
+            connect: connect_graph,
+        },
+        replay: replay_graph,
+    },
+    // FR-1's JMAP account: a server the person names, so no fixed host and no OAuth client. It
+    // is last so the kinds before it keep their positions, which the legacy rule reads.
+    Descriptor {
+        kind: ProviderKind("jmap"),
+        display_key: "provider.jmap",
+        authentication: Authentication::Password,
+        // The address is the person's to type: it is the only way a self-hosted server is
+        // found, so the manual path is the flow rather than an alternative to it.
+        needs_manual_configuration: true,
+        profile: None,
+        live: Live::Server {
+            address: jmap_address,
+            connect: connect_jmap,
+        },
+        replay: replay_jmap,
+    },
+];
+
+/// The kind the container recorded for every real account before the kind itself was
+/// recorded.
+///
+/// Until a second provider existed an account was persisted as *a provider*, not as which one,
+/// and the only one there was is the first descriptor. A container written then is still
+/// opened now, so the value is resolved rather than refused — refusing would turn every
+/// existing account into one that cannot be reached, for a fact nobody lost.
+pub const LEGACY_PROVIDER_KIND: &str = "provider";
 
 fn connect_gmail(host: &str, access_token: &str) -> Connected {
     let api = sift_http::Https::to(host)?;
     Ok(Box::new(sift_gmail::Gmail::new(api, access_token)))
 }
 
+/// Unrecorded: boxed behind the adapter, nothing can read what the replay asked for, and a
+/// record kept anyway grows with every request for the life of the account (#89).
 fn replay_gmail() -> Box<dyn ErasedAdapter> {
-    Box::new(sift_gmail::Gmail::new(corpus::gmail(), "a-fixture-token"))
+    Box::new(sift_gmail::Gmail::new(
+        corpus::gmail().unrecorded(),
+        "a-fixture-token",
+    ))
+}
+
+fn connect_graph(host: &str, access_token: &str) -> Connected {
+    let api = sift_http::Https::to(host)?;
+    Ok(Box::new(sift_graph::Graph::new(api, access_token)))
+}
+
+/// Unrecorded, for the reason [`replay_gmail`] gives.
+fn replay_graph() -> Box<dyn ErasedAdapter> {
+    Box::new(sift_graph::Graph::new(
+        corpus::graph().unrecorded(),
+        "a-fixture-token",
+    ))
+}
+
+fn jmap_address(typed: &str) -> Result<String, String> {
+    sift_jmap::Origin::parse(typed)
+        .map(|origin| origin.to_string())
+        .map_err(str::to_owned)
+}
+
+/// The origin is parsed again from what the account recorded, and it is the one place the
+/// password may go: the transport is bound to it, and the adapter refuses anything that would
+/// send the credential elsewhere.
+fn connect_jmap(server: &str, username: &str, password: &str) -> Connected {
+    let origin = sift_jmap::Origin::parse(server).map_err(str::to_owned)?;
+    let api = sift_http::Https::to_named_server(&origin.host, origin.port)?;
+    Ok(Box::new(sift_jmap::Jmap::new(
+        api, origin, username, password,
+    )))
+}
+
+/// An adapter over the session discovery alone: it declares what a live JMAP account would,
+/// answers FR-1's check before an account is added, and nothing after it. JMAP's recorded
+/// mail exchanges live with its adapter's own tests, which assert on the request each answer
+/// is keyed to; nothing a shell is handed replays them.
+fn replay_jmap() -> Box<dyn ErasedAdapter> {
+    let origin = sift_jmap::Origin::parse("https://mail.example.test")
+        .unwrap_or_else(|_| unreachable!("a fixed, valid origin"));
+    Box::new(sift_jmap::Jmap::new(
+        corpus::jmap().unrecorded(),
+        origin,
+        "someone@example.test",
+        "a-fixture-password",
+    ))
 }
 
 /// Resolve a persisted kind.
@@ -165,6 +323,17 @@ fn replay_gmail() -> Box<dyn ErasedAdapter> {
 #[must_use]
 pub fn by_id(id: &str) -> Option<&'static Descriptor> {
     KINDS.iter().find(|d| d.kind.0 == id)
+}
+
+/// Resolve the kind an account row records, including the one written before kinds were.
+///
+/// See [`LEGACY_PROVIDER_KIND`]. Every other value resolves exactly as [`by_id`] does.
+#[must_use]
+pub fn by_persisted(id: &str) -> Option<&'static Descriptor> {
+    if id == LEGACY_PROVIDER_KIND {
+        return KINDS.first();
+    }
+    by_id(id)
 }
 
 #[cfg(test)]
@@ -219,5 +388,145 @@ mod tests {
         let d = by_id("gmail").expect("gmail is registered");
         let replayed = d.replayed();
         assert_eq!(replayed.capabilities(), &sift_gmail::capabilities());
+        let d = by_id("graph").expect("graph is registered");
+        assert_eq!(d.replayed().capabilities(), &sift_graph::capabilities());
+        let d = by_id("jmap").expect("jmap is registered");
+        assert_eq!(d.replayed().capabilities(), &sift_jmap::capabilities());
+    }
+
+    #[test]
+    fn a_replayed_server_answers_session_discovery() {
+        // FR-1's add flow discovers the session before saving an account; the replayed server
+        // has to answer it for a replayed add to succeed.
+        let jmap = by_id("jmap").expect("jmap is registered").replayed();
+        assert_eq!(
+            jmap.mailbox_address(),
+            Ok(None),
+            "the recorded session's user name is not an address"
+        );
+    }
+
+    #[test]
+    fn a_password_kind_takes_a_server_and_a_token_kind_does_not() {
+        // FR-1: JMAP is added by server address, user name and password, with no OAuth client.
+        let jmap = by_id("jmap").expect("jmap is registered");
+        assert_eq!(jmap.authentication, Authentication::Password);
+        assert!(jmap.profile().is_none());
+        assert!(jmap.needs_manual_configuration);
+        for d in KINDS {
+            match d.authentication {
+                Authentication::Password => {
+                    assert!(d.server_address("mail.example.test").is_ok(), "{}", d.kind);
+                    assert!(d.connect("a-token").is_err(), "{}", d.kind);
+                }
+                Authentication::OAuth => {
+                    assert!(d.server_address("mail.example.test").is_err(), "{}", d.kind);
+                    assert!(
+                        d.connect_to_server("https://mail.example.test", "u", "p")
+                            .is_err(),
+                        "{}",
+                        d.kind
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_server_address_is_https_and_is_recorded_in_one_form() {
+        // D-30 and the issue's settled decision: HTTPS only, and a plain `http` address is
+        // refused rather than upgraded behind the person's back.
+        let jmap = by_id("jmap").expect("jmap is registered");
+        assert_eq!(
+            jmap.server_address(" Mail.Example.Test/ "),
+            Ok("https://mail.example.test".to_owned())
+        );
+        assert_eq!(
+            jmap.server_address("https://mail.example.test:8443"),
+            Ok("https://mail.example.test:8443".to_owned())
+        );
+        for refused in [
+            "http://mail.example.test",
+            "https://someone@mail.example.test",
+            "https://mail.example.test/jmap",
+            "",
+        ] {
+            assert!(jmap.server_address(refused).is_err(), "{refused}");
+        }
+    }
+
+    #[test]
+    fn connecting_to_a_named_server_sends_nothing() {
+        // Building the adapter neither authenticates nor dials: the first operation does, on
+        // the worker, so adding the account never waits on the network.
+        let jmap = by_id("jmap").expect("jmap is registered");
+        let adapter = jmap
+            .connect_to_server("https://192.168.1.10:8443", "someone", "a-password")
+            .expect("built");
+        assert_eq!(adapter.capabilities(), &sift_jmap::capabilities());
+        assert_eq!(adapter.wire_bytes(), (0, 0));
+    }
+
+    #[test]
+    fn two_kinds_authorize_against_their_own_endpoints() {
+        // The token endpoint is what a refresh is sent to. Two kinds sharing one would send
+        // one provider's refresh token to the other.
+        let gmail = by_id("gmail")
+            .and_then(Descriptor::profile)
+            .expect("profile");
+        let graph = by_id("graph")
+            .and_then(Descriptor::profile)
+            .expect("profile");
+        assert_ne!(gmail.token, graph.token);
+        assert_ne!(gmail.authorize, graph.authorize);
+    }
+
+    #[test]
+    fn every_kind_is_distinct_and_so_is_every_display_key() {
+        for (i, a) in KINDS.iter().enumerate() {
+            for b in &KINDS[i + 1..] {
+                assert_ne!(a.kind, b.kind);
+                assert_ne!(a.display_key, b.display_key);
+            }
+        }
+    }
+
+    #[test]
+    fn an_account_recorded_before_kinds_were_resolves_to_the_first() {
+        assert_eq!(
+            by_persisted(LEGACY_PROVIDER_KIND).map(|d| d.kind),
+            KINDS.first().map(|d| d.kind)
+        );
+        assert!(
+            by_id(LEGACY_PROVIDER_KIND).is_none(),
+            "not a kind of its own"
+        );
+        assert_eq!(
+            by_persisted("graph").map(|d| d.kind.as_str()),
+            Some("graph")
+        );
+        assert!(by_persisted("a-provider-from-the-future").is_none());
+    }
+
+    #[test]
+    fn a_replayed_graph_account_walks_its_folders_and_its_inbox() {
+        // The recorded corpus is what a shell with no network is handed, so it has to answer
+        // the whole of what adding an account asks, in the order it asks it.
+        use sift_provider::adapter::{RemoteFolderId, SpecialUse};
+        let adapter = by_id("graph").expect("graph").replayed();
+        let folders = adapter.enumerate_folders().expect("folders");
+        let inbox = folders
+            .iter()
+            .find(|f| f.special_use == Some(SpecialUse::Inbox))
+            .expect("an inbox");
+        assert_eq!(inbox.id, RemoteFolderId("AAMk-inbox".into()));
+        let first = adapter.delta(&inbox.id, None).expect("page one");
+        assert!(first.more);
+        let second = adapter
+            .delta(&inbox.id, Some(&first.next))
+            .expect("page two");
+        assert!(!second.more);
+        let quiet = adapter.delta(&inbox.id, Some(&second.next)).expect("live");
+        assert!(quiet.changes.is_empty());
     }
 }

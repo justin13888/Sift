@@ -15,13 +15,14 @@ Consumer and organizational accounts share one code path.
 | Trash semantics | move to deleted items |
 | Permanent delete | supported |
 | Thread operations | native conversation identifier |
-| Junk reporting | native report — a report call distinct from the move to the junk folder |
+| Junk reporting | folder move only — the published API has no report call; see [Junk](#junk) |
 | Delta mechanism | delta link, per folder |
 | Push mechanism | poll only |
 | ID stability | **unstable on move** |
 | Server search | search over mail properties |
 | Maximum batch size | **unknown — plans conservatively pending [Q-9](../../open-questions.md)** |
 | Snippet source | provider-supplied |
+| Authentication verdict | **per message** — see *Authentication verdict* below |
 
 ## Delta
 
@@ -50,7 +51,88 @@ delete plus an arrival rather than joined on a guess.
 ## Special-use folders
 
 Resolved through stable well-known folder identifiers, never through localized display names. See FR-5 in
-[provider model](../provider-model.md).
+[provider model](../provider-model.md). The stable API's folder resource carries no well-known-name
+property, so the adapter resolves each well-known name by asking for the folder it denotes; a name the
+account does not have resolves to nothing, and FR-5's prompt-once applies.
+
+## Junk
+
+This row was first written as *native report*. Building the wire protocol found that the stable API binds
+no report action to a message: the report call exists only in the provider's preview surface, which is not
+supported for production use. So the declared value is **folder move only**, and per
+[D-40](../mutations.md) the account is offered a move to the junk folder labelled as a move, never a
+report that is secretly one. If the report call reaches the stable API, this row returns to *native
+report* by amendment.
+
+## Authentication verdict
+
+FR-28's verdict is the service's own `Authentication-Results`, which it writes **without an
+authserv-id** — so RFC 8601's rule of believing the header that names the account's server cannot be
+applied here, and [sender origin](../../rendering/sender-origin.md) takes a different one. Exchange Online
+**renames** every `Authentication-Results` a message arrives with to `Authentication-Results-Original`
+before it writes its own, so the one header left bearing the name is the service's. The adapter believes
+it only where it is the **only** one and carries **no** authserv-id; a second header bearing the name, or
+one naming a server, is no verdict.
+
+**How this was established.** The header blocks of a Microsoft 365 (Exchange Online) mailbox
+were read, about 3,500 messages, about 3,050 of them delivered from outside the organisation. Every inbound
+message carried exactly one `Authentication-Results`, always without an authserv-id; none carried two. About
+2,100 carried one to five `Authentication-Results-Original` headers, from the organisation's own filtering
+gateway, from senders' servers, and about a hundred with no identifier at all — so the rename reaches every
+header the message arrived with, whoever wrote it, not only those claiming the service's name. Most mail
+sent from inside the organisation carries the service's header too. An `ARC-Authentication-Results` naming
+`mx.microsoft.com` appeared on about 150 messages only, so it is not a general marker. **A personal Outlook.com mailbox has not been read**; it runs on the same
+service, and the rule fails closed if it differs, since two headers bearing the name are no verdict. The
+direction it cannot catch — a personal mailbox that neither renames nor stamps, delivering a sender's
+lone header — is the one QA on a personal account checks.
+
+**What it costs.** The header block cannot be narrowed to one header, and on this service it is about ten
+kilobytes before compression — several times the rest of the envelope. So the envelope fetch does not ask
+for it, and the adapter reads the verdict **one message at a time**, as a separate request for the block
+and the sender. That request is made **once**, wherever the body is fetched — at a message's first open,
+before its body renders, or beside a prefetched body — and what it said is stored; a body opened from the
+cache with none stored renders at once and has it read behind it (#269). A message whose body was never
+fetched stores no verdict, and its sender's origin stays null until it is. Every envelope this adapter returns says it did not ask, so a later refetch — a flag
+change, a search hit — leaves the stored verdict where it is, as
+[sender origin](../../rendering/sender-origin.md) requires.
+
+## Authorization
+
+A public client with PKCE and no secret, per [D-88](../../security/credentials.md), returning through
+Sift's own registered URI scheme under [D-36](../../security/credentials.md) — never a loopback,
+which NFR-24 forbids. The identity platform lets a mobile-and-desktop client name its own redirect, so
+unlike Gmail the scheme is not derived from the client identifier.
+
+**One authority serves both kinds of account.** The platform's *common* authority admits personal
+accounts and work or school accounts alike, and the platform decides which directory holds the one a
+person signs in with. Choosing an authority per account type would be the tenant branch D-12 forbids.
+
+**The scope set is three scopes, and it is permanent:**
+
+- the Graph resource's *read-write mail* permission — read, search, and every FR-13 intent this adapter
+  declares, including permanent delete. It carries no submission right: the platform puts sending behind
+  a permission of its own;
+- the Graph resource's *read the signed-in user's profile* permission — the only place the platform states
+  the mailbox's address, which [D-89](../accounts.md)'s duplicate warning and FR-4's narrowed revocation
+  read once, at sign-in. The mail permission does not reach the profile. Only the address fields are
+  asked for; the permission carries no mail and no submission right, and it is the one a new client
+  registration holds by default, so a directory that lets a person consent to the mail permission lets
+  them consent to this. A grant made before it joined the set refreshes as it was — a refresh names no
+  scope — and its address is unknown, which is the conservative answer;
+- *offline access* — the refresh token FR-2's silent refresh depends on. Without it the account stops
+  working an hour after it is added.
+
+No send permission is ever requested, and neither is a resource's *default* scope, which grants whatever
+the client registration statically lists and so would let a send permission added in a portal reach the
+consent screen without a code change. Both are declared to the profile as sending scopes, so asking for
+either fails a test rather than a review. Widening the set later forces the entire install base through
+re-consent, which is why D-88 calls it a minimum.
+
+The authorization asks the platform to show its account chooser, because the browser session is shared
+and a person adding a second mailbox would otherwise be handed straight back as the first.
+
+**Revocation is not offered.** The platform has no endpoint for a public client to revoke its own grant,
+so FR-4's erasure — which is local and provable — is the whole of removal on this provider.
 
 ## Client
 

@@ -13,6 +13,17 @@ pub enum OpenError {
     /// The sealing layer refused. Distinct from a SQL error because the answer is different:
     /// a file that does not authenticate is discarded and resynced, never repaired.
     Sealing(String),
+    /// Pages of a file are sealed under a key this open was not given.
+    ///
+    /// **Recognised, not corrupt** — D-76's key identifier exists for this. The files name
+    /// the key they need and it is not held: destroyed with the account, or retired before the
+    /// last page under it was re-sealed. Distinct from [`Sealing`](Self::Sealing) because it
+    /// is a statement about a key, not about the integrity of the bytes.
+    KeyNotHeld {
+        key_id: sift_crypto::page::KeyId,
+        /// How many sealed units carry it.
+        pages: u64,
+    },
 }
 
 impl From<rusqlite::Error> for OpenError {
@@ -32,6 +43,10 @@ impl core::fmt::Display for OpenError {
             Self::Schema(e) => write!(f, "{e}"),
             Self::Sql(e) => write!(f, "{e}"),
             Self::Sealing(e) => write!(f, "{e}"),
+            Self::KeyNotHeld { pages, .. } => write!(
+                f,
+                "{pages} sealed pages are under a key this installation no longer holds"
+            ),
         }
     }
 }
@@ -87,25 +102,29 @@ impl Account {
     }
 
     fn finish(store: Connection, journal: Connection, id: AccountId) -> Result<Self, OpenError> {
+        // Before anything reads or writes a message: the full-text table is kept by triggers on
+        // the message row, and it cannot be touched on a connection that does not know its
+        // tokenizer — including by the migration that creates it.
+        crate::text::register(&store)?;
         let store_version = schema::version_of(&store)?;
         let journal_version = schema::version_of(&journal)?;
 
         // A fresh account is both halves at zero. One at zero and the other not is a
         // half-created account, and it is a disagreement like any other.
+        //
+        // Created at version 1 and carried forward by the same chain an existing account
+        // takes, so a fresh account and a migrated one cannot differ.
         if store_version == 0 && journal_version == 0 {
-            schema::create(&store, STORE_SCHEMA_V1, schema::CURRENT_VERSION)?;
-            schema::create(&journal, JOURNAL_SCHEMA_V1, schema::CURRENT_VERSION)?;
+            schema::create(&store, STORE_SCHEMA_V1, 1)?;
+            schema::create(&journal, JOURNAL_SCHEMA_V1, 1)?;
+            schema::migrate(&store, &journal, 1)?;
             return Ok(Self { store, journal, id });
         }
 
         match admit_pair(store_version, journal_version)? {
             Migration::None => {}
-            Migration::Forward { from } => {
-                // Forward-only, ordered, and both halves together. There is nothing to do at
-                // version 1; the arm exists so that the first real migration has a place
-                // rather than a redesign.
-                let _ = from;
-            }
+            // Forward-only, ordered, and both halves together.
+            Migration::Forward { from } => schema::migrate(&store, &journal, from)?,
         }
         Ok(Self { store, journal, id })
     }
@@ -129,21 +148,123 @@ impl Account {
         id: AccountId,
         owner_key: &[u8; 32],
     ) -> Result<Self, OpenError> {
+        Self::open_sealed_rotating(paths, id, owner_key, None)
+    }
+
+    /// Open an account part-way through D-22's lazy key rotation: `owner_key` is the current
+    /// account key and `retiring` the one being retired, if any.
+    ///
+    /// Files still under the retiring key begin their rotation at their first write, and from
+    /// then on every page is re-sealed under the current key as the engine writes it. Pages not
+    /// yet rewritten stay readable under the retiring key. [`retiring_pages`](Self::retiring_pages)
+    /// is how the caller learns when none is left and the retiring key may be destroyed.
+    ///
+    /// Before anything is opened, each file's header is checked for a key it names that this
+    /// open was not given. Where one names a key that still carries pages, the open is refused
+    /// with [`OpenError::KeyNotHeld`] — recognised, rather than surfacing later as a page that
+    /// fails to read.
+    ///
+    /// # Errors
+    /// As [`open_sealed`](Self::open_sealed), and [`OpenError::KeyNotHeld`] as above.
+    pub fn open_sealed_rotating(
+        paths: &AccountPaths,
+        id: AccountId,
+        owner_key: &[u8; 32],
+        retiring: Option<&[u8; 32]>,
+    ) -> Result<Self, OpenError> {
         crate::vfs::register().map_err(OpenError::Sealing)?;
-        crate::vfs::present_key(
-            &paths.store,
-            derive::file_key(owner_key, derive::Role::Store),
-            derive::file_key_id(owner_key, derive::Role::Store),
-        );
-        crate::vfs::present_key(
-            &paths.journal,
-            derive::file_key(owner_key, derive::Role::Journal),
-            derive::file_key_id(owner_key, derive::Role::Journal),
-        );
+        for (path, role) in Self::sealed_files(paths) {
+            let held = [
+                Some(derive::file_key_id(owner_key, role)),
+                retiring.map(|k| derive::file_key_id(k, role)),
+            ];
+            Self::refuse_unheld(path, &held)?;
+        }
+        for (path, role) in Self::sealed_files(paths) {
+            let key = derive::file_key(owner_key, role);
+            let key_id = derive::file_key_id(owner_key, role);
+            match retiring {
+                Some(old) => crate::vfs::present_rotating_key(
+                    path,
+                    key,
+                    key_id,
+                    derive::file_key(old, role),
+                    derive::file_key_id(old, role),
+                ),
+                None => crate::vfs::present_key(path, key, key_id),
+            }
+        }
         let opened = Self::open_through(paths, id, Some(crate::vfs::VFS_NAME));
         crate::vfs::withdraw_key(&paths.store);
         crate::vfs::withdraw_key(&paths.journal);
         opened
+    }
+
+    /// How many sealed pages of an account's files are still under `retiring`, the account key
+    /// being retired.
+    ///
+    /// D-22: the old key is destroyed only when this is zero. It reads every page's counter and
+    /// decrypts nothing. The account MUST be closed, so the count is of what is durable rather
+    /// than of what the engine is part-way through writing.
+    ///
+    /// # Errors
+    /// A file could not be read.
+    pub fn retiring_pages(paths: &AccountPaths, retiring: &[u8; 32]) -> std::io::Result<u64> {
+        let mut total = 0;
+        for (path, role) in Self::sealed_files(paths) {
+            let id = derive::file_key_id(retiring, role);
+            total += crate::vfs::generations(path)?
+                .get(&id)
+                .copied()
+                .unwrap_or(0);
+        }
+        Ok(total)
+    }
+
+    /// Strike the retired account key from both files' headers, once no page carries it — the
+    /// step before the key itself is destroyed. The account MUST be closed.
+    ///
+    /// # Errors
+    /// A page still carries it, or a file could not be read or written.
+    pub fn forget_retired(paths: &AccountPaths, retired: &[u8; 32]) -> std::io::Result<()> {
+        for (path, role) in Self::sealed_files(paths) {
+            crate::vfs::forget_retired(path, derive::file_key_id(retired, role))?;
+        }
+        Ok(())
+    }
+
+    const fn sealed_files(paths: &AccountPaths) -> [(&PathBuf, derive::Role); 2] {
+        [
+            (&paths.store, derive::Role::Store),
+            (&paths.journal, derive::Role::Journal),
+        ]
+    }
+
+    /// Refuse a file whose header names a key not in `held` while pages still carry it.
+    ///
+    /// The header read is one per file and needs no key; the page count behind it is paid only
+    /// when a header names something unheld.
+    fn refuse_unheld(
+        path: &Path,
+        held: &[Option<sift_crypto::page::KeyId>],
+    ) -> Result<(), OpenError> {
+        let io = |e: std::io::Error| OpenError::Sealing(format!("{}: {e}", path.display()));
+        let named = crate::vfs::headers(path)
+            .map_err(io)?
+            .into_iter()
+            .flat_map(|h| std::iter::once(h.key_id).chain(h.retiring.map(|r| r.key_id)));
+        let unheld: Vec<_> = named.filter(|id| !held.contains(&Some(*id))).collect();
+        if unheld.is_empty() {
+            return Ok(());
+        }
+        let counts = crate::vfs::generations(path).map_err(io)?;
+        for key_id in unheld {
+            let pages = counts.get(&key_id).copied().unwrap_or(0);
+            if pages > 0 {
+                return Err(OpenError::KeyNotHeld { key_id, pages });
+            }
+        }
+        Ok(())
     }
 
     fn open_through(
@@ -301,7 +422,7 @@ mod tests {
         // Migrate one half and not the other, which is what a crash mid-migration leaves.
         let store = Connection::open(&p.store).expect("open store");
         store
-            .pragma_update(None, "user_version", 2i64)
+            .pragma_update(None, "user_version", i64::from(schema::CURRENT_VERSION) + 1)
             .expect("bump");
         drop(store);
 
@@ -409,5 +530,348 @@ mod tests {
             )
             .expect("query");
         assert_eq!(pending, 1);
+    }
+
+    /// The query plan SQLite chooses for `sql`, flattened.
+    fn plan(conn: &Connection, sql: &str) -> String {
+        let mut stmt = conn
+            .prepare(&format!("EXPLAIN QUERY PLAN {sql}"))
+            .expect("explain");
+        stmt.query_map(["x"], |r| r.get::<_, String>(3))
+            .expect("plan")
+            .collect::<Result<Vec<_>, _>>()
+            .expect("rows")
+            .join("; ")
+    }
+
+    #[test]
+    fn the_lookups_ingest_makes_per_message_are_indexed() {
+        // Sync resolves every change in a page by provider identifier and every threaded
+        // envelope by conversation identifier. Unindexed, each was a scan of the whole table
+        // beneath the page-decryption layer, and a first sync cost the square of the mailbox.
+        // These are the statements ingest issues, verbatim.
+        let s = Scratch::new("lookups");
+        let a = Account::open(&s.paths(), AccountId::from_u128(1)).expect("open");
+        for (sql, index) in [
+            (
+                "SELECT id FROM message WHERE remote_id = ?1",
+                "message_remote",
+            ),
+            (
+                "SELECT 1 FROM message WHERE remote_id = ?1",
+                "message_remote",
+            ),
+            (
+                "SELECT id FROM thread WHERE remote_thread_id = ?1",
+                "thread_remote",
+            ),
+        ] {
+            let chosen = plan(&a.store, sql);
+            assert!(
+                chosen.contains(index),
+                "`{sql}` does not use {index}: {chosen}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_held_departures_a_sync_round_settles_are_found_without_a_scan() {
+        // D-44: every sync round of an account whose identifiers do not survive a move looks
+        // for its held departures, which are marked by an absent provider identifier. The
+        // statement is the one sift-sync's settle prepares, shared through the schema module,
+        // so a change to it is planned here.
+        let s = Scratch::new("held");
+        let a = Account::open(&s.paths(), AccountId::from_u128(1)).expect("open");
+        let mut stmt = a
+            .store
+            .prepare(&format!(
+                "EXPLAIN QUERY PLAN {}",
+                crate::schema::HELD_DEPARTURES
+            ))
+            .expect("explain");
+        let chosen = stmt
+            .query_map([], |r| r.get::<_, String>(3))
+            .expect("plan")
+            .collect::<Result<Vec<_>, _>>()
+            .expect("rows")
+            .join("; ");
+        assert!(
+            chosen.contains("message_held") && !chosen.contains("SCAN m"),
+            "the settle scans the message table: {chosen}"
+        );
+    }
+
+    #[test]
+    fn a_version_one_account_is_carried_forward_with_its_mail() {
+        // The migration fixture packaging.md asks for: an account exactly as a version-1
+        // build wrote it, holding a message, opened by this build.
+        let s = Scratch::new("v1");
+        let p = s.paths();
+        {
+            let store = Connection::open(&p.store).expect("store");
+            let journal = Connection::open(&p.journal).expect("journal");
+            schema::create(&store, STORE_SCHEMA_V1, 1).expect("v1 store");
+            schema::create(&journal, JOURNAL_SCHEMA_V1, 1).expect("v1 journal");
+            store
+                .execute(
+                    "INSERT INTO message (id, remote_id, fallback_digest, digest_rule_version,
+                                          received_at_millis, sender, recipients, provenance)
+                     VALUES (X'01', 'kept', X'00', 1, 0, '', '', 'Delivered')",
+                    [],
+                )
+                .expect("a version-1 message");
+        }
+
+        let a = Account::open(&p, AccountId::from_u128(1)).expect("migrate");
+        for (name, conn) in [("store", &a.store), ("journal", &a.journal)] {
+            assert_eq!(
+                schema::version_of(conn).expect("version"),
+                schema::CURRENT_VERSION,
+                "the {name} was not carried forward"
+            );
+        }
+        let kept: i64 = a
+            .store
+            .query_row(
+                "SELECT count(*) FROM message WHERE remote_id = 'kept'",
+                [],
+                |r| r.get(0),
+            )
+            .expect("query");
+        assert_eq!(kept, 1, "the migration lost mail");
+        assert!(
+            plan(&a.store, "SELECT id FROM message WHERE remote_id = ?1")
+                .contains("message_remote")
+        );
+
+        // And it is idempotent across a reopen: nothing runs twice.
+        drop(a);
+        Account::open(&p, AccountId::from_u128(1)).expect("reopen at the current version");
+    }
+
+    #[test]
+    fn a_migration_whose_store_step_fails_resumes_on_the_next_open() {
+        // NFR-48 and D-32: an ordinary failure during an upgrade — here the store's index build
+        // refused, as a full disk or an I/O error would — must not cost the account a resync.
+        // Journal first, so the failure leaves the journal one version ahead of the store.
+        let s = Scratch::new("interrupted");
+        let p = s.paths();
+        {
+            let store = Connection::open(&p.store).expect("store");
+            let journal = Connection::open(&p.journal).expect("journal");
+            schema::create(&store, STORE_SCHEMA_V1, 1).expect("v1 store");
+            schema::create(&journal, JOURNAL_SCHEMA_V1, 1).expect("v1 journal");
+            store
+                .execute(
+                    "INSERT INTO message (id, remote_id, fallback_digest, digest_rule_version,
+                                          received_at_millis, sender, recipients, provenance)
+                     VALUES (X'01', 'kept', X'00', 1, 0, '', '', 'Delivered')",
+                    [],
+                )
+                .expect("a version-1 message");
+            // An object in the name the store's step creates makes that step fail.
+            store
+                .execute_batch("CREATE TABLE message_remote (x INTEGER) STRICT;")
+                .expect("obstruction");
+        }
+
+        assert!(
+            matches!(
+                Account::open(&p, AccountId::from_u128(1)),
+                Err(OpenError::Sql(_))
+            ),
+            "the obstructed store step did not fail"
+        );
+        let stamp = |f: &std::path::Path| {
+            schema::version_of(&Connection::open(f).expect("open")).expect("version")
+        };
+        // Stopped at version 2's step: the journal took it, the store did not.
+        assert_eq!(stamp(&p.journal), 2);
+        assert_eq!(stamp(&p.store), 1);
+
+        // The cause clears, as a disk that frees space does. The next open finishes the step.
+        Connection::open(&p.store)
+            .expect("store")
+            .execute_batch("DROP TABLE message_remote;")
+            .expect("clear");
+        let a = Account::open(&p, AccountId::from_u128(1)).expect("resumed");
+        for (name, conn) in [("store", &a.store), ("journal", &a.journal)] {
+            assert_eq!(
+                schema::version_of(conn).expect("version"),
+                schema::CURRENT_VERSION,
+                "the {name} was not carried forward"
+            );
+        }
+        let kept: i64 = a
+            .store
+            .query_row(
+                "SELECT count(*) FROM message WHERE remote_id = 'kept'",
+                [],
+                |r| r.get(0),
+            )
+            .expect("query");
+        assert_eq!(kept, 1, "the resumed migration lost mail");
+        assert!(
+            plan(&a.store, "SELECT id FROM message WHERE remote_id = ?1")
+                .contains("message_remote")
+        );
+    }
+
+    /// Messages the full-text index returns for `expression`, by provider identifier.
+    fn found(conn: &Connection, expression: &str) -> Vec<String> {
+        let mut stmt = conn
+            .prepare(
+                "SELECT m.remote_id FROM message_text t
+                 JOIN message_text_key k ON k.docid = t.rowid
+                 JOIN message m ON m.id = k.message_id
+                 WHERE message_text MATCH ?1 ORDER BY m.remote_id",
+            )
+            .expect("prepare");
+        stmt.query_map([expression], |r| r.get(0))
+            .expect("query")
+            .collect::<Result<_, _>>()
+            .expect("rows")
+    }
+
+    fn insert(conn: &Connection, key: u8, remote: &str, subject: &str, recipients: &str) {
+        conn.execute(
+            "INSERT INTO message (id, remote_id, fallback_digest, digest_rule_version,
+                                  received_at_millis, sender, recipients, subject, provenance)
+             VALUES (?1, ?2, X'00', 1, 0, 'alice@example.test', ?3, ?4, 'Delivered')",
+            rusqlite::params![vec![key; 16], remote, recipients, subject],
+        )
+        .expect("insert");
+    }
+
+    #[test]
+    fn mail_already_held_is_indexed_by_the_migration_that_creates_the_index() {
+        // An account upgraded from a build with no index must not search as if it were empty:
+        // a result list that looks like a mailbox with no such message is the failure FR-19
+        // search exists to avoid.
+        let s = Scratch::new("v2-to-index");
+        let p = s.paths();
+        {
+            let store = Connection::open(&p.store).expect("store");
+            let journal = Connection::open(&p.journal).expect("journal");
+            schema::create(&store, STORE_SCHEMA_V1, 1).expect("v1 store");
+            schema::create(&journal, JOURNAL_SCHEMA_V1, 1).expect("v1 journal");
+            schema::migrate_to(&store, &journal, 1, 2).expect("v2");
+            insert(&store, 1, "old", "Quarterly figures", "bob@example.test");
+        }
+        let a = Account::open(&p, AccountId::from_u128(1)).expect("migrate");
+        assert_eq!(found(&a.store, "\"quarterly\""), vec!["old"]);
+        assert_eq!(found(&a.store, "{recipients} : \"bob\""), vec!["old"]);
+    }
+
+    #[test]
+    fn an_index_entry_lives_and_dies_with_its_message_row() {
+        // D-5's no-drift argument and NFR-52's one unit: whatever writes the row writes the
+        // entry, in the same transaction, and a deleted message takes its text with it.
+        let s = Scratch::new("index-lifecycle");
+        let a = Account::open(&s.paths(), AccountId::from_u128(1)).expect("open");
+        insert(&a.store, 1, "one", "Lunch on Friday", "");
+        insert(&a.store, 2, "two", "Invoice", "");
+        assert_eq!(found(&a.store, "\"lunch\""), vec!["one"]);
+
+        // Body text arrives at first fetch, into the entry the row already has.
+        a.store
+            .execute(
+                "UPDATE message_text SET body = 'the tapas place'
+                 WHERE rowid = (SELECT docid FROM message_text_key WHERE message_id = ?1)",
+                [vec![1u8; 16]],
+            )
+            .expect("body");
+        assert_eq!(found(&a.store, "\"tapas place\""), vec!["one"]);
+
+        // An envelope rewritten by a later sync keeps the body it did not mention.
+        a.store
+            .execute(
+                "UPDATE message SET subject = 'Lunch moved to Monday' WHERE remote_id = 'one'",
+                [],
+            )
+            .expect("update");
+        assert_eq!(found(&a.store, "\"monday\""), vec!["one"]);
+        assert!(
+            found(&a.store, "\"friday\"").is_empty(),
+            "the old subject is still indexed"
+        );
+        assert_eq!(found(&a.store, "\"tapas\""), vec!["one"]);
+
+        a.store
+            .execute("DELETE FROM message WHERE remote_id = 'one'", [])
+            .expect("delete");
+        assert!(
+            found(&a.store, "\"tapas\"").is_empty(),
+            "the deleted message's body is still found"
+        );
+        let orphans: i64 = a
+            .store
+            .query_row(
+                "SELECT (SELECT count(*) FROM message_text) + (SELECT count(*) FROM message_text_key)",
+                [],
+                |r| r.get(0),
+            )
+            .expect("count");
+        assert_eq!(orphans, 2, "the index holds more than the one message left");
+    }
+
+    #[test]
+    fn a_version_four_account_gains_a_body_cache_that_goes_with_its_messages() {
+        // NFR-48: the step to version 5 keeps the mail already held, and NFR-52's eviction of
+        // an envelope takes its cached body with it rather than leaving bytes nothing names.
+        let s = Scratch::new("v4-to-body-cache");
+        let p = s.paths();
+        {
+            let store = Connection::open(&p.store).expect("store");
+            let journal = Connection::open(&p.journal).expect("journal");
+            schema::create(&store, STORE_SCHEMA_V1, 1).expect("v1 store");
+            schema::create(&journal, JOURNAL_SCHEMA_V1, 1).expect("v1 journal");
+            crate::text::register(&store).expect("tokenizer");
+            schema::migrate_to(&store, &journal, 1, 4).expect("v4");
+            insert(&store, 1, "old", "Kept across the step", "");
+        }
+        let a = Account::open(&p, AccountId::from_u128(1)).expect("migrate");
+        assert_eq!(schema::version_of(&a.store).expect("version"), 5);
+        a.store
+            .execute(
+                "INSERT INTO body_cache (message_id, bytes, stored_millis, opened_millis,
+                                         structure, parts)
+                 VALUES (?1, 3, 0, 0, X'01', X'01')",
+                [vec![1u8; 16]],
+            )
+            .expect("a cached body for the migrated message");
+        a.store
+            .execute("DELETE FROM message WHERE remote_id = 'old'", [])
+            .expect("evicted");
+        let left: i64 = a
+            .store
+            .query_row("SELECT count(*) FROM body_cache", [], |r| r.get(0))
+            .expect("count");
+        assert_eq!(left, 0, "a body outlived its message");
+    }
+
+    #[test]
+    fn a_fresh_account_and_a_migrated_one_have_the_same_schema() {
+        let objects = |conn: &Connection| -> Vec<String> {
+            let mut stmt = conn
+                .prepare("SELECT type || ' ' || name FROM sqlite_master ORDER BY 1")
+                .expect("prepare");
+            stmt.query_map([], |r| r.get(0))
+                .expect("query")
+                .collect::<Result<_, _>>()
+                .expect("rows")
+        };
+        let fresh = Scratch::new("fresh-schema");
+        let migrated = Scratch::new("migrated-schema");
+        {
+            let store = Connection::open(&migrated.paths().store).expect("store");
+            let journal = Connection::open(&migrated.paths().journal).expect("journal");
+            schema::create(&store, STORE_SCHEMA_V1, 1).expect("v1 store");
+            schema::create(&journal, JOURNAL_SCHEMA_V1, 1).expect("v1 journal");
+        }
+        let f = Account::open(&fresh.paths(), AccountId::from_u128(1)).expect("fresh");
+        let m = Account::open(&migrated.paths(), AccountId::from_u128(1)).expect("migrated");
+        assert_eq!(objects(&f.store), objects(&m.store));
+        assert_eq!(objects(&f.journal), objects(&m.journal));
     }
 }

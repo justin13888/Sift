@@ -120,7 +120,7 @@ impl Staged {
 /// discoverable by anyone holding the file, which is the confirmation attack D-43 closes.
 ///
 /// The fan-out depth is **fixed at first release**, because the on-disk layout is published
-/// in the Cask uninstall stanza and changing it breaks uninstall for existing users.
+/// in the Cask zap stanza and changing it breaks zap cleanup for existing users.
 #[must_use]
 pub fn path_of(address: &ContentAddress) -> String {
     address.path()
@@ -137,7 +137,9 @@ pub fn path_of(address: &ContentAddress) -> String {
 /// assumed away.** A silent absence is a user believing they have a protection they do not.
 ///
 /// NFR-49 is additionally verified on **both macOS channels rather than once**, because the
-/// mechanism differs between a sandboxed and an unsandboxed build.
+/// mechanism differs between a sandboxed and an unsandboxed build. The macOS shell therefore
+/// applies the marking itself after each save (`Provenance.swift`) rather than relying on the
+/// sandbox, and `mise run keychain-access-probe` checks it on the Developer ID bundle.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Provenance {
     /// Marked as coming from an untrusted source.

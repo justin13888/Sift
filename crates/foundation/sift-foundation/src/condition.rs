@@ -55,6 +55,25 @@ pub enum AccountCondition {
     /// Cumulative usage reached FR-36's cap. Clears when the accounting period rolls over
     /// or the cap is raised.
     PausedByDataCap,
+    /// The account's server could not be reached on several consecutive syncs while the
+    /// network path was up — L-37's count of transport failures: a name that did not resolve,
+    /// no address that answered, a connection refused or timed out.
+    ///
+    /// **Per account, and not offline.** Offline is the network's, shared by every account,
+    /// and stays outside this set (D-49); this is one server out of reach while the rest of
+    /// the network works — a host only a VPN resolves, a mistyped name, a server that is down.
+    /// Cleared by the next exchange the server answers.
+    ServerUnreachable,
+    /// The account's server answered and refused it access, non-transiently, for a reason
+    /// that holds for the whole account — the provider's API turned off for the application
+    /// Sift signs in as, or a refusal by policy. Nothing syncs until someone outside Sift
+    /// changes something.
+    ///
+    /// **Not a refused credential.** The credential was accepted; what it reaches was not
+    /// opened to it. A grant that does not cover mail — a permission declined at consent — is
+    /// [`NeedsAuthentication`](Self::NeedsAuthentication) instead, because signing in again
+    /// is its remedy. Cleared by the next sync that succeeds.
+    AccessRefused,
     /// A cursor invalidation is being recovered under NFR-18, or an initial backfill is
     /// still running under D-53.
     ///
@@ -80,6 +99,8 @@ impl AccountCondition {
         Self::StorageUnavailable,
         Self::PausedByUser,
         Self::PausedByDataCap,
+        Self::ServerUnreachable,
+        Self::AccessRefused,
         Self::Recovering,
         Self::Degraded,
         Self::Attention,
@@ -119,6 +140,8 @@ impl AccountCondition {
             Self::StorageUnavailable => "storage-unavailable",
             Self::PausedByUser => "paused-by-user",
             Self::PausedByDataCap => "paused-by-data-cap",
+            Self::ServerUnreachable => "server-unreachable",
+            Self::AccessRefused => "access-refused",
             Self::Recovering => "recovering",
             Self::Degraded => "degraded",
             Self::Attention => "attention",
@@ -261,10 +284,10 @@ mod tests {
     use std::collections::BTreeSet;
 
     #[test]
-    fn there_are_eight_account_conditions() {
-        assert_eq!(AccountCondition::ALL.len(), 8);
+    fn there_are_ten_account_conditions() {
+        assert_eq!(AccountCondition::ALL.len(), 10);
         let names: BTreeSet<&str> = AccountCondition::ALL.iter().map(|c| c.name()).collect();
-        assert_eq!(names.len(), 8, "two conditions share a name");
+        assert_eq!(names.len(), 10, "two conditions share a name");
     }
 
     #[test]
@@ -288,6 +311,44 @@ mod tests {
             AccountCondition::resolve(&[Degraded, PausedByDataCap]),
             PausedByDataCap
         );
+    }
+
+    #[test]
+    fn an_unreachable_server_is_below_the_pauses_and_above_progress_and_degradation() {
+        use AccountCondition::{Degraded, PausedByUser, Recovering, ServerUnreachable};
+        // Paused, nothing is asked of the server, so whether it answers is beside the point.
+        assert_eq!(
+            AccountCondition::resolve(&[ServerUnreachable, PausedByUser]),
+            PausedByUser
+        );
+        // A backfill that cannot reach its server is not progress.
+        assert_eq!(
+            AccountCondition::resolve(&[Recovering, ServerUnreachable]),
+            ServerUnreachable
+        );
+        assert_eq!(
+            AccountCondition::resolve(&[Degraded, ServerUnreachable]),
+            ServerUnreachable
+        );
+    }
+
+    #[test]
+    fn a_refused_account_is_below_the_pauses_and_above_progress_and_degradation() {
+        use AccountCondition::{AccessRefused, Degraded, PausedByUser, Recovering};
+        assert_eq!(
+            AccountCondition::resolve(&[AccessRefused, PausedByUser]),
+            PausedByUser
+        );
+        // A backfill the server refuses is not progress.
+        assert_eq!(
+            AccountCondition::resolve(&[Recovering, AccessRefused]),
+            AccessRefused
+        );
+        assert_eq!(
+            AccountCondition::resolve(&[Degraded, AccessRefused]),
+            AccessRefused
+        );
+        assert!(AccessRefused.asks_something_of_the_user());
     }
 
     #[test]

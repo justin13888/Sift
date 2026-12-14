@@ -5,7 +5,44 @@
 //! action identifiers a shell would use — no test-only entry points, and nothing reaching
 //! past the register into the crates beneath it.
 
+use std::path::{Path, PathBuf};
 use std::process::Command;
+
+/// A temporary directory, removed when dropped — on success and on panic alike (#137).
+struct Scratch(PathBuf);
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+impl std::ops::Deref for Scratch {
+    type Target = Path;
+    fn deref(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl AsRef<Path> for Scratch {
+    fn as_ref(&self) -> &Path {
+        &self.0
+    }
+}
+
+/// A fresh directory named for `prefix`, this process, and the moment it was made.
+fn scratch(prefix: &str) -> Scratch {
+    let d = std::env::temp_dir().join(format!(
+        "{prefix}-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or_default()
+    ));
+    std::fs::create_dir_all(&d).expect("scratch");
+    Scratch(d)
+}
 
 /// Run a session and return its transcript.
 fn session(commands: &[&str]) -> String {
@@ -1158,15 +1195,7 @@ fn a_sender_supplied_name_never_becomes_the_path_it_is_written_under() {
 /// planning verb is asserted to write nothing.
 #[test]
 fn the_final_path_is_shown_before_anything_is_written() {
-    let directory = std::env::temp_dir().join(format!(
-        "sift-save-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_nanos())
-            .unwrap_or_default()
-    ));
-    std::fs::create_dir_all(&directory).expect("a directory to save into");
+    let directory = scratch("sift-save");
     let plan = format!("save #3 2 {}", directory.display());
 
     let mut cmds = hostile();
@@ -1180,7 +1209,6 @@ fn the_final_path_is_shown_before_anything_is_written() {
         0,
         "planning wrote a file: {out}"
     );
-    std::fs::remove_dir_all(&directory).ok();
 }
 
 /// "An existing file MUST NOT be overwritten." Held by `create_new` rather than by a check,
@@ -1188,15 +1216,7 @@ fn the_final_path_is_shown_before_anything_is_written() {
 /// one somebody cared about.
 #[test]
 fn saving_twice_writes_twice_and_overwrites_nothing() {
-    let directory = std::env::temp_dir().join(format!(
-        "sift-save-twice-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_nanos())
-            .unwrap_or_default()
-    ));
-    std::fs::create_dir_all(&directory).expect("a directory to save into");
+    let directory = scratch("sift-save-twice");
     let write = format!("save #3 2 {} write", directory.display());
 
     let mut cmds = hostile();
@@ -1214,22 +1234,13 @@ fn saving_twice_writes_twice_and_overwrites_nothing() {
         written.iter().any(|n| n == "invoicefdp (2).exe"),
         "the suffix goes before the extension, or the file opens with the wrong application: {written:?}"
     );
-    std::fs::remove_dir_all(&directory).ok();
 }
 
 /// The bytes are a PE header under a `.pdf` type. All three of FR-10's sources now disagree,
 /// and the fourth — the content — is the one that settles it.
 #[test]
 fn the_content_is_the_last_source_and_it_only_exists_once_the_bytes_are_here() {
-    let directory = std::env::temp_dir().join(format!(
-        "sift-save-sniff-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_nanos())
-            .unwrap_or_default()
-    ));
-    std::fs::create_dir_all(&directory).expect("a directory to save into");
+    let directory = scratch("sift-save-sniff");
     let write = format!("save #3 2 {} write", directory.display());
 
     let mut cmds = hostile();
@@ -1243,7 +1254,6 @@ fn the_content_is_the_last_source_and_it_only_exists_once_the_bytes_are_here() {
         Some(b"MZ".as_slice()),
         "the bytes are what the sniff saw"
     );
-    std::fs::remove_dir_all(&directory).ok();
 }
 
 // ---------------------------------------------------------------------------------------
@@ -1423,7 +1433,20 @@ fn a_caveat_appears_only_for_the_query_it_is_about() {
     cmds.push("search is:unread");
     let out = session(&cmds);
     assert!(!out.contains("has:attachment"), "{out}");
-    assert!(!out.contains("Message bodies are not searched"), "{out}");
+    assert!(!out.contains("Message bodies are searched only"), "{out}");
+}
+
+/// D-81's consequence is stated under a query that searches text: bodies enter the index when
+/// a message is first opened, so the bodies of unopened mail were not searched.
+#[test]
+fn a_text_search_says_which_bodies_it_covered() {
+    let mut cmds = hostile();
+    cmds.push("search receipt");
+    let out = session(&cmds);
+    assert!(
+        out.contains("Message bodies are searched only for messages you have opened"),
+        "{out}"
+    );
 }
 
 /// FR-5: a folder matches on its semantic use, which means the same thing in every locale,
@@ -1436,12 +1459,88 @@ fn a_folder_is_matched_semantically_rather_than_by_a_localised_name() {
     assert!(out.contains("A receipt"), "{out}");
 }
 
-/// FR-21's label. Nothing delegates yet, and the transcript says so rather than leaving the
-/// absence of server results to imply it.
+/// #24: a relevance judgement names the hit by the number `search` printed, and is written
+/// keyed on the provider's identifier — never on the local identity a resync would replace.
+#[test]
+fn a_relevance_judgement_is_recorded_against_the_hit_the_search_numbered() {
+    let dir = scratch("sift-harness-relevance");
+    let file = dir.join("corpus.tsv");
+    let record = format!("relevance record {} #1 receipt", file.display());
+
+    let mut cmds = hostile();
+    cmds.extend(["search receipt", record.as_str()]);
+    let out = session(&cmds);
+    assert!(out.contains("  #1 [local]"), "{out}");
+    assert!(out.contains("recorded: `receipt` sought"), "{out}");
+
+    let written = std::fs::read_to_string(&file).expect("the corpus was written");
+    let mut lines = written.lines();
+    assert_eq!(lines.next(), Some("# sift relevance corpus v1"));
+    let fields: Vec<&str> = lines.next().expect("one judgement").split('\t').collect();
+    assert_eq!(fields.len(), 4, "{written}");
+    assert_eq!(fields[0], "mail");
+    assert_ne!(
+        fields[1], "-",
+        "no provider identifier was recorded: {written}"
+    );
+    assert_eq!(fields[3], "receipt");
+}
+
+/// #24: the recording recipe quotes each command whole, so no shell expands its `~`; the
+/// harness reads it as the home directory itself.
+#[test]
+fn a_relevance_corpus_under_tilde_is_written_to_the_home_directory() {
+    let home = scratch("sift-harness-home");
+    let mut cmds = hostile();
+    cmds.push("relevance record ~/corpus.tsv #1 receipt");
+    let out = Command::new(env!("CARGO_BIN_EXE_sift-harness"))
+        .args(&cmds)
+        .env("HOME", &*home)
+        .output()
+        .expect("harness runs");
+    let transcript = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        transcript.contains("recorded: `receipt` sought"),
+        "{transcript}"
+    );
+    let written = std::fs::read_to_string(home.join("corpus.tsv")).expect("written under HOME");
+    assert!(
+        written.starts_with("# sift relevance corpus v1\n"),
+        "{written}"
+    );
+}
+
+/// FR-21's label. `search` is the local half, and the transcript says so — and how many
+/// providers the server half would ask — rather than leaving the absence of server results to
+/// imply that none could.
 #[test]
 fn a_search_says_that_nothing_was_asked_of_a_provider() {
     let mut cmds = hostile();
     cmds.push("search receipt");
     let out = session(&cmds);
     assert!(out.contains("nothing was asked of a provider"), "{out}");
+    assert!(out.contains("though 1 could search its server"), "{out}");
+}
+
+/// FR-21's second half, from a transcript: the corpus holds a word only in the body of an
+/// archived message nobody opened, so the local half finds nothing and the provider finds it,
+/// labelled as the provider's.
+#[test]
+fn the_server_half_finds_what_only_an_unopened_body_holds() {
+    let mut cmds = hostile();
+    cmds.extend(["search quokka", "search --server quokka"]);
+    let out = session(&cmds);
+    let (local, server) = out
+        .split_once("found only by a provider's own search")
+        .expect("the server half ran");
+    assert!(local.contains("0 result(s)"), "{out}");
+    assert!(!local.contains("[server]"), "{out}");
+    assert!(server.contains("[server]"), "{out}");
+    // Every provider searched the text, so the unopened-bodies caveat no longer applies.
+    assert!(
+        !local
+            .rsplit_once("read as:")
+            .is_some_and(|(_, last)| last.contains("Message bodies are searched only")),
+        "{out}"
+    );
 }

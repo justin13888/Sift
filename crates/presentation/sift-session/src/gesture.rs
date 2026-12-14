@@ -146,7 +146,9 @@ impl Session {
     pub fn action_context<'a>(&self, capabilities: &'a Option<Capabilities>) -> Context<'a> {
         Context {
             selection_len: self.app().selection.len(),
+            selection_is_thread: self.app().selection_is_thread(),
             has_open_message: self.app().open_message.is_some(),
+            open_sender_attested: self.app().open_sender_attested(),
             has_window: self.app().has_window,
             capabilities: capabilities.as_ref(),
         }
@@ -246,7 +248,20 @@ impl Session {
                 skipped.push((message, "no account holds this message".to_owned()));
                 continue;
             };
-            let intent_id = self.app_mut().next_intent_id();
+            // **A destination is a folder of this message's own account** (#196). D-83's
+            // identity is local to one account, so the number a picker offered for one names a
+            // different folder, or none, in another — and a selection may span accounts.
+            if let Intent::MoveTo { folder } = &intent {
+                let folder = *folder;
+                let account = self.app_mut().account(&owner)?;
+                if !sift_app::folder::holds(account, folder)? {
+                    skipped.push((
+                        message,
+                        format!("`{owner}` has no folder {folder} to move this message to"),
+                    ));
+                    continue;
+                }
+            }
             let account = self.app_mut().account(&owner)?;
             // **Where it was, captured now.** FR-15 reverses an archive by moving the message
             // back, and "back" is a fact that only exists before the gesture: once the overlay
@@ -263,33 +278,10 @@ impl Session {
                     |r| r.get(0),
                 )
                 .ok();
-            let sequence = account
-                .queue
-                .enqueue(intent_id, message, intent.clone(), now);
-
             // Journal first, store second — D-74's ordering. The reverse loses a mutation the
             // user watched succeed.
-            account
-                .store
-                .journal
-                .execute(
-                    "INSERT INTO intent (id, undo_group, message_id, operation, intent_version,
-                                         state, created_millis, per_message_seq, expires_millis)
-                     VALUES (?1, ?2, ?3, ?4, 1, 'Pending', ?5, ?6, ?7)",
-                    rusqlite::params![
-                        intent_id.to_be_bytes().to_vec(),
-                        undo_group.to_be_bytes().to_vec(),
-                        message.to_bytes().to_vec(),
-                        intent.name(),
-                        i64::try_from(now).unwrap_or(i64::MAX),
-                        i64::try_from(sequence).unwrap_or(i64::MAX),
-                        i64::try_from(now.saturating_add(
-                            sift_foundation::limits::L17_INTENT_EXPIRY.as_millis() as u64
-                        ))
-                        .unwrap_or(i64::MAX),
-                    ],
-                )
-                .map_err(|e| format!("the journal refused the intent: {e}"))?;
+            self.app_mut()
+                .enqueue_intent(&owner, message, &intent, undo_group, now)?;
             origins.push((message, intent.clone(), restore_to));
             enqueued.push(message);
         }
@@ -386,32 +378,10 @@ impl Session {
                 skipped.push((message, "no account holds this message".to_owned()));
                 continue;
             };
-            let intent_id = self.app_mut().next_intent_id();
-            let account = self.app_mut().account(&owner)?;
-            let sequence = account
-                .queue
-                .enqueue(intent_id, message, compensation.clone(), now);
-            account
-                .store
-                .journal
-                .execute(
-                    "INSERT INTO intent (id, undo_group, message_id, operation, intent_version,
-                                         state, created_millis, per_message_seq, expires_millis)
-                     VALUES (?1, ?2, ?3, ?4, 1, 'Pending', ?5, ?6, ?7)",
-                    rusqlite::params![
-                        intent_id.to_be_bytes().to_vec(),
-                        undo_group.to_be_bytes().to_vec(),
-                        message.to_bytes().to_vec(),
-                        compensation.name(),
-                        i64::try_from(now).unwrap_or(i64::MAX),
-                        i64::try_from(sequence).unwrap_or(i64::MAX),
-                        i64::try_from(now.saturating_add(
-                            sift_foundation::limits::L17_INTENT_EXPIRY.as_millis() as u64
-                        ))
-                        .unwrap_or(i64::MAX),
-                    ],
-                )
-                .map_err(|e| format!("the journal refused the compensation: {e}"))?;
+            // An undone archive is a move back, and the folder is the whole of it — carried as
+            // the intent's parameter.
+            self.app_mut()
+                .enqueue_intent(&owner, message, &compensation, undo_group, now)?;
             enqueued.push(message);
         }
 
@@ -464,4 +434,82 @@ fn build(kind: MutationKind, parameter: Option<&str>) -> Result<Intent, String> 
         MutationKind::ReportJunk => Intent::ReportJunk,
         MutationKind::ReportNotJunk => Intent::ReportNotJunk,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sift_app::App;
+
+    /// One shape account holding a message in its inbox (folder 1), with a second folder.
+    fn session() -> (Session, LocalId) {
+        let mut app = App::new();
+        app.add_account("mail", "rich").expect("add");
+        let account = app.account("mail").expect("open");
+        account
+            .store
+            .store
+            .execute(
+                "INSERT INTO folder (id, remote_id, special_use, display_name, watched)
+                 VALUES (2, 'work', NULL, 'Work', 0)",
+                [],
+            )
+            .expect("folder");
+        let id = account.ids.next();
+        sift_app::insert_message(account, id, "a message", 100).expect("insert");
+        app.selection = vec![id];
+        (Session::new(app), id)
+    }
+
+    /// What the journal recorded for each intent, oldest first.
+    fn journaled(session: &mut Session) -> Vec<(String, Option<String>)> {
+        let account = session.app_mut().account("mail").expect("open");
+        let mut stmt = account
+            .store
+            .journal
+            .prepare("SELECT operation, parameter FROM intent ORDER BY created_millis, rowid")
+            .expect("prepare");
+        stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+            .expect("query")
+            .map(|r| r.expect("row"))
+            .collect()
+    }
+
+    #[test]
+    fn a_move_and_its_undo_are_journaled_with_their_destination() {
+        // The journal carried the operation's name and not its argument, so a restart
+        // rebuilt a move with nowhere to go — which NFR-48 can only quarantine. An undone
+        // archive is a move back, so this was every undo that had not yet flushed.
+        let (mut session, _) = session();
+        let gesture = session
+            .invoke("message.move-to-folder", Some("2"), false, 1_000)
+            .expect("move");
+        assert_eq!(gesture.enqueued.len(), 1);
+        session.undo_last(2_000).expect("undo");
+        assert_eq!(
+            journaled(&mut session),
+            [
+                ("move-to".to_owned(), Some("2".to_owned())),
+                ("move-to".to_owned(), Some("1".to_owned())),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_destination_the_messages_own_account_does_not_have_is_refused() {
+        // D-83's identity is local to one account: a number chosen in one names another
+        // folder, or none, in the next. Moving there would file mail somewhere nobody chose.
+        let (mut session, id) = session();
+        let gesture = session
+            .invoke("message.move-to-folder", Some("9"), false, 1_000)
+            .expect("the gesture runs");
+        assert!(
+            gesture.enqueued.is_empty(),
+            "a move to nowhere was enqueued"
+        );
+        assert_eq!(gesture.skipped.len(), 1);
+        assert_eq!(gesture.skipped[0].0, id);
+        assert!(journaled(&mut session).is_empty());
+        assert!(session.undoable().is_none());
+    }
 }

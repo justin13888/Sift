@@ -138,6 +138,14 @@ Operators are part of the contract because they are how a triage-oriented client
 they are how [bulk operations over search results](../mail/mutations.md) become useful rather than
 dangerous.
 
+**The grammar is visible as it is typed.** A query is never rejected — a term the parser does not
+understand is searched as text — so a mistyped operator and a search that found nothing look the same
+from the results alone. The presentation layer therefore lends a shell two things from the parser itself:
+the operator vocabulary, with the closed value set or value shape each operator takes, so completion can
+offer only what parses; and how each token of the query in the field will be read, so a token that will
+be searched as text is named beside the field before the search runs. Both are identified states rather
+than sentences ([D-56](../architecture/presentation-layer.md)); the shell supplies the words.
+
 ## FR-21 — Hybrid search and provenance
 
 Local results MUST be merged with server-side search for the uncached tail, and results MUST be

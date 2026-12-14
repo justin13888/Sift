@@ -44,6 +44,24 @@ pub struct Registered {
     pub display_name: String,
     /// Whether the user has authorised Sift to change this mailbox. **Default false.**
     pub writes_enabled: bool,
+    /// The address the provider said the mailbox answers to at sign-in — D-89's warning and
+    /// FR-4's narrowed revocation read it. **Corroboration, never identity** (D-44): nothing
+    /// is keyed on it, and `None` means unknown, which both readers treat conservatively.
+    pub address: Option<String>,
+    /// FR-1's server, for an account of a kind the person adds by address and password:
+    /// where it is reached and who signs in there. `None` for every other kind.
+    ///
+    /// **Neither half is a secret**, so both are here; the password is the credential store's
+    /// alone (NFR-23).
+    pub server: Option<Server>,
+}
+
+/// Where an account added by server address is reached, and as whom.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Server {
+    /// The address, in the one form the register wrote it out in.
+    pub address: String,
+    pub username: String,
 }
 
 /// The installation's own directory and registry.
@@ -124,7 +142,10 @@ impl Container {
                  -- The account is watched until the user says otherwise. Here rather than in
                  -- the account's own store, which is discardable: a security flag whose safe
                  -- state can be flipped by deleting a file is not a flag.
-                 writes_enabled INTEGER NOT NULL DEFAULT 0
+                 writes_enabled INTEGER NOT NULL DEFAULT 0,
+                 -- D-89's corroborating address, read at sign-in. Never a key (D-44): NULL is
+                 -- unknown, and nothing joins or indexes on it.
+                 address        TEXT
              ) STRICT;
              CREATE TABLE IF NOT EXISTS ordinal_watermark (
                  -- One row. The highest ordinal ever issued, which is *not* the highest in
@@ -155,9 +176,20 @@ impl Container {
                  key            TEXT NOT NULL,
                  value          TEXT NOT NULL,
                  PRIMARY KEY (account, key)
+             ) STRICT;
+             CREATE TABLE IF NOT EXISTS network_override (
+                 -- FR-35, which NFR-35 requires be persisted by network identity. Installation
+                 -- policy rather than an account's: a network is not any one mailbox's, and
+                 -- removing an account must not forget what the user said about their home
+                 -- network. A row exists only where the user overrode detection.
+                 identity       TEXT PRIMARY KEY NOT NULL,
+                 -- `Tier::override_name`, spelled out so a reordered enum reads the same.
+                 tier           TEXT NOT NULL
              ) STRICT;",
         )
         .map_err(|e| format!("the registry schema: {e}"))?;
+        add_address_column(&conn)?;
+        add_server_columns(&conn)?;
         Ok(conn)
     }
 
@@ -183,7 +215,7 @@ impl Container {
         let mut statement = self
             .registry
             .prepare(
-                "SELECT id, ordinal, kind, display_name, writes_enabled
+                "SELECT id, ordinal, kind, display_name, writes_enabled, address, server, username
                  FROM account ORDER BY ordinal",
             )
             .map_err(|e| e.to_string())?;
@@ -191,12 +223,18 @@ impl Container {
             .query_map([], |r| {
                 let id: Vec<u8> = r.get(0)?;
                 let ordinal: i64 = r.get(1)?;
+                let server: Option<String> = r.get(6)?;
+                let username: Option<String> = r.get(7)?;
                 Ok(Registered {
                     id: AccountId::from_u128(be_u128(&id)),
                     ordinal: AccountOrdinal::new(u16::try_from(ordinal).unwrap_or(u16::MAX)),
                     kind: r.get(2)?,
                     display_name: r.get(3)?,
                     writes_enabled: r.get::<_, i64>(4)? != 0,
+                    address: r.get(5)?,
+                    server: server
+                        .zip(username)
+                        .map(|(address, username)| Server { address, username }),
                 })
             })
             .map_err(|e| e.to_string())?;
@@ -211,6 +249,24 @@ impl Container {
     /// the life of one installation, and is a refusal rather than a wrap, because wrapping
     /// hands a new account the local identities of an old one.
     pub fn register(&mut self, kind: &str, display_name: &str) -> Result<Registered, String> {
+        self.register_as(new_identity(), kind, display_name)
+    }
+
+    /// [`Container::register`], under an identity drawn by [`new_identity`] beforehand.
+    ///
+    /// **For a sign-in**, whose token pair is written to the credential store before the
+    /// account exists — keyed by the identity the account will have, which is therefore drawn
+    /// first and handed here rather than drawn again. A pair keyed by any other identity is a
+    /// pair no later launch can find.
+    ///
+    /// # Errors
+    /// As [`Container::register`].
+    pub fn register_as(
+        &mut self,
+        id: AccountId,
+        kind: &str,
+        display_name: &str,
+    ) -> Result<Registered, String> {
         let next: i64 = self
             .registry
             .query_row(
@@ -222,7 +278,6 @@ impl Container {
         let ordinal = u16::try_from(next)
             .map_err(|_| "this installation has issued every ordinal it has".to_owned())?;
 
-        let id = AccountId::from_u128(random_identity());
         self.registry
             .execute(
                 "INSERT INTO account (id, ordinal, kind, display_name, writes_enabled)
@@ -250,7 +305,49 @@ impl Container {
             kind: kind.to_owned(),
             display_name: display_name.to_owned(),
             writes_enabled: false,
+            address: None,
+            server: None,
         })
+    }
+
+    /// Record where an account added by server address is reached, and as whom — FR-1.
+    ///
+    /// # Errors
+    /// The registry refused, or there is no such account.
+    pub fn set_server(&mut self, id: AccountId, server: &Server) -> Result<(), String> {
+        let changed = self
+            .registry
+            .execute(
+                "UPDATE account SET server = ?2, username = ?3 WHERE id = ?1",
+                rusqlite::params![
+                    id.as_u128().to_be_bytes().to_vec(),
+                    server.address,
+                    server.username
+                ],
+            )
+            .map_err(|e| e.to_string())?;
+        if changed == 0 {
+            return Err(format!("no account {id} in the registry"));
+        }
+        Ok(())
+    }
+
+    /// Record the address a sign-in read for an account — D-89's corroboration.
+    ///
+    /// # Errors
+    /// The registry refused, or there is no such account.
+    pub fn set_address(&mut self, id: AccountId, address: Option<&str>) -> Result<(), String> {
+        let changed = self
+            .registry
+            .execute(
+                "UPDATE account SET address = ?2 WHERE id = ?1",
+                rusqlite::params![id.as_u128().to_be_bytes().to_vec(), address],
+            )
+            .map_err(|e| e.to_string())?;
+        if changed == 0 {
+            return Err(format!("no account {id} in the registry"));
+        }
+        Ok(())
     }
 
     /// Authorise writes for an account, or withdraw the authorisation.
@@ -384,6 +481,63 @@ impl Container {
         Ok(())
     }
 
+    /// FR-35's overrides, every network the user has given one.
+    ///
+    /// A row naming a tier this build has no override for is skipped rather than refused:
+    /// it can only come from a newer build, and detection deciding on that one network is the
+    /// safe reading of an answer this build cannot understand.
+    ///
+    /// # Errors
+    /// The registry could not be read.
+    pub fn network_overrides(&self) -> Result<sift_net::tier::Overrides, String> {
+        let mut statement = self
+            .registry
+            .prepare("SELECT identity, tier FROM network_override")
+            .map_err(|e| e.to_string())?;
+        let rows = statement
+            .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
+            .map_err(|e| e.to_string())?;
+        let mut overrides = sift_net::tier::Overrides::default();
+        for row in rows {
+            let (identity, name) = row.map_err(|e| e.to_string())?;
+            if let Some(tier) = sift_net::tier::Tier::from_override_name(&name) {
+                let _ = overrides.set(&identity, tier);
+            }
+        }
+        Ok(overrides)
+    }
+
+    /// Record FR-35's override for one network, or forget it where `tier` is `None`.
+    ///
+    /// # Errors
+    /// The registry refused, or the tier is not one an override can choose.
+    pub fn set_network_override(
+        &mut self,
+        identity: &str,
+        tier: Option<sift_net::tier::Tier>,
+    ) -> Result<(), String> {
+        let Some(tier) = tier else {
+            self.registry
+                .execute(
+                    "DELETE FROM network_override WHERE identity = ?1",
+                    [identity],
+                )
+                .map_err(|e| e.to_string())?;
+            return Ok(());
+        };
+        let name = tier
+            .override_name()
+            .ok_or_else(|| format!("{tier:?} is not a tier a network can be given"))?;
+        self.registry
+            .execute(
+                "INSERT INTO network_override (identity, tier) VALUES (?1, ?2)
+                 ON CONFLICT(identity) DO UPDATE SET tier = excluded.tier",
+                rusqlite::params![identity, name],
+            )
+            .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
     /// FR-4 — erase an account, by enumeration.
     ///
     /// The registry row, both files, and every credential item. The ordinal is **not** freed:
@@ -408,14 +562,17 @@ impl Container {
                 Err(e) => return Err(e.to_string()),
             }
         }
-        let paths = sift_store::account::AccountPaths::under(&self.root, id);
-        for path in [&paths.store, &paths.journal] {
-            for suffix in ["", "-wal", "-journal", "-shm"] {
-                let mut p = path.clone().into_os_string();
-                p.push(suffix);
-                let _ = std::fs::remove_file(PathBuf::from(p));
-            }
-        }
+        remove_account_files(&self.root, id);
+        self.forget_row(id)
+    }
+
+    /// FR-4's last step: the account's registry and setting rows, once its credentials and its
+    /// files are gone — what [`Self::forget`] ends with, for a caller that erased those with
+    /// the application let go of (#271).
+    ///
+    /// # Errors
+    /// The registry refused.
+    pub fn forget_row(&mut self, id: AccountId) -> Result<(), String> {
         // **One transaction, which is what the schema comment above claims.** The settings
         // reference the row, so they go first — and both go or neither does, or a failure
         // between them leaves an account whose per-account decisions have been erased and
@@ -470,6 +627,23 @@ impl Container {
     }
 }
 
+/// Delete both of an account's database files under `root`, with every sibling the engine
+/// leaves beside them — FR-4's "no file belonging to that account remains on disk".
+///
+/// Shared by the container's erasure and by the scratch mode the harness and the boundary's
+/// tests run in, so that the one list of suffixes is the one both are held to. A file that is
+/// already gone is not an error: the intent is that it must not exist, and it does not.
+pub fn remove_account_files(root: &Path, id: AccountId) {
+    let paths = sift_store::account::AccountPaths::under(root, id);
+    for path in [&paths.store, &paths.journal] {
+        for suffix in ["", "-wal", "-journal", "-shm"] {
+            let mut p = path.clone().into_os_string();
+            p.push(suffix);
+            let _ = std::fs::remove_file(PathBuf::from(p));
+        }
+    }
+}
+
 /// The installation's own 32-byte secret, from the credential store.
 ///
 /// Created on first run and never anywhere but there. NFR-23 admits no fallback: a platform
@@ -512,6 +686,123 @@ pub fn account_secret<S: CredentialStore>(
     }
 }
 
+/// An account's key generations, as an open presents them to the sealing layer.
+#[derive(Debug)]
+pub struct AccountKeys {
+    /// The key new pages are sealed under.
+    pub current: [u8; 32],
+    /// The key being retired by D-22's lazy rotation, while any page still carries it.
+    pub retiring: Option<[u8; 32]>,
+}
+
+/// Begin D-22's lazy rotation of an account's key.
+///
+/// The current key becomes the retiring one and a new key is minted. Nothing is rewritten: the
+/// account's pages are re-sealed under the new key as they are next written, and both
+/// generations stay readable meanwhile. [`account_keys`] retires the old key once no page
+/// carries it.
+///
+/// Durable before it is used: the retiring item is written first, so a crash between the two
+/// writes leaves both items holding the same key — which [`account_keys`] reads as no rotation
+/// and a retried call resumes.
+///
+/// # Errors
+/// - The installation's own secret: **it does not rotate lazily.** Rotating it re-derives every
+///   convergent blob address, which is a discard-and-refill of the blob store (D-43, D-76), and
+///   it MUST be presented as that rather than as a rotation like this one.
+/// - A previous rotation still has pages under its retiring key. The sealed header holds two
+///   generations; a third would leave pages under the oldest with nothing to open them.
+/// - The account has no key, or the credential store is unavailable.
+pub fn begin_account_key_rotation<S: CredentialStore>(
+    credentials: &S,
+    id: AccountId,
+) -> Result<(), String> {
+    if id == INSTALLATION {
+        return Err(
+            "the installation secret does not rotate lazily: rotating it re-derives every \
+             convergent blob address, which is a discard-and-refill of the blob store"
+                .to_owned(),
+        );
+    }
+    let current = credentials
+        .read(id, Item::DatabaseKey)
+        .map_err(|e| e.to_string())?;
+    match credentials.read(id, Item::RetiringDatabaseKey) {
+        // A crash between the two writes below: resume it.
+        Ok(retiring) if retiring == current => {}
+        Ok(_) => {
+            return Err(
+                "the previous key rotation is still retiring its key; it must finish first"
+                    .to_owned(),
+            );
+        }
+        Err(sift_credentials::store::StoreError::NotFound) => credentials
+            .write(id, Item::RetiringDatabaseKey, &current)
+            .map_err(|e| e.to_string())?,
+        Err(e) => return Err(e.to_string()),
+    }
+    let mut next = [0u8; 32];
+    getrandom::fill(&mut next).map_err(|e| format!("no randomness: {e}"))?;
+    credentials
+        .write(id, Item::DatabaseKey, &encode_secret(&next))
+        .map_err(|e| e.to_string())
+}
+
+/// The keys an account opens under — and, first, D-22's retirement.
+///
+/// **MUST be called with the account's files closed**, before they are opened: retirement
+/// counts the pages still under the retiring key from disk, and a count taken while the engine
+/// is rewriting pages would be of something other than what is durable.
+///
+/// Where a retiring key is held and no page carries it, it is struck from the files' headers
+/// and then destroyed — in that order, so a crash between the two leaves a key nothing needs
+/// rather than a header naming a key nothing holds. Where pages still carry it, it is returned
+/// alongside the current key so both generations open.
+///
+/// # Errors
+/// The credential store is unavailable, a stored value is not a key, or the account's files
+/// could not be read.
+pub fn account_keys<S: CredentialStore>(
+    credentials: &S,
+    root: &Path,
+    id: AccountId,
+) -> Result<AccountKeys, String> {
+    let current = account_secret(credentials, id)?;
+    let retiring = match credentials.read(id, Item::RetiringDatabaseKey) {
+        Ok(text) => Some(decode_secret(&text)?),
+        Err(sift_credentials::store::StoreError::NotFound) => None,
+        Err(e) => return Err(e.to_string()),
+    };
+    let Some(old) = retiring else {
+        return Ok(AccountKeys {
+            current,
+            retiring: None,
+        });
+    };
+    let paths = sift_store::account::AccountPaths::under(root, id);
+    // The same key under both items is a rotation that never got its new key: nothing to retire
+    // from any file, because nothing was ever sealed under a second generation.
+    let clear = old == current
+        || sift_store::account::Account::retiring_pages(&paths, &old).map_err(|e| e.to_string())?
+            == 0;
+    if !clear {
+        return Ok(AccountKeys {
+            current,
+            retiring: Some(old),
+        });
+    }
+    if old != current {
+        sift_store::account::Account::forget_retired(&paths, &old).map_err(|e| e.to_string())?;
+    }
+    credentials
+        .delete(id, Item::RetiringDatabaseKey)
+        .map_err(|e| e.to_string())?;
+    Ok(AccountKeys {
+        current,
+        retiring: None,
+    })
+}
+
 /// Hex, because the credential store holds strings and a key is bytes.
 fn encode_secret(secret: &[u8; 32]) -> String {
     secret.iter().fold(String::with_capacity(64), |mut s, b| {
@@ -531,6 +822,12 @@ fn decode_secret(text: &str) -> Result<[u8; 32], String> {
             .map_err(|_| "the stored key is not hexadecimal".to_owned())?;
     }
     Ok(out)
+}
+
+/// A new account identity: 128 random bits — D-89.
+#[must_use]
+pub fn new_identity() -> AccountId {
+    AccountId::from_u128(random_identity())
 }
 
 /// 128 random bits.
@@ -558,4 +855,91 @@ fn be_u128(bytes: &[u8]) -> u128 {
     let n = bytes.len().min(16);
     out[16 - n..].copy_from_slice(&bytes[..n]);
     u128::from_be_bytes(out)
+}
+
+/// D-89's corroborating address, added after the account table first shipped.
+///
+/// A registry written before it gains the column here rather than at `CREATE`, and its
+/// accounts read as "address unknown" — the conservative answer everywhere it is read. A
+/// registry that already has it is left alone, so this runs at every open.
+fn add_address_column(conn: &Connection) -> Result<(), String> {
+    let present: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM pragma_table_info('account') WHERE name = 'address'",
+            [],
+            |r| r.get(0),
+        )
+        .map_err(|e| format!("the registry schema: {e}"))?;
+    if present == 0 {
+        conn.execute_batch("ALTER TABLE account ADD COLUMN address TEXT")
+            .map_err(|e| format!("the registry schema: {e}"))?;
+    }
+    Ok(())
+}
+
+/// FR-1's server address and user name, added after the account table first shipped, by the
+/// same rule as [`add_address_column`]: a registry written before them gains both as NULL —
+/// an account with no server, which is every account that registry could hold.
+fn add_server_columns(conn: &Connection) -> Result<(), String> {
+    for column in ["server", "username"] {
+        let present: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM pragma_table_info('account') WHERE name = ?1",
+                [column],
+                |r| r.get(0),
+            )
+            .map_err(|e| format!("the registry schema: {e}"))?;
+        if present == 0 {
+            conn.execute_batch(&format!("ALTER TABLE account ADD COLUMN {column} TEXT"))
+                .map_err(|e| format!("the registry schema: {e}"))?;
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_registry_from_before_the_address_gains_it_as_unknown() {
+        let conn = Connection::open_in_memory().expect("open");
+        conn.execute_batch(
+            "CREATE TABLE account (
+                 id BLOB PRIMARY KEY NOT NULL, ordinal INTEGER NOT NULL UNIQUE,
+                 kind TEXT NOT NULL, display_name TEXT NOT NULL,
+                 writes_enabled INTEGER NOT NULL DEFAULT 0
+             ) STRICT;
+             INSERT INTO account (id, ordinal, kind, display_name) VALUES (x'01', 0, 'provider', 'work');",
+        )
+        .expect("the old schema");
+        add_address_column(&conn).expect("migrated");
+        add_address_column(&conn).expect("and again, which is every later open");
+        let address: Option<String> = conn
+            .query_row("SELECT address FROM account", [], |r| r.get(0))
+            .expect("read");
+        assert_eq!(address, None);
+    }
+
+    #[test]
+    fn a_registry_from_before_the_server_gains_it_as_none() {
+        let conn = Connection::open_in_memory().expect("open");
+        conn.execute_batch(
+            "CREATE TABLE account (
+                 id BLOB PRIMARY KEY NOT NULL, ordinal INTEGER NOT NULL UNIQUE,
+                 kind TEXT NOT NULL, display_name TEXT NOT NULL,
+                 writes_enabled INTEGER NOT NULL DEFAULT 0, address TEXT
+             ) STRICT;
+             INSERT INTO account (id, ordinal, kind, display_name) VALUES (x'01', 0, 'provider', 'work');",
+        )
+        .expect("the old schema");
+        add_server_columns(&conn).expect("migrated");
+        add_server_columns(&conn).expect("and again, which is every later open");
+        let (server, username): (Option<String>, Option<String>) = conn
+            .query_row("SELECT server, username FROM account", [], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })
+            .expect("read");
+        assert_eq!((server, username), (None, None));
+    }
 }

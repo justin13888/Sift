@@ -88,7 +88,9 @@ final class SettingsWindow: NSWindowController {
         window?.makeKeyAndOrderFront(nil)
     }
 
-    private func reload() {
+    /// Redraw from the layer. **Called by the shell after an account is removed**, because a
+    /// group for an account that no longer exists would offer to write settings to nothing.
+    func reload() {
         stack.arrangedSubviews.forEach { $0.removeFromSuperview() }
         var rows = SiftRows_SiftSetting()
         guard sift_settings(UnsafeMutablePointer(app), &rows) == Ok, let ptr = rows.ptr else {
@@ -98,7 +100,24 @@ final class SettingsWindow: NSWindowController {
         }
 
         edits.removeAll()
+        removals.removeAll()
+        removeButtons.removeAll()
         let all = (0..<rows.len).map { ptr[$0] }
+
+        // D-58's tier, as the layer is planning against it, and FR-35's override beside it:
+        // detection will be wrong sometimes, and the network it is wrong about is one the
+        // person returns to. The path is reported again first, so a gateway resolved since the
+        // last change gives this network an identity to remember the answer by.
+        ApplicationShell.shared.reportCurrentNetwork()
+        stack.addArrangedSubview(heading("Network"))
+        stack.addArrangedSubview(networkLine)
+        let choice = NSStackView(views: [
+            NSTextField(labelWithString: "On this network, use:"), networkOverride,
+        ])
+        choice.orientation = .horizontal
+        stack.addArrangedSubview(choice)
+        stack.addArrangedSubview(networkNote)
+        refreshNetwork()
 
         stack.addArrangedSubview(heading("This installation"))
         stack.addArrangedSubview(note("These stay when you remove an account."))
@@ -111,7 +130,6 @@ final class SettingsWindow: NSWindowController {
         // showing one account's values under a heading that claims to speak for all of them —
         // and there is nothing it could write them to.
         let accountRows = all.filter { $0.account_scoped != 0 }
-        guard !accountRows.isEmpty else { return }
         for account in Account.all(app: app) {
             stack.addArrangedSubview(heading(account.name))
             stack.addArrangedSubview(
@@ -119,7 +137,112 @@ final class SettingsWindow: NSWindowController {
             for row in accountRows {
                 add(view(for: row, account: account.name))
             }
+            // FR-4, beside the settings it erases. The confirmation is the application
+            // shell's, shared with every other way in, so the wording of what is lost is
+            // written once.
+            let remove = NSButton(
+                title: "Remove \u{201C}\(account.name)\u{201D}…", target: self,
+                action: #selector(removeAccount(_:)))
+            remove.bezelStyle = .rounded
+            removals[ObjectIdentifier(remove)] = account.id
+            removeButtons.append(remove)
+            if ApplicationShell.shared.isRemoving(account.id) { showRemoving(remove) }
+            stack.addArrangedSubview(remove)
         }
+    }
+
+    /// The one line that follows the network rather than the settings table.
+    private let networkLine = NSTextField(wrappingLabelWithString: "")
+
+    /// FR-35's choices, in menu order. The tag is what `sift_set_network_override` takes.
+    private static let overrideChoices: [(title: String, tag: UInt32)] = [
+        ("Automatic", UInt32(SIFT_OVERRIDE_NONE)),
+        ("Unrestricted — fetch ahead freely", UInt32(SIFT_TIER_UNRESTRICTED)),
+        ("Conservative — fetch bodies when opened", UInt32(SIFT_TIER_CONSERVATIVE)),
+        ("Minimal — inbox headers only", UInt32(SIFT_TIER_MINIMAL)),
+    ]
+
+    private lazy var networkOverride: NSPopUpButton = {
+        let menu = NSPopUpButton(frame: .zero, pullsDown: false)
+        for choice in SettingsWindow.overrideChoices {
+            menu.addItem(withTitle: choice.title)
+            menu.lastItem?.tag = Int(choice.tag)
+        }
+        menu.target = self
+        menu.action = #selector(overrideChosen(_:))
+        return menu
+    }()
+
+    private let networkNote: NSTextField = {
+        let label = NSTextField(wrappingLabelWithString: "")
+        label.font = .preferredFont(forTextStyle: .caption1)
+        label.textColor = .secondaryLabelColor
+        return label
+    }()
+
+    /// Redraw the network section alone — the path monitor calls this on every change.
+    func refreshNetwork() {
+        var tier = UInt32.max
+        guard sift_network_tier(UnsafeMutablePointer(app), &tier) == Ok else {
+            networkLine.stringValue = "Unavailable."
+            networkOverride.isEnabled = false
+            networkNote.stringValue = ""
+            return
+        }
+        networkLine.stringValue = NetworkReport.words(forTier: tier)
+
+        var held = UInt32(SIFT_OVERRIDE_UNAVAILABLE)
+        _ = sift_network_override(UnsafeMutablePointer(app), &held)
+        if held == UInt32(SIFT_OVERRIDE_UNAVAILABLE) {
+            // Nothing to remember an answer by: no path, or a gateway whose hardware address
+            // the system does not hold. Low Data Mode is the platform's own correction.
+            networkOverride.selectItem(withTag: Int(SIFT_OVERRIDE_NONE))
+            networkOverride.isEnabled = false
+            networkNote.stringValue =
+                "This network can't be recognised again, so it can't be given its own setting. "
+                + "Mark it Low Data Mode in System Settings to use the least data."
+        } else {
+            networkOverride.selectItem(withTag: Int(held))
+            networkOverride.isEnabled = true
+            networkNote.stringValue =
+                "Remembered for this network, and used whenever you're back on it. "
+                + "It never makes Sift connect while you're offline or paused."
+        }
+    }
+
+    @objc private func overrideChosen(_ sender: NSPopUpButton) {
+        guard let tag = sender.selectedItem?.tag else { return }
+        if sift_set_network_override(UnsafeMutablePointer(app), UInt32(tag)) != Ok {
+            NSSound.beep()
+        }
+        // Whatever the layer now holds — the choice, or the one it refused to replace.
+        refreshNetwork()
+    }
+
+    /// Which account each removal button names. By identity, which is what removal takes.
+    private var removals: [ObjectIdentifier: SiftId] = [:]
+
+    /// The Remove buttons, so one can say its account is being removed (#271).
+    private var removeButtons: [NSButton] = []
+
+    @objc private func removeAccount(_ sender: NSButton) {
+        guard let id = removals[ObjectIdentifier(sender)] else { return }
+        ApplicationShell.shared.confirmRemoval(of: id)
+    }
+
+    /// An account's removal was asked for: its button says so, and is not offered again while
+    /// the layer erases it. The redraw when it is answered takes the button away.
+    func markRemoving(_ id: SiftId) {
+        for button in removeButtons {
+            if let account = removals[ObjectIdentifier(button)], account.same(as: id) {
+                showRemoving(button)
+            }
+        }
+    }
+
+    private func showRemoving(_ button: NSButton) {
+        button.isEnabled = false
+        button.title = "Removing\u{2026}"
     }
 
     /// Add a row and give it the stack's width.
@@ -176,6 +299,9 @@ final class SettingsWindow: NSWindowController {
             let toggle = NSButton(
                 checkboxWithTitle: "", target: self, action: #selector(toggled(_:)))
             toggle.state = (value == "true") ? .on : .off
+            // The checkbox has no title of its own; the row's words are its name.
+            toggle.setAccessibilityLabel(title.stringValue)
+            toggle.toolTip = title.stringValue
             edits[ObjectIdentifier(toggle)] = (account, key)
             control = toggle
         } else {
@@ -183,6 +309,7 @@ final class SettingsWindow: NSWindowController {
             field.target = self
             field.action = #selector(edited(_:))
             field.widthAnchor.constraint(equalToConstant: 180).isActive = true
+            field.setAccessibilityLabel(title.stringValue)
             edits[ObjectIdentifier(field)] = (account, key)
             control = field
         }

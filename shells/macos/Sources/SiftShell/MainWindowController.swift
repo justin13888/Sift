@@ -21,6 +21,11 @@ final class MainWindowController: NSObject, NSWindowDelegate {
     /// What the list is anchored on. D-4's zero identity is every account merged, and it is
     /// where a window starts.
     private var account: SiftId = .zero
+    /// One of that account's folders, or zero for the whole account (#196).
+    private var folder: Int64 = 0
+    /// The account this window is showing, or D-4's zero identity for every account merged —
+    /// what `app.remove-account` offers first, because it is the one the person is looking at.
+    var shownAccount: SiftId { account }
     /// Accounts this process has already fetched for.
     ///
     /// **One round trip per account per run, and no more.** Nothing across this boundary runs
@@ -30,7 +35,14 @@ final class MainWindowController: NSObject, NSWindowDelegate {
     /// mean *show me this mailbox* are what fetch it.
     private var synced: Set<String> = []
     private let searchField = NSSearchField()
-    private let searchReport = NSTextField(labelWithString: "")
+    /// FR-19's search status, beside the search field in the toolbar — see `SearchStatusBar`.
+    private let searchStatus = SearchStatusBar(frame: .zero)
+    /// FR-20's completion and the query's reading as it is typed.
+    private lazy var assistant = SearchAssistant(field: searchField, app: app)
+    /// The last search's outcome, while one is on screen.
+    private var outcome: MessageListViewController.SearchOutcome?
+    /// What the query in the field will be misread as, as sentences.
+    private var queryNotes: [String] = []
     private let undoBar = UndoBar(frame: .zero)
 
     /// Told when the last window closes, so FR-25's distinction can be honoured: closing a
@@ -52,10 +64,9 @@ final class MainWindowController: NSObject, NSWindowDelegate {
             defer: false
         )
         window.title = "Sift"
-        // The search field sits where the title would be, which is the mail-client idiom and
-        // is also the only way to reach it without a toolbar. Showing both put the field on
-        // top of the word "Sift" — the window is still named for the switcher and the Window
-        // menu, and the name is simply not drawn twice.
+        // The window is still named for the switcher and the Window menu; the name is simply
+        // not drawn, because the toolbar beside it holds the search field and the word "Sift"
+        // over a mail client's own window says nothing.
         window.titleVisibility = .hidden
         window.minSize = NSSize(width: 900, height: 560)
         window.titlebarAppearsTransparent = false
@@ -88,33 +99,61 @@ final class MainWindowController: NSObject, NSWindowDelegate {
         split.addSplitViewItem(readerItem)
 
         // FR-19's search is in the window's own chrome rather than in a pane: it replaces
-        // what the list shows, so it cannot live inside the thing it replaces.
-        searchField.placeholderString = "Search — from: subject: is:unread in:inbox"
+        // what the list shows, so it cannot live inside the thing it replaces. The toolbar's
+        // search item is handed this field, so every reference to it here is to what is drawn.
+        // Every operator named here is one the grammar accepts (`sift_query_operators`); the
+        // rest are a Tab away once one is begun.
+        searchField.placeholderString = "Search — from: to: subject: is:unread in: before:"
         searchField.target = self
         searchField.action = #selector(runSearch)
         searchField.sendsSearchStringImmediately = false
-        searchReport.font = .preferredFont(forTextStyle: .caption1)
-        searchReport.textColor = .secondaryLabelColor
-        searchReport.lineBreakMode = .byWordWrapping
-        searchReport.isHidden = true
+        searchField.delegate = assistant
+        assistant.folderNames = { [weak self] in self?.folderVocabulary() ?? [] }
+        assistant.onNotes = { [weak self] notes in
+            guard let self, notes != self.queryNotes else { return }
+            self.queryNotes = notes
+            self.renderSearchStatus(announce: false)
+        }
+        // Escape with no suggestions showing: back to the folder, if a search is showing.
+        assistant.onEscape = { [weak self] in
+            guard let self, self.outcome != nil else { return false }
+            self.clearSearch()
+            return true
+        }
+        searchStatus.onRetry = { [weak self] in self?.list.retrySearch() }
+        searchStatus.onClose = { [weak self] in self?.clearSearch() }
 
-        list.onSearchReport = { [weak self] interpretation, caveats, count in
+        // **FR-19's search field lives in a toolbar (#235).** It used to be a subview of the
+        // content view, placed six points from the top of a full-size-content window with no
+        // toolbar — inside the title bar's area, which takes the clicks, so the field could be
+        // reached with ⌘F and never with the mouse. A unified toolbar holding the platform's
+        // own search item is the macOS idiom, and the title bar is then a place controls live.
+        // Installed after the field is configured, because installing it asks for the item.
+        let toolbar = NSToolbar(identifier: "SiftMainWindow")
+        toolbar.delegate = self
+        toolbar.displayMode = .iconOnly
+        toolbar.allowsUserCustomization = false
+        window.toolbar = toolbar
+        window.toolbarStyle = .unified
+
+        list.onSearchReport = { [weak self] outcome in
             guard let self else { return }
-            self.searchReport.isHidden = false
-            // Both, and in this order. The interpretation answers "did it read what I meant",
-            // and the caveats answer "is nothing there, or was nothing looked at".
-            var text = "\(count) result(s) · read as: \(interpretation)"
-            if !caveats.isEmpty { text += "\n\(caveats)" }
-            self.searchReport.stringValue = text
+            self.outcome = outcome
+            // The notes describe the query that ran, caret or no caret.
+            self.queryNotes = self.assistant.currentNotes()
+            self.renderSearchStatus(announce: true)
         }
         list.onSearchCleared = { [weak self] in
             guard let self else { return }
-            self.searchReport.isHidden = true
+            self.outcome = nil
+            self.queryNotes = []
+            self.assistant.dismiss()
             self.searchField.stringValue = ""
+            self.renderSearchStatus(announce: false)
             // Back to what the sidebar is showing, not to the unified inbox — clearing a
             // search inside one account and landing in every account is a retarget the user
             // did not ask for.
-            self.list.observe(app: self.app, account: self.account)
+            self.list.observe(app: self.app, account: self.account, folder: self.folder)
         }
 
         // The annunciator and the undo toast are window chrome, not panes: they sit over the
@@ -122,7 +161,7 @@ final class MainWindowController: NSObject, NSWindowDelegate {
         // blank when there is nothing to say.
         let container = NSView()
         let splitView = split.view
-        for view in [splitView, annunciator, undoBar, searchField, searchReport] as [NSView] {
+        for view in [splitView, annunciator, undoBar] as [NSView] {
             view.translatesAutoresizingMaskIntoConstraints = false
             // **Every one of them, before any constraint mentions one.** A constraint between
             // two views with no common ancestor raises, and AppKit catches that exception at
@@ -136,13 +175,10 @@ final class MainWindowController: NSObject, NSWindowDelegate {
             splitView.leadingAnchor.constraint(equalTo: container.leadingAnchor),
             splitView.trailingAnchor.constraint(equalTo: container.trailingAnchor),
             splitView.bottomAnchor.constraint(equalTo: container.bottomAnchor),
-            searchField.topAnchor.constraint(equalTo: container.topAnchor, constant: 6),
-            searchField.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 250),
-            searchField.widthAnchor.constraint(equalToConstant: 320),
-            searchReport.topAnchor.constraint(equalTo: searchField.bottomAnchor, constant: 4),
-            searchReport.leadingAnchor.constraint(equalTo: searchField.leadingAnchor),
-            searchReport.widthAnchor.constraint(equalToConstant: 460),
-            annunciator.topAnchor.constraint(equalTo: container.topAnchor, constant: 6),
+            // The badge takes clicks, so it is kept below the title bar's area for the reason
+            // the search field was moved.
+            annunciator.topAnchor.constraint(
+                equalTo: container.safeAreaLayoutGuide.topAnchor, constant: 6),
             annunciator.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -12),
             undoBar.bottomAnchor.constraint(equalTo: container.bottomAnchor, constant: -20),
             undoBar.centerXAnchor.constraint(equalTo: container.centerXAnchor),
@@ -170,7 +206,10 @@ final class MainWindowController: NSObject, NSWindowDelegate {
         // the body view belongs to the reader rather than to the row.
         list.onSelect = { [weak self] row in
             guard let self else { return }
-            self.reader.show(row, app: self.app)
+            // A row the list selected on its own is shown and never marked read (D-52).
+            self.reader.show(row, app: self.app, chosen: !self.list.selectingOnItsOwn)
+            // The reader's keyboard target is the body, or nothing with no message open.
+            self.wireKeyViewLoop()
             // D-99's selection has to cross, or every message-scoped action stays hidden and
             // the whole Message menu is empty. Keyed on identity rather than index: a row that
             // moves under a selection is the same message, and a selection that followed the
@@ -181,12 +220,20 @@ final class MainWindowController: NSObject, NSWindowDelegate {
 
         // D-4's unified inbox is the zero anchor: every account, merged on one comparator.
         list.observe(app: app, account: .zero)
-        sidebar.onSelect = { [weak self] account in
-            guard let self, !account.same(as: self.account) else { return }
+        sidebar.onSelect = { [weak self] account, folder in
+            guard let self, !(account.same(as: self.account) && folder == self.folder) else {
+                return
+            }
+            let sameAccount = account.same(as: self.account)
             self.account = account
-            self.list.clearSearch()
-            self.list.observe(app: self.app, account: account)
-            self.fetchOnce(matching: account)
+            self.folder = folder
+            // The window's clear, not the list's: a search that could not run has a strip to
+            // take down and no results for the list to drop.
+            self.clearSearch()
+            self.list.observe(app: self.app, account: account, folder: folder)
+            // A folder of the account already shown fetches nothing new: the walk is per
+            // account, and this one has had its walk.
+            if !sameAccount { self.fetchOnce(matching: account) }
         }
         sidebar.reload(app: app)
         annunciator.show(app: app)
@@ -194,10 +241,10 @@ final class MainWindowController: NSObject, NSWindowDelegate {
 
         window.makeKeyAndOrderFront(nil)
         self.window = window
-        // **After the window is on screen, not before it.** A fetch blocks this thread, and a
-        // launch that waits on the network before drawing anything is the opposite of what a
-        // resident mail client should do. Ordering the window in first means a person sees
-        // Sift and then sees it fill, rather than seeing nothing and wondering.
+        wireKeyViewLoop()
+        // **After the window is on screen, not before it.** The fetch itself runs on the
+        // layer's worker (#49) and never blocks this thread, but a person should see Sift and
+        // then see it fill, rather than seeing nothing and wondering.
         DispatchQueue.main.async { [weak self] in self?.fetchOnce(matching: .zero) }
         // Every `Window`-scoped action in the register turns on this, so a layer that was
         // never told a window exists offers a menu to nobody.
@@ -231,27 +278,190 @@ final class MainWindowController: NSObject, NSWindowDelegate {
     /// it*, and `NSApp.keyWindow` is nil when the gesture came from the tray.
     var hostWindow: NSWindow? { window }
 
-    /// Whether the next search is scoped to this window's account — `search.narrow-to-account`.
-    private var narrowed = false
+    /// What the next search is scoped to — `search.narrow-to-account` and
+    /// `search.narrow-to-folder`.
+    private enum Narrowing { case none, account, folder }
+    private var narrowed = Narrowing.none
 
     @objc private func runSearch() {
         let query = searchField.stringValue
         if query.trimmingCharacters(in: .whitespaces).isEmpty {
             list.clearSearch()
         } else {
-            list.search(query, app: app, account: narrowed ? account : .zero)
+            switch narrowed {
+            case .none: list.search(query, app: app)
+            case .account: list.search(query, app: app, account: account)
+            case .folder: list.search(query, app: app, account: account, folder: folder)
+            }
         }
     }
 
     /// Put the caret in the search field — `search.begin`.
+    ///
+    /// Through the toolbar item where there is one, because a toolbar too narrow for the field
+    /// collapses it to a button, and a collapsed field is not in the window to be made first
+    /// responder. The item expands it and gives it the keyboard.
     func focusSearch() {
-        window?.makeFirstResponder(searchField)
+        if let item = window?.toolbar?.items.first(where: {
+            $0.itemIdentifier == MainWindowController.searchItem
+        }) as? NSSearchToolbarItem {
+            item.beginSearchInteraction()
+        } else {
+            window?.makeFirstResponder(searchField)
+        }
     }
 
     /// `search.clear`: back to the list the observation maintains.
     func clearSearch() {
-        narrowed = false
+        narrowed = .none
+        if outcome != nil, !(list.isSearching) {
+            // A search that could not run left the folder on screen; there is nothing for the
+            // list to clear, only the strip saying so and the field.
+            outcome = nil
+            queryNotes = []
+            searchField.stringValue = ""
+            renderSearchStatus(announce: false)
+        }
         list.clearSearch()
+    }
+
+    /// The words `in:` completes to: each watched folder's role, then its name, across the
+    /// accounts in the window — what the sidebar lists, read through the same ABI call.
+    ///
+    /// The role is offered lower-cased (`inbox`), because the search matches it in any case and
+    /// it means the same thing in every locale and every provider (FR-5).
+    private func folderVocabulary() -> [String] {
+        let accounts =
+            account.same(as: .zero)
+            ? Account.all(app: app).map(\.id) : [account]
+        var seen = Set<String>()
+        var words: [String] = []
+        for id in accounts {
+            for folder in Folder.all(app: app, account: id) where folder.watched {
+                for word in [folder.role.lowercased(), folder.name] where !word.isEmpty {
+                    if seen.insert(word.lowercased()).inserted { words.append(word) }
+                }
+            }
+        }
+        return words
+    }
+
+    /// The layer's `name` markup as typographic quotes.
+    private static func unquote(_ text: String) -> String {
+        let parts = text.split(separator: "`", omittingEmptySubsequences: false)
+        return parts.enumerated().map { index, part in
+            index == 0 ? String(part) : (index % 2 == 1 ? "\u{201C}" : "\u{201D}") + part
+        }.joined()
+    }
+
+    /// Put the search's state into words beside the search field.
+    ///
+    /// The item says the scope and the count; its popover opens with the whole of it — the
+    /// query, the scope and the count — then what in the query was not understood, then the
+    /// server's trouble in plain words with a way to ask again, then what the search could not
+    /// look at.
+    private func renderSearchStatus(announce: Bool) {
+        let notes = queryNotes.map { ($0, SearchStatusBar.Tone.warning) }
+        guard let outcome else {
+            if notes.isEmpty {
+                searchStatus.hide()
+                placeSearchStatus(false)
+            } else {
+                placeSearchStatus(true)
+                searchStatus.show(
+                    compact: "Check the search", count: nil, headline: "", lines: notes,
+                    retry: false, closable: false, announce: false)
+            }
+            return
+        }
+        placeSearchStatus(true)
+        if outcome.localFailed {
+            searchStatus.show(
+                compact: "Search didn\u{2019}t run", count: nil,
+                headline: "Search didn\u{2019}t run",
+                lines: [
+                    (
+                        "Sift couldn\u{2019}t search the mail it holds, so the list still shows "
+                            + "the folder. Try again, or change the search and press Return.",
+                        .failure
+                    )
+                ] + notes,
+                retry: true, closable: true, announce: announce)
+            return
+        }
+
+        let scope =
+            switch narrowed {
+            case .none: "all accounts"
+            case .account: "this account"
+            case .folder: "this folder"
+            }
+        let count = outcome.count == 1 ? "1 message" : "\(outcome.count) messages"
+        let title = "\u{201C}\(outcome.query)\u{201D} in \(scope) \u{2014} \(count)"
+
+        var lines: [(String, SearchStatusBar.Tone)] = []
+        var retry = false
+        var asking = false
+        switch outcome.server {
+        case .notAsked:
+            lines.append(("From the mail Sift holds.", .note))
+        case .asking(let n):
+            asking = true
+            lines.append(
+                (
+                    "From the mail Sift holds so far \u{2014} asking "
+                        + (n == 1 ? "the server" : "\(n) servers") + " for more\u{2026}", .note
+                ))
+        case .answered:
+            lines.append(("From the mail Sift holds and the server.", .note))
+        case .failed(let n):
+            lines.append(
+                (
+                    (n == 1 ? "A server" : "\(n) servers")
+                        + " didn\u{2019}t answer, so some results may be missing. "
+                        + "What you see is from the mail Sift holds"
+                        + (n == 1
+                            ? " and any server that did answer." : " and the servers that did."),
+                    .failure
+                ))
+            retry = true
+        case .couldNotAsk:
+            lines.append(
+                (
+                    "Sift couldn\u{2019}t ask the server, so these results are only from the mail "
+                        + "Sift holds.", .failure
+                ))
+            retry = true
+        }
+        lines += notes
+        if !outcome.interpretation.isEmpty {
+            lines.append(("Read as: \(outcome.interpretation)", .note))
+        }
+        // The caveats are the layer's sentences; the backticks around account names are its
+        // markup, not something to show.
+        for caveat in outcome.caveats.split(separator: "\n") where !caveat.isEmpty {
+            lines.append((Self.unquote(String(caveat)), .note))
+        }
+        searchStatus.show(
+            compact: scope.prefix(1).uppercased() + scope.dropFirst(),
+            count: asking ? "\(count)\u{2026}" : count, headline: title, lines: lines,
+            retry: retry, closable: true, announce: announce)
+    }
+
+    /// Put the status item beside the field, or take it away. **Absent rather than blank**
+    /// where there is nothing to say, as the annunciator is: an empty item in the toolbar would
+    /// still take a Tab stop and a VoiceOver stop that read nothing.
+    private func placeSearchStatus(_ present: Bool) {
+        guard let toolbar = window?.toolbar else { return }
+        let index = toolbar.items.firstIndex { $0.itemIdentifier == Self.statusItem }
+        if present, index == nil {
+            let field =
+                toolbar.items.firstIndex { $0.itemIdentifier == Self.searchItem }
+                ?? toolbar.items.count
+            toolbar.insertItem(withItemIdentifier: Self.statusItem, at: field)
+        } else if !present, let index {
+            toolbar.removeItem(at: index)
+        }
     }
 
     // MARK: - The gestures this window owns
@@ -266,20 +476,59 @@ final class MainWindowController: NSObject, NSWindowDelegate {
         list.move(by: step, unreadOnly: unreadOnly)
     }
 
+    /// `read.expand-thread` and `read.collapse-thread` — D-54's native rows (#199). Whether a
+    /// thread is open is this window's list's state; the layer lists what is in it.
+    func expandThread() { list.expandThread() }
+    func collapseThread() { list.collapseThread() }
+
     /// `navigate.focus-sidebar`, `navigate.focus-list`, `navigate.focus-reader`.
     func focus(_ pane: Pane) {
         switch pane {
         case .sidebar: window?.makeFirstResponder(sidebar.focusTarget)
         case .list: window?.makeFirstResponder(list.focusTarget)
-        case .reader: window?.makeFirstResponder(reader.view)
+        // The body, not the reader's container: the container refuses first responder, so the
+        // window would take the keyboard and nothing visible would have it. With no message
+        // open there is nothing to focus, and the keyboard stays where it was.
+        case .reader:
+            if let target = reader.focusTarget { window?.makeFirstResponder(target) }
         }
     }
 
     enum Pane { case sidebar, list, reader }
 
+    /// NFR-27's Tab order, stated rather than derived: sidebar, list, reader, search, and round
+    /// again — with the search status beside the field where one is showing.
+    ///
+    /// **Explicit, because the derived one is wrong.** AppKit computes a loop from geometry,
+    /// and the search field sits in the toolbar above every pane, so a recalculated loop reaches
+    /// it first and the reader last. The reader's link moves with what it shows — the body, the
+    /// plain text, or nothing when no message is open — so this is rewired whenever it changes.
+    private func wireKeyViewLoop() {
+        guard let window else { return }
+        window.autorecalculatesKeyViewLoop = false
+        let sidebarView = sidebar.focusTarget
+        let listView = list.focusTarget
+        sidebarView.nextKeyView = listView
+        if let readerView = reader.focusTarget {
+            listView.nextKeyView = readerView
+            readerView.nextKeyView = searchField
+        } else {
+            listView.nextKeyView = searchField
+        }
+        // A status item not in the toolbar is in no window, and the loop steps over it.
+        searchField.nextKeyView = searchStatus.keyView
+        searchStatus.keyView.nextKeyView = sidebarView
+        window.initialFirstResponder = listView
+    }
+
     /// `navigate.next-account` and `navigate.previous-account`.
     func stepAccount(by delta: Int) {
         sidebar.step(by: delta)
+    }
+
+    /// `navigate.next-folder` and `navigate.previous-folder` (#196).
+    func stepFolder(by delta: Int) {
+        sidebar.stepFolder(by: delta)
     }
 
     /// `navigate.unified-inbox` — D-4's merged stream, which is the zero anchor.
@@ -292,15 +541,58 @@ final class MainWindowController: NSObject, NSWindowDelegate {
         reader.toggleDarkTransform(app: app)
     }
 
+    /// D-122 — an account a call was refused for is back; the reader asks again (#233).
+    func accountReturned(_ account: SiftId) {
+        reader.accountReturned(account)
+    }
+
+    /// `read.find-in-message` — FR-24, in this window's reader (D-116).
+    func findInMessage() {
+        reader.beginFind()
+    }
+
+    /// `read.show-plain-text` — FR-9, in this window's reader.
+    func showPlainText() {
+        reader.togglePlainText(app: app)
+        wireKeyViewLoop()
+    }
+
+    /// `read.show-raw-source` — FR-9 and D-126, in this window's reader.
+    func showRawSource() {
+        reader.toggleRawSource(app: app)
+        wireKeyViewLoop()
+    }
+
+    /// `read.allow-remote-content-for-sender` — FR-8, in this window's reader (#198).
+    func allowRemoteContentForSender() {
+        reader.allowRemoteContentForSender(app: app)
+    }
+
+    /// Whether this is the window the keyboard is in, so a reader action reaches the reader
+    /// the user is looking at.
+    var isKey: Bool { window?.isKeyWindow == true }
+
     /// `search.narrow-to-account`: search the account this window is looking at.
     ///
     /// **A scope, not a query term.** The boundary takes the same anchor the list observation
     /// does, so narrowing is a fact the window already holds rather than a word to spell,
     /// parse, translate and explain in FR-21's interpretation.
     func narrowSearchToAccount() {
-        narrowed = true
+        narrow(to: .account)
+    }
+
+    /// `search.narrow-to-folder`: search the folder this window is looking at (#196).
+    ///
+    /// A scope for the same reason the account is. Where the window shows a whole account or
+    /// every account there is no folder to narrow to, and this narrows to what is shown.
+    func narrowSearchToFolder() {
+        narrow(to: folder != 0 ? .folder : .account)
+    }
+
+    private func narrow(to scope: Narrowing) {
+        narrowed = scope
         if searchField.stringValue.trimmingCharacters(in: .whitespaces).isEmpty {
-            window?.makeFirstResponder(searchField)
+            focusSearch()
             return
         }
         runSearch()
@@ -325,10 +617,9 @@ final class MainWindowController: NSObject, NSWindowDelegate {
     /// wakeup NFR-11 counts, and neither of those changes without something happening.
     /// Fetch the accounts this anchor covers, once each per run.
     ///
-    /// **This blocks the main thread for the length of a walk**, which is stated rather than
-    /// hidden behind a spinner: the work belongs on a worker under D-19, and moving it there
-    /// changes nothing a shell can see because every delivery already arrives through D-48's
-    /// hop rather than out of this call.
+    /// Each call returns at once: the walk runs on the layer's worker (D-19, #49), and what it
+    /// finds arrives through D-48's hop, with any condition it changed arriving as the host
+    /// callback that refreshes the annunciator.
     private func fetchOnce(matching anchor: SiftId) {
         let unified = anchor.same(as: .zero)
         for account in Account.all(app: app) {
@@ -347,6 +638,12 @@ final class MainWindowController: NSObject, NSWindowDelegate {
         refreshChrome()
     }
 
+    /// An account's condition, or the status beside it, changed (#250): redraw the sidebar's
+    /// status lines in place, leaving the selection and the list alone.
+    func refreshAccountStatus() {
+        sidebar.refreshStatus(app: app)
+    }
+
     func windowWillClose(_ notification: Notification) {
         // Cancellation **first**, and it is synchronous: when it returns no delivery for
         // these observations can arrive, on any thread, ever. Tearing the views down first
@@ -358,5 +655,49 @@ final class MainWindowController: NSObject, NSWindowDelegate {
         _ = sift_set_window_present(UnsafeMutablePointer(app), 0)
         window = nil
         onClose?()
+    }
+}
+
+// MARK: - The toolbar (#235)
+
+extension MainWindowController: NSToolbarDelegate {
+    fileprivate static let searchItem = NSToolbarItem.Identifier("net.justinchung.sift.search")
+    /// FR-19's search status, directly before the field it describes (#263). Not a default
+    /// item: it is inserted when a search has something to say and removed when it has not.
+    fileprivate static let statusItem = NSToolbarItem.Identifier(
+        "net.justinchung.sift.search-status")
+
+    func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
+        [.flexibleSpace, MainWindowController.searchItem]
+    }
+
+    func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
+        [.flexibleSpace, MainWindowController.statusItem, MainWindowController.searchItem]
+    }
+
+    func toolbar(
+        _ toolbar: NSToolbar, itemForItemIdentifier identifier: NSToolbarItem.Identifier,
+        willBeInsertedIntoToolbar flag: Bool
+    ) -> NSToolbarItem? {
+        if identifier == MainWindowController.statusItem {
+            let item = NSToolbarItem(itemIdentifier: identifier)
+            item.view = searchStatus
+            item.label = "Search Status"
+            item.toolTip = "How the search was read, and what it could not look at"
+            return item
+        }
+        guard identifier == MainWindowController.searchItem else { return nil }
+        let item = NSSearchToolbarItem(itemIdentifier: identifier)
+        // The window's one field, configured above — its target, its action, and searching
+        // on Return rather than per keystroke all come with it.
+        item.searchField = searchField
+        // Asserted again after the hand-over, so nothing the item does to a field it adopts
+        // turns FR-19's search-on-Return into a search per keystroke or drops the target.
+        searchField.target = self
+        searchField.action = #selector(runSearch)
+        searchField.sendsSearchStringImmediately = false
+        item.label = "Search"
+        item.preferredWidthForSearchField = 320
+        return item
     }
 }

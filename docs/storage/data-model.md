@@ -119,6 +119,15 @@ independently versioned files — would produce a store migrated past a journal 
 which is the intent-quarantine case NFR-48 already handles arriving through a door nobody would think to
 guard.
 
+**One disagreement is an interrupted migration, not a refusal.** A migration step is applied journal
+first, store second, like every other write to the pair, and each half records its new version with the
+step itself. A failure or crash between the two — a full disk, an I/O error, a killed process — therefore
+leaves exactly one state: the journal one version ahead of its store. The next open finishes the store's
+half of that step and carries both forward, because refusing it would make an ordinary failure during an
+upgrade cost the account its removal and resync, which D-32 forbids. Every other disagreement — a store
+ahead of its journal, a gap of more than one version, one half never created — is a state no migration
+leaves, and is refused.
+
 **Account removal is still a deletion**, which was D-6's argument, and is now the deletion of two files
 plus the blob refcount decrement [FR-4](../mail/accounts.md) already requires.
 
@@ -167,7 +176,8 @@ Per-account, unless noted.
 | Account | provider, display name, declared capabilities | one row; the file *is* the account |
 | Folder | local identity, remote identifier, semantic kind, display name, retired flag | kind is semantic, never a display name — see FR-5. Local identity is what FR-43's watched set and the per-folder notification rules key on, per [D-83](../mail/sync-engine.md); the remote identifier is an attribute, for the reason it is one on Message |
 | Folder sync state | per folder: state, cursor, validity identifier, last successful sync, degradation reason | one row per folder; the state is one of the six [D-82](../mail/sync-engine.md) enumerates, and the other columns are only meaningful in some of them |
-| Message | remote identifier, internet message identifier, fallback identity digest with its rule version, thread identifier, location, sender, recipients, subject, received time, origination date, flags, attachment presence, size, MIME structure, body reference, snippet | body reference is null when not cached; received time is the server's and is what [D-55](../architecture/presentation-layer.md) orders on, while the origination date is the sender's `Date` header and is only displayed; the snippet is present only where the account declares a snippet source, and is bounded by L-16; the digest is computed at ingest under D-44. Location and flags are the **base** state [D-51](../mail/mutations.md) defines; the pending overlay is held with the queue, not here |
+| Message | remote identifier, internet message identifier, fallback identity digest with its rule version, thread identifier, location, sender, recipients, subject, received time, origination date, flags, attachment presence, size, snippet | a body, when one is cached, is a Cached body row rather than part of this one; received time is the server's and is what [D-55](../architecture/presentation-layer.md) orders on, while the origination date is the sender's `Date` header and is only displayed; the snippet is present only where the account declares a snippet source, and is bounded by L-16; the digest is computed at ingest under D-44. Location and flags are the **base** state [D-51](../mail/mutations.md) defines; the pending overlay is held with the queue, not here |
+| Cached body | per message: the provider's description of its parts, the bytes of the parts an open fetched, their cost against the budget, the last-opened time, and the retired mark | the body cache of [NFR-14 and D-102](cache-and-blobs.md); absent is FR-12's *not cached*. Kept apart from the message row so the envelope reads that list scrolling makes never pass over a body, and removed with its message |
 | Thread | local identity, remote thread identifier, normalized subject, last activity, message count | scoped to the account — see [threading](../mail/threading.md), which owns the local identity under D-103 and the merge rule that needs it. Last activity and message count describe the messages still held, per [D-102](cache-and-blobs.md) |
 | Tag | tag identity and display name, and its membership | present only where the account declares tag support |
 | Full-text index | subject, body text, sender text, recipient text | see [search](search.md) |
@@ -331,9 +341,10 @@ discover a join by scanning a store for identifier equality. Scoping is what doe
 only orders the candidates within a scope that was already small.
 
 **The digest corroborates a candidate; it does not key one.** The digest is taken at ingest over a
-normalized tuple — originator address, origination date, normalized subject, and the message's own
-reference chain — chosen because those are what a compliant relay carries unchanged. It MUST be used only
-to confirm or reject a candidate the scope already proposed. Promoted to a key, it would join a
+normalized tuple — originator address, origination date, normalized subject with its whitespace made
+insignificant, and the message's own reference chain — chosen because those are what a compliant relay
+carries unchanged, which the measurement below now supports for the transformations it names. It MUST be
+used only to confirm or reject a candidate the scope already proposed. Promoted to a key, it would join a
 mailing-list copy to a direct copy of the same mail, which is right for deduplication and wrong for the
 move join, where the two are separate objects the user can move independently.
 
@@ -355,12 +366,43 @@ that cannot be resolved presents as a delete plus an arrival, so local flags and
 message do not survive it. Changing the normalization rules is a reindex of one column, not a resync,
 which is what keeps this inside NFR-48.
 
-**Contestable because:** the normalization tuple is a hypothesis about which headers survive transit, and
-no corpus stands behind it — it belongs in the fidelity corpus of the
-[reference environment](../product/reference-environment.md), and [R-5](../open-questions.md) stays open
-against it. If measurement shows the tuple collides materially, or diverges across an ordinary relay hop,
-the retreat is the rejected third option: never join. That costs duplicate display and the Graph move, and
-nothing else, which is why it is a retreat rather than a redesign.
+**What the measurement found.** The tuple is measured against a header-transit corpus checked into the tree
+beside the digest. It is not part of the [reference environment](../product/reference-environment.md)'s
+fidelity corpus, which holds bodies for rendering, but it follows the same provenance discipline D-115 sets
+there: every group records whether it is captured or constructed, and what documents it. Each of its groups is either one
+message observed at several points in transit, or two distinct messages one scope could propose together,
+and each records which elements agree and whether the digest does; the corpus's own test recomputes both
+under the current rule, so the recorded result cannot drift from it. Every group is constructed, so what
+follows is a statement about the transformations the corpus names, not a frequency in real mail.
+
+- **Survival.** Origination date and reference chain survive every transit group, and the originator
+  address survives every one except the list redistributions that rewrite From (below): trace and
+  signature fields added by a relay hop, a refolded chain, a date re-emitted in another zone or with an
+  obsolete zone name, an address whose case a gateway changed, a display name re-encoded or rewritten from
+  the obsolete comment form. The first measurement found the subject was the weak element:
+  a relay that folds with a tab, a folder that inserts a space, and a gateway that strips trailing spaces
+  each diverged the digest on mail that was otherwise unchanged. The subject's whitespace is therefore
+  insignificant — every run is one space and the ends are trimmed — and that change is the digest's second
+  rule version under D-104.
+- **Where it still diverges.** Only across list redistribution: a subject prefix, a From rewritten so the
+  list's copy passes the sender's DMARC policy, or both. The sender's own copy and the list's copy then stay
+  distinct, which is the recoverable direction and the one this decision already names as its cost.
+- **Collision.** Distinct messages collide only when sender, subject and chain agree and the date either
+  agrees to the second or is absent from both — automated mail: an appliance that reuses one message
+  identifier and sends twice in one second, or a sender that omits the date. A collision becomes a wrong
+  join only where the two also share an identifier within one scope and are the only agreeing candidate,
+  which the first case does and the second may.
+
+Neither retreat condition is met: nothing diverges across an ordinary relay hop, and the collisions are
+confined to senders whose messages carry no discriminator the tuple could use. Encoded-word decoding is
+outside the measurement — the tuple is taken over the values an adapter hands over, and decoding is the
+adapter's — and so is the Microsoft Graph move join, whose adapter does not yet construct an envelope.
+
+**Contestable because:** the corpus that supports the tuple is constructed, so it proves only the
+transformations its author catalogued, and [R-5](../open-questions.md) stays open against the frequencies
+until captured mail measures them. If captured mail shows the tuple collides materially, or diverges across
+an ordinary relay hop, the retreat is the rejected third option: never join. That costs duplicate display
+and the Graph move, and nothing else, which is why it is a retreat rather than a redesign.
 
 ## D-32 — Migrations are versioned, forward-only, and never resync
 

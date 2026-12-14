@@ -2,7 +2,7 @@
 
 The gates, the machines that run them, what a pass means, and the harnesses that cannot be added later.
 
-**Owns:** D-63, D-64, D-65.
+**Owns:** D-63, D-64, D-65, D-120.
 
 [Reference environment](../product/reference-environment.md) fixes the rig, the corpora and the
 measurement protocol. [Sanitizer invariants](../rendering/sanitizer-invariants.md) fixes how I1–I10 are
@@ -33,6 +33,29 @@ machine — each occupied for the length of a soak run, none of which a hosted r
 part of the project's standing cost in the same way the corpora are, and a phase gated on a measurement
 no machine can take is not gated.
 
+**Until the hosts are owned, the per-integration tier runs on hosted runners as a scaffold**, one
+Intel and one Apple-silicon, on the same cadence and blocking the same thing. It exists so the tier
+runs and fails loudly rather than being absent, and it buys exactly one property the per-change tier
+lacks: every build and test runs **natively on each architecture**, where per-change runs one
+architecture's tests translated on the other. Each leg MUST establish that it is on the architecture
+it names, untranslated, before running anything — a runner label that resolves to the other
+architecture would pass every step and prove nothing, which is the silent failure this section keeps
+naming. What the scaffold does **not** supply is stated so its pass is not read as more than it is:
+
+- **It compounds [R-13](../open-questions.md).** A hosted image is re-imaged on the provider's
+  schedule, moving the macOS version and its engine under every gate with no Sift commit. Each run
+  MUST record the host it ran on — image, OS build, architecture, page size, platform toolchain — so
+  a moved figure can be set beside a moved host, but a baseline taken on the scaffold is a baseline of
+  an image rather than of a machine, and is never promoted to a reference baseline.
+- **It is not a dedicated host.** No soak (NFR-45's 72 hours exceed what a hosted job may run), no
+  footprint figures for NFR-8, NFR-9 or NFR-12 (a shared virtual machine is not the
+  [reference environment](../product/reference-environment.md)), and no Linux leg beyond the
+  per-change tier's.
+- **It is not a real session**, so the three gates below remain absent from it.
+
+The dedicated hosts remain this decision's cost; the scaffold defers paying it and does not discharge
+it.
+
 **Three per-change gates need a real macOS session rather than a runner image**, and are called out
 because each fails silently on the wrong host rather than erroring:
 
@@ -58,6 +81,42 @@ and would be right to until the first time a target passes on one architecture a
 with a single number hiding it. [R-13](../open-questions.md) already describes the neighbouring problem —
 a macOS engine version that moves under the rendering gate on somebody else's schedule — and owning the
 machines does not fix that one.
+
+## D-120 — Fuzzing runs reproducibly per change, and unbounded in the continuous tier
+
+**Chosen:** [NFR-40](../rendering/sanitizer-invariants.md)'s method 4 is coverage-guided fuzzing with
+libFuzzer, one target for the sanitizer and one for the MIME parser, each seeded from the fidelity corpus
+on every run. It runs in two tiers. **Per change**, each target runs a fixed number of executions from a
+fixed random seed and the seed corpus alone, so the same commit explores the same inputs on every host
+and the leg blocks a merge. **Continuously**, on a dedicated host, each target draws a fresh seed, keeps
+the corpus it discovers between runs, and runs until stopped; a finding there is minimized, fixed, and
+admitted to the corpus as a fixed vector. The targets build on a dated nightly compiler, in workspaces of
+their own beside the crates they exercise, while everything else builds on the pinned stable toolchain.
+**Rejected:** a per-change run bounded by wall-clock time; fuzzing as a continuous-tier gate only;
+fuzz targets as members of the main workspace.
+
+**Why a fixed seed per change.** A time-bounded run explores as far as the runner is fast. A finding that
+has existed for months then surfaces on whichever change happened to land on a quicker runner, blocking
+work that did not cause it, and the obvious response to that is to make the leg advisory — which is how a
+fuzzing gate stops being one. A fixed seed and a fixed execution count make the per-change leg a
+regression gate: it fails because of the change under review, and it fails the same way when rerun.
+Finding what has always been there is the continuous tier's job, which has the time the per-change tier
+lacks.
+
+**Why a workspace of their own.** Coverage instrumentation and the address sanitizer need a nightly
+compiler. A fuzz target inside the main workspace would put the fuzzing runtime in every build and in the
+dependency graph gate 3 reviews, for a harness no shipped binary contains, and would ask the floor check
+to build it on a toolchain that cannot. Each fuzz workspace commits its own lockfile, so a fuzz run is as
+reproducible as the build beside it.
+
+**What it costs:** a second toolchain to keep, pinned by date for the reason the stable one is pinned
+exactly — a compiler that moves under the harness makes a new finding indistinguishable from a new
+compiler — and a per-change leg that proves only the inputs its seed reaches.
+
+**Contestable because:** a fixed seed explores the same neighbourhood on every change, so the per-change
+leg finds regressions near the seed corpus and little else; everything it misses waits for the continuous
+tier, and that tier waits on the dedicated host D-63 costs. Until that host exists, the continuous run is
+a contributor's command rather than a schedule.
 
 ## D-64 — Every gate states its metric and its threshold, and a failing run may not move either
 
@@ -93,10 +152,74 @@ that are already agreed to render acceptably — so the number describes the cor
 build. Until both are recorded the gate reports a figure and blocks nothing, and that state is a
 [roadmap](../product/roadmap.md) obligation rather than a permanent option.
 
-**NFR-47's contrast threshold** is deliberately deferred by its owning document to the same corpus, and
-that deferral stands. What is new is that the deferral is registered here as an outstanding gate value
-rather than left as a sentence in a rendering document, so that the set of gates with no pass condition is
-enumerable rather than discovered.
+*The metric is recorded; the number is not.* [Q-22](../open-questions.md) is answered as far as the
+metric and the rule that derives the number, and stays open on the number itself:
+
+- **Metric: ꟻLIP**, the published perceptual difference for rendered images. Each pair — a message's
+  macOS render and its Linux render, at the same layout width and device scale — produces a per-pixel
+  error map in which a difference counts by how visible it is at a fixed viewing distance, not by how
+  many pixels it touches. That is the inversion the gate needs. Hinting and anti-aliasing move glyph
+  edges by a fraction of a pixel, which the metric's contrast-sensitivity filtering attenuates at the
+  viewing distance; an inverted colour, a missing block or a reflowed column changes colour and
+  structure over an area, which it does not. Colour is compared in a perceptual space, so a hue swap at
+  equal lightness is an error, which a luminance-only structural measure would not see.
+- **Statistic: the 99th percentile of each message's error map**, gated per message. A mean over the
+  map lets a localised regression — a dropped button in a long marketing message — dilute to nothing
+  across the surrounding white space; a percentile fails whenever at least one per cent of the message
+  is visibly wrong. The percentile is itself a hypothesis, fixed here so that it is not chosen by a
+  failing build, and it moves only by the same amendment the threshold does. The mean is reported beside
+  it and gates nothing.
+- **Viewing condition: the reference implementation's default**, fixed and recorded with the threshold,
+  because the attenuation above depends on it. Changing it changes every figure, and is the same
+  amendment a threshold change is.
+- **Both of NFR-26's comparisons use it.** The per-platform snapshot comparison uses the same metric and
+  statistic, with its own threshold, so that it measures render nondeterminism and nothing else. Its
+  calibration set is every fidelity-corpus message rendered repeatedly by one build on one machine, each
+  pair of those renders being one comparison. No person reviews those pairs: one build rendering one
+  message is by definition the intended output, so every such pair is agreed without review. What carries
+  over from the rule below is the rest of it — the threshold is the largest statistic over the set, with
+  no margin, and the same negative controls, qualified the same way, MUST exceed it.
+
+**How the threshold is derived.** The calibration set is the fidelity-corpus messages whose render pair
+a person has reviewed and agreed renders acceptably on both platforms, each agreement recorded with the
+two engine versions it was made against. The threshold is the **largest statistic over that set**, with no
+margin: every agreed pair passes by construction, and a pair worse than the worst one anybody accepted
+fails. A margin would be a second number chosen by judgement, which is what D-64 exists to remove. A
+failing pair is resolved by fixing the render or by a person agreeing to it — which adds it to the set,
+and so moves the threshold, by amendment and never in the run it failed.
+
+**The derivation carries its own falsifier.** Calibration renders also yield negative controls of two
+types — a colour inversion and a hue rotation at equal lightness — and, **for each control type**, the
+smallest statistic over the renders that qualify for it MUST exceed the threshold. If it does not, the
+metric cannot separate what the gate is for from what it is not, and this choice reopens rather than the
+threshold moving. Every render qualifies for inversion. A render qualifies for hue rotation only when its
+chromatic area is larger than the share of the message the statistic reads — more than one per cent at
+the 99th percentile — because a hue rotation leaves achromatic pixels unchanged: a plain-text message
+rotates to itself, scores nothing, and says nothing about the metric. What counts as a chromatic pixel is
+fixed with the threshold and moves only by the same amendment. A control type no calibration render
+qualifies for leaves the falsifier unperformed, which is recorded as such and never read as a pass.
+
+**Rejected:** a pixel-difference count, for the reason above; a luminance-only structural similarity,
+which is blind to hue and, having no viewing distance, reads sub-pixel glyph shifts as structure; the
+difference measures tuned for image compression, whose purpose is to detect differences at the
+threshold of visibility, so that every hinting difference — which is visible, close up — fails; a mean
+over the error map, for dilution.
+
+**What is still missing is the number**, and the run that produces it cannot happen yet: it needs render
+pairs from both platforms, and the Linux shell is deferred. Until that run is recorded here the gate still
+reports and blocks nothing. The remainder is #95; recording the number strikes
+Q-22.
+
+**NFR-47's contrast threshold** was deferred by its owning document to the same corpus and registered
+here as an outstanding gate value, so that the set of gates with no pass condition was enumerable rather
+than discovered. *Amended: it is no longer outstanding.* Its metric, its two thresholds and the chroma
+threshold beside them are recorded with their derivation in [dark mode](../rendering/dark-mode.md), and
+the gate **blocks**: at least 95% of the fidelity-corpus messages the transform runs on must meet the
+threshold, at both the ordinary and the increased-contrast value, and a run on which the transform ran on
+no message fails as unperformed. The thresholds are the metric's own published levels rather than a corpus
+statistic, because the corpus's senders are not a set anybody agreed renders acceptably — the reason is
+recorded there. As recorded, the corpus presents the repair with no pair to measure, so the gate passes
+without discriminating; that is written down beside the figure rather than read as evidence.
 
 **What it costs:** a gate can exist, run, and block nothing for a period, which is uncomfortable and is
 still better than a threshold that means whatever the last failing build needed it to mean.
@@ -142,6 +265,15 @@ UI automation"* — which is an assertion that a test can drive the application 
 vocabulary. That is only true if the action registry is a real surface reachable from a test, so the
 harness and the registry are one thing, and the registry crosses the boundary under
 [D-56](../architecture/presentation-layer.md) like every other identified thing.
+
+**The soak harness stands on two of these.** It drives the assembled application through the surface
+the command-driven harness drives, over the replay harness's recorded corpus, so a 72-hour run needs no
+account and no network and measures nothing but Sift. Its slope gate is the derived value above, fitted
+once and reused for the per-subsystem decomposition, and it runs in the continuous tier and nowhere else.
+Its companion, NFR-44's overhead benchmark, has a pass, a failure, **and a no-verdict band**: a machine
+too noisy to resolve 2% says so rather than reporting whichever side of the line the noise landed on,
+which is what keeps it off the hosted scaffold for the same reason the soak is. The method is in
+[observability](../runtime/observability.md#nfr-45--soak-harness).
 
 **What it costs:** three harnesses in a phase that ships no features, on top of the two the roadmap
 already puts there. P0 is now most of the project's testing infrastructure and none of its product.

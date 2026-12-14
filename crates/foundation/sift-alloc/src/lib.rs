@@ -136,11 +136,127 @@ pub fn snapshot() -> [i64; Subsystem::COUNT] {
     out
 }
 
+/// D-35's per-subsystem counters, written as text into `out` from a fatal-signal handler.
+///
+/// One line per subsystem, `name live_bytes`, in [`Subsystem::ALL`] order, then
+/// `attributed total`. Returns how many bytes were written; a line that does not fit whole is
+/// left out, along with everything after it, so the buffer never ends mid-line.
+///
+/// # Async-signal safety
+///
+/// This is the one function here a crash handler may call, and what makes that sound is what
+/// it does not do: **it allocates nothing, takes no lock, and touches no thread-local** — a
+/// thread-local's first touch on a thread can itself allocate, which is why [`snapshot`]'s
+/// shard lookup is not reused. It is relaxed atomic loads of the counters, and integer
+/// formatting onto the caller's memory by hand rather than through `core::fmt`, with every
+/// index inside a length checked first, so no reachable path leads to a panic's formatting
+/// machinery either. The counters may be torn
+/// against one another — a thread can allocate between two loads — which a report written
+/// after a crash can live with: each number is one the counter really held.
+#[must_use]
+pub fn write_counters(out: &mut [u8]) -> usize {
+    let mut written = 0;
+    let mut total: i64 = 0;
+    for subsystem in Subsystem::ALL {
+        let mut live: i64 = 0;
+        for shard in &LIVE {
+            live = live.wrapping_add(shard[subsystem.index()].load(Ordering::Relaxed));
+        }
+        total = total.wrapping_add(live);
+        match write_line(&mut out[written..], subsystem.name(), live) {
+            Some(n) => written += n,
+            None => return written,
+        }
+    }
+    written + write_line(&mut out[written..], "attributed", total).unwrap_or(0)
+}
+
+/// `name value\n` onto the front of `out`, or `None` where it does not fit whole.
+fn write_line(out: &mut [u8], name: &str, value: i64) -> Option<usize> {
+    // Twenty digits and a sign are the most an `i64` takes.
+    let mut digits = [0u8; 20];
+    let mut magnitude = value.unsigned_abs();
+    let mut start = digits.len();
+    loop {
+        start -= 1;
+        // A remainder of ten fits in a byte.
+        digits[start] = b'0' + (magnitude % 10) as u8;
+        magnitude /= 10;
+        if magnitude == 0 {
+            break;
+        }
+    }
+    let number = &digits[start..];
+    let sign = usize::from(value < 0);
+    let len = name.len() + 1 + sign + number.len() + 1;
+    let line = out.get_mut(..len)?;
+    let (head, rest) = line.split_at_mut(name.len());
+    head.copy_from_slice(name.as_bytes());
+    rest[0] = b' ';
+    if sign == 1 {
+        rest[1] = b'-';
+    }
+    rest[1 + sign..1 + sign + number.len()].copy_from_slice(number);
+    rest[rest.len() - 1] = b'\n';
+    Some(len)
+}
+
 /// The total this allocator accounts for. The *residual* is the process footprint minus
 /// this, and it is the number that matters when the slope gate fires.
 #[must_use]
 pub fn total_attributed() -> i64 {
     snapshot().iter().sum()
+}
+
+/// D-16's footprint of this process, where the platform keeps one: `phys_footprint` on macOS.
+///
+/// # Why it is here
+///
+/// The residual is *footprint minus what is accounted for*, and this is its other operand.
+/// On Linux it is PSS, which the kernel publishes as a file and which therefore needs no
+/// unsafe code — `sift_observe::footprint` reads that one. On macOS the figure is only
+/// reachable through a system call, and this crate is the one place in the foundation layer
+/// overview.md permits unsafe code, so the call sits beside the counters it is subtracted
+/// from rather than asking for a fifth exception.
+///
+/// Never resident set size: on macOS it counts pages the process has already returned, and
+/// a slope fitted to it measures the system's reclaim schedule rather than Sift.
+///
+/// `None` where the call fails, which a caller records as a missing sample rather than a
+/// zero — a zero would read as the footprint collapsing.
+#[cfg(target_os = "macos")]
+#[must_use]
+pub fn phys_footprint() -> Option<u64> {
+    rusage().map(|info| info.ri_phys_footprint)
+}
+
+/// CPU time this process has spent, user and system, **in the platform's own units**.
+///
+/// NFR-44's benchmark divides one process's figure by another's on the same machine, so the
+/// unit cancels — which is as well, because on Apple silicon it is the timebase's ticks
+/// rather than nanoseconds, and converting would need a second call for nothing. Never
+/// compare it against a figure from another machine or another platform.
+///
+/// Read from the same call as the footprint, which is why it is here.
+#[cfg(target_os = "macos")]
+#[must_use]
+pub fn cpu_time_units() -> Option<u64> {
+    rusage().map(|info| info.ri_user_time.saturating_add(info.ri_system_time))
+}
+
+#[cfg(target_os = "macos")]
+fn rusage() -> Option<libc::rusage_info_v2> {
+    let pid = libc::c_int::try_from(std::process::id()).ok()?;
+    let mut info = core::mem::MaybeUninit::<libc::rusage_info_v2>::zeroed();
+    // SAFETY: flavour V2 writes exactly one `rusage_info_v2` into the buffer, which is that
+    // type and that size; the pointer is valid for the duration of the call.
+    let rc = unsafe { libc::proc_pid_rusage(pid, libc::RUSAGE_INFO_V2, info.as_mut_ptr().cast()) };
+    if rc != 0 {
+        return None;
+    }
+    // SAFETY: the call succeeded, so the structure was written; it was also zeroed, and
+    // every field is a plain integer for which zero is a valid value.
+    Some(unsafe { info.assume_init() })
 }
 
 /// The header word stored immediately before every returned pointer.
@@ -166,6 +282,11 @@ fn inner_layout(layout: Layout) -> Option<(Layout, usize)> {
 ///
 /// Wraps another allocator rather than implementing one: D-20 chooses mimalloc for the
 /// purge control NFR-12 needs, and this is orthogonal to that choice.
+///
+/// It is the global allocator of every artifact a user runs — `sift-abi`'s library, which
+/// the macOS shell links, and `sift-gtk`'s binary — and those declare it, not this crate,
+/// because `#[global_allocator]` is per final artifact. One that leaves it out reports
+/// every subsystem at zero rather than failing.
 #[derive(Debug)]
 pub struct Tagging<A>(pub A);
 
@@ -422,8 +543,83 @@ mod tests {
         assert!(alloc(layout).is_null());
     }
 
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_footprint_is_read_and_moves_with_a_touched_allocation() {
+        // A reader that returned a constant would pass a "some number came back" test, and
+        // the whole soak would then fit a flat line to it and pass forever.
+        let before = phys_footprint().expect("proc_pid_rusage answered");
+        assert!(before > 0);
+        let mut held = vec![0u8; 64 << 20];
+        // Touch every page, or the pages are never faulted in and never counted.
+        for page in held.chunks_mut(4096) {
+            page[0] = 1;
+        }
+        let during = phys_footprint().expect("proc_pid_rusage answered");
+        assert!(
+            during >= before + (32 << 20),
+            "64 MiB touched moved the footprint from {before} to {during}"
+        );
+        drop(core::hint::black_box(held));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn cpu_time_advances_with_work() {
+        let before = cpu_time_units().expect("proc_pid_rusage answered");
+        let mut x = 0u64;
+        for i in 0..50_000_000u64 {
+            x = core::hint::black_box(x.wrapping_mul(31).wrapping_add(i));
+        }
+        let after = cpu_time_units().expect("proc_pid_rusage answered");
+        assert!(
+            after > before,
+            "work took no CPU time ({before} -> {after}, {x})"
+        );
+    }
+
     #[test]
     fn the_snapshot_covers_every_subsystem() {
         assert_eq!(snapshot().len(), Subsystem::COUNT);
+    }
+
+    #[test]
+    fn the_crash_counters_name_every_subsystem_then_the_total() {
+        let mut buffer = [0u8; 4096];
+        let n = write_counters(&mut buffer);
+        let text = core::str::from_utf8(&buffer[..n]).unwrap();
+        let names: Vec<&str> = text
+            .lines()
+            .map(|line| line.split(' ').next().unwrap())
+            .collect();
+        let mut expected: Vec<&str> = Subsystem::ALL.iter().map(|s| s.name()).collect();
+        expected.push("attributed");
+        assert_eq!(names, expected);
+        for line in text.lines() {
+            let (_, number) = line.split_once(' ').unwrap();
+            number
+                .parse::<i64>()
+                .expect("each counter is a signed integer");
+        }
+    }
+
+    #[test]
+    fn a_crash_counter_line_that_does_not_fit_is_left_out_whole() {
+        // Room for some lines and not all: the buffer ends on a line boundary, never mid-line.
+        let mut buffer = [0u8; 40];
+        let n = write_counters(&mut buffer);
+        assert!(n > 0, "the first line fits");
+        assert_eq!(buffer[n - 1], b'\n');
+        assert_eq!(write_counters(&mut []), 0);
+    }
+
+    #[test]
+    fn a_negative_and_an_extreme_counter_are_written_exactly() {
+        let mut buffer = [0u8; 64];
+        let n = write_line(&mut buffer, "x", i64::MIN).unwrap();
+        assert_eq!(&buffer[..n], format!("x {}\n", i64::MIN).as_bytes());
+        let n = write_line(&mut buffer, "y", 0).unwrap();
+        assert_eq!(&buffer[..n], b"y 0\n");
+        assert!(write_line(&mut buffer[..3], "y", 0).is_none());
     }
 }

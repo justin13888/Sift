@@ -53,9 +53,9 @@ pub struct TimerId(u64);
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Entry {
     pub id: TimerId,
-    /// `None` for work that belongs to the installation rather than to an account — a
-    /// filter-list update, for instance, whose traffic FR-36 charges to the installation
-    /// and not across accounts.
+    /// `None` for work that belongs to the installation rather than to an account —
+    /// [`Work::Maintenance`], whose traffic, if any, FR-36 charges to the installation and
+    /// not across accounts.
     pub account: Option<AccountId>,
     pub kind: Work,
 }
@@ -78,6 +78,10 @@ pub enum Work {
     PortalReattempt,
     /// Work belonging to the installation rather than an account.
     Maintenance,
+    /// D-52's mark-read dwell: a message has rendered whole in a focused reader, and is marked
+    /// read if it is still there when this fires. One-shot, armed and cancelled by the reader's
+    /// attention, and belonging to no account's periodic budget.
+    ReadDwell,
 }
 
 /// The wheel.

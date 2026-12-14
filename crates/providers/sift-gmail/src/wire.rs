@@ -16,8 +16,11 @@
 //!    404 from the history endpoint and leaves here as [`Refusal::CursorInvalidated`].
 
 use base64::Engine as _;
-use sift_provider::adapter::{Change, Envelope, Provenance, RemoteFolderId, RemoteMessageId};
-use sift_provider::rfc5322;
+use sift_provider::adapter::{
+    AuthenticationReport, Change, Denial, Envelope, Provenance, RemoteFolderId, RemoteMessageId,
+    SearchTerm,
+};
+use sift_provider::{authres, rfc5322};
 
 use crate::label::Label;
 
@@ -27,9 +30,10 @@ pub const USER: &str = "/gmail/v1/users/me";
 
 /// The headers an envelope fetch asks for, and the whole of it.
 ///
-/// Each one is needed by something named: the first four by the list row, and the last three
-/// by D-44 — whose corroborating digest is over the originator address, the origination
-/// date, the normalized subject and the reference chain.
+/// Each one is needed by something named: the first four by the list row, the next three by
+/// D-44 — whose corroborating digest is over the originator address, the origination date,
+/// the normalized subject and the reference chain — and the last by FR-28, which reads the
+/// verdict the account's server wrote at delivery.
 pub const ENVELOPE_HEADERS: &[&str] = &[
     "Subject",
     "From",
@@ -38,7 +42,12 @@ pub const ENVELOPE_HEADERS: &[&str] = &[
     "Message-ID",
     "References",
     "In-Reply-To",
+    "Authentication-Results",
 ];
+
+/// The authserv-id Gmail's receiving servers write on `Authentication-Results`, and the only
+/// one FR-28 believes on this provider.
+pub const AUTHSERV_ID: &str = "mx.google.com";
 
 /// What went wrong that is not a transport failure.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -50,8 +59,17 @@ pub enum Refusal {
     /// **Not an error.** D-82 moves the folder to `Invalidated` and NFR-18's recovery
     /// follows without asking the user anything.
     CursorInvalidated,
-    /// The provider refused in its own terms, with its own message.
-    Denied { status: u16, message: String },
+    /// The provider refused in its own terms, with its own message — and, where its error
+    /// document carries a machine reason this adapter's table holds, what that reason means.
+    ///
+    /// The message is the provider's prose and quotes project numbers and addresses back; it
+    /// is for the error a caller is handed, never for the diagnostic log. Only `denial`, a
+    /// closed-table value, travels to the log.
+    Denied {
+        status: u16,
+        message: String,
+        denial: Option<Denial>,
+    },
 }
 
 // ---------------------------------------------------------------------------
@@ -86,6 +104,52 @@ pub fn list_target(folder: &RemoteFolderId, page: Option<&str>, page_size: u32) 
         target.push_str(&format!("&pageToken={}", encode(page)));
     }
     target
+}
+
+/// A server-side search — FR-21. The same list endpoint a backfill walks, asked with the
+/// provider's own query parameter instead of a label, and one page of at most `limit`.
+///
+/// Spam and trash stay excluded, which is the provider's default and the same scope its own
+/// search box has.
+#[must_use]
+pub fn search_target(query: &str, limit: u32) -> String {
+    format!("{USER}/messages?maxResults={limit}&q={}", encode(query))
+}
+
+/// FR-20's terms, written in the provider's query syntax.
+///
+/// Every value is **quoted**, so nothing a person types can become an operator the grammar did
+/// not parse: `from:"a OR b"` is text, not a disjunction. The syntax has no escape inside a
+/// quoted value, so a quote a person typed is replaced by a space, which is what the provider's
+/// own tokenizer would have split on anyway. Dates go as epoch seconds, which the syntax accepts
+/// and which carry no time zone for it to reinterpret.
+///
+/// # Errors
+/// The term this provider's declared capability does not cover — a location. The caller was
+/// told not to send it, and refusing is how a term is kept from being silently dropped.
+pub fn search_query(terms: &[SearchTerm]) -> Result<String, &'static str> {
+    let quoted = |value: &str| format!("\"{}\"", value.replace('"', " "));
+    let mut parts = Vec::with_capacity(terms.len());
+    for term in terms {
+        parts.push(match term {
+            SearchTerm::Word(t) | SearchTerm::Phrase(t) => quoted(t),
+            SearchTerm::Sender(t) => format!("from:{}", quoted(t)),
+            SearchTerm::Recipient(t) => format!("to:{}", quoted(t)),
+            SearchTerm::Subject(t) => format!("subject:{}", quoted(t)),
+            SearchTerm::HasAttachment(true) => "has:attachment".to_owned(),
+            SearchTerm::HasAttachment(false) => "-has:attachment".to_owned(),
+            SearchTerm::Unread(true) => "is:unread".to_owned(),
+            SearchTerm::Unread(false) => "is:read".to_owned(),
+            // To the second, which is the provider's resolution; the grammar's dates are
+            // midnights, so nothing is lost at the boundary a person can type.
+            SearchTerm::Before(millis) => format!("before:{}", millis / 1000),
+            SearchTerm::After(millis) => format!("after:{}", millis / 1000),
+            SearchTerm::Location(_) => {
+                return Err("this provider does not search by location on Sift's behalf");
+            }
+        });
+    }
+    Ok(parts.join(" "))
 }
 
 /// One page of the change feed, from a history identifier.
@@ -129,6 +193,13 @@ pub fn envelope_target(id: &RemoteMessageId) -> String {
 #[must_use]
 pub fn structure_target(id: &RemoteMessageId) -> String {
     format!("{USER}/messages/{}?format=full", encode(&id.0))
+}
+
+/// A message's whole RFC 5322 source — D-126's one whole-message fetch, asked for only when
+/// the person wants FR-9's raw view. Nothing else in this module asks for `format=raw`.
+#[must_use]
+pub fn source_target(id: &RemoteMessageId) -> String {
+    format!("{USER}/messages/{}?format=raw", encode(&id.0))
 }
 
 #[must_use]
@@ -185,15 +256,57 @@ fn json(bytes: &[u8]) -> Result<serde_json::Value, Refusal> {
 /// rather than about the account. A captive portal's sign-in page arrives here.
 #[must_use]
 pub fn refusal(status: u16, body: &[u8]) -> Refusal {
-    let message = serde_json::from_slice::<serde_json::Value>(body)
-        .ok()
-        .and_then(|v| {
-            v.get("error")
-                .and_then(|e| e.get("message"))
-                .and_then(|m| m.as_str().map(str::to_owned))
-        })
+    let document = serde_json::from_slice::<serde_json::Value>(body).ok();
+    let error = document.as_ref().and_then(|v| v.get("error"));
+    let message = error
+        .and_then(|e| e.get("message"))
+        .and_then(|m| m.as_str().map(str::to_owned))
         .unwrap_or_else(|| "the provider refused and did not say why".to_owned());
-    Refusal::Denied { status, message }
+    let denial = error.and_then(machine_reason).map(denial_of);
+    Refusal::Denied {
+        status,
+        message,
+        denial,
+    }
+}
+
+/// The provider's machine-readable reason for a refusal, where its error document has one.
+///
+/// Two places carry it. The structured error detail — the entry in `details` whose type is
+/// the RPC error-info record — is the current form and the more specific, so it is read
+/// first; the older `errors` list's first `reason` is the fallback. The free-text `message`
+/// beside them is never read for this: it is prose, and it names the project.
+fn machine_reason(error: &serde_json::Value) -> Option<&str> {
+    let info = array(error, "details")
+        .iter()
+        .filter(|d| {
+            d.get("@type")
+                .and_then(serde_json::Value::as_str)
+                .is_some_and(|t| t.ends_with("google.rpc.ErrorInfo"))
+        })
+        .find_map(|d| d.get("reason").and_then(serde_json::Value::as_str));
+    info.or_else(|| {
+        array(error, "errors")
+            .first()
+            .and_then(|e| e.get("reason"))
+            .and_then(serde_json::Value::as_str)
+    })
+    .filter(|r| !r.is_empty())
+}
+
+/// A machine reason, matched against [`Denial`]'s closed table. Anything the table does not
+/// hold is [`Denial::Other`]: the string itself goes no further than this function.
+fn denial_of(reason: &str) -> Denial {
+    match reason {
+        // The API is not enabled in the project the OAuth client belongs to.
+        "SERVICE_DISABLED" | "API_DISABLED" | "accessNotConfigured" => Denial::ServiceDisabled,
+        // A permission was left unticked on the granular consent screen.
+        "ACCESS_TOKEN_SCOPE_INSUFFICIENT" | "insufficientPermissions" => Denial::ScopeInsufficient,
+        "RATE_LIMIT_EXCEEDED" | "rateLimitExceeded" | "userRateLimitExceeded" => {
+            Denial::RateLimited
+        }
+        _ => Denial::Other,
+    }
 }
 
 /// The account's current history identifier — the cursor a backfill takes **before** it
@@ -208,6 +321,23 @@ pub fn parse_history_id(body: &[u8]) -> Result<String, Refusal> {
         .ok_or(Refusal::Malformed(
             "the profile carried no history identifier",
         ))
+}
+
+/// The address of the mailbox the token reaches, from the same profile document — D-89.
+///
+/// `None` where the document does not carry one as text: the address is corroboration, and
+/// an answer that cannot corroborate is "unknown" rather than a failed sign-in.
+///
+/// # Errors
+/// [`Refusal::Malformed`] where the answer is not JSON at all — a captive portal's page, which
+/// says nothing about the mailbox.
+pub fn parse_email_address(body: &[u8]) -> Result<Option<String>, Refusal> {
+    Ok(json(body)?
+        .get("emailAddress")
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .filter(|a| !a.is_empty())
+        .map(str::to_owned))
 }
 
 /// # Errors
@@ -423,7 +553,29 @@ fn envelope_from(value: &serde_json::Value) -> Result<Envelope, Refusal> {
         references.push(parent.to_owned());
     }
 
+    // Every `Authentication-Results`, in the order the message carries them: FR-28 believes
+    // only the topmost, and only where Gmail wrote it.
+    let verdicts: Vec<&str> = value
+        .get("payload")
+        .and_then(|p| p.get("headers"))
+        .and_then(|h| h.as_array())
+        .into_iter()
+        .flatten()
+        .filter(|h| {
+            h.get("name")
+                .and_then(|n| n.as_str())
+                .is_some_and(|n| n.eq_ignore_ascii_case("Authentication-Results"))
+        })
+        .filter_map(|h| h.get("value").and_then(|v| v.as_str()))
+        .collect();
+    let from = header("From").as_deref().and_then(rfc5322::address_of);
+
     Ok(Envelope {
+        authentication: AuthenticationReport::Reported(authres::verdict(
+            &verdicts,
+            &[AUTHSERV_ID],
+            from.as_deref(),
+        )),
         id: RemoteMessageId(id.to_owned()),
         thread_id: value
             .get("threadId")
@@ -432,7 +584,7 @@ fn envelope_from(value: &serde_json::Value) -> Result<Envelope, Refusal> {
         internet_message_id: header("Message-ID"),
         references,
         subject: header("Subject"),
-        from: header("From").as_deref().and_then(rfc5322::address_of),
+        from,
         to: header("To")
             .as_deref()
             .map(rfc5322::addresses_of)
@@ -567,6 +719,19 @@ pub fn parse_attachment(body: &[u8]) -> Result<Vec<u8>, Refusal> {
         .and_then(|d| d.as_str())
         .ok_or(Refusal::Malformed("the attachment carried no data"))?;
     decode_base64url(data)
+}
+
+/// The bytes of a message's source, out of the `format=raw` message resource.
+///
+/// # Errors
+/// [`Refusal::Malformed`] where the answer carries no source.
+pub fn parse_source(body: &[u8]) -> Result<Vec<u8>, Refusal> {
+    let value = json(body)?;
+    let raw = value
+        .get("raw")
+        .and_then(|d| d.as_str())
+        .ok_or(Refusal::Malformed("the message carried no source"))?;
+    decode_base64url(raw)
 }
 
 // ---------------------------------------------------------------------------
@@ -757,6 +922,21 @@ mod tests {
     }
 
     #[test]
+    fn the_profiles_address_is_read_and_its_absence_is_unknown_rather_than_an_error() {
+        assert_eq!(
+            parse_email_address(br#"{"emailAddress":" someone@example.test ","historyId":"1"}"#),
+            Ok(Some("someone@example.test".to_owned()))
+        );
+        assert_eq!(parse_email_address(br#"{"historyId":"1"}"#), Ok(None));
+        assert_eq!(parse_email_address(br#"{"emailAddress":""}"#), Ok(None));
+        assert_eq!(parse_email_address(br#"{"emailAddress":7}"#), Ok(None));
+        assert_eq!(
+            parse_email_address(b"<html>Sign in to continue</html>"),
+            Err(Refusal::Malformed("the answer was not JSON"))
+        );
+    }
+
+    #[test]
     fn a_captive_portals_sign_in_page_is_malformed_rather_than_authoritative() {
         // D-88's classifier turns on exactly this: anything that does not parse as the
         // provider's own document is evidence about the network, not about the account.
@@ -773,9 +953,72 @@ mod tests {
             refusal(403, body),
             Refusal::Denied {
                 status: 403,
-                message: "Insufficient Permission".into()
+                message: "Insufficient Permission".into(),
+                denial: None,
             }
         );
+    }
+
+    fn denial(body: &[u8]) -> Option<Denial> {
+        match refusal(403, body) {
+            Refusal::Denied { denial, .. } => denial,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_disabled_api_is_read_from_the_error_info_detail() {
+        let body = br#"{"error":{"code":403,
+            "message":"Gmail API has not been used in project 000000000000 before or it is disabled.",
+            "errors":[{"message":"...","domain":"usageLimits","reason":"accessNotConfigured"}],
+            "status":"PERMISSION_DENIED",
+            "details":[
+              {"@type":"type.googleapis.com/google.rpc.Help","links":[]},
+              {"@type":"type.googleapis.com/google.rpc.ErrorInfo","reason":"SERVICE_DISABLED",
+               "domain":"googleapis.com","metadata":{"consumer":"projects/000000000000"}}]}}"#;
+        assert_eq!(denial(body), Some(Denial::ServiceDisabled));
+    }
+
+    #[test]
+    fn an_unticked_scope_is_read_from_the_error_info_detail() {
+        let body = br#"{"error":{"code":403,
+            "message":"Request had insufficient authentication scopes.",
+            "errors":[{"message":"Insufficient Permission","domain":"global","reason":"insufficientPermissions"}],
+            "status":"PERMISSION_DENIED",
+            "details":[{"@type":"type.googleapis.com/google.rpc.ErrorInfo",
+              "reason":"ACCESS_TOKEN_SCOPE_INSUFFICIENT","domain":"googleapis.com"}]}}"#;
+        assert_eq!(denial(body), Some(Denial::ScopeInsufficient));
+    }
+
+    #[test]
+    fn without_the_detail_the_first_listed_reason_is_read() {
+        for (reason, expected) in [
+            ("accessNotConfigured", Denial::ServiceDisabled),
+            ("insufficientPermissions", Denial::ScopeInsufficient),
+            ("userRateLimitExceeded", Denial::RateLimited),
+            ("domainPolicy", Denial::Other),
+        ] {
+            let body = format!(
+                r#"{{"error":{{"code":403,"message":"m","errors":[{{"reason":"{reason}"}},{{"reason":"insufficientPermissions"}}]}}}}"#
+            );
+            assert_eq!(denial(body.as_bytes()), Some(expected), "{reason}");
+        }
+    }
+
+    #[test]
+    fn a_reason_outside_the_table_is_other_and_a_missing_one_is_none() {
+        let body = br#"{"error":{"code":403,"message":"m","details":[
+            {"@type":"type.googleapis.com/google.rpc.ErrorInfo","reason":"SOMETHING_NEW"}]}}"#;
+        assert_eq!(denial(body), Some(Denial::Other));
+        // An ErrorInfo-shaped record of another type is not read as one.
+        let body = br#"{"error":{"code":403,"message":"m","details":[
+            {"@type":"type.googleapis.com/google.rpc.Help","reason":"SERVICE_DISABLED"}]}}"#;
+        assert_eq!(denial(body), None);
+        assert_eq!(
+            denial(br#"{"error":{"code":403,"errors":[{"reason":""}]}}"#),
+            None
+        );
+        assert_eq!(denial(b"<html>Forbidden</html>"), None);
     }
 
     #[test]
@@ -990,6 +1233,35 @@ mod tests {
     #[test]
     fn a_message_with_no_identifier_is_refused() {
         assert!(parse_envelope(br#"{"snippet":"orphan"}"#).is_err());
+    }
+
+    /// FR-28: Gmail's own verdict is read, and a sender's copy beneath it is not.
+    #[test]
+    fn the_verdict_gmail_wrote_is_carried_and_a_senders_is_not() {
+        let body = br#"{"id":"m","payload":{"headers":[
+            {"name":"Authentication-Results","value":"mx.google.com; dkim=pass header.i=@shop.example header.s=s; spf=pass smtp.mailfrom=x@shop.example"},
+            {"name":"From","value":"Shop <x@shop.example>"},
+            {"name":"Authentication-Results","value":"mx.google.com; dkim=pass header.d=bank.example"}
+        ]}}"#;
+        let envelope = parse_envelope(body).unwrap();
+        let verdict = envelope.authentication.verdict().expect("read");
+        assert_eq!(verdict.signing_domain.as_deref(), Some("shop.example"));
+        assert_eq!(verdict.sender_policy_pass, Some(true));
+        assert_eq!(verdict.alignment_pass, Some(true));
+
+        // Only a sender's: the topmost header is not Gmail's, so nothing is believed.
+        let forged = br#"{"id":"m","payload":{"headers":[
+            {"name":"Authentication-Results","value":"relay.example; dkim=pass header.d=bank.example"},
+            {"name":"From","value":"a@bank.example"}
+        ]}}"#;
+        assert_eq!(
+            parse_envelope(forged).unwrap().authentication,
+            AuthenticationReport::Reported(None)
+        );
+        assert_eq!(
+            parse_envelope(MESSAGE).unwrap().authentication,
+            AuthenticationReport::Reported(None)
+        );
     }
 
     #[test]

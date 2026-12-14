@@ -1,11 +1,13 @@
 //! The policy pass.
 
 use crate::allowlist;
+use crate::dom::{Dom, Handle, Node, NodeData, SerializableHandle};
 use html5ever::driver::ParseOpts;
-use html5ever::tendril::TendrilSink;
+use html5ever::tendril::{StrTendril, TendrilSink};
 use html5ever::{parse_document, serialize};
-use markup5ever_rcdom::{Handle, NodeData, RcDom, SerializableHandle};
-use sift_foundation::limits::{L6_DOM_DEPTH, L7_DOM_NODES, L8_ATTRS_PER_ELEMENT};
+use sift_foundation::limits::{
+    L6_DOM_DEPTH, L7_DOM_NODES, L8_ATTRS_PER_ELEMENT, L35_SANITIZE_PASSES,
+};
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -22,7 +24,19 @@ pub enum SanitizeError {
     TooManyNodes,
     /// L-8.
     TooManyAttributes,
+    /// L-35. I8 could not be established: after [`STABILITY_PASSES`] passes the output still
+    /// reparsed into a different document. Refused rather than rendered, because the tree the
+    /// engine would build is then one the policy never inspected.
+    Unstable,
 }
+
+/// How many policy passes [`sanitize`] may make before it refuses a document whose output
+/// will not settle — L-35, from the limits register like every other bound this pass
+/// enforces.
+///
+/// A document that settles costs two passes; one that never does costs this many and is
+/// refused.
+pub const STABILITY_PASSES: usize = L35_SANITIZE_PASSES as usize;
 
 /// One rewritten fetching position.
 ///
@@ -75,13 +89,63 @@ fn internal_address(index: usize) -> String {
 
 /// Sanitize a document.
 ///
+/// # I8 by construction
+///
+/// The output is a **fixed point** of the policy pass: sanitizing it again changes nothing,
+/// so the tree the engine builds from it is the tree the policy inspected. A single pass does
+/// not guarantee that. The tree builder produces trees no markup reparses into — foster
+/// parenting nests an anchor inside an anchor, a formatting element's adoption places a
+/// heading inside a heading — and the policy's own unwrapping moves children into parents they
+/// were never parsed beside. Each of those serializes to bytes the engine builds a
+/// *different* document from, which is the mutation-XSS primitive I8 exists to close. NFR-40's
+/// fuzzing found them faster than they could be enumerated, so rather than chase each shape,
+/// the pass runs again over its own output until the output stops changing, and a document
+/// that has not settled within [`STABILITY_PASSES`] is refused.
+///
+/// A later pass sees the earlier pass's internal addresses in place of the sender's; the
+/// positions it reports are mapped back to the addresses the sender wrote, and the removals of
+/// every pass are kept, so the result describes the message rather than the previous pass.
+///
 /// # Errors
 ///
-/// On any bound in the limits register, so the message degrades to the raw view.
+/// On any bound in the limits register, or when the output will not settle, so the message
+/// degrades to the raw view.
 pub fn sanitize(html: &str) -> Result<Sanitized, SanitizeError> {
+    let mut out = pass(html)?;
+    for _ in 1..STABILITY_PASSES {
+        let again = pass(&out.html)?;
+        if again.html == out.html {
+            return Ok(out);
+        }
+        out = settle(again, out);
+    }
+    Err(SanitizeError::Unstable)
+}
+
+/// Carry what the earlier pass knew into the later pass's result.
+fn settle(mut later: Sanitized, earlier: Sanitized) -> Sanitized {
+    let prefix = format!("{}:/", sift_foundation::identifiers::INTERNAL_SCHEME);
+    for position in &mut later.positions {
+        let sender = position
+            .original
+            .strip_prefix(&prefix)
+            .and_then(|i| i.parse::<usize>().ok())
+            .and_then(|i| earlier.positions.get(i));
+        if let Some(sender) = sender {
+            position.original.clone_from(&sender.original);
+        }
+    }
+    let mut removals = earlier.removals;
+    removals.append(&mut later.removals);
+    later.removals = removals;
+    later
+}
+
+/// One policy pass: parse, walk, serialize.
+fn pass(html: &str) -> Result<Sanitized, SanitizeError> {
     // I10: the tree builder consumes bytes under the HTML encoding rules and yields UTF-8
     // regardless of what the document declared, including where declarations contradict.
-    let dom = parse_document(RcDom::default(), ParseOpts::default()).one(html);
+    let dom = parse_document(Dom::default(), ParseOpts::default()).one(html);
 
     let state = RefCell::new(State {
         positions: Vec::new(),
@@ -91,7 +155,9 @@ pub fn sanitize(html: &str) -> Result<Sanitized, SanitizeError> {
         elements: 0,
     });
 
-    walk(&dom.document, 0, &state)?;
+    walk(&dom.document, 0, false, &state)?;
+    drop_leading_whitespace(&dom.document);
+    restore_leading_newlines(&dom.document);
 
     let mut serialized = Vec::new();
     let handle: SerializableHandle = dom.document.clone().into();
@@ -123,7 +189,14 @@ struct State {
     elements: usize,
 }
 
-fn walk(node: &Handle, depth: u64, state: &RefCell<State>) -> Result<(), SanitizeError> {
+/// `in_anchor` is whether a kept `a` encloses `node` — the one piece of ancestry the policy
+/// needs, for [`classify`]'s nested-anchor rule.
+fn walk(
+    node: &Handle,
+    depth: u64,
+    in_anchor: bool,
+    state: &RefCell<State>,
+) -> Result<(), SanitizeError> {
     if depth > L6_DOM_DEPTH {
         return Err(SanitizeError::TooDeep);
     }
@@ -142,7 +215,7 @@ fn walk(node: &Handle, depth: u64, state: &RefCell<State>) -> Result<(), Sanitiz
     let mut keep: Vec<Handle> = Vec::new();
 
     for child in children {
-        let verdict = classify(&child, state)?;
+        let verdict = classify(&child, in_anchor, state)?;
         match verdict {
             Verdict::Drop => {}
             Verdict::Unwrap => {
@@ -150,23 +223,15 @@ fn walk(node: &Handle, depth: u64, state: &RefCell<State>) -> Result<(), Sanitiz
                 // forbidden but the text inside it is the user's mail — I9 permits removal
                 // and forbids invention, and discarding readable text is closer to
                 // invention of an empty message than removal is.
-                walk(&child, depth + 1, state)?;
+                walk(&child, depth + 1, in_anchor, state)?;
 
-                // `mem::take` rather than `clone`, and the reason is not tidiness.
-                //
-                // The DOM's `Drop` is iterative so that a deeply nested tree does not
-                // overflow the stack when it is released, and the way it achieves that is by
-                // **emptying the children of every node it walks**. An unwrapped element is
-                // no longer in its parent's kept list, so it is released as soon as the
-                // parent's children are replaced — and on the way out it would clear the
-                // children of the very nodes just reparented out of it, which are still
-                // alive and still referenced.
-                //
-                // Taking the list leaves the discarded element holding nothing, so its
-                // release reaches nothing that survived it. Without this every unwrapped
-                // element silently empties its descendants: the elements remain and their
-                // text is gone, which reads as a sanitizer that strips content rather than
-                // as a use-after-reparent.
+                // `mem::take` rather than `clone`: the discarded element keeps no second
+                // reference to what moved out of it. The previous DOM's release emptied the
+                // children of every node it walked, alive or not, and an unwrapped element
+                // cloned from here silently emptied its descendants. Sift's own DOM releases
+                // only what it last owns (`crate::dom`), so the take is no longer what keeps
+                // the text; it stays because a tree with one owner per node is the one that
+                // cannot reintroduce the defect.
                 let grandchildren: Vec<Handle> = core::mem::take(&mut child.children.borrow_mut());
                 for g in grandchildren {
                     g.parent.set(Some(Rc::downgrade(node)));
@@ -174,8 +239,22 @@ fn walk(node: &Handle, depth: u64, state: &RefCell<State>) -> Result<(), Sanitiz
                 }
             }
             Verdict::Keep => {
-                walk(&child, depth + 1, state)?;
+                let anchor = in_anchor || is_element(&child, "a");
+                walk(&child, depth + 1, anchor, state)?;
                 keep.push(child);
+            }
+            Verdict::Replace(wrapper) => {
+                // The element goes and a node the pass built stands in its place, holding
+                // its children. Taken rather than cloned for the same reason as above: the
+                // discarded element must hold nothing when it is released.
+                let grandchildren: Vec<Handle> = core::mem::take(&mut child.children.borrow_mut());
+                for g in &grandchildren {
+                    g.parent.set(Some(Rc::downgrade(&wrapper)));
+                }
+                *wrapper.children.borrow_mut() = grandchildren;
+                walk(&wrapper, depth + 1, in_anchor, state)?;
+                wrapper.parent.set(Some(Rc::downgrade(node)));
+                keep.push(wrapper);
             }
         }
     }
@@ -184,13 +263,111 @@ fn walk(node: &Handle, depth: u64, state: &RefCell<State>) -> Result<(), Sanitiz
     Ok(())
 }
 
+/// I6 and I8 over the scaffolding the walk unwrapped.
+///
+/// Unwrapping `html`, `head` and `body` flattens their children into one list, which
+/// carries the whitespace text that sat between head elements and before the body's first
+/// child. On the way back in, the tree builder **discards** whitespace before the document's
+/// first element and moves a leading `<style>`, with the whitespace after it, into a head it
+/// creates — so a second pass sees a different tree and writes different bytes. Every real
+/// message with a `<head>` did this; the fidelity corpus is what showed it.
+///
+/// So whitespace-only text is dropped from the leading run of the top-level list that holds
+/// nothing but stylesheets and whitespace — exactly the run a reparse places in the head.
+/// Whitespace there is never rendered, so I9 loses nothing a reader sees.
+///
+/// "Whitespace" is the HTML parser's — tab, LF, FF, CR and space — not Unicode's. A
+/// no-break space or an ideographic space is text to the tree builder: a reparse puts it in
+/// the body and the engine renders it, so a node holding one is content and stays.
+///
+/// The same holds for the whitespace **prefix** of the first text that is content. The tree
+/// builder discards whitespace before the document's first element whatever follows it, so
+/// the leading tab of `"\t<"` is gone on a reparse even though the node is not whitespace
+/// alone. The first pass keeps it only when something invisible preceded it — a NUL, which
+/// the builder ignores in the body but which still moved it past the point where whitespace
+/// is discarded — and the two passes then write different bytes (found by NFR-40's fuzzing).
+/// A leading run of whitespace at the start of the body is collapsed by layout and never
+/// rendered, so trimming it loses nothing I9 protects.
+fn drop_leading_whitespace(document: &Handle) {
+    let mut children = document.children.borrow_mut();
+    let mut i = 0;
+    while let Some(child) = children.get(i) {
+        match &child.data {
+            NodeData::Text { contents } if is_html_whitespace(&contents.borrow()) => {
+                children.remove(i);
+            }
+            NodeData::Element { name, .. } if name.local.eq_str_ignore_ascii_case("style") => {
+                i += 1;
+            }
+            NodeData::Text { contents } => {
+                let mut text = contents.borrow_mut();
+                let content = text.trim_start_matches(is_html_whitespace_char).len();
+                let prefix = text.len() - content;
+                if prefix > 0 {
+                    // Whole characters, all of them one byte, so the cut is on a boundary.
+                    *text = StrTendril::from_slice(&text[prefix..]);
+                }
+                break;
+            }
+            _ => break,
+        }
+    }
+}
+
+/// I8 and I9 over the newline the tree builder eats.
+///
+/// The tree builder drops a single LF straight after the start tag of `pre`, `listing` and
+/// `textarea`, and the HTML serialization algorithm writes one back where the element's text
+/// begins with LF; the serializer this crate uses does not. Without it every pass loses one
+/// leading line of preformatted text — a blank line the reader sees — and a `pre` opening on
+/// more newlines than L-35 allows passes never settles (found by NFR-40's fuzzing). So the
+/// LF is written back into the tree before it is serialized, where a reparse removes it again.
+fn restore_leading_newlines(node: &Handle) {
+    let children = node.children.borrow();
+    if let NodeData::Element { name, .. } = &node.data
+        && name.ns == html5ever::ns!(html)
+        && matches!(&*name.local, "pre" | "listing" | "textarea")
+        && let Some(first) = children.first()
+        && let NodeData::Text { contents } = &first.data
+    {
+        let mut text = contents.borrow_mut();
+        if text.starts_with('\n') {
+            let mut restored = StrTendril::from_slice("\n");
+            restored.push_tendril(&text);
+            *text = restored;
+        }
+    }
+    for child in children.iter() {
+        restore_leading_newlines(child);
+    }
+}
+
+/// Whether `text` is nothing but the tree builder's whitespace: tab, LF, FF, CR and space.
+fn is_html_whitespace(text: &str) -> bool {
+    text.chars().all(is_html_whitespace_char)
+}
+
+fn is_html_whitespace_char(c: char) -> bool {
+    matches!(c, '\t' | '\n' | '\x0C' | '\r' | ' ')
+}
+
 enum Verdict {
     Keep,
     Drop,
     Unwrap,
+    /// Replace the element with this one, which takes over its children.
+    Replace(Handle),
 }
 
-fn classify(node: &Handle, state: &RefCell<State>) -> Result<Verdict, SanitizeError> {
+fn is_element(node: &Handle, tag: &str) -> bool {
+    matches!(&node.data, NodeData::Element { name, .. } if name.local.eq_str_ignore_ascii_case(tag))
+}
+
+fn classify(
+    node: &Handle,
+    in_anchor: bool,
+    state: &RefCell<State>,
+) -> Result<Verdict, SanitizeError> {
     match &node.data {
         NodeData::Text { .. } => Ok(Verdict::Keep),
         // I4: no document control. A comment additionally carries the legacy conditional
@@ -210,6 +387,22 @@ fn classify(node: &Handle, state: &RefCell<State>) -> Result<Verdict, SanitizeEr
 
             // `html`, `head` and `body` are the tree builder's own scaffolding rather than
             // sender content: unwrap them so their children survive.
+            //
+            // Except for what they say about the text beneath them. NFR-50: a message that
+            // declares its direction or language only on the root — `<html dir="rtl"
+            // lang="he">`, `<body dir="auto">` — is otherwise read in the wrong order and
+            // shaped with whatever font the platform picks for an untagged run. So the body
+            // is replaced by a `div` carrying the `dir` and `lang` in effect at the body, and
+            // no other scaffolding attribute.
+            if tag == "body"
+                && let Some(wrapper) = root_direction_and_language(node, attrs)
+            {
+                if let NodeData::Element { attrs, .. } = &wrapper.data {
+                    filter_attributes("div", attrs, state)?;
+                    stamp("div", attrs, state);
+                }
+                return Ok(Verdict::Replace(wrapper));
+            }
             if matches!(tag.as_str(), "html" | "head" | "body") {
                 return Ok(Verdict::Unwrap);
             }
@@ -232,6 +425,21 @@ fn classify(node: &Handle, state: &RefCell<State>) -> Result<Verdict, SanitizeEr
                 return Ok(Verdict::Unwrap);
             }
 
+            // I8: an anchor inside an anchor has no markup that reparses into it. The tree
+            // builder can produce one — foster parenting moves an `a` out of a table and into
+            // the `a` enclosing that table — but the serialized `<a><a>` meets the adoption
+            // agency on the way back in, which closes the outer anchor and yields a different
+            // tree (found by NFR-40's fuzzing, from `<a><table><a>`). The inner one is
+            // unwrapped: its text stays, and a click on it follows the enclosing link, which
+            // is what the reader already saw it inside.
+            if tag == "a" && in_anchor {
+                state.borrow_mut().removals.push(Removal {
+                    rule: "I8 no anchor inside an anchor",
+                    what: "<a>".to_owned(),
+                });
+                return Ok(Verdict::Unwrap);
+            }
+
             filter_attributes(&tag, attrs, state)?;
             stamp(&tag, attrs, state);
             if tag == "style" {
@@ -240,6 +448,74 @@ fn classify(node: &Handle, state: &RefCell<State>) -> Result<Verdict, SanitizeEr
             Ok(Verdict::Keep)
         }
     }
+}
+
+/// The `div` that stands in for `body` when the root declares a direction or a language.
+///
+/// The value in effect at the body is the body's own where it declares one — even an empty
+/// one, which the HTML specification reads as "unknown language" or "no direction" and which
+/// overrides the root's — and the `html` element's otherwise. Only `dir` and `lang` are
+/// read: every other attribute on the scaffolding is still discarded.
+///
+/// `None` where neither element declares either, so a message with nothing to carry is
+/// serialized exactly as it was before this existed. I6 holds either way: a second pass sees
+/// the `div` as sender content under a bare body, keeps it and its two attributes under the
+/// global allowlist, and stamps it with the same handle because it is still the first
+/// element in document order.
+fn root_direction_and_language(
+    body: &Handle,
+    body_attrs: &RefCell<Vec<html5ever::Attribute>>,
+) -> Option<Handle> {
+    let parent = {
+        let weak = body.parent.take();
+        let strong = weak.as_ref().and_then(std::rc::Weak::upgrade);
+        body.parent.set(weak);
+        strong
+    };
+    let read = |attrs: &RefCell<Vec<html5ever::Attribute>>, name: &str| -> Option<String> {
+        attrs
+            .borrow()
+            .iter()
+            .find(|a| a.name.local.eq_str_ignore_ascii_case(name))
+            .map(|a| a.value.to_string())
+    };
+    let from_root = |name: &str| -> Option<String> {
+        let parent = parent.as_ref()?;
+        match &parent.data {
+            NodeData::Element {
+                name: tag, attrs, ..
+            } if tag.local.eq_str_ignore_ascii_case("html") => read(attrs, name),
+            _ => None,
+        }
+    };
+
+    let carried: Vec<html5ever::Attribute> = ["dir", "lang"]
+        .into_iter()
+        .filter_map(|name| {
+            let value = read(body_attrs, name).or_else(|| from_root(name))?;
+            Some(html5ever::Attribute {
+                name: html5ever::QualName::new(
+                    None,
+                    html5ever::ns!(),
+                    html5ever::LocalName::from(name),
+                ),
+                value: value.into(),
+            })
+        })
+        .collect();
+    if carried.is_empty() {
+        return None;
+    }
+    Some(Node::new(NodeData::Element {
+        name: html5ever::QualName::new(
+            None,
+            html5ever::ns!(html),
+            html5ever::LocalName::from("div"),
+        ),
+        attrs: RefCell::new(carried),
+        template_contents: RefCell::new(None),
+        mathml_annotation_xml_integration_point: false,
+    }))
 }
 
 /// Elements removed with their contents, because their contents are not text a reader wants.
@@ -456,7 +732,7 @@ fn filter_style_element(node: &Handle, state: &RefCell<State>) -> Verdict {
         return Verdict::Drop;
     }
     // Replace the children with the regenerated text. Nothing of the sender's survives.
-    let text = markup5ever_rcdom::Node::new(NodeData::Text {
+    let text = Node::new(NodeData::Text {
         contents: RefCell::new(rebuilt.into()),
     });
     *node.children.borrow_mut() = vec![text];
@@ -593,6 +869,20 @@ fn filter_style(value: &str) -> (String, Vec<Removal>) {
         if v_lower.contains("url(") {
             dropped.push(Removal {
                 rule: "I2 no implicit egress — url() in an allowed property",
+                what: property,
+            });
+            continue;
+        }
+
+        // I8: a brace is block structure, not a value. Kept, it lets the sender decide what
+        // the regenerated stylesheet's blocks are: an unterminated `a{color:{{{{` swallows
+        // the `}` the rebuild closes the rule with, so each pass adds one more and the output
+        // settles only when the sender's count is balanced — a pass count the sender picks,
+        // which L-35 cannot bound. Dropped, every block the rebuild emits is balanced by
+        // construction, and a second pass reproduces it.
+        if v.contains(['{', '}']) {
+            dropped.push(Removal {
+                rule: "I8 parse stability — a brace in a declaration value",
                 what: property,
             });
             continue;
@@ -847,8 +1137,60 @@ mod invariants {
             "<div><script>alert(1)</script><b>bold</b></div>",
             r#"<table><tr><td style="color:red">cell</td></tr></table>"#,
             "<svg><script>alert(1)</script></svg>",
+            // The scaffolding's whitespace, which a reparse discards or moves into a head.
+            "<html>\n<head>\n<style>p{color:red}</style>\n</head>\n<body>\n<p>x</p>\n</body></html>",
+            "<html><head></head><body>\n<style>p{color:red}</style>\n<style>b{color:blue}</style>\n<p>x</p></body></html>",
+            "\n\n<p>x</p>",
+            // Found by NFR-40's fuzzing, minimized: an ignored NUL carries the tab past the
+            // point where the tree builder discards leading whitespace, and a reparse does not.
+            "\0\t<",
+            "\0 x",
         ] {
             let once = clean(html);
+            let twice = clean(&once.html);
+            assert_eq!(once.html, twice.html, "not idempotent for {html}");
+        }
+    }
+
+    #[test]
+    fn i8_a_leading_newline_in_pre_survives_the_round_trip() {
+        // Found by NFR-40's fuzzing once a document that will not settle became a finding,
+        // minimized to the first input: the tree builder drops one newline straight after
+        // `<pre>`, so each pass that serializes the text without writing that newline back
+        // loses one line — a blank line the reader would have seen, and four newlines outlast
+        // L-35's passes.
+        for (html, text) in [
+            ("<pre>\n\n\n\n", "\n\n\n"),
+            ("<pre>\n\nx</pre>", "\nx"),
+            ("<div><pre>\n\n\n\n\n</pre></div>", "\n\n\n\n"),
+        ] {
+            let once = sanitize(html).unwrap_or_else(|e| panic!("{html:?} refused: {e:?}"));
+            assert!(
+                once.html.contains(&format!(">\n{text}<")),
+                "{html:?} lost a line: {:?}",
+                once.html
+            );
+        }
+    }
+
+    #[test]
+    fn i9_a_leading_unicode_space_is_content_not_scaffolding() {
+        // A no-break or ideographic space is text to the tree builder, which renders it in
+        // the body; only tab, LF, FF, CR and space are the scaffolding's to drop.
+        for (html, kept) in [
+            ("&nbsp;<p>x</p>", "&nbsp;"),
+            ("\u{3000}<p>x</p>", "\u{3000}"),
+            (
+                "<html><head></head><body>&nbsp;<p>x</p></body></html>",
+                "&nbsp;",
+            ),
+        ] {
+            let once = clean(html);
+            assert!(
+                once.html.contains(kept),
+                "leading {kept:?} was deleted from {html}: {}",
+                once.html
+            );
             let twice = clean(&once.html);
             assert_eq!(once.html, twice.html, "not idempotent for {html}");
         }
@@ -898,6 +1240,49 @@ mod invariants {
                 "unstable for {html}"
             );
         }
+    }
+
+    #[test]
+    fn i8_a_single_pass_that_does_not_settle_is_passed_again() {
+        // Found by NFR-40's fuzzing, minimized. Each single pass serializes a tree no markup
+        // reparses into: an `rp` moved into a `p` by unwrapping, and headings nested by the
+        // adoption agency.
+        for html in ["<ruby><p><r><rp>", "<a><h1><a><h6><a>"] {
+            let once = pass(html).expect("bounded");
+            let twice = pass(&once.html).expect("bounded");
+            assert_ne!(once.html, twice.html, "{html} no longer needs a re-pass");
+            assert!(
+                check_parse_stability(html).expect("settles"),
+                "unstable for {html}"
+            );
+        }
+    }
+
+    #[test]
+    fn i8_a_re_pass_reports_the_addresses_the_sender_wrote() {
+        // The later pass reads `sift-resource:/0`, not the sender's address; the broker and
+        // the debug view need the sender's.
+        let html = r#"<img src="https://a.example.test/0.png"><a><h1><a><h6><a><img src="https://a.example.test/1.png">"#;
+        let out = clean(html);
+        let originals: Vec<&str> = out.positions.iter().map(|p| p.original.as_str()).collect();
+        assert_eq!(
+            originals,
+            [
+                "https://a.example.test/0.png",
+                "https://a.example.test/1.png"
+            ]
+        );
+        assert!(out.html.contains("sift-resource:/1"));
+    }
+
+    #[test]
+    fn i8_removals_from_every_pass_are_kept() {
+        let out = clean("<ruby><p><r><rp>");
+        assert!(
+            out.removals.iter().any(|r| r.what == "<r>"),
+            "the first pass's removal was lost: {:?}",
+            out.removals
+        );
     }
 
     #[test]
@@ -1030,6 +1415,65 @@ mod invariants {
             "{}",
             out.html
         );
+    }
+
+    #[test]
+    fn nfr50_direction_and_language_on_the_root_reach_the_content() {
+        let out = clean(r#"<html dir="rtl" lang="he"><body><p>שלום</p></body></html>"#);
+        assert_eq!(
+            out.html,
+            r#"<div dir="rtl" lang="he" data-sift-element="0"><p data-sift-element="1">שלום</p></div>"#
+        );
+    }
+
+    #[test]
+    fn nfr50_the_body_declaration_overrides_the_root_one_attribute_by_attribute() {
+        // `dir` from the body, `lang` from the root; an empty `lang` on the body is a
+        // declaration ("unknown") and still wins.
+        let out = clean(r#"<html dir="rtl" lang="he"><body dir="auto"><p>x</p></body></html>"#);
+        assert!(
+            out.html.starts_with(r#"<div dir="auto" lang="he" "#),
+            "{}",
+            out.html
+        );
+        let out = clean(r#"<html lang="he"><body lang=""><p>x</p></body></html>"#);
+        assert!(out.html.starts_with(r#"<div lang="" "#), "{}", out.html);
+    }
+
+    #[test]
+    fn nfr50_no_other_scaffolding_attribute_is_carried() {
+        let out = clean(
+            r#"<html dir="rtl" xmlns="http://www.w3.org/1999/xhtml" class="x"><body onload="alert(1)" bgcolor="red" style="color:red" background="https://t.example/p.gif"><p>x</p></body></html>"#,
+        );
+        assert_eq!(
+            out.html,
+            r#"<div dir="rtl" data-sift-element="0"><p data-sift-element="1">x</p></div>"#
+        );
+        assert!(out.positions.is_empty(), "{:?}", out.positions);
+    }
+
+    #[test]
+    fn a_root_with_nothing_to_carry_is_unwrapped_as_before() {
+        let out = clean(r#"<html><body class="b"><p>x</p></body></html>"#);
+        assert_eq!(out.html, r#"<p data-sift-element="0">x</p>"#);
+    }
+
+    #[test]
+    fn i6_the_carried_root_declarations_are_idempotent() {
+        for html in [
+            r#"<html dir="rtl" lang="he"><head><style>p{color:red}</style></head><body><p>a</p> <p>b</p></body></html>"#,
+            r#"<html lang="ja"><body dir="auto">text before <b>bold</b></body></html>"#,
+            r#"<body dir="rtl"></body>"#,
+        ] {
+            let once = clean(html);
+            let twice = clean(&once.html);
+            assert_eq!(once.html, twice.html, "not idempotent for {html}");
+            assert!(
+                once.html.starts_with("<style") || once.html.starts_with("<div dir"),
+                "the root declaration was not carried: {}",
+                once.html
+            );
+        }
     }
 
     // ---- The stripping that another decision depends on ----
@@ -1187,5 +1631,34 @@ mod invariants {
     fn an_unterminated_stylesheet_does_not_hang_or_leak() {
         let out = clean("<style>p{color:red");
         assert!(!out.html.contains("<script"), "{}", out.html);
+    }
+
+    #[test]
+    fn an_unbalanced_brace_in_a_declaration_value_settles_within_l35() {
+        // I8, D-121. Kept, each `{` in the value swallowed one `}` the rebuild appended, so
+        // the pass count was the sender's to pick and no value of L-35 was enough. `clean`
+        // fails on `SanitizeError::Unstable`, so reaching the assertions is the fixed point.
+        for braces in 1..=16 {
+            let opens = "{".repeat(braces);
+            for html in [
+                format!("<style>a{{color:{opens}</style>"),
+                format!("<style>a{{color:red;background-color:{opens}</style><p>x</p>"),
+                format!("<style>@media screen{{a{{color:{opens}</style>"),
+                format!("<p style=\"color:{opens}\">x</p>"),
+            ] {
+                let out = clean(&html);
+                // No brace the sender wrote in a value survives into the output.
+                assert!(!out.html.contains(":{"), "{html} -> {}", out.html);
+                assert!(!out.html.contains("{{"), "{html} -> {}", out.html);
+            }
+        }
+        // The declarations beside the brace survive; only the one carrying it goes.
+        let out = clean("<style>a{color:red;background-color:{{</style><p>x</p>");
+        assert!(out.html.contains("a{color:red}"), "{}", out.html);
+        assert!(!out.html.contains("background-color"), "{}", out.html);
+        // A closing brace in an attribute's value is refused the same way.
+        let out = clean("<p style=\"color:red;background-color:}\">x</p>");
+        assert!(out.html.contains("color:red"), "{}", out.html);
+        assert!(!out.html.contains('}'), "{}", out.html);
     }
 }

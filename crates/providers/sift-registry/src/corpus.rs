@@ -10,6 +10,29 @@
 
 use sift_provider::transport::{Replay, Response};
 
+/// The JMAP corpus: session discovery and nothing after it.
+///
+/// The well-known address redirects to the recorded session resource on the same origin, as
+/// the server the fixtures were recorded from does. It is what FR-1's add flow asks before an
+/// account is saved, so a replayed server can be added; every later exchange fails loudly as
+/// unrecorded, which is what a replay is for.
+#[must_use]
+pub fn jmap() -> Replay {
+    const SESSION: &[u8] = include_bytes!("../../sift-jmap/fixtures/session.json");
+    let mut r = Replay::new();
+    r.respond(
+        "GET",
+        sift_jmap::wire::WELL_KNOWN,
+        Response {
+            status: 307,
+            headers: vec![("location".into(), "/jmap/session".into())],
+            body: Vec::new(),
+        },
+    );
+    r.on("GET", "/jmap/session", SESSION);
+    r
+}
+
 /// The Gmail corpus.
 #[must_use]
 pub fn gmail() -> Replay {
@@ -69,12 +92,36 @@ pub fn gmail() -> Replay {
         ("m2", "t1", "Re: A receipt", 1_700_000_002_000, true),
         ("m3", "t2", "A newsletter", 1_700_000_003_000, true),
         ("m4", "t3", "Something new", 1_700_000_004_000, false),
+        // Archived long ago, so no folder lists it and no backfill reaches it: only a
+        // server-side search finds it, by a word in a body nobody has opened — FR-21.
+        ("m5", "t5", "Last year's statement", 1_690_000_000_000, true),
     ];
+    // FR-21: the provider's own search, for a word that is in m5's body and nowhere in any
+    // envelope. It also names m2, which the store already holds, so the merge has a row to
+    // deduplicate to.
+    r.on(
+        "GET",
+        &wire::search_target("\"quokka\"", 50),
+        br#"{"messages":[{"id":"m5","threadId":"t5"},{"id":"m2","threadId":"t1"}],"resultSizeEstimate":2}"#,
+    );
+    // And for attachment presence, which sync does not record: m1 (held, never opened) and the
+    // archived m5 both carry one.
+    r.on(
+        "GET",
+        &wire::search_target("has:attachment", 50),
+        br#"{"messages":[{"id":"m1","threadId":"t1"},{"id":"m5","threadId":"t5"}],"resultSizeEstimate":2}"#,
+    );
     for (id, thread, subject, received, read) in envelopes {
         r.on(
             "GET",
             &wire::structure_target(&RemoteMessageId((*id).into())),
             structure(id).as_bytes(),
+        );
+        // D-126's whole-message form, asked for only by FR-9's raw view.
+        r.on(
+            "GET",
+            &wire::source_target(&RemoteMessageId((*id).into())),
+            source(id).as_bytes(),
         );
         let _ = (thread, subject, received, read);
     }
@@ -122,19 +169,89 @@ pub fn gmail() -> Replay {
     r
 }
 
+/// The Graph corpus — #40's recorded exchanges, assembled into one mailbox.
+///
+/// The same files the adapter's own replay tests read, so there is one scrubbed corpus for this
+/// provider rather than two that drift. It answers what adding an account does: the folder
+/// walk and its well-known names, a two-page backfill of the inbox that then goes live on its
+/// delta link, the envelopes each page names, and a body and attachment listing for each
+/// message. Everything under `example.invalid`, per NFR-22.
+///
+/// The batch endpoint answers in the order an add performs it — well-known names, then each
+/// page's envelopes — and repeats the last answer after that, so a second sync that finds
+/// nothing new asks for nothing it would need a different answer to.
+#[must_use]
+pub fn graph() -> Replay {
+    use sift_graph::wire;
+    use sift_provider::adapter::{RemoteFolderId, RemoteMessageId};
+
+    const FOLDERS_1: &[u8] = include_bytes!("../../sift-graph/fixtures/folders-page-1.json");
+    const FOLDERS_2: &[u8] = include_bytes!("../../sift-graph/fixtures/folders-page-2.json");
+    const CHILD_FOLDERS: &[u8] = include_bytes!("../../sift-graph/fixtures/child-folders.json");
+    const WELL_KNOWN: &[u8] = include_bytes!("../../sift-graph/fixtures/well-known.json");
+    const DELTA_1: &[u8] = include_bytes!("../../sift-graph/fixtures/delta-backfill-1.json");
+    const DELTA_2: &[u8] = include_bytes!("../../sift-graph/fixtures/delta-backfill-2.json");
+    const DELTA_QUIET: &[u8] = include_bytes!("../../sift-graph/fixtures/delta-quiet.json");
+    const ENVELOPES_1: &[u8] =
+        include_bytes!("../../sift-graph/fixtures/envelopes-backfill-1.json");
+    const ENVELOPES_2: &[u8] =
+        include_bytes!("../../sift-graph/fixtures/envelopes-backfill-2.json");
+    const ATTACHMENTS: &[u8] = include_bytes!("../../sift-graph/fixtures/attachments.json");
+    const BODY: &[u8] = include_bytes!("../../sift-graph/fixtures/body.json");
+
+    let inbox = RemoteFolderId("AAMk-inbox".into());
+    let delta = |query: &str| format!("/v1.0/me/mailFolders/AAMk-inbox/messages/delta?{query}");
+    let mut r = Replay::new();
+    r.on("GET", &wire::rooted(&wire::folders_target()), FOLDERS_1);
+    r.on(
+        "GET",
+        "/v1.0/me/mailFolders?$select=id,displayName,parentFolderId,childFolderCount&$top=100&$skip=4",
+        FOLDERS_2,
+    );
+    r.on(
+        "GET",
+        &wire::rooted(&wire::child_folders_target("AAMk-projects")),
+        CHILD_FOLDERS,
+    );
+    r.on("POST", &wire::batch_target(), WELL_KNOWN);
+    r.on("POST", &wire::batch_target(), ENVELOPES_1);
+    r.on("POST", &wire::batch_target(), ENVELOPES_2);
+    r.on("GET", &wire::rooted(&wire::delta_target(&inbox)), DELTA_1);
+    r.on("GET", &delta("$skiptoken=page2"), DELTA_2);
+    r.on("GET", &delta("$deltatoken=round1"), DELTA_QUIET);
+    for id in ["AAMk-m1", "AAMk-m2", "AAMk-m3"] {
+        let id = RemoteMessageId(id.into());
+        r.on("GET", &wire::rooted(&wire::body_target(&id)), BODY);
+        r.on(
+            "GET",
+            &wire::rooted(&wire::attachments_target(&id)),
+            ATTACHMENTS,
+        );
+    }
+    r
+}
+
 /// A message's MIME structure: a plain alternative, an HTML body, and an attachment that is
 /// **not** fetched to render it.
 ///
 /// `m1` is deliberately hostile. Every other fixture here is a well-behaved message, and a
 /// corpus of only well-behaved messages tests the happy path of a product whose entire reason
 /// for existing is the other one. What it carries is in [`hostile`].
+///
+/// The ordinary body's `#383838` on white is chosen, not incidental: the dark transform turns
+/// it into a pair that clears the ordinary contrast threshold and not the increased-contrast
+/// one, so a test at the boundary can see the system's preference reach the repair.
 fn structure(id: &str) -> String {
     if id == "m1" {
         return hostile();
     }
-    let html = "<style>p{color:#111111;background-color:#ffffff}</style>\
-                <p>Hello from a fixture. <img src=\"https://tracker.test/pixel.gif\" width=\"1\" height=\"1\"> \
-                <a href=\"https://example.test/read\">read more</a></p>";
+    let html = if id == "m5" {
+        "<p>Your quokka sanctuary statement for last year is attached.</p>"
+    } else {
+        "<style>p{color:#383838;background-color:#ffffff}</style>\
+         <p>Hello from a fixture. <img src=\"https://tracker.test/pixel.gif\" width=\"1\" height=\"1\"> \
+         <a href=\"https://example.test/read\">read more</a></p>"
+    };
     let encoded = sift_provider::oauth::base64url(html.as_bytes());
     format!(
         r#"{{"id":"{id}","payload":{{"partId":"","mimeType":"multipart/mixed","body":{{"size":0}},
@@ -145,6 +262,34 @@ fn structure(id: &str) -> String {
             "body":{{"size":41943040,"attachmentId":"ATT-{id}"}}}}
         ]}}}}"#,
         html.len()
+    )
+}
+
+/// A message's RFC 5322 source, as the `format=raw` resource carries it — D-126.
+///
+/// Constructed rather than recorded, under `example.test` like every other fixture here. The
+/// hostile message's source keeps its script and its tracking address verbatim: the raw view
+/// is inert text, and a source with the dangerous parts taken out would not be the source.
+fn source(id: &str) -> String {
+    let html = if id == "m1" {
+        "<p>Your statement is ready.<script>alert(1)</script>\
+         <img src=\"https://tracker.test/pixel.gif\"></p>"
+    } else {
+        "<p>Hello from a fixture.</p>"
+    };
+    let raw = format!(
+        "Message-ID: <{id}@example.test>\r\n\
+         From: Fixture Sender <sender@example.test>\r\n\
+         To: reader@example.test\r\n\
+         Subject: A fixture message\r\n\
+         MIME-Version: 1.0\r\n\
+         Content-Type: text/html; charset=utf-8\r\n\
+         \r\n\
+         {html}\r\n"
+    );
+    format!(
+        r#"{{"id":"{id}","raw":"{}"}}"#,
+        sift_provider::oauth::base64url(raw.as_bytes())
     )
 }
 
@@ -193,7 +338,10 @@ fn batch(envelopes: &[(&str, &str, &str, u64, bool)]) -> Response {
     let mut body = String::new();
     // Deliberately answered back to front.
     for (position, (id, thread, subject, received, read)) in envelopes.iter().enumerate().rev() {
-        let labels = if *read {
+        // An archived message carries no location label at all.
+        let labels = if *id == "m5" {
+            ""
+        } else if *read {
             r#""INBOX""#
         } else {
             r#""INBOX","UNREAD""#
@@ -243,5 +391,26 @@ mod tests {
             .unwrap();
         let text = String::from_utf8_lossy(&answer.body).into_owned();
         assert!(text.contains("example.test"), "{text}");
+    }
+
+    #[test]
+    fn the_graph_corpus_carries_no_real_mail() {
+        let mut replay = graph();
+        let answer = replay
+            .exchange(&sift_provider::transport::Request::new(
+                "POST",
+                &sift_graph::wire::batch_target(),
+            ))
+            .unwrap();
+        // The first batch is the well-known names; the second carries addresses.
+        let answer_2 = replay
+            .exchange(&sift_provider::transport::Request::new(
+                "POST",
+                &sift_graph::wire::batch_target(),
+            ))
+            .unwrap();
+        assert!(answer.is_success());
+        let text = String::from_utf8_lossy(&answer_2.body).into_owned();
+        assert!(text.contains("example.invalid"), "{text}");
     }
 }

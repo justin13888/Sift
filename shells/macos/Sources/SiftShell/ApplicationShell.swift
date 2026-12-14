@@ -1,5 +1,9 @@
 import AppKit
 import CSift
+import CryptoKit
+import Darwin
+import Network
+import ServiceManagement
 
 /// The shell that is resident for the life of the process.
 ///
@@ -8,7 +12,7 @@ import CSift
 /// nothing* — then scroll at scale, then memory, which D-1 itself calls the weakest of the
 /// three and a hypothesis rather than a measurement.
 ///
-/// It owns the tray item, the application menu, notification delivery and D-67's six host
+/// It owns the tray item, the application menu, notification delivery and D-67's eight host
 /// callbacks. It holds **no view hierarchy, no window, and nothing authoritative** — which is
 /// what makes L3 safe: destroying every window shell loses nothing only the network could
 /// restore.
@@ -16,15 +20,19 @@ import CSift
 /// L3 destroys every window shell and **not** this one. Removing the always-on surface would
 /// leave the application unreachable, and a resident process the user can only kill is worse
 /// than one that used more memory.
-final class ApplicationShell: NSObject, NSApplicationDelegate {
+final class ApplicationShell: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var app: OpaquePointer?
+    /// The layer while its container is being opened (#271): initialized, and not yet `app`,
+    /// because until the open is answered it holds no accounts and nothing may change it.
+    /// Kept so a quit during the open still shuts it down.
+    private var opening: OpaquePointer?
 
     /// The container path's bytes. The layer copies during `sift_initialize`; this simply
     /// keeps them alive for the duration of that call.
     private var containerRoot: [UInt8] = []
 
     /// The same, for the two facts the layer is given about this bundle's OAuth configuration.
-    private var oauthClientID: [UInt8] = []
+    private var oauthClients: [UInt8] = []
     private var registeredSchemes: [UInt8] = []
     /// The platform timers the layer has asked for, by ticket.
     ///
@@ -42,6 +50,16 @@ final class ApplicationShell: NSObject, NSApplicationDelegate {
     /// generation to be discarded by — which is precisely why the set is closed and
     /// unregistered only at shutdown.
     static let shared = ApplicationShell()
+
+    /// A notification activation that arrived before the layer existed to answer it — FR-23 on
+    /// a process launched *by* the notification. Opened as soon as there is a layer.
+    private var pendingActivation: (account: SiftId, message: SiftId)?
+
+    func applicationWillFinishLaunching(_ notification: Notification) {
+        // FR-23: the notification centre's delegate, set before launch finishes, because a
+        // notification that launched the process is delivered to the delegate present by then.
+        NewMailNotifier.shared.install()
+    }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         // FR-22's always-on surface. Not late polish: FR-25 distinguishes closing a window
@@ -81,10 +99,10 @@ final class ApplicationShell: NSObject, NSApplicationDelegate {
         //
         // What a shell can honestly report is what its own bundle claims. Which scheme the
         // configured client requires, and whether it is among them, is the layer's to decide.
-        oauthClientID = Array(Self.configuredClientID.utf8)
+        oauthClients = Array(Self.configuredClients.utf8)
         registeredSchemes = Array(Self.claimedURLSchemes().joined(separator: "\n").utf8)
         let status = containerRoot.withUnsafeBufferPointer { bytes -> SiftStatus in
-            oauthClientID.withUnsafeBufferPointer { client in
+            oauthClients.withUnsafeBufferPointer { client in
                 registeredSchemes.withUnsafeBufferPointer { schemes in
                     let init_ = SiftInit(
                         container_root: SiftStr(ptr: bytes.baseAddress, len: bytes.count),
@@ -123,28 +141,122 @@ final class ApplicationShell: NSObject, NSApplicationDelegate {
                                 timer.resume()
                             }
                         },
-                        oauth_client_id: SiftStr(ptr: client.baseAddress, len: client.count),
-                        registered_schemes: SiftStr(ptr: schemes.baseAddress, len: schemes.count)
+                        oauth_clients: SiftStr(ptr: client.baseAddress, len: client.count),
+                        registered_schemes: SiftStr(ptr: schemes.baseAddress, len: schemes.count),
+                        // D-35 and Q-20: measured in `main` before this object existed, and
+                        // written by the layer into NFR-55's log with the launch.
+                        core_dumps_disabled: Diagnostics.coreDumpsDisabled ? 1 : 0
                     )
                     return sift_initialize(hostCallbacks(), init_, &handle)
                 }
             }
         }
-        guard status == Ok else {
+        guard status == Ok, let handle else {
             // A caught panic is its own status, everywhere. Reporting it as an ordinary
             // failure would erase exactly the distinction D-47 insists on.
             present(startupFailure: status)
             return
         }
-        app = OpaquePointer(handle)
+
+        // **The container opens on the layer's worker** (#271): every account's key is read
+        // from the keychain and every account's files opened there, not here. The menu-bar item
+        // is already up; it says Sift is starting until the open is answered, and the rest of
+        // the launch happens then.
+        opening = OpaquePointer(handle)
+        showStarting()
+        let launchedByNotification =
+            notification.userInfo?[NSApplication.launchUserNotificationUserInfoKey] != nil
+        var ticket: UInt64 = 0
+        let asked = sift_request_open(
+            handle,
+            { _, _, status, _ in
+                // **Receive, record, return** — D-48. The rest of the launch is next turn's.
+                DispatchQueue.main.async {
+                    ApplicationShell.shared.opened(status: status)
+                }
+            },
+            nil, &ticket)
+        guard asked == Ok else {
+            present(startupFailure: asked)
+            return
+        }
+        self.launchedByNotification = launchedByNotification
+    }
+
+    /// Whether the process was launched by a notification, read at launch and acted on once the
+    /// container is open.
+    private var launchedByNotification = false
+
+    /// New passwords asked to be stored and not yet answered (#271), by ticket: the label of
+    /// the account each is for.
+    fileprivate var storingPassword: [UInt64: String] = [:]
+
+    /// Removals asked for and not yet answered (#271), by ticket.
+    fileprivate var removing: [UInt64: SiftId] = [:]
+
+    /// The menu-bar item's starting state: the envelope, dimmed, and a tooltip that says so.
+    /// "Open Sift" waits for the accounts rather than opening a window that has none.
+    private func showStarting() {
+        guard let button = statusItem?.button else { return }
+        button.image = NSImage(
+            systemSymbolName: "envelope", accessibilityDescription: "Sift is starting")
+        button.appearsDisabled = true
+        button.toolTip = "Sift is starting\u{2026}"
+        for item in statusItem?.menu?.items ?? [] where item.action != #selector(quit) {
+            item.isEnabled = false
+        }
+        statusItem?.menu?.autoenablesItems = false
+    }
+
+    /// The open's answer: the rest of the launch, or a refused one.
+    private func opened(status: SiftStatus) {
+        guard let handle = opening else { return }
+        guard status == Ok else {
+            // A refused launch, as it always was: an empty application over a container that
+            // is there would look like the person's mail had gone.
+            present(startupFailure: status)
+            return
+        }
+        opening = nil
+        app = handle
+        statusItem?.button?.appearsDisabled = false
+        statusItem?.menu?.autoenablesItems = true
+        for item in statusItem?.menu?.items ?? [] { item.isEnabled = true }
+        finishLaunching()
+    }
+
+    /// Everything a launch does once the accounts are there to read.
+    private func finishLaunching() {
         installRegisterMenu()
+
+        // D-14: the network reaches the layer from here, and only once there is a layer to
+        // tell — the monitor's first answer arrives as soon as it starts.
+        installPathMonitor()
 
         addFixtureAccountIfAsked()
 
-        // Both branches open a window; what differs is what the window is *for*. The
+        // An ordinary launch opens a window; what differs is what the window is *for*. The
         // account-less state *is* the add-account flow rather than an empty inbox, because an
         // empty inbox tells a new user the product is broken.
-        if hasAnyAccount() {
+        //
+        // **Except a launch the login item made**, with an account to be resident for: that
+        // opens no window at all (below).
+        //
+        // **Except a launch a notification caused.** That person asked for one message, and
+        // D-97's standalone reader exists so that the answer is that message rather than the
+        // whole main window restoring its folders around it.
+        if let pending = pendingActivation {
+            pendingActivation = nil
+            openNotifiedMessage(account: pending.account, message: pending.message)
+        } else if launchedByNotification && hasAnyAccount() {
+            // The activation itself follows on the delegate, and opens the reader.
+        } else if LoginItem.launchedAtLogin() && hasAnyAccount() {
+            // **Residency, which is what the login item is for.** Nobody asked for a window:
+            // the platform started Sift because the user said to keep it running. It syncs,
+            // applies the queue and notifies from here, holding no window's resources, and
+            // the tray is how the user reaches it. With no account there is nothing to be
+            // resident *for*, so that launch falls through to the add-account flow below.
+        } else if hasAnyAccount() {
             openMainWindow()
         } else {
             beginAddAccount()
@@ -193,9 +305,12 @@ final class ApplicationShell: NSObject, NSApplicationDelegate {
         // a pressure event already queued on the main loop would call into a freed layer.
         pressureSource?.cancel()
         pressureSource = nil
-        if let app { _ = sift_shutdown(UnsafeMutablePointer(app)) }
+        pathMonitor?.cancel()
+        pathMonitor = nil
+        if let layer = app ?? opening { _ = sift_shutdown(UnsafeMutablePointer(layer)) }
         // Cleared, so anything that still holds this shell cannot reach a freed pointer.
         app = nil
+        opening = nil
     }
 
     /// L3 — destroy every **window shell**, and leave the application shell.
@@ -249,6 +364,40 @@ final class ApplicationShell: NSObject, NSApplicationDelegate {
         pressureSource = source
     }
 
+    /// D-14's macOS backend: the platform's path monitor, **subscribed to rather than polled**,
+    /// for the reason the pressure source is.
+    ///
+    /// Held for the life of the process and cancelled before the layer goes, like the
+    /// pressure source. It reports facts; the layer resolves the tier from them, so the six
+    /// rows of D-58's table are decided in one place for both shells.
+    private var pathMonitor: NWPathMonitor?
+
+    private func installPathMonitor() {
+        let monitor = NWPathMonitor()
+        monitor.pathUpdateHandler = { [weak self] path in
+            guard let self, let app = self.app else { return }
+            NetworkReport.report(path, to: app)
+            // The settings window shows the tier, and it has just changed under it. Only that
+            // section is redrawn: rebuilding the window would take a half-typed value with it.
+            self.settingsWindow?.refreshNetwork()
+            // Offline is drawn beside every account (#250), and the path is what decides it.
+            for window in self.windows { window.refreshAccountStatus() }
+        }
+        monitor.start(queue: .main)
+        pathMonitor = monitor
+    }
+
+    /// Report the current path again, so its identity is read afresh.
+    ///
+    /// The settings window calls this as it opens: FR-35's override is keyed on the gateway's
+    /// link-layer address, and a path reported before the gateway was resolved carried no
+    /// identity — re-reading it here is what lets the person override the network they are on
+    /// without waiting for the path to change.
+    func reportCurrentNetwork() {
+        guard let app, let path = pathMonitor?.currentPath else { return }
+        NetworkReport.report(path, to: app)
+    }
+
     // MARK: - The always-on surface
 
     private func installStatusItem() {
@@ -260,12 +409,78 @@ final class ApplicationShell: NSObject, NSApplicationDelegate {
         menu.addItem(withTitle: "Open Sift", action: #selector(openMainWindow), keyEquivalent: "")
         menu.addItem(withTitle: "Pause syncing", action: #selector(pauseSync), keyEquivalent: "")
         menu.addItem(.separator())
+        // Background residency, through the platform's own per-user mechanism
+        // (`docs/architecture/process-model.md`, Lifecycle). Here rather than in Settings
+        // because it is a fact about the process, not about an account, and because this is
+        // the surface that exists when no window does.
+        menu.addItem(withTitle: "Open at Login", action: #selector(toggleLoginItem), keyEquivalent: "")
+        menu.addItem(.separator())
         // Deliberately worded as the distinct thing it is. Neither action may be the silent
         // consequence of the other.
         menu.addItem(withTitle: "Quit Sift entirely", action: #selector(quit), keyEquivalent: "q")
         for item in menu.items { item.target = self }
+        // Asked each time the menu opens, because the user can remove the item in System
+        // Settings while Sift runs and nothing tells the process it happened.
+        menu.delegate = self
         item.menu = menu
         statusItem = item
+    }
+
+    func menuNeedsUpdate(_ menu: NSMenu) {
+        guard menu === statusItem?.menu,
+              let item = menu.items.first(where: { $0.action == #selector(toggleLoginItem) })
+        else { return }
+        switch LoginItem.status {
+        case .enabled:
+            item.state = .on
+            item.title = "Open at Login"
+        case .requiresApproval:
+            // Registered, and held until the user allows it. Saying "on" would be the menu
+            // lying about the state it offers to change.
+            item.state = .mixed
+            item.title = "Open at Login (allow in System Settings…)"
+        default:
+            item.state = .off
+            item.title = "Open at Login"
+        }
+    }
+
+    /// Register or unregister the application itself as a login item.
+    ///
+    /// **Opt-in, never registered on the user's behalf.** Starting at login is a standing
+    /// claim on the user's machine, and the platform notifies the user when an application
+    /// adds one; doing it silently at first launch is the kind of residency a user did not
+    /// choose and would read as the distrust FR-25 exists to prevent.
+    @objc private func toggleLoginItem() {
+        switch LoginItem.status {
+        case .enabled:
+            if case .failure(let error) = LoginItem.unregister() {
+                // The same rule as registering: a tick that survives the click needs a reason.
+                presentLoginItemFailure("Sift could not stop opening at login.", error)
+            }
+        case .requiresApproval:
+            // Already registered; the one step left is the user's, in System Settings.
+            SMAppService.openSystemSettingsLoginItems()
+        default:
+            switch LoginItem.register() {
+            case .success(.requiresApproval):
+                SMAppService.openSystemSettingsLoginItems()
+            case .success:
+                break
+            case .failure(let error):
+                // Said, not swallowed: a menu item that stays unticked after a click, with no
+                // reason given, is indistinguishable from one that did nothing.
+                presentLoginItemFailure("Sift could not be set to open at login.", error)
+            }
+        }
+    }
+
+    private func presentLoginItemFailure(_ message: String, _ error: Error) {
+        let alert = NSAlert()
+        alert.messageText = message
+        alert.informativeText = error.localizedDescription
+        NSApp.activate(ignoringOtherApps: true)
+        alert.runModal()
     }
 
     /// The application menu. Deliberately the same three verbs as the tray, plus the window
@@ -366,16 +581,19 @@ final class ApplicationShell: NSObject, NSApplicationDelegate {
             palette?.present(over: NSApp.keyWindow)
             return
         case "app.quit":
-            quit()
+            // **The one way out, and it does not come back here.** Every quit gesture — ⌘Q,
+            // the tray's and the application menu's "Quit Sift entirely", the palette, the
+            // restart prompt — reaches this case, and it ends in the platform's own
+            // termination. Nothing is torn down here: `applicationWillTerminate` is where the
+            // timers, the pressure and path sources and the layer go, so a quit the system
+            // starts (log-out, the Dock) takes the same teardown as one the user asked for.
+            // The selector below used to call back into this method, which called it, until
+            // the stack ran out (#236).
+            NSApp.terminate(nil)
             return
         case "read.open-in-standalone-reader":
-            guard let app, let row = windows.first?.selectedRow else { return }
-            // A window per message rather than one that retargets: D-97 makes this its own
-            // window kind, and a second message opening in the first would be the retarget
-            // this exists instead of.
-            let reader = StandaloneReader(app: app, row: row)
-            standaloneReaders.append(reader)
-            reader.showWindow(nil)
+            guard let row = windows.first?.selectedRow else { return }
+            openStandaloneReader(row)
             return
         case "app.open-message-debug-view":
             guard let app, let row = windows.first?.selectedRow else { return }
@@ -425,6 +643,14 @@ final class ApplicationShell: NSObject, NSApplicationDelegate {
             // there is no intent for it, and the layer has no window to open.
             beginAddAccount()
             return
+        case "app.remove-account":
+            // FR-4. The shell's own work for the same reason adding is: there is no intent
+            // behind it, and the confirmation is prose only a shell may write (D-56). The
+            // account the front window is showing is offered first; the unified inbox is not
+            // an account, so from there the person chooses.
+            let shown = (windows.first(where: \.isKey) ?? windows.first)?.shownAccount
+            confirmRemoval(of: shown.flatMap { $0.same(as: .zero) ? nil : $0 })
+            return
         case "app.open-settings":
             guard let app else { return }
             let window = settingsWindow ?? SettingsWindow(app: app)
@@ -458,6 +684,12 @@ final class ApplicationShell: NSObject, NSApplicationDelegate {
         case "read.previous-unread":
             windows.first?.moveSelection(by: -1, unreadOnly: true)
             return
+        case "read.expand-thread":
+            windows.first?.expandThread()
+            return
+        case "read.collapse-thread":
+            windows.first?.collapseThread()
+            return
         case "navigate.focus-sidebar":
             windows.first?.focus(.sidebar)
             return
@@ -476,11 +708,67 @@ final class ApplicationShell: NSObject, NSApplicationDelegate {
         case "navigate.previous-account":
             windows.first?.stepAccount(by: -1)
             return
+        case "navigate.next-folder":
+            windows.first?.stepFolder(by: 1)
+            return
+        case "navigate.previous-folder":
+            windows.first?.stepFolder(by: -1)
+            return
         case "read.toggle-dark-transform":
             windows.first?.toggleDarkTransform()
             return
+        case "read.find-in-message":
+            // D-116: the engine's own find, from a native field in the reader. Nothing crosses
+            // the boundary — finding text is about what is on screen, and the layer has no
+            // screen. A standalone reader with the keyboard gets it; otherwise the main window.
+            if let reader = standaloneReaders.first(where: { $0.window?.isKeyWindow == true }) {
+                reader.findInMessage()
+            } else {
+                (windows.first(where: \.isKey) ?? windows.first)?.findInMessage()
+            }
+            return
+        case "read.show-plain-text":
+            // FR-9: the open document's text, drawn natively in the reader the keyboard is in.
+            // Nothing is invoked across the boundary but the read of that text — showing a
+            // view mutates nothing, so there is no intent behind it.
+            if let reader = standaloneReaders.first(where: { $0.window?.isKeyWindow == true }) {
+                reader.showPlainText()
+            } else {
+                (windows.first(where: \.isKey) ?? windows.first)?.showPlainText()
+            }
+            return
+        case "read.show-raw-source":
+            // FR-9 and D-126: the open message's whole source, fetched now because it was asked
+            // for and drawn natively in the reader the keyboard is in. Showing a view mutates
+            // nothing, so there is no intent behind it.
+            if let reader = standaloneReaders.first(where: { $0.window?.isKeyWindow == true }) {
+                reader.showRawSource()
+            } else {
+                (windows.first(where: \.isKey) ?? windows.first)?.showRawSource()
+            }
+            return
+        case "read.allow-remote-content-for-sender":
+            // FR-8's durable allowance, through the same `sift_allow_remote_content(durable: 1)`
+            // the bar's button makes, in the reader the keyboard is in (#198). The register
+            // offers it only where the open sender is attested. Not an intent: it changes what
+            // Sift may fetch, not anything in a mailbox.
+            if let reader = standaloneReaders.first(where: { $0.window?.isKeyWindow == true }) {
+                reader.allowRemoteContentForSender()
+            } else {
+                (windows.first(where: \.isKey) ?? windows.first)?.allowRemoteContentForSender()
+            }
+            return
         case "search.narrow-to-account":
             windows.first?.narrowSearchToAccount()
+            return
+        case "search.narrow-to-folder":
+            windows.first?.narrowSearchToFolder()
+            return
+        case "message.move-to-folder":
+            // The destination is the gesture's parameter, chosen from the folders the layer
+            // lists for the message's own account (#196). A folder is one of a set, which is
+            // what makes this a picker where a tag is a field.
+            promptForFolder()
             return
         case "read.reply", "read.reply-all", "read.forward":
             // FR-41. **Sift constructs nothing and sends nothing** — there is no compose
@@ -619,6 +907,58 @@ final class ApplicationShell: NSObject, NSApplicationDelegate {
         DispatchQueue.main.async { host.makeFirstResponder(field) }
     }
 
+    /// Ask for the folder `message.move-to-folder` carries.
+    ///
+    /// **The message's own account's folders, and only those.** A folder's identity is local to
+    /// one account, so a destination offered from another would name some other folder — the
+    /// layer refuses one it does not hold, and this never offers one.
+    private func promptForFolder() {
+        guard let app, let host = windows.first?.hostWindow,
+            let row = windows.first?.selectedRow
+        else {
+            NSSound.beep()
+            return
+        }
+        let folders = Folder.all(app: app, account: row.account)
+        guard !folders.isEmpty else {
+            NSSound.beep()
+            return
+        }
+        let alert = NSAlert()
+        alert.messageText = "Move to a folder"
+        alert.informativeText = "The selected message is moved to the folder you choose."
+        let picker = NSPopUpButton(frame: NSRect(x: 0, y: 0, width: 260, height: 26))
+        for folder in folders {
+            picker.addItem(withTitle: folder.name)
+            picker.lastItem?.image = NSImage(
+                systemSymbolName: folder.symbol, accessibilityDescription: nil)
+            picker.lastItem?.representedObject = NSNumber(value: folder.id)
+        }
+        alert.accessoryView = picker
+        alert.addButton(withTitle: "Move")
+        alert.addButton(withTitle: "Cancel")
+        alert.beginSheetModal(for: host) { [weak self] response in
+            guard response == .alertFirstButtonReturn, let self,
+                let chosen = picker.selectedItem?.representedObject as? NSNumber
+            else { return }
+            let id = "message.move-to-folder"
+            let parameter = String(chosen.int64Value)
+            var gesture = SiftGesture()
+            let status = SiftText.withBytes(id) { idPtr, idLen in
+                SiftText.withBytes(parameter) { folderPtr, folderLen in
+                    sift_invoke_action(
+                        UnsafeMutablePointer(app), idPtr, idLen, folderPtr, folderLen, 0,
+                        &gesture)
+                }
+            }
+            // A destination the layer refused is skipped rather than an error, so nothing
+            // enqueued is the failure to report.
+            if status != Ok || gesture.enqueued == 0 { NSSound.beep() }
+            for window in self.windows { window.refreshChrome() }
+        }
+        DispatchQueue.main.async { host.makeFirstResponder(picker) }
+    }
+
     /// FR-14's one confirmation, as a sheet on the window that asked.
     private func confirmPermanentDelete() {
         guard let app, let host = windows.first?.hostWindow else {
@@ -643,6 +983,51 @@ final class ApplicationShell: NSObject, NSApplicationDelegate {
             if status != Ok { NSSound.beep() }
             for window in self.windows { window.refreshChrome() }
         }
+    }
+
+    /// D-97's standalone reader over one row. A window per message rather than one that
+    /// retargets: a second message opening in the first would be the retarget this window
+    /// kind exists instead of.
+    private func openStandaloneReader(_ row: MessageRow) {
+        guard let app else { return }
+        let reader = StandaloneReader(app: app, row: row)
+        standaloneReaders.append(reader)
+        // Raised before it is ordered in, for the reason `openMainWindow` gives: a window
+        // ordered in while the process is an accessory belongs to something the user cannot
+        // switch to. A reader opened from a notification may be the only window there is.
+        NSApp.setActivationPolicy(.regular)
+        reader.showWindow(nil)
+        DispatchQueue.main.async { NSApp.activate(ignoringOtherApps: true) }
+    }
+
+    /// FR-23's activation: **open that message**, which may mean opening a window on a process
+    /// that has none.
+    ///
+    /// The row is read back by identity rather than carried in the notification, because a
+    /// notification survives a relaunch and a row copied into it would be the row as it was
+    /// when posted. A message the list no longer shows — archived since, or removed by the
+    /// server — opens Sift instead: the person asked to see their mail, and a reader over
+    /// something they put away would be the one surface that disagreed with the list.
+    func openNotifiedMessage(account: SiftId, message: SiftId) {
+        guard let app else {
+            pendingActivation = (account, message)
+            return
+        }
+        if let open = standaloneReaders.first(where: {
+            $0.message.same(as: message) && $0.window?.isVisible == true
+        }) {
+            open.showWindow(nil)
+            DispatchQueue.main.async { NSApp.activate(ignoringOtherApps: true) }
+            return
+        }
+        var raw = SiftMessageRow()
+        guard sift_message_row(UnsafeMutablePointer(app), message, &raw) == Ok else {
+            openMainWindow()
+            return
+        }
+        // Copied inside the call's lifetime, as D-66 requires: the layer holds the text only
+        // until the next lookup.
+        openStandaloneReader(MessageRow(raw))
     }
 
     @objc func openMainWindow() {
@@ -781,6 +1166,8 @@ final class ApplicationShell: NSObject, NSApplicationDelegate {
             reachesTheUserWithoutAWindow: out.reaches_the_user_without_a_window != 0)
         // `healthy` has no appearance, because it draws nothing — which here means the
         // envelope Sift has always had.
+        // Set again below where a condition names its accounts; otherwise the image speaks.
+        button.setAccessibilityLabel(nil)
         guard let look = Annunciator.appearance(state) else {
             button.image = NSImage(systemSymbolName: "envelope", accessibilityDescription: "Sift")
             button.contentTintColor = nil
@@ -794,6 +1181,19 @@ final class ApplicationShell: NSObject, NSApplicationDelegate {
         // the badge still says something to a person who cannot tell two tints apart.
         button.contentTintColor = look.colour
         button.toolTip = words.title
+        // #250 — an unreachable or refusing server is one account's, so the menu-bar item
+        // names which.
+        if state.condition == Annunciator.serverUnreachable
+            || state.condition == Annunciator.accessRefused
+        {
+            let names = Account.all(app: app)
+                .filter { $0.condition == state.condition }
+                .map(\.name)
+            if !names.isEmpty {
+                button.toolTip = "\(words.title): \(names.joined(separator: ", "))"
+                button.setAccessibilityLabel(button.toolTip)
+            }
+        }
     }
 
     /// The tray offers the verb that is not currently true.
@@ -806,12 +1206,19 @@ final class ApplicationShell: NSObject, NSApplicationDelegate {
         item?.title = paused ? "Resume syncing" : "Pause syncing"
         refreshStatusItem()
     }
-    @objc private func quit() { invoke("app.quit"); NSApp.terminate(nil) }
+    /// The menu items' selector. It only names the action; `invoke` owns what quitting does.
+    @objc private func quit() { invoke("app.quit") }
 
     /// Whether the re-authentication alert is on screen. Five accounts whose grants expired
     /// together are five announcements and must not be five stacked alerts.
     fileprivate var presentingReauthentication = false
+    /// Accounts whose announcement arrived while the alert was up for another, in arrival
+    /// order. Bounded by the number of accounts: an account is queued at most once.
+    fileprivate var waitingReauthentication: [SiftId] = []
     private var addAccount: AddAccountWindow?
+    /// The account the open add-account flow replaces, where FR-2's prompt began or retargeted
+    /// it. Cleared when the flow ends.
+    private var addAccountReplacing: SiftId?
     private var runtimePanel: RuntimePanel?
     private var settingsWindow: SettingsWindow?
     private var standaloneReaders: [StandaloneReader] = []
@@ -824,22 +1231,60 @@ final class ApplicationShell: NSObject, NSApplicationDelegate {
     /// user can reach once and one they can reach whenever they want another mailbox. D-97
     /// gives the two cases different frames and the same screen: a window of its own when
     /// there is nothing to attach to, a sheet on the window that asked otherwise.
-    private func beginAddAccount() {
+    ///
+    /// `replacing` is the account FR-2's re-authentication prompt was about, where the flow
+    /// began there. D-89 makes the sign-in a new account either way; what it changes is that
+    /// the person is told so first, and offered removal of the old one when it completes.
+    private func beginAddAccount(replacing: SiftId? = nil) {
         guard let app else { return }
+        let old = replacing.flatMap { id in
+            Account.all(app: app).first { $0.id.same(as: id) }
+        }
         if let existing = addAccount {
+            // A flow already open is raised, not restarted — but a "Sign In Again…" that
+            // arrives while it is up still has to become the replace flow, or the person is
+            // never told the sign-in adds a new account and is never offered removal of the
+            // old one when it completes.
+            if let old {
+                addAccountReplacing = old.id
+                existing.retarget(replacing: old.name)
+            }
             existing.raise()
             return
         }
+        addAccountReplacing = old?.id
         let window = AddAccountWindow(
             app: app,
-            onAdded: { [weak self] in
+            replacing: old?.name,
+            onAdded: { [weak self] signedIn in
+                // FR-23's permission, asked **here**: the account's first sync has just been
+                // requested, so the prompt arrives attached to the mail it is about rather than
+                // at a launch that has nothing to say yet. Asked once; an answer either way is
+                // never asked again.
+                NewMailNotifier.shared.requestAuthorizationIfUndecided()
                 self?.openMainWindow()
                 // The sidebar is where the account has to appear, and it is asked rather
                 // than told: the list it draws is the layer's.
                 self?.windows.forEach { $0.refreshAccounts() }
+                self?.settingsWindow?.reload()
+                // The replace half of re-authentication, **after** the sign-in rather than
+                // before it: removing first would leave a person whose sign-in then failed
+                // with neither account. Warned rather than refused, as D-89 requires — two
+                // accounts on one mailbox is a configuration Sift cannot tell from a mistake.
+                // Read from the shell rather than captured here: a later "Sign In Again…" may
+                // have retargeted this flow while it was open.
+                guard let added = signedIn else { return }
+                if let replaced = self?.addAccountReplacing {
+                    DispatchQueue.main.async { self?.offerReplacement(of: replaced) }
+                } else {
+                    // D-89 from `Add Account…`: the same question, asked only where the
+                    // provider's own answer says the mailbox is one Sift already has.
+                    DispatchQueue.main.async { self?.warnIfAlreadyConfigured(added) }
+                }
             },
             onDismissed: { [weak self] in
                 self?.addAccount = nil
+                self?.addAccountReplacing = nil
                 // First run with nothing added leaves no window, and an accessory with no
                 // window is one the dock does not show. Put the policy back where the window
                 // count says it should be rather than leaving Sift stranded as regular.
@@ -882,20 +1327,29 @@ final class ApplicationShell: NSObject, NSApplicationDelegate {
             sift_add_replayed_account(UnsafeMutablePointer(app), p.baseAddress, p.count, &id)
         }
         guard added == Ok else { return }
-        // Blocking, and on the main thread, which is a limitation stated where it happens:
-        // the walk belongs on a worker under D-19. Against the recorded corpus it returns
-        // immediately, which is why it is tolerable here and would not be against a socket.
+        // Returns at once: the walk runs on the layer's worker (D-19, #49), and the rows it
+        // brings in arrive through D-48's hop.
         _ = bytes.withUnsafeBufferPointer { p in
             sift_sync_account(UnsafeMutablePointer(app), p.baseAddress, p.count)
         }
     }
 
-    /// The OAuth client this bundle was built with, or the empty string where there is none.
+    /// The OAuth clients this bundle was built with, one `kind=client` per line, or the empty
+    /// string where there are none.
     ///
-    /// A build with none is a legitimate state: it runs against the recorded corpus and says
-    /// so. The key is written by the build from `shells/macos/oauth-client.txt`.
-    static var configuredClientID: String {
-        Bundle.main.object(forInfoDictionaryKey: "SiftOAuthClientID") as? String ?? ""
+    /// **Copied, not read.** The keys are the register's opaque kind strings and this shell
+    /// never looks at one: it hands the pairs to the core, which decides which kinds exist, and
+    /// asks the core back through `sift_providers` which ones it can offer. A build with none
+    /// is a legitimate state: it runs against the recorded corpus and says so. The dictionary
+    /// is written by the build from `shells/macos/oauth-client.<kind>.txt`.
+    static var configuredClients: String {
+        let clients =
+            Bundle.main.object(forInfoDictionaryKey: "SiftOAuthClients") as? [String: String] ?? [:]
+        return clients
+            .filter { !$0.key.isEmpty && !$0.value.isEmpty }
+            .sorted { $0.key < $1.key }
+            .map { "\($0.key)=\($0.value)" }
+            .joined(separator: "\n")
     }
 
     /// Every URI scheme this bundle's `CFBundleURLTypes` claims.
@@ -955,12 +1409,12 @@ final class ApplicationShell: NSObject, NSApplicationDelegate {
     }
 }
 
-// MARK: - D-67's six host callbacks
+// MARK: - D-67's eight host callbacks
 //
 // Registered once, at initialization. Not scoped to any view, not cancellable, and they
 // survive the destruction of every window — which is the whole reason they exist rather than
-// being observations. Three of them *must* work with no window open, and a window-scoped
-// mechanism could deliver none of the three.
+// being observations. Four of them *must* work with no window open, and a window-scoped
+// mechanism could deliver none of the four.
 //
 // Delivery is under D-48's rules: on this shell's main loop, and **not reentrant**. The rule
 // inside one of these is *receive, record, return; act on the next turn of the loop.*
@@ -973,10 +1427,13 @@ private func hostCallbacks() -> SiftHostCallbacks {
             // would leave the application unreachable.
             DispatchQueue.main.async { ApplicationShell.shared.destroyWindowShells() }
         },
-        reauthentication_needed: { _, _ in
+        reauthentication_needed: { _, account in
             // FR-2 — the one account condition that must reach the user with **no window
-            // open**, which is why it arrives here rather than through a view.
-            DispatchQueue.main.async { ApplicationShell.shared.raiseReauthenticationPrompt() }
+            // open**, which is why it arrives here rather than through a view. The account is
+            // named, because the alert offers to replace or remove that one and no other.
+            DispatchQueue.main.async {
+                ApplicationShell.shared.raiseReauthenticationPrompt(for: account)
+            }
         },
         bundle_replaced: { _ in
             // FR-26. Sift implements no self-update; the platform channel replaced the bundle
@@ -984,10 +1441,14 @@ private func hostCallbacks() -> SiftHostCallbacks {
             // what this prevents.
             DispatchQueue.main.async { ApplicationShell.shared.raiseRestartPrompt() }
         },
-        notification_activated: { _, _, _ in
+        notification_activated: { _, account, message in
             // FR-23. Opens that message — which under FR-25 may mean opening a window on a
-            // process that has none.
-            DispatchQueue.main.async { ApplicationShell.shared.openMainWindow() }
+            // process that has none. The platform's own notification response reaches the same
+            // function through `NewMailNotifier`, so the two routes cannot open different
+            // things.
+            DispatchQueue.main.async {
+                ApplicationShell.shared.openNotifiedMessage(account: account, message: message)
+            }
         },
         account_condition_changed: { _, _, _ in
             // D-49. One condition per account, from an enumerated precedence-ordered set, and
@@ -1003,6 +1464,21 @@ private func hostCallbacks() -> SiftHostCallbacks {
             // parameter is doing real work: a callback matching no flow in progress is
             // discarded **without comment**, since reporting it would turn this into a way to
             // make Sift say things.
+        },
+        new_mail: { _, account, delivered, newest in
+            // FR-23 — the seventh, and the one that exists for when nobody is looking. The row
+            // is borrowed for this call only (D-66), so it is copied here and acted on a turn
+            // later, which is the rule inside every one of these.
+            let row = newest.len > 0 ? newest.ptr.map { MessageRow($0.pointee) } : nil
+            DispatchQueue.main.async {
+                NewMailNotifier.shared.announce(account: account, delivered: delivered, newest: row)
+            }
+        },
+        account_returned: { _, account in
+            // D-122 — the eighth. A job asked for this account — the runtime panel's flush — was
+            // answered busy while another job had its provider (#233, #262). It is back, so
+            // every reader that could not open one of its messages asks again.
+            DispatchQueue.main.async { ApplicationShell.shared.accountReturned(account) }
         }
     )
 }
@@ -1019,28 +1495,324 @@ extension ApplicationShell {
     /// One at a time. The layer announces a change per account, and five accounts whose grants
     /// expired together would otherwise be five stacked alerts — which is NFR-34's cascade
     /// wearing a different coat.
-    func raiseReauthenticationPrompt() {
-        guard !presentingReauthentication else { return }
+    ///
+    /// **Queued rather than dropped.** The alert names one account, so a second account's
+    /// announcement arriving while it is up waits its turn instead of being lost — and is
+    /// skipped if, by then, it no longer needs anything.
+    func raiseReauthenticationPrompt(for account: SiftId) {
+        guard !presentingReauthentication else {
+            if !waitingReauthentication.contains(where: { $0.same(as: account) }) {
+                waitingReauthentication.append(account)
+            }
+            return
+        }
+        guard let app,
+            let named = Account.all(app: app).first(where: { $0.id.same(as: account) }),
+            named.condition == Annunciator.needsAuthentication
+        else {
+            raiseNextReauthenticationPrompt()
+            return
+        }
         presentingReauthentication = true
         NSApp.setActivationPolicy(.regular)
         NSApp.activate(ignoringOtherApps: true)
 
+        // FR-1's server accounts are repaired in place: the server refused the password, and a
+        // new one is all it needs. There is no grant to replace, so no new account is added.
+        if AddAccountWindow.takesPassword(kind: named.kind, app: app) {
+            promptForPassword(named, app: app)
+            presentingReauthentication = false
+            syncActivationPolicy()
+            raiseNextReauthenticationPrompt()
+            return
+        }
+
         let alert = NSAlert()
         // D-56: the layer returns identified states and this shell supplies every word.
-        alert.messageText = "Sign in again"
+        alert.messageText = "Sign in to \u{201C}\(named.name)\u{201D} again"
         alert.informativeText =
-            "Sift can no longer reach one of your accounts. It keeps everything it has already "
-            + "downloaded, and nothing has been changed or lost — signing in again is what lets "
-            + "it start syncing that account once more."
-        alert.addButton(withTitle: "Sign In…")
+            "Sift can no longer reach this account. It keeps everything it has already "
+            + "downloaded, and nothing has been changed or lost. Signing in again adds the "
+            + "mailbox as a new account, and Sift then offers to remove this one."
+        alert.addButton(withTitle: "Sign In Again…")
         alert.addButton(withTitle: "Later")
+        alert.addButton(withTitle: "Remove Account…")
         let response = alert.runModal()
         presentingReauthentication = false
-        // Adding the account again is the sign-in: D-89 makes re-adding a new account rather
-        // than a repair, and the alternative — a flow that re-attaches a grant to an existing
-        // identity — is a second authorization path with its own failure modes.
-        if response == .alertFirstButtonReturn { beginAddAccount() }
+        switch response {
+        case .alertFirstButtonReturn:
+            // Adding the account again is the sign-in: D-89 makes re-adding a new account
+            // rather than a repair, and the alternative — a flow that re-attaches a grant to an
+            // existing identity — is a second authorization path with its own failure modes.
+            // What this flow adds is the offer to remove the one it replaces.
+            beginAddAccount(replacing: named.id)
+        case .alertThirdButtonReturn:
+            confirmRemoval(of: named.id)
+        default:
+            break
+        }
         syncActivationPolicy()
+        raiseNextReauthenticationPrompt()
+    }
+
+    /// FR-2 for an account that signs in with a password: ask for a new one, store it, and
+    /// sync. Nothing is sent from here — the sync runs on the layer's worker, and a password the
+    /// server refuses again brings this prompt back.
+    private func promptForPassword(_ account: Account, app: OpaquePointer) {
+        let alert = NSAlert()
+        // D-56: the layer returns identified states and this shell supplies every word.
+        alert.messageText = "Enter the password for \u{201C}\(account.name)\u{201D}"
+        alert.informativeText =
+            "The server refused the password Sift has for this account, so Sift has stopped "
+            + "asking it until you enter a new one. Everything already downloaded is kept, and "
+            + "nothing has been changed or lost."
+        let field = NSSecureTextField(frame: NSRect(x: 0, y: 0, width: 280, height: 24))
+        alert.accessoryView = field
+        alert.window.initialFirstResponder = field
+        alert.addButton(withTitle: "Save Password")
+        alert.addButton(withTitle: "Later")
+        alert.addButton(withTitle: "Remove Account…")
+        switch alert.runModal() {
+        case .alertFirstButtonReturn:
+            let password = field.stringValue
+            field.stringValue = ""
+            guard !password.isEmpty else { return }
+            // **Asked, not made** (#271): the keychain write is the layer's worker's, and the
+            // answer — then the sync that tries the password — arrives on a later turn.
+            var ticket: UInt64 = 0
+            let asked = SiftText.withBytes(account.name) { namePtr, nameLen in
+                SiftText.withBytes(password) { passwordPtr, passwordLen in
+                    sift_request_set_password(
+                        UnsafeMutablePointer(app), namePtr, nameLen, passwordPtr, passwordLen,
+                        { _, ticket, status, _ in
+                            // **Receive, record, return** — D-48.
+                            ApplicationShell.shared.passwordStored(ticket: ticket, status: status)
+                        },
+                        nil, &ticket)
+                        == Ok
+                }
+            }
+            guard asked else {
+                passwordNotStored()
+                return
+            }
+            storingPassword[ticket] = account.name
+        case .alertThirdButtonReturn:
+            confirmRemoval(of: account.id)
+        default:
+            break
+        }
+    }
+
+    /// The answer to a new password, on the main loop: sync with it, or say it was not stored.
+    fileprivate func passwordStored(ticket: UInt64, status: SiftStatus) {
+        guard let name = storingPassword.removeValue(forKey: ticket) else { return }
+        guard status == Ok else {
+            passwordNotStored()
+            return
+        }
+        guard let app else { return }
+        _ = SiftText.withBytes(name) { ptr, len in
+            sift_sync_account(UnsafeMutablePointer(app), ptr, len)
+        }
+    }
+
+    private func passwordNotStored() {
+        let failed = NSAlert()
+        failed.messageText = "Sift could not save the password"
+        failed.informativeText =
+            "It could not be stored in your keychain. Nothing else has changed."
+        failed.runModal()
+    }
+
+    private func raiseNextReauthenticationPrompt() {
+        guard !waitingReauthentication.isEmpty else { return }
+        let next = waitingReauthentication.removeFirst()
+        DispatchQueue.main.async { self.raiseReauthenticationPrompt(for: next) }
+    }
+
+    /// FR-4's confirmation, and the one place removal is asked — the menu bar, the sidebar,
+    /// Settings and the re-authentication alert all arrive here, so the most destructive thing
+    /// the interface offers is worded once.
+    ///
+    /// **It says what is lost in D-89's terms**, not that data will be erased — which is what
+    /// the person wants — but that their decisions about this account will be, which is not.
+    /// And where triage has not reached the provider yet, it says that first: D-32 notes a
+    /// queued change is the one thing a resync cannot restore.
+    ///
+    /// `account` is the one to offer; `nil` asks the person to choose, which is what the menu
+    /// item does from the unified inbox.
+    func confirmRemoval(of account: SiftId?) {
+        guard let app else { return }
+        let accounts = Account.all(app: app)
+        guard !accounts.isEmpty else {
+            NSSound.beep()
+            return
+        }
+        let offered = account.flatMap { id in accounts.firstIndex { $0.id.same(as: id) } }
+        // Already being removed: the answer is on its way, and asking again would erase nothing.
+        if let account, isRemoving(account) { return }
+        if account != nil && offered == nil {
+            // Removed already, by another of the four ways in. Nothing to ask.
+            return
+        }
+        NSApp.setActivationPolicy(.regular)
+        NSApp.activate(ignoringOtherApps: true)
+
+        let alert = NSAlert()
+        alert.alertStyle = .critical
+        let chooser = NSPopUpButton(frame: NSRect(x: 0, y: 0, width: 260, height: 26))
+        if let offered {
+            alert.messageText = "Remove \u{201C}\(accounts[offered].name)\u{201D}?"
+        } else {
+            alert.messageText = "Remove an account?"
+            chooser.addItems(withTitles: accounts.map(\.name))
+            alert.accessoryView = chooser
+        }
+        let pending = { (a: Account) -> String in
+            guard a.queued > 0 else { return "" }
+            let changes = a.queued == 1 ? "1 change" : "\(a.queued) changes"
+            return "\(changes) you made here — archiving, flagging, deleting and the like — "
+                + "\(a.queued == 1 ? "has" : "have") not reached the mailbox yet and will be "
+                + "discarded. They cannot be recovered.\n\n"
+        }
+        let words = { (a: Account?) -> String in
+            (a.map(pending) ?? "")
+                + "Sift erases everything it holds for this account on this Mac: the mail it "
+                + "downloaded, its sign-in, and the choices you made for it — which folders are "
+                + "kept up to date, the senders whose images you chose to load, and its "
+                + "notification rules. Adding the mailbox again starts from nothing and does not "
+                + "bring those back.\n\nNothing in the mailbox itself is changed."
+        }
+        alert.informativeText = words(offered.map { accounts[$0] })
+        alert.addButton(withTitle: "Remove Account")
+        alert.addButton(withTitle: "Cancel")
+        // The destructive choice is not the default one. Return cancels.
+        alert.buttons[0].keyEquivalent = ""
+        alert.buttons[1].keyEquivalent = "\r"
+        guard alert.runModal() == .alertFirstButtonReturn else {
+            syncActivationPolicy()
+            return
+        }
+        let chosen = offered.map { accounts[$0] } ?? accounts[max(0, chooser.indexOfSelectedItem)]
+        // Chosen from a list, so the pending changes were not in the sentence it confirmed.
+        // Asked again rather than discarded silently.
+        if offered == nil && chosen.queued > 0 {
+            confirmRemoval(of: chosen.id)
+            return
+        }
+        removeAccount(chosen.id)
+    }
+
+    /// Whether this account's removal has been asked for and not yet answered — so its Remove
+    /// buttons say so and are not offered twice.
+    func isRemoving(_ id: SiftId) -> Bool {
+        removing.values.contains { $0.same(as: id) }
+    }
+
+    /// Remove it, then redraw every surface that listed it.
+    ///
+    /// **Asked, not made** (#271): erasing reaches the keychain and the disk, so it runs on the
+    /// layer's worker — beside a sync that has the account, if one does — and this returns at
+    /// once. The account's Remove buttons say it is being removed until the answer.
+    private func removeAccount(_ id: SiftId) {
+        guard let app, !isRemoving(id) else { return }
+        var ticket: UInt64 = 0
+        let asked = sift_request_forget_account(
+            UnsafeMutablePointer(app), id,
+            { _, ticket, status, _ in
+                // **Receive, record, return** — D-48.
+                ApplicationShell.shared.removed(ticket: ticket, status: status)
+            },
+            nil, &ticket)
+        guard asked == Ok else {
+            removalFailed()
+            return
+        }
+        removing[ticket] = id
+        settingsWindow?.markRemoving(id)
+        syncActivationPolicy()
+    }
+
+    private func removalFailed() {
+        let alert = NSAlert()
+        alert.messageText = "Sift could not remove this account."
+        alert.informativeText =
+            "Nothing was removed. If the account is still listed, try again; if it is not, "
+            + "it has already gone."
+        alert.runModal()
+    }
+
+    /// The answer to `removeAccount`, on the main loop.
+    fileprivate func removed(ticket: UInt64, status: SiftStatus) {
+        guard let id = removing.removeValue(forKey: ticket) else { return }
+        guard status == Ok else {
+            settingsWindow?.reload()
+            removalFailed()
+            return
+        }
+        waitingReauthentication.removeAll { $0.same(as: id) }
+        for window in windows { window.refreshAccounts() }
+        settingsWindow?.reload()
+        refreshAnnunciator()
+        refreshTrayState()
+        // The account-less state is the add-account flow, not an empty inbox.
+        if !hasAnyAccount() { beginAddAccount() } else { syncActivationPolicy() }
+    }
+
+    /// The second half of re-authentication: the new sign-in completed, so offer to remove the
+    /// account it was meant to replace. Skipped if that account has gone in the meantime.
+    private func offerReplacement(of old: SiftId) {
+        guard let app,
+            let account = Account.all(app: app).first(where: { $0.id.same(as: old) })
+        else { return }
+        NSApp.setActivationPolicy(.regular)
+        NSApp.activate(ignoringOtherApps: true)
+        let alert = NSAlert()
+        alert.messageText = "Remove the old \u{201C}\(account.name)\u{201D}?"
+        alert.informativeText =
+            "You are signed in again, as a new account. The old one can no longer be reached. "
+            + "If both are the same mailbox, remove the old one; if they are different "
+            + "mailboxes, keep both."
+        alert.addButton(withTitle: "Remove Old Account…")
+        alert.addButton(withTitle: "Keep Both")
+        if alert.runModal() == .alertFirstButtonReturn {
+            confirmRemoval(of: account.id)
+        } else {
+            syncActivationPolicy()
+        }
+    }
+
+    /// D-89 — a sign-in from `Add Account…` reached a mailbox another account already reaches.
+    ///
+    /// **Warned, not refused**, and after the account is added rather than before: two
+    /// accounts on one mailbox is a real configuration, and the address match the layer reports
+    /// is corroboration rather than proof (D-44). Keeping both is the default; removing the
+    /// other goes through FR-4's own confirmation, which says what is lost.
+    private func warnIfAlreadyConfigured(_ added: String) {
+        guard let app else { return }
+        var out = SiftStr()
+        let asked = SiftText.withBytes(added) { ptr, len in
+            sift_same_mailbox(UnsafeMutablePointer(app), ptr, len, &out) == Ok
+        }
+        let otherName = asked ? SiftText.string(out) : ""
+        guard !otherName.isEmpty,
+            let other = Account.all(app: app).first(where: { $0.name == otherName })
+        else { return }
+        NSApp.setActivationPolicy(.regular)
+        NSApp.activate(ignoringOtherApps: true)
+        let alert = NSAlert()
+        alert.messageText = "This mailbox appears to be already configured"
+        alert.informativeText =
+            "\u{201C}\(added)\u{201D} reaches the same mailbox as \u{201C}\(other.name)\u{201D}. "
+            + "If you meant to add it twice, keep both; otherwise remove the other one."
+        alert.addButton(withTitle: "Keep Both")
+        alert.addButton(withTitle: "Remove \u{201C}\(other.name)\u{201D}…")
+        if alert.runModal() == .alertSecondButtonReturn {
+            confirmRemoval(of: other.id)
+        } else {
+            syncActivationPolicy()
+        }
     }
 
     /// FR-26 — the bundle was replaced underneath the running process.
@@ -1073,8 +1845,254 @@ extension ApplicationShell {
     /// none of them is — which is the whole reason the condition arrives as a callback rather
     /// than as something a window polls.
     func refreshAnnunciator() {
-        for window in windows { window.refreshChrome() }
+        for window in windows {
+            window.refreshChrome()
+            // #250 — each account's own status, beside the one badge: the condition callback
+            // also arrives when only the status changed, once a sync ends.
+            window.refreshAccountStatus()
+        }
         refreshStatusItem()
+    }
+
+    /// D-122 — `account` is back from the job a call was refused for. Every reader, in every
+    /// window kind, asks again for a message of it that it could not open.
+    func accountReturned(_ account: SiftId) {
+        for window in windows { window.accountReturned(account) }
+        for reader in standaloneReaders { reader.accountReturned(account) }
     }
 }
 
+// MARK: - Background residency
+
+/// The login item: **the application itself**, registered through the platform's per-user
+/// mechanism.
+///
+/// `SMAppService.mainApp` is the reason D-46's floor is macOS 13. The mechanism before it
+/// registers a separate helper executable inside the bundle, which is a second process — D-2
+/// false on the channel that needs the sandbox. This one registers the main application, is
+/// legal under the sandbox (D-45 puts both channels there), is per user, and needs no
+/// privilege: the three things `docs/architecture/process-model.md` requires of it.
+enum LoginItem {
+    static var status: SMAppService.Status { SMAppService.mainApp.status }
+
+    /// Register, and report the status the platform settled on — which may be
+    /// `.requiresApproval` rather than `.enabled`, where the user has to allow it.
+    static func register() -> Result<SMAppService.Status, Error> {
+        do {
+            try SMAppService.mainApp.register()
+            return .success(status)
+        } catch {
+            return .failure(error)
+        }
+    }
+
+    /// Unregister, carrying the platform's reason on failure so the caller can say it.
+    static func unregister() -> Result<Void, Error> {
+        do {
+            try SMAppService.mainApp.unregister()
+            return .success(())
+        } catch {
+            return .failure(error)
+        }
+    }
+
+    /// Whether this launch was the platform starting the login item, rather than the user.
+    ///
+    /// The open-application event carries it, and that event is the current one while the
+    /// delegate's `applicationDidFinishLaunching` runs — so this is only meaningful there.
+    static func launchedAtLogin() -> Bool {
+        guard let event = NSAppleEventManager.shared().currentAppleEvent,
+              event.eventClass == kCoreEventClass, event.eventID == kAEOpenApplication
+        else { return false }
+        return event.paramDescriptor(forKeyword: keyAEPropData)?.enumCodeValue
+            == keyAELaunchedAsLogInItem
+    }
+
+    static func describe(_ status: SMAppService.Status) -> String {
+        switch status {
+        case .notRegistered: return "not-registered"
+        case .enabled: return "enabled"
+        case .requiresApproval: return "requires-approval"
+        case .notFound: return "not-found"
+        @unknown default: return "unknown(\(status.rawValue))"
+        }
+    }
+
+    /// The P0 residency spike's registration half, observed on the bundle that ships
+    /// (`mise run macos`): register the application as a login item, read back what the
+    /// platform recorded, and restore the state found. It exits 0 when a sandboxed, hardened,
+    /// team-signed build can register itself — `.enabled`, or `.requiresApproval` where the
+    /// platform wants the user's consent first.
+    ///
+    /// What it cannot observe is the other half — a login actually starting the process — and
+    /// it says so rather than implying it: that takes a login session, which no probe running
+    /// inside one can end.
+    static func probe() -> Int32 {
+        let sandboxed = ProcessInfo.processInfo.environment["APP_SANDBOX_CONTAINER_ID"] != nil
+        let before = status
+        print("login-item: sandboxed \(sandboxed)")
+        print("login-item: before     \(describe(before))")
+        var registered = before
+        var madeHere = false
+        if before != .enabled && before != .requiresApproval {
+            switch register() {
+            case .success(let after):
+                registered = after
+                madeHere = true
+            case .failure(let error):
+                print("login-item: register failed — \(error.localizedDescription)")
+                return 1
+            }
+        }
+        print("login-item: registered \(describe(registered))")
+        if madeHere {
+            var failure = ""
+            if case .failure(let error) = unregister() {
+                failure = " (unregister failed — \(error.localizedDescription))"
+            }
+            print("login-item: restored   \(describe(status))\(failure)")
+        }
+        print("login-item: not observed — a login starting the process; that needs a login session")
+        let pass = sandboxed && (registered == .enabled || registered == .requiresApproval)
+        print("login-item: \(pass ? "PASS" : "FAIL") (registration half)")
+        return pass ? 0 : 1
+    }
+}
+
+
+/// D-14's reading of one `NWPath` — facts only, for the layer to resolve a tier from.
+enum NetworkReport {
+    static func conditions(of path: NWPath) -> SiftNetworkConditions {
+        let reachability: UInt32
+        switch path.status {
+        case .satisfied: reachability = UInt32(SIFT_REACH_ONLINE)
+        // A path that exists once something brings it up — an on-demand VPN, say.
+        case .requiresConnection: reachability = UInt32(SIFT_REACH_LIMITED)
+        default: reachability = UInt32(SIFT_REACH_OFFLINE)
+        }
+
+        let link: UInt32
+        if path.usesInterfaceType(.wiredEthernet) {
+            link = UInt32(SIFT_LINK_WIRED)
+        } else if path.usesInterfaceType(.wifi) {
+            link = UInt32(SIFT_LINK_WIFI)
+        } else if path.usesInterfaceType(.cellular) {
+            link = UInt32(SIFT_LINK_CELLULAR)
+        } else {
+            link = UInt32(SIFT_LINK_UNKNOWN)
+        }
+
+        // **The platform's answer, never a guess of ours.** `isExpensive` is how the system
+        // marks cellular and personal-hotspot paths, so it is metered where it says so. Where
+        // it does not, *not metered* is believed only for a wired or wifi link — the
+        // platform's resolution for a link it can classify — and every other link stays
+        // unknown, which D-14 and NFR-30 turn into Conservative. A wifi network the platform
+        // misjudges is corrected by marking it Low Data Mode, which arrives as constrained.
+        let metered: UInt32
+        if path.isExpensive {
+            metered = UInt32(SIFT_METERED_YES)
+        } else if link == UInt32(SIFT_LINK_WIRED) || link == UInt32(SIFT_LINK_WIFI) {
+            metered = UInt32(SIFT_METERED_NO)
+        } else {
+            metered = UInt32(SIFT_METERED_UNKNOWN)
+        }
+
+        // The identity is attached by `report`, which owns the string it points to.
+        return SiftNetworkConditions(
+            reachability: reachability,
+            link: link,
+            metered: metered,
+            constrained: path.isConstrained ? 1 : 0,
+            network_identity: SiftStr(ptr: nil, len: 0))
+    }
+
+    /// Hand the layer one path: its facts, and its identity where one can be read.
+    static func report(_ path: NWPath, to app: OpaquePointer) {
+        var conditions = conditions(of: path)
+        // Read only for a usable path: with none there is no gateway, and no override applies.
+        var known = path.status == .satisfied ? identity(of: path) ?? "" : ""
+        known.withUTF8 { bytes in
+            conditions.network_identity = SiftStr(ptr: bytes.baseAddress, len: bytes.count)
+            _ = sift_set_network_conditions(UnsafeMutablePointer(app), conditions)
+        }
+    }
+
+    /// D-14's network identity on macOS, for FR-35's override: a digest of the default
+    /// gateway's link-layer address, or nil where none can be read.
+    ///
+    /// **Permission-free by choice.** The identity macOS does offer — the wifi network's name —
+    /// sits behind a location permission a mail client should not ask for. The gateway's
+    /// hardware address is in the system's own neighbour table, readable without one, and it
+    /// is what the user means by "this network": the same router at home is the same answer
+    /// on wifi or wired, and two cafés that both hand out `192.168.1.1` are not, which an
+    /// identity built from addresses alone would have confused. Digested so the stored value
+    /// is opaque rather than a hardware address; the registry it is stored in is sealed
+    /// either way. IPv4 gateways only — a path with none offers no override.
+    static func identity(of path: NWPath) -> String? {
+        for gateway in path.gateways {
+            guard case let .hostPort(host, _) = gateway, case let .ipv4(address) = host,
+                let hardware = linkLayerAddress(of: address)
+            else { continue }
+            let digest = SHA256.hash(data: Data("sift-network-identity-v1:".utf8) + hardware)
+            return digest.map { String(format: "%02x", $0) }.joined()
+        }
+        return nil
+    }
+
+    /// The link-layer address the system's neighbour table holds for `gateway`, read through
+    /// the routing sysctl. Nil where it has no complete entry.
+    private static func linkLayerAddress(of gateway: IPv4Address) -> [UInt8]? {
+        var mib: [Int32] = [CTL_NET, PF_ROUTE, 0, AF_INET, NET_RT_FLAGS, RTF_LLINFO]
+        var length = 0
+        guard sysctl(&mib, UInt32(mib.count), nil, &length, nil, 0) == 0, length > 0 else {
+            return nil
+        }
+        var table = [UInt8](repeating: 0, count: length)
+        guard sysctl(&mib, UInt32(mib.count), &table, &length, nil, 0) == 0 else { return nil }
+        let wanted = [UInt8](gateway.rawValue)
+        return table.withUnsafeBytes { raw -> [UInt8]? in
+            let header = MemoryLayout<rt_msghdr>.size
+            var offset = 0
+            while offset + header <= length {
+                let message = raw.loadUnaligned(fromByteOffset: offset, as: rt_msghdr.self)
+                let size = Int(message.rtm_msglen)
+                guard size > 0, offset + size <= length else { return nil }
+                let end = offset + size
+                let inet = offset + header
+                offset = end
+                guard inet + MemoryLayout<sockaddr_in>.size <= end else { continue }
+                let address = raw.loadUnaligned(fromByteOffset: inet, as: sockaddr_in.self)
+                guard address.sin_family == sa_family_t(AF_INET) else { continue }
+                var held = address.sin_addr
+                guard withUnsafeBytes(of: &held, { [UInt8]($0) }) == wanted else { continue }
+                // The link-layer address follows, padded to four bytes as the kernel lays it.
+                let link = inet + max(Int(address.sin_len), MemoryLayout<UInt32>.size)
+                guard link + 8 <= end else { return nil }
+                let entry = raw.loadUnaligned(fromByteOffset: link, as: sockaddr_dl.self)
+                guard entry.sdl_family == sa_family_t(AF_LINK), entry.sdl_alen == 6 else {
+                    return nil
+                }
+                let start = link + 8 + Int(entry.sdl_nlen)
+                guard start + 6 <= end else { return nil }
+                let hardware = [UInt8](raw[start..<(start + 6)])
+                return hardware.allSatisfy { $0 == 0 } ? nil : hardware
+            }
+            return nil
+        }
+    }
+
+    /// D-58's tier, in the words a person reads.
+    static func words(forTier tier: UInt32) -> String {
+        switch tier {
+        case UInt32(SIFT_TIER_UNRESTRICTED): return "Unrestricted — unmetered network"
+        case UInt32(SIFT_TIER_CONSERVATIVE):
+            return "Conservative — metered or unknown network; bodies are fetched when opened"
+        case UInt32(SIFT_TIER_MINIMAL): return "Minimal — metered or Low Data Mode"
+        case UInt32(SIFT_TIER_OFFLINE_PORTAL):
+            return "Offline — the network is asking you to sign in to it"
+        case UInt32(SIFT_TIER_OFFLINE_NO_PATH): return "Offline — no network connection"
+        case UInt32(SIFT_TIER_PAUSED): return "Paused"
+        default: return "Unknown"
+        }
+    }
+}

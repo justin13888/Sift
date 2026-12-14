@@ -54,6 +54,10 @@ members = [
     "crates/application/sift-lifecycle",
     # The assembled application, below the boundary so both shells get the same one.
     "crates/application/sift-app",
+    # NFR-26's scale corpus, written through the ingest path into a container the application
+    # opens. A tool, but placed by the layer table like everything else: it assembles the
+    # application-layer ingest and container, so it sits beside them.
+    "crates/application/sift-corpus",
 
     # Presentation — windowing, selection, formatting, merge and diff.
     "crates/presentation/sift-presentation",
@@ -67,6 +71,9 @@ members = [
     # Linux shell and D-65's command-driven harness are Rust and in it.
     "crates/shells/sift-gtk",
     "crates/shells/sift-harness",
+    # NFR-45's soak harness and NFR-44's overhead benchmark. A shell by the same definition:
+    # it drives the assembled application and has no window.
+    "crates/shells/sift-soak",
 
     # Tooling. Not a layer; excluded from the architecture rules it enforces.
     "xtask",
@@ -91,7 +98,11 @@ publish = false
 # no `rust-version` of its own** while using language features stabilised in 1.88, so nothing
 # announced the change — the per-change job that builds against this floor is the only reason
 # it was noticed rather than discovered by a contributor on an older toolchain.
-rust-version = "1.88"
+#
+# **Raised from 1.88 to 1.89 with `rusqlite` 0.41**, the first release built on a
+# `libsqlite3-sys` that clears RUSTSEC-2026-0459. That release declares 1.89, so the same rule
+# applies: the floor of the dependency that carries the security fix becomes Sift's.
+rust-version = "1.89"
 
 [workspace.lints.rust]
 # Overview confines unsafe to exactly four places, from the first commit. This is the

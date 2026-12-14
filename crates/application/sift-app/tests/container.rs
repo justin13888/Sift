@@ -15,10 +15,26 @@
 use sift_credentials::store::{CredentialStore, Item, StoreError};
 use sift_foundation::identity::AccountId;
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-fn scratch(label: &str) -> PathBuf {
+/// A temporary container, removed when dropped — on success and on panic alike (#137).
+struct Scratch(PathBuf);
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+impl std::ops::Deref for Scratch {
+    type Target = Path;
+    fn deref(&self) -> &Path {
+        &self.0
+    }
+}
+
+fn scratch(label: &str) -> Scratch {
     use std::sync::atomic::{AtomicU64, Ordering};
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let d = std::env::temp_dir().join(format!(
@@ -27,7 +43,7 @@ fn scratch(label: &str) -> PathBuf {
         NEXT.fetch_add(1, Ordering::Relaxed)
     ));
     std::fs::create_dir_all(&d).expect("scratch");
-    d
+    Scratch(d)
 }
 
 /// A credential store in memory.
@@ -99,7 +115,121 @@ fn a_registry_survives_being_closed_and_reopened() {
     assert_eq!(listed.len(), 2);
     assert_eq!(listed[0].id, first[0].id);
     assert_eq!(listed[1].display_name, "personal");
-    std::fs::remove_dir_all(&dir).ok();
+    assert_eq!(listed[0].address, None, "no sign-in has said whose it is");
+}
+
+/// NFR-35: FR-35's override is persisted by network identity, so a network the user returns
+/// to after a restart is still the one they gave an answer for — and forgetting it is durable
+/// too.
+#[test]
+fn a_network_override_survives_a_restart_and_so_does_forgetting_it() {
+    use sift_app::container::Container;
+    use sift_net::tier::Tier;
+    let dir = scratch("network-override");
+    let store = InMemory::default();
+    {
+        let mut container = Container::open(&dir, &store).expect("open");
+        container
+            .set_network_override("home", Some(Tier::Minimal))
+            .expect("recorded");
+        container
+            .set_network_override("home", Some(Tier::Unrestricted))
+            .expect("replaced");
+        container
+            .set_network_override("café", Some(Tier::Conservative))
+            .expect("recorded");
+        assert!(
+            container
+                .set_network_override("home", Some(Tier::Paused))
+                .is_err(),
+            "pause is the account's, not a network's"
+        );
+    }
+    let mut container = Container::open(&dir, &store).expect("reopen");
+    let overrides = container.network_overrides().expect("read back");
+    assert_eq!(overrides.get("home"), Some(Tier::Unrestricted));
+    assert_eq!(overrides.get("café"), Some(Tier::Conservative));
+    container
+        .set_network_override("café", None)
+        .expect("forgotten");
+    drop(container);
+    let container = Container::open(&dir, &store).expect("reopen again");
+    let overrides = container.network_overrides().expect("read back");
+    assert_eq!(overrides.get("café"), None);
+    assert_eq!(overrides.get("home"), Some(Tier::Unrestricted));
+}
+
+/// D-89: the address a sign-in read is what a later run warns and revokes by, so it has to
+/// outlive the run that read it.
+#[test]
+fn a_sign_ins_address_survives_a_restart() {
+    use sift_app::container::Container;
+    let dir = scratch("address");
+    let store = InMemory::default();
+    let id = {
+        let mut container = Container::open(&dir, &store).expect("open");
+        let a = container.register("gmail", "work").expect("register");
+        container
+            .set_address(a.id, Some("someone@example.test"))
+            .expect("recorded");
+        a.id
+    };
+    let container = Container::open(&dir, &store).expect("reopen");
+    let listed = container.accounts().expect("read back");
+    assert_eq!(listed[0].id, id);
+    assert_eq!(listed[0].address.as_deref(), Some("someone@example.test"));
+}
+
+/// FR-1: an account added by server address keeps its server and user name across a restart,
+/// in the registry, and its password in the credential store alone — NFR-23 — until FR-4's
+/// erasure destroys it with the rest.
+#[test]
+fn a_servers_address_survives_a_restart_and_its_password_is_erased_with_the_account() {
+    use sift_app::container::{Container, Server};
+    let dir = scratch("server");
+    let store = InMemory::default();
+    let server = Server {
+        address: "https://mail.example.test:8443".to_owned(),
+        username: "someone@example.test".to_owned(),
+    };
+    let id = {
+        let mut container = Container::open(&dir, &store).expect("open");
+        let a = container.register("jmap", "home").expect("register");
+        assert_eq!(a.server, None, "nothing is recorded until it is set");
+        container.set_server(a.id, &server).expect("recorded");
+        store
+            .write(a.id, Item::Password, "a-made-up-password")
+            .expect("written");
+        let other = container.register("gmail", "work").expect("register");
+        assert_eq!(other.server, None);
+        a.id
+    };
+
+    let mut container = Container::open(&dir, &store).expect("reopen");
+    let listed = container.accounts().expect("read back");
+    let home = listed.iter().find(|a| a.id == id).expect("listed");
+    assert_eq!(home.server.as_ref(), Some(&server));
+    assert!(
+        listed
+            .iter()
+            .filter(|a| a.id != id)
+            .all(|a| a.server.is_none()),
+        "another kind gained a server"
+    );
+
+    // The password is nowhere in the registry's own files.
+    for entry in std::fs::read_dir(&*dir).expect("listed") {
+        let bytes = std::fs::read(entry.expect("entry").path()).unwrap_or_default();
+        assert!(
+            !bytes
+                .windows(b"a-made-up-password".len())
+                .any(|w| w == b"a-made-up-password"),
+            "the password reached a file"
+        );
+    }
+
+    container.forget(id, &store).expect("forget");
+    assert_eq!(store.read(id, Item::Password), Err(StoreError::NotFound));
 }
 
 /// D-78: local identity is never reused. Removing an account must not free its ordinal, or the
@@ -125,7 +255,6 @@ fn an_ordinal_is_never_reclaimed() {
         second.id, first.id,
         "re-adding an account is a new account — D-89"
     );
-    std::fs::remove_dir_all(&dir).ok();
 }
 
 /// FR-4, as a property rather than as a call: after erasure there is nothing left that names
@@ -166,7 +295,6 @@ fn erasing_an_account_leaves_nothing_that_names_it() {
             item.name()
         );
     }
-    std::fs::remove_dir_all(&dir).ok();
 }
 
 /// D-101's scope split is the storage split, and the account half had nowhere to live.
@@ -212,7 +340,6 @@ fn an_account_setting_is_that_accounts_and_survives_being_reopened() {
         Some("true".to_owned()),
         "a pause the user asked for that a restart undoes is worse than one that was refused"
     );
-    std::fs::remove_dir_all(&dir).ok();
 }
 
 #[test]
@@ -236,7 +363,6 @@ fn an_account_setting_is_erased_with_the_account() {
         "FR-4 is provable by enumeration, and a setting outliving its account is a row that \
          names one the registry says does not exist"
     );
-    std::fs::remove_dir_all(&dir).ok();
 }
 
 #[test]
@@ -265,7 +391,6 @@ fn the_two_security_state_rows_are_still_refused_by_the_table_that_now_exists() 
             .is_err(),
         "an installation setting recorded per account is one the installation would never read"
     );
-    std::fs::remove_dir_all(&dir).ok();
 }
 
 /// A crash between creating an account's files and recording it leaves exactly this. The files
@@ -288,7 +413,6 @@ fn files_no_registry_row_claims_are_reported_as_orphans() {
         found.contains(&paths.store),
         "the stray file was not reported: {found:?}"
     );
-    std::fs::remove_dir_all(&dir).ok();
 }
 
 /// The keystone. A gesture that was durably enqueued and not yet issued is still there after a
@@ -350,7 +474,6 @@ fn a_queued_gesture_survives_a_restart() {
     );
     assert_eq!(entry.undo_group, Some(9));
     drop(account);
-    std::fs::remove_dir_all(&dir).ok();
 }
 
 /// The same read the application performs, duplicated here only because it is private to it.
@@ -394,4 +517,150 @@ fn be(bytes: &[u8]) -> u128 {
     let n = bytes.len().min(16);
     out[16 - n..].copy_from_slice(&bytes[..n]);
     u128::from_be_bytes(out)
+}
+
+// ---------------------------------------------------------------------------------------
+// D-22: lazy key rotation, from the credential store down to the pages.
+// ---------------------------------------------------------------------------------------
+
+/// The whole lifecycle: begin, a restart with both generations held, the old key kept while any
+/// page carries it, and destroyed — from the credential store — only once none does.
+#[test]
+fn a_rotated_key_is_retired_from_the_credential_store_only_once_no_page_carries_it() {
+    use sift_app::container::{account_keys, account_secret, begin_account_key_rotation};
+    use sift_store::account::{Account, AccountPaths};
+
+    let dir = scratch("rotation");
+    let store = InMemory::default();
+    let id = AccountId::from_u128(0x0107_0107);
+    let paths = AccountPaths::under(&dir, id);
+    let old = account_secret(&store, id).expect("a key");
+    {
+        let a = Account::open_sealed(&paths, id, &old).expect("open");
+        for i in 0..200 {
+            a.store
+                .execute(
+                    "INSERT INTO tag (name) VALUES (?1)",
+                    [format!("{i}-{}", "x".repeat(400))],
+                )
+                .expect("a row");
+        }
+    }
+
+    begin_account_key_rotation(&store, id).expect("begin");
+    assert!(
+        begin_account_key_rotation(&store, id).is_err(),
+        "a second rotation began over the first"
+    );
+
+    // The next launch: both generations are presented, and a write re-seals what it touches.
+    let keys = account_keys(&store, &dir, id).expect("keys");
+    assert_ne!(keys.current, old, "no new key was minted");
+    assert_eq!(
+        keys.retiring,
+        Some(old),
+        "the old key was not kept for its pages"
+    );
+    {
+        let a = Account::open_sealed_rotating(&paths, id, &keys.current, keys.retiring.as_ref())
+            .expect("open with both generations");
+        a.store
+            .execute("INSERT INTO tag (name) VALUES ('after')", [])
+            .expect("write");
+    }
+
+    // A restart with pages still under the old key: it is kept.
+    let keys = account_keys(&store, &dir, id).expect("keys");
+    assert_eq!(keys.retiring, Some(old));
+    assert!(store.read(id, Item::RetiringDatabaseKey).is_ok());
+    {
+        let a = Account::open_sealed_rotating(&paths, id, &keys.current, keys.retiring.as_ref())
+            .expect("reopen across the restart");
+        let n: i64 = a
+            .store
+            .query_row("SELECT count(*) FROM tag", [], |r| r.get(0))
+            .expect("both generations read");
+        assert_eq!(n, 201);
+        // Every page rewritten, which is what finishes a lazy rotation.
+        a.store.execute_batch("VACUUM;").expect("vacuum store");
+        a.journal.execute_batch("VACUUM;").expect("vacuum journal");
+    }
+
+    // No page carries it now: retired, and gone from the credential store.
+    let keys = account_keys(&store, &dir, id).expect("keys");
+    assert_eq!(keys.retiring, None);
+    assert_eq!(
+        store.read(id, Item::RetiringDatabaseKey),
+        Err(StoreError::NotFound),
+        "the old key outlived every page under it"
+    );
+    let a = Account::open_sealed(&paths, id, &keys.current).expect("the new key alone opens it");
+    let n: i64 = a
+        .store
+        .query_row("SELECT count(*) FROM tag", [], |r| r.get(0))
+        .expect("count");
+    assert_eq!(n, 201);
+    drop(a);
+
+    // And the next rotation may begin.
+    begin_account_key_rotation(&store, id).expect("a rotation after retirement");
+}
+
+/// D-43 and D-76: the installation secret is never routed through the lazy path, because its
+/// rotation is a discard-and-refill of the blob store and must be presented as that.
+#[test]
+fn the_installation_secret_does_not_rotate_lazily() {
+    use sift_app::container::{Container, INSTALLATION, begin_account_key_rotation};
+
+    let dir = scratch("installation-rotation");
+    let store = InMemory::default();
+    let _ = Container::open(&dir, &store).expect("open");
+    let before = store
+        .read(INSTALLATION, Item::DatabaseKey)
+        .expect("the secret");
+
+    let refused = begin_account_key_rotation(&store, INSTALLATION)
+        .expect_err("the installation secret was rotated lazily");
+    assert!(refused.contains("discard-and-refill"), "{refused}");
+    assert_eq!(
+        store
+            .read(INSTALLATION, Item::DatabaseKey)
+            .expect("the secret"),
+        before,
+        "the refusal changed the secret anyway"
+    );
+    assert_eq!(
+        store.read(INSTALLATION, Item::RetiringDatabaseKey),
+        Err(StoreError::NotFound)
+    );
+}
+
+/// A crash between the two writes that begin a rotation leaves both items holding one key. That
+/// is read as no rotation, and a retried begin completes it.
+#[test]
+fn a_rotation_interrupted_between_its_two_writes_resumes() {
+    use sift_app::container::{account_keys, account_secret, begin_account_key_rotation};
+
+    let dir = scratch("rotation-crash");
+    let store = InMemory::default();
+    let id = AccountId::from_u128(0x0107_0108);
+    let key = account_secret(&store, id).expect("a key");
+    // Pages under the key, so that it has something to be retained for.
+    drop(
+        sift_store::account::Account::open_sealed(
+            &sift_store::account::AccountPaths::under(&dir, id),
+            id,
+            &key,
+        )
+        .expect("open"),
+    );
+    let text = store.read(id, Item::DatabaseKey).expect("stored");
+    store
+        .write(id, Item::RetiringDatabaseKey, &text)
+        .expect("the first write, and then the crash");
+
+    begin_account_key_rotation(&store, id).expect("resumed");
+    let keys = account_keys(&store, &dir, id).expect("keys");
+    assert_ne!(keys.current, key);
+    assert_eq!(keys.retiring, Some(key));
 }

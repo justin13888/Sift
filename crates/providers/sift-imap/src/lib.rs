@@ -28,9 +28,9 @@
 //! recorded.
 
 use sift_provider::capability::{
-    ArchiveSemantics, Capabilities, DeltaMechanism, IdStability, JunkReporting,
-    LocationCardinality, Magnitude, Probed, PushMechanism, SnippetSource, TagSupport,
-    ThreadOperations, TrashSemantics,
+    ArchiveSemantics, AuthenticationVerdict, Capabilities, DeltaMechanism, IdStability,
+    JunkReporting, LocationCardinality, Magnitude, Probed, PushMechanism, SnippetSource,
+    TagSupport, ThreadOperations, TrashSemantics,
 };
 
 /// What a server advertised.
@@ -104,13 +104,21 @@ pub fn capabilities_from(advertised: &Advertised) -> Capabilities {
             // that folder**, which is a cursor invalidation rather than a corruption.
             IdStability::StablePerFolder
         },
-        server_search: true,
+        // The base search command: text, the address and subject headers, read state and
+        // dates. Not attachment presence, which the base command cannot express, and not a
+        // location, because a search runs inside the one folder that is selected.
+        server_search: sift_provider::capability::ServerSearch {
+            attachment: false,
+            location: false,
+            ..sift_provider::capability::ServerSearch::ALL
+        },
         max_batch_size: Magnitude::Unknown,
         request_budget: Magnitude::Unknown,
         // No preview field exists. Derived **only from a body already fetched, never by
         // fetching one** — because fetching body text without the peek form sets the seen
         // flag, and a backfill-derived snippet would mark an entire mailbox read.
         snippet_source: SnippetSource::ClientDerived,
+        authentication_verdict: AuthenticationVerdict::None,
         unrecognised: Vec::new(),
     }
 }

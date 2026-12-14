@@ -2,7 +2,7 @@
 
 The abstraction every provider is reached through.
 
-**Owns:** D-12, D-13, D-30, D-87, FR-5, FR-37.
+**Owns:** D-12, D-13, D-30, D-87, D-125, FR-5, FR-37.
 
 ## The rule
 
@@ -29,14 +29,25 @@ This is the only way the abstraction survives contact with a fifth provider.
 | Delta mechanism | monotonic history cursor; OData delta link; JMAP changes; QRESYNC; full scan | How [sync](sync-engine.md) discovers change |
 | Push mechanism | event stream; IDLE; NOTIFY; poll only | How sync learns that change exists |
 | ID stability | stable globally; stable per folder; unstable on move | Whether a remote identifier may be used as a join key |
-| Server search | per-provider capability set | What can be delegated to the server — see [search](../storage/search.md) |
+| Server search | per FR-20 operator: free text, phrase, sender, recipient, subject, attachment presence, unread state, location, dates — each evaluated or not | What can be delegated to the server — see [search](../storage/search.md). An account that cannot evaluate free text is not asked at all, because reaching unindexed body text is what FR-21 is for. An operator the account does not evaluate is **applied locally to what the server returns**, and the search says so; it is never sent and never dropped |
 | Maximum batch size | integer, or unknown | Batching limit for bulk operations. Magnitude-valued: unknown means "plan conservatively", never "unsupported" — see the growth rules below |
 | Request budget | integer with a period, or unknown | The rate the provider will accept before throttling. Magnitude-valued, so unknown means "plan conservatively" — see D-87 below and the growth rules |
 | Snippet source | provider-supplied; client-derived; none | Where FR-6's list snippet comes from. Three providers return a preview with the envelope and one does not — see [sync engine](sync-engine.md) |
+| Authentication verdict | with the envelope; per message; none | Where FR-28's verdict on the sender comes from — see [sender origin](../rendering/sender-origin.md). Only *per message* is ever asked for one message's verdict — at first open, beside a prefetched body, or behind an open from the body cache. Elsewhere nothing asks: the verdict was stored at ingest, or there is none, and a cached open is final |
 
 Adapter responsibilities are: enumerate folders, produce a delta against a cursor, fetch envelopes,
-**describe a message's structure and fetch a specific part of it**, apply a batch of mutations, and expose
-a change-notification stream. Nothing more.
+**describe a message's structure and fetch a specific part of it**, apply a batch of mutations, expose
+a change-notification stream, and **answer a server-side search with message identifiers**. Nothing more.
+
+The seventh was absent until FR-21 was built, and its absence meant nothing above an adapter could ask a
+provider to search — so the body of any message nobody had opened was unfindable, which for a new account
+is nearly every body ([D-81](../storage/search.md)). It takes Sift's parsed terms rather than a provider
+query string, because the translation is the adapter's and a query string written above the adapter layer
+is provider knowledge where D-12 forbids it. It returns identifiers only, bounded by L-32 in
+[limits](../limits.md): envelopes for the ones the store does not hold follow through the third
+responsibility, and bodies never, because *Sift MUST NOT fetch whole messages* holds for a search as much
+as for a backfill. Handed a term its declared capability does not cover, an adapter refuses rather than
+dropping it.
 
 The fourth was previously stated as "fetch a specific body part" alone, which named the second half of an
 operation and not the first. **A caller cannot ask for a part without knowing which parts exist**, and
@@ -92,6 +103,42 @@ after a successful contact means the probe failed, and the two MUST NOT be store
 Together these mean a fifth provider lands as a new adapter and new rows, with no migration for accounts
 that already exist. That is the property the whole capability model is for, and it is worth more than any
 individual row in the table.
+
+## D-127 — The declared set is stored, and the adapter's word replaces it on every reconnect
+
+**Chosen:** when an account is added, the capability set its adapter declares is stored in that
+account's own store. Every time the account is handed an adapter, at a reconnect or when a job gives one
+back, the adapter's current declaration replaces the set the account plans against, and a set that
+changed is stored again. An account whose stored set cannot be read plans against the **undeclared
+set** until its first reconnect. In the undeclared set every row is at its most conservative: no tags, no
+junk affordance, no permanent delete, no server search, no per-message verdict, a single location,
+identifiers that do not survive a move, and unknown magnitudes. **A capability shape is never a
+fallback for an account with a provider behind it.**
+**Rejected:** falling back to a capability shape when nothing is stored; deriving the set at launch
+from the account's recorded kind without an adapter; holding the set only in memory and planning
+against nothing until a reconnect.
+
+**Why.** An account restored at launch has no adapter until it reconnects, but it is planned against
+before then: its affordances are drawn and a search is planned. The set it plans against in that gap
+has to be the one its provider declared. Builds before this decision stored the account's kind where
+its set belonged, and read that back as the richest test shape. Every restored account then offered
+what that shape declares for the whole session, because a reconnect did not replace it. An account
+whose provider has no permanent delete offered one, and the queue then quarantined it. A location
+search was sent to a provider that refuses one. A junk *report* was offered where only a move exists,
+which is the "silently does something else" that FR-39 forbids.
+
+The undeclared set is rule 1 applied to a whole set: what nobody declared is unsupported. It offers
+nothing that a declaration would have to grant, so the cost of a missing set is affordances that are
+absent for a while, never an affordance that fails. The repair for an account added by an earlier build
+is its first reconnect, which every restored account makes on its first sync. Nothing is re-added and
+nothing is migrated. Deriving the set from the kind was rejected because it would reach the adapter's
+declaration without the adapter, and that declaration can depend on what the server says when asked
+(the session's published limits). The adapter is the only thing allowed to state it.
+
+**Why it is contestable.** Between launch and the first reconnect, an upgraded account shows fewer
+affordances than it has. Offline, that can last a whole session. A probed set (rule 5) is replaced by
+whatever the reconnecting adapter declares, so an adapter that probes has to carry the last successful
+answer itself rather than rely on this store to keep it.
 
 ## D-87 — Throttling is scheduled, not slept, and it is degradation before it is a condition
 
@@ -248,6 +295,30 @@ about once.
 **Contestable because:** the platform stack would make trust behaviour exactly right by construction, and
 would match what the user's other mail clients do on the same machine. That is a real argument for
 consistency; it is outweighed here by keeping a parser of remote input in Rust.
+
+## D-125 — Classical key exchange, from a provider that needs no C toolchain
+
+**Chosen:** classical key exchange with forward secrecy, from a cryptography provider that builds with
+no C toolchain, named explicitly where a connection is configured.
+**Rejected:** a post-quantum hybrid key exchange from a provider that needs a C toolchain and a
+build-system generator at build time; inheriting whichever provider the process happens to have
+installed.
+
+**Why.** D-33's Linux channel builds from vendored sources with no network, and the provider offering
+the hybrid group cannot be relied on to build there. The gap is confidentiality against an adversary who
+records traffic now and can break classical key exchange later; it is not an impersonation or downgrade
+anyone can mount today, because certificate and handshake signatures are verified exactly as D-30
+requires. A present, certain cost to the build is traded for a speculative one.
+
+The provider is named at the one place a connection is configured and handed to both the trust-store
+verifier and the connection, so what a connection negotiates cannot change because some other part of
+the process installed a different default.
+
+**Contestable because:** mail recorded in transit today is exposed to that future adversary for as long
+as the mail is worth reading, and the major mail providers already offer a hybrid group Sift will not
+negotiate. The build constraint belongs to the Linux channel alone, so macOS pays for it without needing
+it. **Revisit** when the chosen provider gains a hybrid group, or when the vendored build can compile the
+other one.
 
 ## FR-5 — Special-use folders resolve semantically
 

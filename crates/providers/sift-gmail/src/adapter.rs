@@ -1,10 +1,11 @@
 //! The adapter itself: six responsibilities over one transport.
 
 use core::cell::RefCell;
-use sift_foundation::limits::L26_BACKFILL_PAGE;
+use sift_foundation::limits::{L26_BACKFILL_PAGE, L32_SERVER_SEARCH_HITS, L36_RAW_SOURCE_BYTES};
 use sift_provider::adapter::{
-    Adapter, Change, Cursor, Delta, Envelope, Failure, MutationOutcome, Operation, PartDescriptor,
-    RemoteFolder, RemoteFolderId, RemoteMessageId, WireMutation,
+    Adapter, Change, Cursor, Delta, Denial, Envelope, Failure, MutationOutcome, Operation,
+    PartDescriptor, Reason, RemoteFolder, RemoteFolderId, RemoteMessageId, SearchTerm,
+    WireMutation,
 };
 use sift_provider::capability::Capabilities;
 use sift_provider::transport::{Request, Response, Transport, TransportError};
@@ -53,7 +54,9 @@ impl core::fmt::Display for GmailError {
                 )
             }
             Self::Refusal(Refusal::Malformed(why)) => write!(f, "{why}"),
-            Self::Refusal(Refusal::Denied { status, message }) => {
+            Self::Refusal(Refusal::Denied {
+                status, message, ..
+            }) => {
                 write!(f, "the provider refused ({status}): {message}")
             }
             Self::TokenRejected => write!(f, "the access token was refused"),
@@ -470,6 +473,18 @@ impl<T: Transport> Adapter for Gmail<T> {
         Ok(Vec::new())
     }
 
+    /// D-126: the provider's own `format=raw`, decoded, and refused past L-36.
+    fn fetch_source(&self, id: &RemoteMessageId) -> Result<Option<Vec<u8>>, Self::Error> {
+        let source = wire::parse_source(&self.get(&wire::source_target(id))?)?;
+        if u64::try_from(source.len()).unwrap_or(u64::MAX) > L36_RAW_SOURCE_BYTES {
+            return Err(TransportError::TooLarge {
+                limit_bytes: L36_RAW_SOURCE_BYTES,
+            }
+            .into());
+        }
+        Ok(Some(source))
+    }
+
     fn apply(&self, batch: &[WireMutation]) -> Result<Vec<MutationOutcome>, Self::Error> {
         let mut outcomes = Vec::with_capacity(batch.len());
         for mutation in batch {
@@ -492,8 +507,38 @@ impl<T: Transport> Adapter for Gmail<T> {
         ))
     }
 
+    /// FR-21, over the list endpoint's own query parameter: one request, identifiers only.
+    ///
+    /// Envelopes for what the store does not hold are the caller's next request, through the
+    /// metadata-only batch — so a search, like a backfill, never fetches a body.
+    fn search(
+        &self,
+        terms: &[SearchTerm],
+        limit: usize,
+    ) -> Result<Vec<RemoteMessageId>, Self::Error> {
+        if terms.is_empty() || limit == 0 {
+            return Ok(Vec::new());
+        }
+        let query = wire::search_query(terms).map_err(GmailError::Unsupported)?;
+        let bound =
+            u32::try_from(limit.min(usize::try_from(L32_SERVER_SEARCH_HITS).unwrap_or(limit)))
+                .unwrap_or(u32::MAX);
+        let page = wire::parse_list(&self.get(&wire::search_target(&query, bound))?)?;
+        // The page size is a request, not a promise, and an answer longer than it asked for is
+        // not one to believe past the bound.
+        Ok(page.ids.into_iter().take(bound as usize).collect())
+    }
+
     fn present_credential(&self, secret: &str) {
         self.set_access_token(secret);
+    }
+
+    /// The profile's `emailAddress` — the same document the cursor is taken from, so it is
+    /// one request the endpoint list already admits rather than a new one.
+    fn mailbox_address(&self) -> Result<Option<String>, Self::Error> {
+        Ok(wire::parse_email_address(
+            &self.get(&wire::profile_target())?,
+        )?)
     }
 
     fn wire_bytes(&self) -> (u64, u64) {
@@ -509,7 +554,15 @@ impl<T: Transport> Adapter for Gmail<T> {
                     retry_after_millis: *retry_after_millis,
                 }
             }
-            Self::Error::Transport(TransportError::Transient) => Failure::Transient,
+            Self::Error::Transport(
+                TransportError::Transient
+                | TransportError::Unresolved
+                | TransportError::Unreachable
+                | TransportError::ServerError { .. }
+                // A captive portal or an inspection proxy answers TLS with a certificate the
+                // trust store refuses; settling on it would degrade every account at once.
+                | TransportError::Untrusted,
+            ) => Failure::Transient,
             Self::Error::Transport(TransportError::Unknown) => Failure::Unknown,
             // An answer that did not parse says nothing about the account and everything
             // about what answered. A captive portal's sign-in page arrives here, and
@@ -517,11 +570,39 @@ impl<T: Transport> Adapter for Gmail<T> {
             // is NFR-34's cascade, reaching the folder state machine instead of the
             // credential store.
             Self::Error::Refusal(Refusal::Malformed(_)) => Failure::Transient,
+            // A rate limit this provider states as a refusal rather than as a throttle: it
+            // passes on its own, and settling on it would read as a standing refusal of the
+            // account. It names no delay, so the scheduler chooses one.
+            Self::Error::Refusal(Refusal::Denied {
+                denial: Some(Denial::RateLimited),
+                ..
+            }) => Failure::Transient,
             Self::Error::Transport(TransportError::NoFixture(_))
             | Self::Error::Transport(TransportError::TooLarge { .. })
-            | Self::Error::Transport(TransportError::Refused(_))
+            | Self::Error::Transport(
+                TransportError::Refused(_) | TransportError::Inadmissible(_),
+            )
             | Self::Error::Refusal(Refusal::Denied { .. })
             | Self::Error::Unsupported(_) => Failure::Permanent,
+        }
+    }
+
+    fn reason(&self, error: &Self::Error) -> Reason {
+        match error {
+            Self::Error::Transport(e) => e.reason(),
+            Self::Error::TokenRejected => Reason::CredentialRejected,
+            Self::Error::Refusal(Refusal::CursorInvalidated) => Reason::CursorInvalidated,
+            Self::Error::Refusal(Refusal::Malformed(_)) => Reason::Malformed,
+            Self::Error::Refusal(Refusal::Denied {
+                status,
+                denial: Some(denial),
+                ..
+            }) => Reason::Denied {
+                status: *status,
+                denial: *denial,
+            },
+            Self::Error::Refusal(Refusal::Denied { status, .. }) => Reason::Status(*status),
+            Self::Error::Unsupported(_) => Reason::Unsupported,
         }
     }
 }

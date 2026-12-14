@@ -11,6 +11,10 @@ Open-source, snappy email client for reading, searching, and triaging mail acros
 > rather than written to** until you say otherwise: it syncs and shows everything and changes
 > nothing in your mailbox, and the queued changes are visible in the runtime window so that
 > "nothing was sent" is something you can check rather than something you are told.
+>
+> **0.1.0 is an alpha** for the maintainer's own mailboxes — see the
+> [release notes](packaging/RELEASE_NOTES.md) for what it does and does not do, and the
+> [roadmap](docs/product/roadmap.md#alpha--the-maintainers-own-mailboxes) for what it leaves open.
 
 Sift does not send mail. Reading, search, and triage are the product; composition, calendar, and contacts
 are [out of scope by design](docs/product/scope.md), not deferred.
@@ -18,11 +22,11 @@ are [out of scope by design](docs/product/scope.md), not deferred.
 ## What it aims to be
 
 - **Multi-account, multi-provider** — Gmail, Microsoft 365 / Outlook.com, JMAP, and generic IMAP behind
-  one capability-driven abstraction. Gmail speaks its protocol today; the other three declare
-  their capabilities and are waiting on their wire protocols
-  (issues [#39](https://github.com/justin13888/Sift/issues/39),
-  [#40](https://github.com/justin13888/Sift/issues/40),
-  [#41](https://github.com/justin13888/Sift/issues/41))
+  one capability-driven abstraction. Gmail, Microsoft Graph and JMAP speak their protocols today;
+  JMAP polls for new mail until its push channel is built
+  ([#176](https://github.com/justin13888/Sift/issues/176)). Generic IMAP declares its
+  capabilities and is waiting on its wire protocol
+  ([#41](https://github.com/justin13888/Sift/issues/41))
 - **Genuinely light while resident** — it is meant to run all the time, so idle memory, CPU wakeups, and
   network use rank above feature breadth
 - **Safe with hostile mail** — message bodies render with no JavaScript and no network access of their
@@ -77,76 +81,26 @@ mise run harness -- "account authorize work <client-id>"
 mise run harness -- "account callback work com.googleusercontent.apps.<id>:/oauth2/callback?state=...&code=..."
 ```
 
+`account authorize <name> <client-id> graph` does the same for a Microsoft account; with no kind
+named it is the first one registered.
+
 The callback returns through a **registered URI scheme**, never a loopback address: NFR-24
 admits no listening socket for any purpose. The scope set is one scope, it is permanent, and
 it cannot send — which is the no-send constraint expressed where you can check it against the
 consent screen you are looking at.
-
-## Connecting a real Gmail account
-
-Sift ships with **no OAuth client**, and a build with none runs against the recorded corpus and
-says so. A client identifier is not a secret — it appears in every authorization URL, which is
-why PKCE exists — but quota, verification status and the consent screen all attach to the
-client rather than to the application, so a committed one would make every checkout share all
-three.
-
-**1. Create the client.** In the [Google Cloud console](https://console.cloud.google.com):
-
-- Create a project, then enable the **Gmail API** for it.
-- Configure the OAuth consent screen as **External**, and add your own address under
-  *Test users*. Until the app is verified, only test users can sign in.
-- Under *Credentials*, create an **OAuth client ID** with application type **iOS** — not
-  "Desktop app". Desktop expects a `127.0.0.1` loopback redirect, and
-  [NFR-24](docs/architecture/shell-boundary.md) forbids a listening socket of any kind, for any
-  purpose. The iOS/macOS type is the only one that accepts a scheme redirect.
-- For the bundle identifier, enter `net.justinchung.sift`.
-- Add the scope `https://www.googleapis.com/auth/gmail.modify`. It is the only one Sift asks
-  for, and it is the narrowest one that permits triage. **The scope that permits permanent
-  deletion also permits sending**, which is why Sift will do neither.
-
-**2. Point the build at it.** Put the identifier where the build will find it — the file is not
-committed:
-
-```
-echo '123456789-abcdef.apps.googleusercontent.com' > shells/macos/oauth-client.txt
-mise run macos -- --run
-```
-
-The build derives the callback scheme from the client (`com.googleusercontent.apps.123456789-abcdef`),
-registers it in the bundle, then **reads the built bundle back** and fails if it is not there —
-so a build that would have sent you to a browser you could not return from stops here instead.
-It prints the client, the scheme, and the scheme the bundle actually registers:
-
-```
-macos: OAuth client 123456789-abcdef.apps.googleusercontent.com
-       callback scheme com.googleusercontent.apps.123456789-abcdef
-       registers  com.googleusercontent.apps.123456789-abcdef
-```
-
-There is **no client secret** to store: a public client cannot keep one, which is what PKCE
-replaces it with. If the console offered you one, you created a *Web application* or *Desktop
-app* client — neither accepts a scheme redirect, and the iOS type has no secret to give.
-
-Sift checks the registration again at launch, and refuses to start a sign-in where its bundle
-does not claim the scheme its client requires — before opening a browser, rather than after you
-have granted consent.
-
-**3. Watch before you write.** The account is added read-only — [D-110](docs/mail/mutations.md).
-Let it sync, read some mail, archive something, then open **Runtime** (turn it on in Settings
-first — it is off by default) and look at the queue: every intent should read `Pending`, and the
-window says so in a sentence.
-
-When you are satisfied, tick **Sift may change this mailbox** in that same window and press
-**Send Queued Changes**. Sift can then archive, move, flag, label, mark read, report junk, and
-move messages to Gmail's own Trash. It can never permanently delete one, and it can never send
-one. Untick it and anything not already issued stops again; what has left cannot be recalled,
-and Sift does not pretend otherwise.
 
 The two native shells are [`crates/shells/sift-gtk`](crates/shells/sift-gtk) and
 [`shells/macos`](shells/macos/README.md), built by `mise run linux` and `mise run macos`.
 D-61 puts the Linux binary under Cargo and gives the macOS bundle to the platform toolchain,
 which links the Rust core as a static library — which is why those are two tasks rather than
 one, and why only one of them is a plain `cargo build`.
+
+## Connecting accounts
+
+[`CONNECTING.md`](CONNECTING.md) covers what each kind of account needs and where to find it: a JMAP
+server such as Stalwart (an address, a user name and an app password), Gmail (a Google OAuth
+client), and Microsoft (an Entra application, plus your organisation's consent for a work or
+school mailbox).
 
 ## Documentation
 

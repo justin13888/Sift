@@ -34,6 +34,19 @@ sift-broker.workspace = true
 # FR-34's per-subsystem live bytes. D-24's tagging allocator is the only source for them.
 sift-alloc.workspace = true
 sift-subsystem.workspace = true
+# D-14's condition vocabulary and D-58's tiers: the shell reports what its path monitor saw,
+# and the layer resolves the tier.
+sift-net.workspace = true
+# D-19's blocking pool, where a sync and a wheel fire's work run instead of on the shell's loop.
+sift-runtime.workspace = true
+
+[dev-dependencies]
+# The origin and the authority a test grant is decided under — a stream's revocation is
+# tested at the boundary without a network or a rendered message behind it.
+sift-block.workspace = true
+# The adapter contract, for a server double whose every exchange fails as a test chooses — the
+# add flow's answers are tested at the boundary without a network (#248).
+sift-provider.workspace = true
 
 [lib]
 crate-type = ["staticlib", "rlib"]

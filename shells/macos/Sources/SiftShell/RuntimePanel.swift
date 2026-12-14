@@ -32,11 +32,14 @@ final class RuntimePanel: NSWindowController {
     private let queueTable = NSTextView()
     private let memoryTable = NSTextView()
     private let summary = NSTextField(labelWithString: "")
+    /// NFR-55's log against its budget, whether a D-114 report is waiting, and Q-20's answer
+    /// for this process — including the half of it Sift cannot change.
+    private let diagnostics = NSTextField(wrappingLabelWithString: "")
 
     init(app: OpaquePointer) {
         self.app = app
         let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 720, height: 620),
+            contentRect: NSRect(x: 0, y: 0, width: 720, height: 780),
             styleMask: [.titled, .closable, .miniaturizable, .resizable],
             backing: .buffered, defer: false)
         window.title = "Runtime"
@@ -52,15 +55,22 @@ final class RuntimePanel: NSWindowController {
     private func build() -> NSView {
         accountPicker.target = self
         accountPicker.action = #selector(refresh)
+        accountPicker.setAccessibilityLabel("Account")
+        accountPicker.toolTip = "The account whose queue and posture are shown"
 
         let refreshButton = NSButton(title: "Refresh", target: self, action: #selector(refresh))
         refreshButton.bezelStyle = .rounded
+        refreshButton.toolTip = "Read the queue, the memory and the diagnostics again"
 
         writesToggle.target = self
         writesToggle.action = #selector(setWrites)
         sendButton.bezelStyle = .rounded
         sendButton.target = self
         sendButton.action = #selector(send)
+        sendButton.toolTip = "Send this account's queued changes to its server now"
+        writesToggle.toolTip = "Allow Sift to apply queued changes to this mailbox"
+        queueTable.setAccessibilityLabel("The mutation queue")
+        memoryTable.setAccessibilityLabel("Live bytes, by subsystem")
 
         summary.font = .preferredFont(forTextStyle: .callout)
         summary.lineBreakMode = .byWordWrapping
@@ -75,6 +85,13 @@ final class RuntimePanel: NSWindowController {
         posture.orientation = .horizontal
         posture.spacing = 14
 
+        diagnostics.font = .preferredFont(forTextStyle: .callout)
+        diagnostics.preferredMaxLayoutWidth = 660
+        let reveal = NSButton(
+            title: "Show Diagnostics in Finder", target: self, action: #selector(showDiagnostics))
+        reveal.bezelStyle = .rounded
+        reveal.toolTip = "Open the folder that holds the diagnostic log and reports"
+
         let stack = NSStackView(views: [
             controls,
             summary,
@@ -83,6 +100,9 @@ final class RuntimePanel: NSWindowController {
             scrolling(queueTable),
             heading("Live bytes, by subsystem"),
             scrolling(memoryTable),
+            heading("Diagnostics"),
+            diagnostics,
+            reveal,
         ])
         stack.orientation = .vertical
         stack.alignment = .leading
@@ -109,7 +129,7 @@ final class RuntimePanel: NSWindowController {
 
     private func scrolling(_ view: NSTextView) -> NSScrollView {
         view.isEditable = false
-        view.font = .monospacedSystemFont(ofSize: 11, weight: .regular)
+        view.font = .monospaced(.subheadline)
         let scroll = NSScrollView()
         scroll.documentView = view
         scroll.hasVerticalScroller = true
@@ -143,8 +163,34 @@ final class RuntimePanel: NSWindowController {
         return accounts[index]
     }
 
+    @objc private func showDiagnostics() {
+        Diagnostics.reveal()
+    }
+
+    /// What the diagnostics directory holds, in sentences. Read from disk on refresh, like the
+    /// rest of this panel, rather than watched.
+    private func diagnosticsSentence() -> String {
+        let bytes = ByteCountFormatter.string(
+            fromByteCount: Diagnostics.logBytes(), countStyle: .file)
+        let budget = ByteCountFormatter.string(
+            fromByteCount: Diagnostics.logBudgetBytes, countStyle: .file)
+        let report =
+            Diagnostics.reportExists
+            ? "A crash report from an earlier run is waiting."
+            : "There is no crash report."
+        return [
+            "The diagnostic log holds \(bytes) of its \(budget) budget, and keeps nothing longer "
+                + "than \(Diagnostics.logRetentionDays) days. It records no mail, addresses, "
+                + "subjects or passwords.",
+            report,
+            Diagnostics.coreDumpSentence,
+            Diagnostics.platformReporterSentence,
+        ].joined(separator: "\n")
+    }
+
     @objc private func refresh() {
         memoryTable.string = memory()
+        diagnostics.stringValue = diagnosticsSentence()
         reloadAccounts()
         guard let chosen = selected() else {
             queueTable.string = "There are no accounts yet."
@@ -211,21 +257,55 @@ final class RuntimePanel: NSWindowController {
         refresh()
     }
 
+    /// The flush asked for and not yet answered (#262). An answer to any other ticket is for
+    /// a flush this panel has stopped waiting for.
+    private var flushing: UInt64?
+
     /// Send what is queued for the chosen account, once.
     ///
-    /// **This blocks while it runs**, which is stated rather than hidden: the work belongs on
-    /// a worker under D-19 and the boundary does not carry one yet.
+    /// **Asked, not made** (#262). The flush is a provider round trip, so it runs on the
+    /// layer's worker and this returns at once; the answer arrives through the callback on a
+    /// later turn of the loop. The panel is retained for the request and released by the one
+    /// answer the layer guarantees it.
     @objc private func send() {
         guard let chosen = selected() else { return }
-        var flushed = SiftFlush()
-        let ok = SiftText.withBytes(chosen.name) { ptr, len in
-            sift_flush_account(UnsafeMutablePointer(app), ptr, len, &flushed) == Ok
+        let context = Unmanaged.passRetained(self).toOpaque()
+        var ticket: UInt64 = 0
+        let status = SiftText.withBytes(chosen.name) { ptr, len in
+            sift_request_flush(
+                UnsafeMutablePointer(app), ptr, len,
+                { context, ticket, status, flushed in
+                    guard let context else { return }
+                    let me = Unmanaged<RuntimePanel>.fromOpaque(context).takeRetainedValue()
+                    // **Receive, record, return** — D-48. The counts are the callback's alone,
+                    // so they are copied out here.
+                    me.flushed(ticket: ticket, status: status, flushed: flushed?.pointee)
+                },
+                context, &ticket)
         }
-        guard ok else {
+        guard status == Ok else {
+            Unmanaged<RuntimePanel>.fromOpaque(context).release()
             summary.stringValue = "Sift could not send anything for this account."
             return
         }
+        flushing = ticket
+        sendButton.isEnabled = false
+        summary.stringValue = "Sending…"
+    }
+
+    /// The answer to `send`, on the main loop.
+    private func flushed(ticket: UInt64, status: SiftStatus, flushed: SiftFlush?) {
+        guard ticket == flushing else { return }
+        flushing = nil
         refresh()
+        guard status == Ok, let flushed else {
+            // D-122: another job had the account's connection, and the flush did not queue a
+            // second conversation behind it.
+            summary.stringValue = status == Busy
+                ? "This account is syncing. Nothing was sent; try again when it finishes."
+                : "Sift could not send anything for this account."
+            return
+        }
         // D-56: the layer returns counts and identified states, and every word here is this
         // shell's. Said after the refresh so it is not overwritten by it.
         summary.stringValue = sentence(flushed)

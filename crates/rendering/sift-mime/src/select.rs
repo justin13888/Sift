@@ -89,6 +89,210 @@ pub fn choose(parts: &[PartDescriptor]) -> Option<Chosen> {
     }
 }
 
+/// The scheme a message's content is sealed under — D-39's state parameter.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Scheme {
+    /// `application/pkcs7-mime`, or its `x-` spelling.
+    Smime,
+    /// PGP/MIME's `application/pgp-encrypted`, or an armored block in a plain-text body.
+    OpenPgp,
+}
+
+/// What a sealed message's wrapper is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Wrapper {
+    /// The content is encrypted to a key Sift does not hold.
+    Encrypted,
+    /// S/MIME `signed-data` in opaque form: the content is readable in principle, but it sits
+    /// inside a signature structure Sift does not unwrap. **Not encrypted**, and saying so
+    /// would misdescribe the message.
+    OpaqueSigned,
+}
+
+/// A message Sift cannot read, and why — D-39's deferral, which requires the state rather
+/// than a blank body.
+///
+/// A clear-signed message (`multipart/signed`) is never sealed: its body is an ordinary part,
+/// and it renders as any other message does, with nothing claiming the signature was checked.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Sealed {
+    pub scheme: Scheme,
+    pub wrapper: Wrapper,
+}
+
+/// The part a message is sealed in, from its structure alone, with its scheme.
+///
+/// **Only where the sealed part is the message's own content.** Providers list every leaf,
+/// attachments and a forwarded message's parts included, so the mere presence of a
+/// `pkcs7-mime` part — an attached `contract.pdf.p7m`, or an encrypted message forwarded as
+/// an attachment — says nothing about whether the message itself can be read. The message is
+/// sealed only where, setting aside a body the provider describes without a size, nothing
+/// else is there: the S/MIME part alone, or PGP/MIME's `pgp-encrypted` part with at most its
+/// `octet-stream` ciphertext beside it.
+///
+/// A body described with no size is one the provider offers whatever the message holds, and
+/// whether it is empty is not in the structure. The caller decides that by reading it: a
+/// candidate here beside such a body is sealed only if the body turns out to be blank.
+///
+/// Whether an S/MIME part is encrypted or opaque-signed is not in the media type, and a
+/// provider's structure carries no parameters, so the caller reads the part's leading bytes
+/// with [`pkcs7_wrapper`]. An OpenPGP part is always encrypted: PGP/MIME's signed form is
+/// `multipart/signed`, which is never sealed.
+#[must_use]
+pub fn sealed_part(parts: &[PartDescriptor]) -> Option<(&PartDescriptor, Scheme)> {
+    let content: Vec<&PartDescriptor> = parts
+        .iter()
+        .filter(|p| !(p.is_body() && p.size == 0))
+        .collect();
+    match content.as_slice() {
+        [p] if is_pkcs7_mime(p) => Some((p, Scheme::Smime)),
+        [p] if p.media_type == "application/pgp-encrypted" => Some((p, Scheme::OpenPgp)),
+        [a, b] => {
+            let (version, ciphertext) = if a.media_type == "application/pgp-encrypted" {
+                (*a, *b)
+            } else {
+                (*b, *a)
+            };
+            (version.media_type == "application/pgp-encrypted"
+                && ciphertext.media_type == "application/octet-stream")
+                .then_some((version, Scheme::OpenPgp))
+        }
+        _ => None,
+    }
+}
+
+fn is_pkcs7_mime(part: &PartDescriptor) -> bool {
+    part.media_type == "application/pkcs7-mime" || part.media_type == "application/x-pkcs7-mime"
+}
+
+/// An HTML body's visible text, roughly: markup becomes line breaks, and what a reader never
+/// sees — the head, styles, scripts, comments — is dropped.
+///
+/// **Rough on purpose.** It answers two questions about a body a provider rendered as HTML —
+/// whether it is blank, and whether it opens with an armor line — and never produces text
+/// anything displays.
+///
+/// **Linear in the body.** A closer that is not found once is not found from any later
+/// opener either, since each search runs to the end of the body; so it is never searched for
+/// again, and a hostile body of unclosed openers costs one scan per kind rather than one per
+/// opener (NFR-19).
+fn visible_text(html: &str) -> String {
+    const HIDDEN: [(&str, &str); 5] = [
+        ("<!--", "-->"),
+        ("<head", "</head"),
+        ("<style", "</style"),
+        ("<script", "</script"),
+        ("<title", "</title"),
+    ];
+    let lower = html.to_ascii_lowercase();
+    let mut out = String::with_capacity(html.len());
+    let mut unclosed = [false; HIDDEN.len()];
+    let mut at = 0;
+    while let Some(offset) = lower[at..].find('<') {
+        out.push_str(&html[at..at + offset]);
+        let open = at + offset;
+        let close = HIDDEN
+            .iter()
+            .position(|(start, _)| {
+                // `<header>` is not `<head>`: a name ends where the tag's name ends.
+                lower[open..].strip_prefix(start).is_some_and(|rest| {
+                    start.starts_with("<!")
+                        || rest
+                            .bytes()
+                            .next()
+                            .is_none_or(|b| b == b'>' || b == b'/' || b.is_ascii_whitespace())
+                })
+            })
+            .filter(|&kind| !unclosed[kind])
+            .and_then(|kind| {
+                let found = lower[open..].find(HIDDEN[kind].1).map(|e| open + e);
+                unclosed[kind] = found.is_none();
+                found
+            });
+        // A hidden element is skipped to its closing tag; every tag ends at its `>`.
+        let from = close.unwrap_or(open);
+        at = lower[from..].find('>').map_or(html.len(), |e| from + e + 1);
+        out.push('\n');
+    }
+    out.push_str(&html[at..]);
+    out.replace("&nbsp;", " ").replace("&#160;", " ")
+}
+
+/// Whether a body, as fetched, has nothing in it a person could read.
+#[must_use]
+pub fn is_blank(body: &str, is_html: bool) -> bool {
+    if is_html {
+        visible_text(body).trim().is_empty()
+    } else {
+        body.trim().is_empty()
+    }
+}
+
+/// [`is_armored_message`], over a body a provider rendered as HTML.
+///
+/// A provider that always offers an HTML body wraps an inline OpenPGP message's text in
+/// markup, and stage 2 prefers that HTML — so the armor check has to see through it, or the
+/// ciphertext renders as text.
+#[must_use]
+pub fn is_armored_html(html: &str) -> bool {
+    is_armored_message(&visible_text(html))
+}
+
+/// The DER encoding of `id-signedData` (1.2.840.113549.1.7.2), as it follows its tag and
+/// length.
+const SIGNED_DATA: [u8; 9] = [0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x07, 0x02];
+
+/// Whether an S/MIME part is encrypted or opaque-signed, read from the content type its
+/// `ContentInfo` declares.
+///
+/// Only the opening bytes are read: a `SEQUENCE` header — definite length, in either form, or
+/// BER's indefinite one — and the object identifier after it. **Anything that is not
+/// recognisably `signed-data` is reported encrypted**, which is the reading that never tells a
+/// person a message is merely signed when they cannot in fact read it.
+#[must_use]
+pub fn pkcs7_wrapper(bytes: &[u8]) -> Wrapper {
+    let signed = (|| {
+        let (&tag, rest) = bytes.split_first()?;
+        if tag != 0x30 {
+            return None;
+        }
+        let (&length, rest) = rest.split_first()?;
+        // Short form, the indefinite form (0x80), or a long form naming how many octets follow.
+        let rest = if length > 0x80 {
+            rest.get(usize::from(length & 0x7f)..)?
+        } else {
+            rest
+        };
+        let (&oid_tag, rest) = rest.split_first()?;
+        let (&oid_length, rest) = rest.split_first()?;
+        if oid_tag != 0x06 || usize::from(oid_length) != SIGNED_DATA.len() {
+            return Some(false);
+        }
+        Some(rest.get(..SIGNED_DATA.len())? == SIGNED_DATA)
+    })()
+    .unwrap_or(false);
+    if signed {
+        Wrapper::OpaqueSigned
+    } else {
+        Wrapper::Encrypted
+    }
+}
+
+/// Whether a plain-text body is an inline OpenPGP message — an armored block and nothing
+/// else readable before it.
+///
+/// **Leading, not anywhere.** A body that says something and then quotes an armored block has
+/// prose a person can read, and hiding it behind a state would take that away; a body that
+/// *is* the block has nothing to show but ciphertext, which D-39 rejects rendering as text.
+/// A clear-signed inline message opens with a different armor line and renders as text.
+#[must_use]
+pub fn is_armored_message(text: &str) -> bool {
+    text.trim_start()
+        .lines()
+        .next()
+        .is_some_and(|line| line.trim_end() == "-----BEGIN PGP MESSAGE-----")
+}
+
 /// What was chosen, and what else is available.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Selection<'a> {
@@ -244,6 +448,165 @@ mod descriptor_tests {
         let mut attachment = part("0", "application/pdf", 40_000_000);
         attachment.filename = Some("statement.pdf".into());
         assert_eq!(choose(&[attachment]), None);
+    }
+
+    #[test]
+    fn an_smime_or_pgp_mime_part_seals_the_message_with_its_scheme() {
+        let mut p7m = part("0", "application/pkcs7-mime", 900);
+        p7m.filename = Some("smime.p7m".into());
+        let (found, scheme) = sealed_part(std::slice::from_ref(&p7m)).expect("sealed");
+        assert_eq!((found.id.as_str(), scheme), ("0", Scheme::Smime));
+
+        let legacy = part("0", "application/x-pkcs7-mime", 900);
+        assert_eq!(sealed_part(&[legacy]).map(|(_, s)| s), Some(Scheme::Smime));
+
+        // PGP/MIME's two leaves, as a provider lists them once the container is dropped.
+        let pgp = [
+            part("0", "application/pgp-encrypted", 12),
+            part("1", "application/octet-stream", 900),
+        ];
+        assert_eq!(sealed_part(&pgp).map(|(_, s)| s), Some(Scheme::OpenPgp));
+
+        // A body described with no size is set aside: whether it is empty is the caller's to
+        // read.
+        let described = [
+            part("html", "text/html", 0),
+            part("text", "text/plain", 0),
+            p7m,
+        ];
+        assert_eq!(sealed_part(&described).map(|(_, s)| s), Some(Scheme::Smime));
+    }
+
+    #[test]
+    fn a_sealed_attachment_beside_a_readable_body_does_not_seal_the_message() {
+        // An attached signed document, as Gmail, JMAP and Graph all list it.
+        let mut contract = part("2", "application/pkcs7-mime", 40_000);
+        contract.filename = Some("contract.pdf.p7m".into());
+        let parts = [
+            part("0", "text/plain", 120),
+            part("1", "text/html", 400),
+            contract.clone(),
+        ];
+        assert_eq!(sealed_part(&parts), None);
+        assert_eq!(choose(&parts).map(|c| c.part), Some("1".into()));
+
+        // A forwarded encrypted message: Gmail lists the nested message's parts too.
+        let forwarded = [
+            part("0", "text/plain", 120),
+            part("1", "message/rfc822", 9_000),
+            part("1.0", "application/pkcs7-mime", 8_000),
+        ];
+        assert_eq!(sealed_part(&forwarded), None);
+        let forwarded_pgp = [
+            part("0", "text/plain", 120),
+            part("1.0", "application/pgp-encrypted", 12),
+            part("1.1", "application/octet-stream", 900),
+        ];
+        assert_eq!(sealed_part(&forwarded_pgp), None);
+
+        // And one attachment beside the sealed part is not the message's own content either.
+        let mut photo = part("1", "image/jpeg", 9_000);
+        photo.filename = Some("photo.jpg".into());
+        assert_eq!(sealed_part(&[contract, photo]), None);
+    }
+
+    #[test]
+    fn an_html_body_is_seen_through_for_blankness_and_armor() {
+        assert!(is_blank("", true));
+        assert!(is_blank(
+            "<html><head><title>x</title><style>p{}</style></head><body><p>&nbsp;</p></body></html>",
+            true
+        ));
+        assert!(!is_blank("<html><body><p>hello</p></body></html>", true));
+        assert!(!is_blank("<header>hello</header>", true));
+        assert!(is_blank(" \r\n", false));
+
+        assert!(is_armored_html(
+            "<html><head><meta charset=\"utf-8\"><style>div{}</style></head><body><div>\
+             -----BEGIN PGP MESSAGE-----<br>Version: x<br><br>hQEMA<br>\
+             -----END PGP MESSAGE-----</div></body></html>"
+        ));
+        assert!(!is_armored_html(
+            "<body><p>See below.</p><pre>-----BEGIN PGP MESSAGE-----\n</pre></body>"
+        ));
+        assert!(!is_armored_html(
+            "<p>-----BEGIN PGP MESSAGE----- trailing</p>"
+        ));
+    }
+
+    #[test]
+    fn a_body_of_unclosed_hidden_elements_is_read_in_linear_time() {
+        // L-1's 8 MiB of openers with no closer. Each opener rescanning the rest of the body
+        // took seconds at 1 MB and minutes at this size; one scan per kind takes milliseconds.
+        for opener in ["<style>", "<!--", "<script>", "<head>", "<title>"] {
+            let body = opener.repeat(8 * 1024 * 1024 / opener.len());
+            let started = std::time::Instant::now();
+            assert!(is_blank(&body, true), "{opener}");
+            assert!(!is_armored_html(&body), "{opener}");
+            assert!(
+                started.elapsed() < std::time::Duration::from_secs(5),
+                "{opener}: {:?}",
+                started.elapsed()
+            );
+        }
+        // Mixed with text: an unclosed opener still hides nothing after it but its own tag.
+        assert!(!is_blank(&"<style>x".repeat(100_000), true));
+    }
+
+    #[test]
+    fn a_clear_signed_message_is_not_sealed() {
+        // multipart/signed: the body is an ordinary part and the signature a sibling.
+        for signature in ["application/pkcs7-signature", "application/pgp-signature"] {
+            let parts = [part("0", "text/plain", 10), part("1", signature, 300)];
+            assert_eq!(sealed_part(&parts), None, "{signature}");
+            assert!(choose(&parts).is_some());
+        }
+    }
+
+    #[test]
+    fn signed_data_is_told_apart_from_enveloped_data_by_its_content_type() {
+        let content_info = |length: &[u8], oid_tail: u8| {
+            let mut bytes = vec![0x30];
+            bytes.extend_from_slice(length);
+            bytes.extend_from_slice(&[0x06, 0x09, 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01]);
+            bytes.extend_from_slice(&[0x07, oid_tail, 0xa0, 0x80]);
+            bytes
+        };
+        for length in [&[0x30][..], &[0x80], &[0x82, 0x01, 0x00]] {
+            assert_eq!(
+                pkcs7_wrapper(&content_info(length, 0x02)),
+                Wrapper::OpaqueSigned,
+                "{length:?}"
+            );
+            assert_eq!(
+                pkcs7_wrapper(&content_info(length, 0x03)),
+                Wrapper::Encrypted,
+                "{length:?}"
+            );
+        }
+        // authEnvelopedData's identifier is longer; nothing recognisable is encrypted.
+        let auth = [
+            0x30, 0x80, 0x06, 0x0b, 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x09, 0x10, 0x01,
+            0x17,
+        ];
+        assert_eq!(pkcs7_wrapper(&auth), Wrapper::Encrypted);
+        for junk in [&b""[..], b"\x30", b"MIAGCSqGSIb3DQEHA6CAMIA", &[0x30, 0x84]] {
+            assert_eq!(pkcs7_wrapper(junk), Wrapper::Encrypted, "{junk:?}");
+        }
+    }
+
+    #[test]
+    fn only_a_body_that_is_an_armored_block_is_an_inline_pgp_message() {
+        assert!(is_armored_message(
+            "\r\n-----BEGIN PGP MESSAGE-----\r\n\r\nhQEMA...\r\n-----END PGP MESSAGE-----\r\n"
+        ));
+        assert!(!is_armored_message(
+            "-----BEGIN PGP SIGNED MESSAGE-----\nHash: SHA256\n\nhello\n"
+        ));
+        assert!(!is_armored_message(
+            "See below.\n-----BEGIN PGP MESSAGE-----\n...\n"
+        ));
+        assert!(!is_armored_message("plain words"));
     }
 
     #[test]

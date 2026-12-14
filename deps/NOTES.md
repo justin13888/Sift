@@ -127,7 +127,7 @@ decision".
 
 ---
 
-## `html5ever` and `markup5ever_rcdom`
+## `html5ever`
 
 **Reached by:** `sift-sanitize`. **The most hostile-input-facing dependency in the tree** —
 every byte it parses was chosen by an unauthenticated sender with unlimited attempts.
@@ -147,14 +147,28 @@ every byte it parses was chosen by an unauthenticated sender with unlimited atte
   obligation rather than a nice-to-have.
 - **Licence.** `MIT OR Apache-2.0`. Clears the allowlist.
 - **Floor, threads, timers, sockets.** No floor above Sift's. No network, no filesystem, no
-  threads.
+  threads. The 0.40 line and what it brings in (`markup5ever` 0.40, `web_atoms` 0.3,
+  `string_cache` 0.11, `phf` 0.14) all declare `rust-version = 1.85` and `MIT OR Apache-2.0`
+  or `MIT`. `phf` 0.14 sits beside the 0.13 `cssparser` still uses; a duplicate version, not a
+  new kind of dependency.
 
-**A defect found in it while wiring this up, recorded because it will recur.** `Node`'s
-`Drop` is iterative so that a deeply nested tree does not overflow the stack, and it
-achieves that by **emptying the children of every node it walks** — including nodes that are
-still alive and referenced elsewhere. Any code that reparents a subtree and then lets the old
-parent be released will silently lose that subtree's contents. `sanitize.rs` takes the
-children out of an unwrapped element rather than cloning them, and says why at the site.
+**Why the DOM is Sift's own, and not `markup5ever_rcdom`.** The tree the builder writes into
+was `markup5ever_rcdom`, a crate the html5ever project publishes for its own tests and calls
+unsupported — "has not been fuzzed or tested against arbitrary, malicious, or nontrivial
+inputs". It pinned the sanitizer to the builder line it was cut for, and that is how a builder
+panic on `<meta http-equiv="Content-Type"content="charset">` (NFR-19), fixed upstream in
+0.40, stayed reachable: no rcdom for 0.40 was published. The tree-sink interface is small and
+unchanged between the two lines, so the sanitizer now owns its DOM (`sift-sanitize`'s `dom`
+module) and takes the builder at the version that carries its fixes. Upgrading the builder is
+now a lockfile change reviewed here, not a wait on a test crate.
+
+**A defect found in the old DOM, recorded because the new one is built not to have it.**
+rcdom's `Node::drop` was iterative so a deeply nested tree did not overflow the stack, and it
+achieved that by **emptying the children of every node it walked** — including nodes still
+alive and referenced elsewhere. Code that reparented a subtree and then released the old
+parent silently lost that subtree's contents. Sift's DOM descends only into nodes it holds the
+last reference to, so a survivor keeps its children; `sanitize.rs` still takes the children
+out of an unwrapped element rather than cloning them.
 
 ---
 
@@ -229,6 +243,22 @@ The rule that a build failing on the floor is a defect rather than an invitation
 still holds — it is about **Sift's own code**. When a vendored dependency genuinely needs
 more, the floor moves, deliberately, with the reason written down. This is that.
 
+**1.88 to 1.89, with `rusqlite` 0.41 (#171).** RUSTSEC-2026-0459 is fixed first in
+`libsqlite3-sys` 0.39, and the first `rusqlite` built on it, 0.41, declares 1.89. This time the
+floor was declared, so it showed up in the resolve rather than as a failed build. Holding the old
+floor would have meant keeping an engine with a known advisory under the store, so the floor
+moved instead.
+
+The same upgrade brings `rsqlite-vfs` and `sqlite-wasm-rs` into the resolve. Both are
+dependencies of `libsqlite3-sys` for wasm targets only, and neither is built for any of D-46's
+targets.
+
+`rustls` is no longer held. 0.23.47 cleared all four of its advisories; 0.23.48 deprecates
+`crypto::ring::default_provider` and 0.23.49 deprecates `ClientConfig::builder`, both of which
+`sift-http` called. #184 moved it to 0.23.49: the config is now built with
+`builder_with_provider`, the provider passed in rather than taken from the process default, and
+the one deprecated call left is `ring`'s provider itself, admitted below.
+
 ## The TLS stack, and the trust store D-30 requires
 
 `rustls`, `ring`, `rustls-platform-verifier` and the platform crates under them arrived with
@@ -246,6 +276,26 @@ so it is greppable.
 
 **The crypto provider is `ring` rather than `aws-lc-rs`.** The latter needs a C toolchain and
 CMake at build time, which a vendored Flatpak build — no network, per D-33 — cannot rely on.
+
+**And so key exchange is classical — D-125.** From 0.23.48 `rustls` deprecates
+`crypto::ring::default_provider` with the note "no support for post-quantum algorithms": `ring`
+has no ML-KEM, so the hybrid X25519MLKEM768 group `aws-lc-rs` offers is not available. Nothing
+else is wrong with the provider, and `ring` exposes no other public path to it — the signature
+algorithm table and the randomness source behind it are private — so the deprecation cannot be
+avoided while `ring` is kept. It is accepted for these reasons:
+
+- The authentication half is unaffected. Certificate and handshake signatures are verified as
+  before; the post-quantum gap is confidentiality against a *future* quantum adversary that
+  recorded the traffic today, not an impersonation or downgrade anyone can mount now.
+- Every connection still has forward secrecy: X25519 or NIST-curve ECDHE.
+- The alternative costs D-33's offline vendored build, which is a present, certain cost against
+  a speculative one.
+
+`sift-http` names the provider in one function and passes it to both the platform verifier and
+`ClientConfig::builder_with_provider`, so no process-default provider is consulted. The
+deprecation is admitted there with `#[expect(deprecated)]` rather than `allow`, so the lint
+reports it when the note is lifted. **Revisit** when `ring` gains a hybrid group, or when the
+vendored build can compile `aws-lc-rs` — and if either lands, D-125 changes.
 
 **`webpki-root-certs` and `jni` appear in the resolve graph and compile into nothing Sift
 ships.** They are target-conditional dependencies of the platform verifier, for Android and

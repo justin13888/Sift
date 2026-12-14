@@ -4,6 +4,13 @@
 <dict>
 	<key>CFBundleDevelopmentRegion</key>
 	<string>en</string>
+	<!-- The application icon, compiled from Assets.xcassets by the asset catalog compiler (#62).
+	     The name is the catalog's icon set for the asset archive; the file is the `.icns` the
+	     compiler emits beside it for anything that still reads the older key. -->
+	<key>CFBundleIconName</key>
+	<string>AppIcon</string>
+	<key>CFBundleIconFile</key>
+	<string>AppIcon</string>
 	<key>CFBundleExecutable</key>
 	<string>$(EXECUTABLE_NAME)</string>
 	<key>CFBundleIdentifier</key>
@@ -18,10 +25,18 @@
 	<string>$(MARKETING_VERSION)</string>
 	<key>CFBundleVersion</key>
 	<string>$(CURRENT_PROJECT_VERSION)</string>
+	<!-- D-62: the source revision the version identifies, for the About panel and a crash
+	     report. `mise run release-rc` sets it; a development build leaves it empty, which the About
+	     panel reads as no revision rather than a wrong one. -->
+	<key>SiftSourceRevision</key>
+	<string>$(SIFT_SOURCE_REVISION)</string>
 	<key>LSMinimumSystemVersion</key>
 	<string>$(MACOSX_DEPLOYMENT_TARGET)</string>
 	<key>NSPrincipalClass</key>
 	<string>NSApplication</string>
+	<!-- The About panel's copyright line (D-118); the licence is named here, as #61 asks. -->
+	<key>NSHumanReadableCopyright</key>
+	<string>Copyright © 2026 Justin Chung. Licensed under the GNU AGPL-3.0-only.</string>
 
 	<!-- FR-25 and FR-22: Sift is resident with or without a window, so it launches as an
 	     accessory rather than a regular application and is reachable through the menu-bar
@@ -31,6 +46,12 @@
 	     window opens, which today is immediately. -->
 	<key>LSUIElement</key>
 	<true/>
+
+	<!-- FR-40: the address-book entitlement in Sift.entitlements is inert without this — the
+	     platform refuses the request rather than asking, and the feature is silently absent
+	     rather than degraded. Read-only, and it never leaves the machine. -->
+	<key>NSContactsUsageDescription</key>
+	<string>Sift shows the names you already have for the people who write to you. Your contacts are only read, and never leave this Mac.</string>
 
 	<!-- D-36 — the authorization callback arrives through the registered URI scheme, delivered
 	     by the platform's own launch machinery. Not a socket: NFR-24 admits none, for any
@@ -71,11 +92,19 @@
 			</array>
 		</dict>
 	</array>
-	<!-- The OAuth client this build was configured with. **Not a secret**: a client identifier
-	     for a public client is published in every authorization URL it generates, which is why
-	     PKCE exists. It is here rather than baked into the core because it is per-installation
-	     configuration, and because a build with none should still run against fixtures. -->
-	<key>SiftOAuthClientID</key>
-	<string>$(SIFT_OAUTH_CLIENT_ID)</string>
+	<!-- The OAuth clients this build was configured with, one per provider kind, keyed by the
+	     register's opaque kind string. **Not secrets**: a client identifier for a public client
+	     is published in every authorization URL it generates, which is why PKCE exists. They
+	     are here rather than baked into the core because they are per-installation
+	     configuration, and because a build with none should still run against fixtures. The
+	     shell hands the pairs to the core without reading them; a kind whose value is empty is
+	     a kind this build cannot add. -->
+	<key>SiftOAuthClients</key>
+	<dict>
+		<key>gmail</key>
+		<string>$(SIFT_OAUTH_CLIENT_ID_GMAIL)</string>
+		<key>graph</key>
+		<string>$(SIFT_OAUTH_CLIENT_ID_GRAPH)</string>
+	</dict>
 </dict>
 </plist>

@@ -89,7 +89,7 @@ A thread-local last-error is the one worth naming, because it is conventional in
 thread — so a last-error is *nearly* safe, which is worse than either safe or unsafe. The convention that
 is correct only while a rule elsewhere holds is the convention that breaks when that rule is relaxed.
 
-**The status distinguishes three things, and the third is why this is a requirement rather than a
+**The status distinguishes three outcomes, and the third is why this is a requirement rather than a
 style.** An operation may succeed; it may fail in an identified way, in which case the failure is an
 identified state the shell renders — the section below says who owns those; or it may have been
 terminated by a caught panic. [D-47](overview.md) requires that a caught panic *"MUST NOT be silently
@@ -97,6 +97,100 @@ absorbed as an ordinary parse failure"* and that it be counted per subsystem —
 collapses it into the same status as an ordinary failure, the count is unobtainable at exactly the layer
 where a shell would otherwise report the defect. A caught panic is therefore its own status value,
 everywhere.
+
+**A fourth value is a refusal, not an outcome.** The runtime panel's flush, asked while another job has
+that account's adapter, is answered *busy* under [D-122](lifecycle.md): nothing was done, it is not a
+failure to render, and the shell asks again when the eighth host callback below says the account is back.
+**Amended (#262):** the refusal now arrives as the flush's answer rather than as the call's return, and
+a save is no longer refused at all.
+
+**A fifth value is the provider's refusal, with a delay.** A read the provider throttled — asked Sift to
+wait, or said it is unavailable for a stated time — is answered *throttled* together with the delay it
+asked for. It is not a failure to render either: the shell says it is waiting, and asks again after the
+delay, which it does not do after a failure (#258).
+
+### A read that needs a provider is asked, not made
+
+**Opening a body, reading its source, and listing its attachments are requests** (#258) — **and so,
+amended (#262), are saving an attachment and the runtime panel's flush**. The call
+returns at once with a ticket and never waits on a provider; the answer arrives on the shell's main loop,
+under D-48's rules, through a callback the request supplied, **exactly once per ticket** — with what was
+asked for, with *throttled* and its delay, or with a failure. A request is answered from the body cache
+or from the structure an open document already fetched where it can be, and is otherwise queued for
+whoever has the account under [D-122](lifecycle.md). That is why a shell may hand the request a context
+it keeps alive until the answer, and release it there.
+
+**A newer request supersedes an older one from the same context for the same kind.** One still waiting
+is withdrawn and answered as failed; one already being served is answered as failed when it arrives,
+and a document rendered for it is revoked rather than handed over, so no token outlives a reader that
+never saw it. A shell compares the ticket it is answered with against the one it is waiting for and
+discards the rest — the selection moved on while the answer was fetched — closing any document a
+discarded answer still carried.
+
+**A save is never superseded** (#262). Each is a file the person confirmed by its path, so a second save
+from the same context does not make the first stale: every save is answered with what it did, and a
+written file is never reported as failed. A save's plan is resolved first, in the call, from the
+structure the open document already holds — no provider is asked — so the path is shown before anything
+is written; the request then spends the plan, and a save that failed is asked again from a new plan,
+whose path is shown again. **Two asks for one account's flush** before it begins are one flush, answered
+to both; one asked once a flush is already out is answered by the next, which sends what was queued
+after the first began.
+
+**Amended (#271): the account work that waits is asked, not made, too.** Opening the container at
+launch, completing a browser sign-in, removing an account and storing a new password each return at
+once with a ticket and are answered once, through the request's callback, with whether the work was done
+and the account it added or removed. They run in the order asked, on a lane of the pool of their own, so
+none waits behind a sync. The layer a launch hands back holds no accounts until its open is answered;
+a shell draws a starting state meanwhile, and calls nothing that changes the application until then,
+because the open replaces it. A refused open is a refused launch, as it always was.
+
+**Amended (#269): what a sender's verdict changes is asked, too.** A body opened from the cache before
+its sender's verdict was stored says so, and a reader that wants to hear what the verdict — read behind
+it — changes asks, and is answered once through that request's callback: whether *always load from this
+sender* is now available, and whether the body should be opened again. The read is the one the open
+already queued; asking adds none.
+
+These callbacks are **answers to calls, not host callbacks**: each belongs to one request, and nothing
+in [D-67](#d-67--the-boundary-has-a-second-direction-and-it-is-not-an-observation)'s closed set grows
+for them.
+
+### A reader reports attention; the layer owns the dwell
+
+**[D-52](../mail/mutations.md)'s mark-read dwell is the layer's**, and a shell holds no timer for it. A
+reader reports four facts about the message in front of it: the body view finished loading its whole
+document (*rendered*), it moved to another message or closed (*left*), and its window resigned or became
+key (*unfocused*, *focused*). The layer arms and cancels the dwell on its own wheel from those, and a
+reader that never reports *rendered* — its load failed, or was superseded — never marks anything read.
+
+### What a call on the shell's loop may wait for
+
+**Amended (#262): a call on the shell's loop never waits on a provider, the network, or a disk write
+whose size someone else decides** ([D-19](overview.md) as amended). Everything that does is one of the
+requests above, or work the layer's worker does unasked. What a call may still do is bounded local work,
+and the boundary states which:
+
+- **Take the session.** [D-122](lifecycle.md) guarantees no job holds it across a provider round trip
+  — a sync, a flush and a server search each hold it only for their store steps — so a selection, a
+  thread, a query check, a gesture or the next keystroke's local search waits for a store step at
+  most, never for a slow server.
+- **Write a gesture's own rows.** A triage gesture journals its intent before it returns (D-51), and
+  *always allow this sender* writes one allowance row; each is a single bounded statement in the
+  account's own store, which is why both are answered in the call rather than through a request.
+- **Resolve a save's path.** One check that the directory the platform's chooser just returned is one,
+  and at most the disambiguation bound's name probes inside it.
+
+**The rule is checked, not hoped for.** The thread that initializes the boundary is the shell's loop
+by D-48's second rule, and in a debug build — every test — a provider round trip made on that thread
+fails, as does a call the boundary declares blocking (a granted resource's fetch and reads, which a
+shell makes off the engine's thread). A release build checks nothing. **Amended (#271):** there are
+no exceptions — opening the container, completing a browser sign-in, removing an account and storing a
+new password are requests (below), and the guard fails each of them made on the loop.
+
+**A resource's bytes reach the engine without the loop waiting for them, and without the loop being
+what a load waits for.** A shell answers the engine on its main thread, so each chunk of a granted
+resource crosses to it; the crossing is posted rather than waited for, and at most one chunk is in
+flight to the main thread per load — the backpressure that keeps a slow main thread from accumulating
+a load's whole body in its queue.
 
 ### Strings are UTF-8 with an explicit length, and are never NUL-terminated
 
@@ -228,7 +322,7 @@ reach a toolkit directly.
 
 **Why anything is needed at all.** The protocol as previously stated is entirely shell-initiated: the
 shells *"send intents and requests and receive prepared view models"*, and every callback answers an
-observation the shell registered. Six things in this design are core-initiated and answer no observation,
+observation the shell registered. Eight things in this design are core-initiated and answer no observation,
 and each of them is a requirement rather than a convenience:
 
 | Event | Requirement | Why no observation can carry it |
@@ -239,6 +333,31 @@ and each of them is a requirement rather than a convenience:
 | A notification was activated | [FR-23](ui-shell.md) | *"May mean opening a window on a process that has none"* |
 | The account condition changed | [D-49](../runtime/failure-model.md) | The annunciator must reach the user with no window open, by that decision's own rule |
 | An authorization callback arrived | [D-36](../security/credentials.md) | The platform delivers it to the process, not to a view |
+| New mail arrived | [FR-23](ui-shell.md) | The scheduler's tick brings it in with nobody looking, and a notification exists for exactly the state in which no window is open |
+| An account a gesture was refused for is back | [D-122](lifecycle.md) | The refused calls are not observations, and a standalone reader that was refused has none to be told through |
+
+**The seventh entry was added by amendment**, as this section requires. FR-23's notification had an
+activation half from the start and no delivery half: nothing could tell a shell that an account had
+received mail outside an observation, and an observation belongs to a window. The entry carries the
+account, FR-23's count of delivered-and-unread arrivals, and the newest of them, and it is called once
+per account per scheduler tick that brought any in — the coalescing FR-23 already specifies. Because
+"delivered and unread at that moment" cannot be reconstructed afterwards, the layer holds what a tick
+found until the main-loop hop announces it, merged per account so that what it holds is bounded by the
+number of accounts rather than by how long the shell's loop was away. Activation arrives at the shell
+from the platform carrying only identifiers, so the boundary also answers a message's list row by
+identity alone, which is what makes the reader addressable from a cold start.
+
+**The eighth entry was added by amendment** as well (#233). D-122 refuses a gesture that needs an
+account's provider while a job has that account's adapter out, rather than letting the shell's loop wait
+for the job; a refusal is only half an answer unless something says when to ask again. **Amended
+(#258):** a read — a body, its source, an attachment list — is no longer refused but queued and answered
+through its own request, so the entry now serves only the gestures D-122 still refuses: a save, and the
+runtime panel's flush. **Amended (#262):** a save is queued like a read, so the entry serves the panel's
+flush alone, which is refused on the worker when another job has its account — and with today's single
+worker, which runs one job at a time, that does not arise; the entry stays so that a wider pool does not
+need a new one. The entry carries
+the account, and is called once per refused account on the first main-loop hop that finds its adapter
+home — never for an account nothing was refused for, so it costs nothing at idle.
 
 **Why a closed registered set rather than a general channel.** Every one of these is a case where the
 core must reach the *application*, not a view, so the natural implementation is for the core to hold
@@ -248,7 +367,7 @@ two-shell economics rests on. Registering callbacks inverts it: the shell hands 
 pointers, the layer knows nothing about what they do, and the toolkit stays entirely above the boundary.
 
 Keeping the set **closed and enumerated here** is what stops it becoming the general escape hatch that
-dissolves the command-and-view-model shape. A seventh host callback is an amendment to this table, which
+dissolves the command-and-view-model shape. A ninth host callback is an amendment to this table, which
 is the same discipline [mutations](../mail/mutations.md) applies to FR-13's intent set.
 
 **They are delivered under D-48's rules like everything else** — on the main loop, non-reentrant — with
@@ -260,10 +379,10 @@ shutdown. This is why they are not cancellable, and why cancellability would be 
 **What it costs:** a second shape on a boundary D-17 wants narrow, and a set that will be under pressure
 to grow every time something in the core wants to tell somebody.
 
-**Contestable because:** six entries is enough that a general event channel with an identified payload
-would be a smaller surface than six signatures, and would fold neatly into the
+**Contestable because:** eight entries is enough that a general event channel with an identified payload
+would be a smaller surface than eight signatures, and would fold neatly into the
 [state register](state-register.md)'s identified-and-parameterized shape. That design is
-better if the set grows and worse while it is small, because it replaces six checked signatures with one
+better if the set grows and worse while it is small, because it replaces eight checked signatures with one
 that carries a discriminant — reintroducing exactly the runtime dispatch D-66 refused.
 
 ## Ownership

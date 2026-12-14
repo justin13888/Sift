@@ -1,6 +1,6 @@
 //! Every numeric bound Sift enforces at runtime, in one place.
 //!
-//! Owns L-1 through L-29. See `docs/limits.md`.
+//! Owns L-1 through L-38. See `docs/limits.md`.
 //!
 //! # Why this is a register rather than a scattered set of constants
 //!
@@ -103,6 +103,15 @@ pub const L8_ATTRS_PER_ELEMENT: u64 = 256;
 /// The bound on D-27's cascade, which is the pass most likely to miss NFR-41.
 pub const L9_CSS_DECLARATIONS: u64 = 100_000;
 
+/// L-35 · Policy passes the sanitizer makes before refusing a document whose output will
+/// not settle — D-121.
+///
+/// The first pass and the ones over its own reparsed output. One re-pass settles every
+/// instability the fuzzing has found so far; the margin is for constructions it has not.
+/// Each pass is a full parse, walk and serialization, so a document that never settles
+/// costs this many before it is refused to the raw view.
+pub const L35_SANITIZE_PASSES: u64 = 4;
+
 // ---------------------------------------------------------------------------
 // Resource limits — asserted by the broker, *before* a decoder is handed bytes.
 // ---------------------------------------------------------------------------
@@ -149,6 +158,13 @@ pub const L23_CONNECTIONS: u64 = 16;
 /// rewinds to, so it trades round trips against work repeated after an interruption.
 pub const L26_BACKFILL_PAGE: u64 = 500;
 
+/// L-32 · Messages one account's server-side search returns per query — FR-21.
+///
+/// Each hit the store does not hold costs one envelope fetch and one ingested row, so this
+/// bounds what a single search can add; bodies are never fetched for it. A search that
+/// reaches the bound says the server may hold more rather than implying it was exhaustive.
+pub const L32_SERVER_SEARCH_HITS: u64 = 50;
+
 /// L-29 · Concurrent resource loads per rendered document.
 ///
 /// The bound D-91 requires so that one message with several hundred fetching positions
@@ -194,6 +210,22 @@ pub const L25_DISPLAY_CHARS: u64 = 998;
 /// snippet is a summary Sift derives rather than content it renders. Bounds the envelope,
 /// which NFR-52 budgets and which is retained far longer than any body.
 pub const L16_SNIPPET_CHARS: u64 = 280;
+
+/// L-33 · Bytes of the local diagnostic log, across both of its segments — NFR-55.
+///
+/// Two segments, each bounded at half; appending past that closes the current one and
+/// discards the previous, so eviction is oldest-first and the files never exceed this. Counted
+/// on disk. The log's memory is the Logging row of the attribution partition, not this.
+pub const L33_DIAGNOSTIC_LOG_BYTES: u64 = 4 * MIB;
+
+/// L-36 · Bytes of a message's raw source fetched for FR-9's raw view — D-126.
+///
+/// The one whole-message fetch the fetch discipline permits, and only on the person's own
+/// request. **Refused rather than truncated**: a source cut short is one whose end the sender
+/// chose, and a partial source shown as the source is the dishonesty FR-12 rejects. The same
+/// figure as L-1, the most text Sift hands any single view; the structure, the plain-text
+/// view and each attachment stay reachable for a message past it.
+pub const L36_RAW_SOURCE_BYTES: u64 = 8 * MIB;
 
 // ---------------------------------------------------------------------------
 // Time limits. Bounds on behaviour, not performance targets: a target belongs to its
@@ -280,6 +312,30 @@ pub const L30_SYNC_POLL: Duration = Duration::from_secs(60);
 /// it" hint D-25 exists to express, and it is handed to the platform timer as its leeway.
 /// Larger means fewer wakeups and later work.
 pub const L31_WHEEL_SLACK: Duration = Duration::from_secs(5);
+
+/// L-37 · Consecutive transport failures, while the network path is up, before an account is
+/// D-49's *server unreachable*.
+///
+/// A name that did not resolve, no address that answered, a connection refused or timed out.
+/// **Two**, so one dropped poll is not a condition and a server only a VPN reaches shows within
+/// two polls of L-30 — about two minutes. Any exchange the server answers clears it.
+pub const L37_UNREACHABLE_AFTER: u64 = 2;
+
+/// L-38 · Bodies D-73's opportunistic prefetch fetches after one sync of one account.
+///
+/// The newest unread inbox messages not already cached, and only in the Unrestricted tier
+/// (NFR-32). Small, so a prefetch is a handful of round trips that ends well inside one poll
+/// of L-30, and so what it adds to the body cache is a sliver of NFR-14's budget rather than
+/// a fill. What is beyond it is not queued: the next sync's prefetch reaches it, if it is still
+/// unread and still uncached. A hypothesis, like every number here.
+pub const L38_PREFETCH_BODIES_PER_SYNC: u64 = 25;
+
+/// L-34 · Age beyond which a line of the local diagnostic log is deleted — NFR-55.
+///
+/// A segment is closed once its first line is half this old and deleted once its last line
+/// is, which together keep no line longer than this; both are checked whenever the log is
+/// opened or written.
+pub const L34_DIAGNOSTIC_LOG_RETENTION: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 
 // ---------------------------------------------------------------------------
 // The register.
@@ -441,6 +497,12 @@ pub const ALL: &[Limit] = &[
         bounds: "CSS declarations resolved across all stylesheets and style attributes",
         consequence: RejectToRawView,
     },
+    Limit {
+        id: "L-35",
+        magnitude: Count(L35_SANITIZE_PASSES),
+        bounds: "sanitizer policy passes before a document whose output will not settle is refused",
+        consequence: RejectToRawView,
+    },
     // Resource limits.
     Limit {
         id: "L-10",
@@ -577,6 +639,42 @@ pub const ALL: &[Limit] = &[
         bounds: "the scheduler's coalescing window, handed to the platform timer as leeway",
         consequence: Deadline,
     },
+    Limit {
+        id: "L-32",
+        magnitude: Count(L32_SERVER_SEARCH_HITS),
+        bounds: "messages one account's server-side search returns per query",
+        consequence: Capacity,
+    },
+    Limit {
+        id: "L-33",
+        magnitude: Bytes(L33_DIAGNOSTIC_LOG_BYTES),
+        bounds: "bytes of the local diagnostic log, across both of its segments",
+        consequence: Capacity,
+    },
+    Limit {
+        id: "L-36",
+        magnitude: Bytes(L36_RAW_SOURCE_BYTES),
+        bounds: "bytes of a message's raw source fetched for the raw view",
+        consequence: Refuse,
+    },
+    Limit {
+        id: "L-37",
+        magnitude: Count(L37_UNREACHABLE_AFTER),
+        bounds: "consecutive transport failures before an account is server unreachable",
+        consequence: Capacity,
+    },
+    Limit {
+        id: "L-38",
+        magnitude: Count(L38_PREFETCH_BODIES_PER_SYNC),
+        bounds: "bodies opportunistic prefetch fetches after one sync of one account",
+        consequence: Capacity,
+    },
+    Limit {
+        id: "L-34",
+        magnitude: Time(L34_DIAGNOSTIC_LOG_RETENTION),
+        bounds: "age beyond which a line of the local diagnostic log is deleted",
+        consequence: Deadline,
+    },
 ];
 
 /// Look a limit up by identifier.
@@ -592,11 +690,11 @@ mod tests {
 
     #[test]
     fn the_register_holds_every_identifier_the_document_owns_exactly_once() {
-        // docs/limits.md says it owns L-1 through L-31. A gap here means a bound that
+        // docs/limits.md says it owns L-1 through L-38. A gap here means a bound that
         // exists in the specification and is enforced by nothing, or the reverse.
         let ids: BTreeSet<&str> = ALL.iter().map(|l| l.id).collect();
         assert_eq!(ids.len(), ALL.len(), "an identifier appears twice");
-        for n in 1..=31 {
+        for n in 1..=38 {
             let id = format!("L-{n}");
             assert!(
                 ids.contains(id.as_str()),
@@ -605,7 +703,7 @@ mod tests {
         }
         assert_eq!(
             ALL.len(),
-            31,
+            38,
             "an identifier is here and not in docs/limits.md"
         );
     }
@@ -616,7 +714,7 @@ mod tests {
         // output contract to the attacker: the sender chooses the document's structure by
         // choosing where the cap falls.
         for id in [
-            "L-1", "L-2", "L-3", "L-4", "L-5", "L-6", "L-7", "L-8", "L-9",
+            "L-1", "L-2", "L-3", "L-4", "L-5", "L-6", "L-7", "L-8", "L-9", "L-35",
         ] {
             let l = get(id).expect("present");
             assert_eq!(

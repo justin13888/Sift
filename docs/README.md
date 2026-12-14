@@ -10,9 +10,12 @@ other way round.
 
 **An implementation now exists**, and the distinction still matters. What is built is a macOS application
 that syncs, renders and triages mail through the hardened pipeline; a command-driven harness that drives
-the same application with no window; and one provider adapter, exercised against a recorded corpus. What
-is not built is listed in [the roadmap](product/roadmap.md), and nothing below has been rewritten to
-describe what happens to exist: a requirement that is not yet met is still a requirement.
+the same application with no window; and three provider adapters — Gmail, Microsoft Graph and JMAP —
+each exercised against a recorded corpus. Generic IMAP declares its capabilities
+and does not yet speak its protocol. What is not built is listed in [the roadmap](product/roadmap.md),
+whose alpha stage says what the first build offered for installation leaves open, and nothing below
+has been rewritten to describe what happens to exist: a requirement that is not yet met is still a
+requirement.
 
 ## Reading order
 
@@ -42,7 +45,8 @@ them.
 
 - [Scope](product/scope.md) · [Platforms and distribution](product/platforms-and-distribution.md) ·
   [Platform baseline](product/platform-baseline.md) ·
-  [Reference environment](product/reference-environment.md) · [Roadmap](product/roadmap.md)
+  [Reference environment](product/reference-environment.md) ·
+  [Relevance corpus](product/relevance-corpus.md) · [Roadmap](product/roadmap.md)
 
 **Architecture** — process structure and the layers of the application.
 
@@ -120,7 +124,7 @@ contestable. A decision without its counter-argument is an assertion.
 **Open questions are not resolved by deletion.** Answering one means writing the answer into its owning
 document and striking the entry in [open questions](open-questions.md) with a pointer.
 
-**The design is settled *pending* twelve open questions, three of which are load-bearing. That is a
+**The design is settled *pending* six open questions, two of which are load-bearing. That is a
 weaker claim than settled, and the distinction between the two groups is the useful part.**
 
 The two that can still move the design: Q-10 leaves every number in this set unfalsifiable until the
@@ -130,35 +134,57 @@ usually described as a set of numbers needing measurement, but [its own entry](o
 model, which is the second document in the reading order and the thing most of the rest hangs from. A
 question that can reverse a settled structural decision is not bounded, whatever its units.
 
-Q-15 joins them for the same reason: it observes that D-27's resolved cascade depends on viewport width
-while the transform built from it does not, and one of its answers is to drop media queries from the
-cascade — which is D-27 being narrowed by a case D-27 did not consider.
+Q-14 and Q-15 were in this group for the same reason until each was answered. Q-14 asked where hostile
+image bytes are decoded, and one of its three answers was "in a separate process" — which is D-2 again,
+arrived at from the rendering side rather than the memory one; its answer is below. Q-15 observed that
+D-27's resolved cascade depended on viewport width while the transform built from it did not, and the
+answer — a body view pinned to the width the cascade resolves at — keeps D-27 whole rather than
+narrowing it.
 
-The remaining nine are bounded. Q-9 needs a number per provider and now has a rule that makes its absence
-legal in the meantime. Q-13 asks whether one feature works on one platform. Q-18 asks what the list
-endpoint's address and payload commit Sift to, given that nothing self-updates, and **Q-19 is that same
-question reaching a second endpoint** — the crash-report upload, which has a decision about its contents,
-a row in the egress table, and no address, operator, or answer about whether it ships at all. Q-20 asks
-whether one guarantee survives one sandbox, and Q-22 asks for the metric and threshold
-[D-64](build/verification.md) requires of every gate and this one lacks.
+The remaining four are bounded. Q-9 needs a number per provider and now has a rule that makes its absence
+legal in the meantime. Q-13 asks whether one feature works on one platform. Q-20 asks
+whether one guarantee survives one sandbox, and Q-22 now asks only for the threshold
+[D-64](build/verification.md) requires of every gate — its metric and derivation rule are recorded.
 
-Two of the nine are bounded in design terms and urgent in every other sense, because they are the ones
-that cannot be revisited. Q-16 asks what licence the App Store channel requires of Sift's own code; its
-deadline is the first external contribution. **Q-17 is the same deadline reached from outside** — the
-licences of the filter lists, the sender-infrastructure list and the fonts Sift bundles but does not own,
-which no contributor agreement can reach and which ship inside the binary. Neither reaches a decision, and
-shipping is what spends them. **Q-21 is the third population and the largest** — the vendored dependency
-tree, which neither a contributor agreement nor a bundled-artefact audit reaches, and where one copyleft
-crate defeats the same channel.
+Q-16 — what licence the App Store channel requires of Sift's own code — is now
+[D-113](product/platforms-and-distribution.md): the App Store channel is deferred, AGPL-3.0 is kept, and
+no contributor agreement is required. The question reopens if and when the channel is reconsidered, before
+the first external contribution it would need. Reconsidering costs nothing only while all of the copyright
+is the holder's own: each external contribution merged meanwhile is one a store build can carry only with
+its author's consent or by replacing it.
+
+Q-21 — the same channel reached from the dependency tree, the vendored crates that neither a contributor
+agreement nor a bundled-artefact audit reaches — is now answered in
+[workspace](build/workspace.md#the-licence-allowlist): the tree is audited on every change rather than
+before a release, against an allowlist that admits permissive licences and MPL-2.0 and rejects the GPL
+family, held to the App Store's bar in every build so the deferred channel's return waits on no re-audit.
+No answer about somebody else's code reaches Sift's own, which stays D-113's.
+
+Q-17 — the licences of the filter lists, the sender-infrastructure list and the fonts Sift bundles but
+does not own — was Q-16's deadline reached from outside, and is now
+[D-112](product/platforms-and-distribution.md): the copyleft public lists ship in the Cask and Flatpak
+builds and not in the App Store build, the two lists nobody publishes are written by the Sift project,
+and every font is under the Open Font License. What it leaves behind is a channel that would block less by
+default than the other two, and two lists that fall under D-113 with the rest of Sift's own code.
 
 Q-8 — the fallback join when the internet message identifier is absent or duplicated — was the fourth, and
 is now [D-44](storage/data-model.md). What it leaves behind is a risk rather than a question: R-5, that
-the headers D-44 corroborates against are assumed rather than measured to survive transit.
+the headers D-44 corroborates against survive transit. It has since been measured against a constructed
+header-transit corpus: the tuple survives every relay transformation it catalogues and diverges only
+across list redistribution; what stays open is how often the cases it does not survive occur in real mail.
 
 Q-11 — filter-list integrity, an unclosed injection path into every message body — was the first of the
 load-bearing group, and is now [D-111](rendering/content-blocking.md): every list ships in the binary and
-there is no list-update channel. What it leaves behind is R-11, now permanent for lists as for code, and
-Q-18, whose endpoint that decision does not build.
+there is no list-update channel. What it leaves behind is R-11, now permanent for lists as for code. It
+also answered Q-18, which asked what the list endpoint's address and payload would commit Sift to once
+shipped: with no endpoint, nothing is frozen, and [D-33](product/platforms-and-distribution.md) keeps the
+argument as a rule for every address a build calls, including a list endpoint anyone reinstates.
+
+Q-19 — what a permanent crash-report address would commit Sift to, given that nothing self-updates — was
+that rule's second endpoint, and is now [D-114](security/privacy.md#d-114--a-crash-report-is-a-file-the-user-sends-themselves):
+a crash report is a local file the user reads and sends themselves, so there is no endpoint, no operator,
+and no address to freeze. What it leaves behind is a project that learns about widespread crashes only
+when a user chooses to tell it.
 
 Q-14 — where hostile image bytes are decoded — was load-bearing because one of its answers was a separate
 process, which is D-2 again, arrived at from the rendering side. It is now answered inside

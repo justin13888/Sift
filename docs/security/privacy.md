@@ -1,6 +1,6 @@
 # Privacy
 
-**Owns:** D-35, NFR-22.
+**Owns:** D-35, D-114, NFR-22.
 
 ## The posture
 
@@ -27,7 +27,7 @@ The complete set of permitted outbound connections is:
 | ~~The bundled-list update source~~ | **removed by [D-111](../rendering/content-blocking.md)** — the [sender-infrastructure list](../rendering/sender-origin.md) and the bundled email filter list update with the binary | nothing |
 | Autoconfiguration discovery | **only** during interactive account setup — see below | **the domain of an address the user is adding**, to a host that is not yet their provider |
 | Remote content hosts | **only** for resources the user has explicitly allowed, and only through the [resource broker](../architecture/resource-broker.md) | that the message was opened, to the host the user allowed |
-| The crash-report endpoint | **only** on an opt-in upload of a report the user has read in full — D-35 | what the report contains, which the user has read |
+| ~~The crash-report endpoint~~ | **removed by [D-114](#d-114--a-crash-report-is-a-file-the-user-sends-themselves)** — a report is a local file the user reads and sends by their own means; Sift makes no connection for it | nothing |
 
 Anything else is a defect. In particular there is **no analytics endpoint**, and there is no path by which
 message content reaches any host other than the provider it came from.
@@ -53,7 +53,16 @@ row is once per account.
 binary and arrives through the platform channel with the rest of Sift, so no list traffic exists for a
 table row to describe. The staleness that costs is the one NFR-43 already tolerates, and D-111 records it.
 The same decision answers the integrity question this channel raised, which was
-[tracked separately](../open-questions.md) as Q-11.
+[tracked separately](../open-questions.md) as Q-11. It also removes the permanence Q-18 raised: under
+[D-33](../product/platforms-and-distribution.md#d-33--platform-channels-only-sift-never-updates-itself) a
+build keeps calling the address it shipped with for as long as it stays installed, so a list endpoint
+would have frozen its address and payload at the first release. With no endpoint, nothing is frozen, and
+the same section of D-33 states what a reinstated one would owe.
+
+**The crash-report row is struck for the same reason, and it described less.** Unlike the list rows it
+was never a design with a disclosure to remove: it named an endpoint with no address, no operator and no
+retention, which [D-114](#d-114--a-crash-report-is-a-file-the-user-sends-themselves) settles by not having
+one. Nothing about a crash crosses the network under Sift's own hand.
 
 **There is no update endpoint.** [D-33](../product/platforms-and-distribution.md) removed self-update
 entirely, so update traffic belongs to the platform's own channel and never to a Sift-initiated
@@ -69,8 +78,9 @@ disabled entirely under constrained network conditions — see
 ## D-35 — Crash reports carry no heap
 
 **Chosen:** capture stack backtraces, per-subsystem counters and build metadata. Never capture heap
-memory. Disable the operating system's own core dumps for the process, and make upload opt-in on a report
-the user can read in full first.
+memory. Disable the operating system's own core dumps for the process, and let nothing leave the machine
+except a report the user has read in full and chosen to send — which, under
+[D-114](#d-114--a-crash-report-is-a-file-the-user-sends-themselves), they send themselves.
 **Rejected:** conventional minidumps with a scrubbing pass; no crash reporting at all.
 
 **Why.** A minidump of this process contains message bodies, addresses, subjects and — despite NFR-23's
@@ -79,9 +89,36 @@ that is **unverifiable in principle**: you cannot demonstrate the absence of a t
 and NFR-23 states plainly that credentials must never be in a crash dump. A mechanism whose compliance
 cannot be shown does not satisfy a requirement written that strongly.
 
-Disabling the platform's own crash collectors matters as much as what Sift itself captures. Those
-collectors write full dumps regardless of Sift's opt-in, so leaving them enabled would mean the guarantee
-holds only for the path Sift controls.
+What the platform collects matters as much as what Sift itself captures. A platform collector records a
+crash regardless of Sift's opt-in, so one left running means the guarantee holds only for the path Sift
+controls. Every collector that can be disabled from inside the process is disabled; one that cannot is
+stated to the user as a limitation of the guarantee, never implied to be inside it.
+
+**What the platform allows, which answers [Q-20](../open-questions.md) in part.** The collectors are two
+things, and only one of them can be switched off from inside the process. The operating system's core
+dump is governed by a per-process resource limit, and lowering that limit is not an operation the macOS
+sandbox mediates: Sift lowers it to zero, hard limit included, before anything else at launch, reads the
+result back rather than assuming it, and states it in the runtime panel and in every report it writes. The
+platform's crash reporter is the other, and no application can turn it off, sandboxed or not — it runs
+outside the process and is governed by the user's own analytics settings. What it records is not under
+Sift's control and is not covered by this decision: besides backtraces and the loaded libraries it keeps
+each thread's register state, whose values can be anything the process held at that instant, and
+application-specific text copied out of the process, such as a runtime's last error message. Nothing
+establishes that it carries no heap-derived data, so this decision does not claim it; the runtime panel
+states it as the limitation it is.
+That readback is how the answer is confirmed against the sandboxed Developer ID build: the release
+candidate's panel shows it.
+
+**What Sift's own report holds.** On a fatal signal — which is also how a panic that escapes
+[D-47](../architecture/overview.md)'s catch boundaries ends, because an escaping unwind aborts — the report
+records the crashing thread's backtrace and every other thread's, the signal and faulting address, the
+version, build number and source revision, the per-subsystem live bytes the core counts, and the identifier
+and load address of every image loaded — at launch or since — which is what offline symbolication against
+the release's kept debug symbols needs. It is assembled from text prepared before the crash, from the
+stacks, and from a read of the core's counters that allocates nothing and takes no lock, and the handler
+reads nothing from the heap, which is how the absence of heap memory is a property of the writer rather
+than of a pass over its output. Another thread contributes its program counter and the return addresses
+its stack holds, and no other register: a register can hold whatever the thread was working on.
 
 **What it costs:** memory-corruption bugs and NFR-19 failures on hostile MIME are exactly the class that
 backtraces alone diagnose poorly, and they are also the class least likely to be reproducible from a user
@@ -91,6 +128,49 @@ report. This decision accepts worse post-mortem debugging on the failures that m
 surface in the product. The mitigation is that the [fidelity corpus](../product/reference-environment.md)
 and the fuzzing under NFR-40 are supposed to find these before users do — if they do not, this decision is
 what made the difference.
+
+## D-114 — A crash report is a file the user sends themselves
+
+**Chosen:** a crash writes its D-35 report to a local file in Sift's own data directory. At the next launch
+Sift says that a report exists, shows it in full, and offers to save a copy wherever the user chooses
+through the platform's own save dialog. The user sends that copy by whatever means they like. Sift keeps
+only the most recent report, so a new crash replaces an unsent one and the store is bounded by
+construction; dismissing the notice deletes it. **Sift makes no connection for a crash report**, holds no
+address for one, and ships none in any build. Where the project accepts reports is documented with the
+release, not compiled into it.
+**Rejected:** operating a crash-report endpoint; dropping crash reporting from the first release and
+keeping D-35 as the seam.
+
+**Why.** Under
+[D-33](../product/platforms-and-distribution.md#d-33--platform-channels-only-sift-never-updates-itself)
+every address a build calls is permanent, so an endpoint would have to be named, versioned and answered
+for the life of the oldest installed build, by an operator with a retention policy — none of which exists,
+and all of which would have to exist before the first release. It would also add the disclosure the list
+rows were struck for: the network address and the time a report was sent, to a host the user did not
+choose. A file needs none of it. It also makes D-35's condition literal rather than procedural: the user
+cannot send a report without holding it, so reading it in full is the path, not a promise about the path.
+Dropping reporting altogether would give up the one post-mortem signal D-35 kept, on the hostile-input
+failures where it is already weakest.
+
+The save dialog is chosen over revealing the file in place because it works the same way inside the macOS
+sandboxes [D-45](../product/platform-baseline.md) requires and under Flatpak: the platform grants access
+to the location the user picked, and Sift needs no broader file access to hand the report over. The macOS
+shell offers to show the file in Finder as well, because revealing a file in the application's own
+container needs no access it does not already have, and a tester collecting a report and the
+[NFR-55](../product/platform-baseline.md) log together wants the folder rather than one copy; the save
+dialog stays the path every shell offers. The
+retained report holds what D-35 allows and nothing else, so it adds no correspondence metadata to a data
+directory that is backed up and copied between machines.
+
+**What it costs:** reports arrive only when a user bothers to send one, so they are far fewer, skewed
+towards technical users, and cannot be counted, grouped or correlated by the project. A crash loop keeps
+only its last report, which may not be its first cause. Nothing tells the project that a build is crashing
+widely until someone says so.
+
+**Contestable because:** a project with no crash volume learns about its worst failures late, and the
+fuzzing under NFR-40 is carrying more of the load than D-35 already asked of it. Reinstating an endpoint
+reopens this decision and D-33's permanence with it: its address and payload would have to be versioned
+before the first build that calls it ships, and its row would return to the egress table.
 
 ## Queries are not retained
 
@@ -115,7 +195,8 @@ Recent queries within a session are a convenience and are not durable.
 already making to the user's own providers, so there is no detection endpoint and no beacon. A
 conventional 60-second connectivity check would have been a recurring third-party disclosure of when this
 machine is awake and roughly where — the disclosure that removed the list-update rows from this table,
-an order of magnitude more often — and permanent, for the reason [Q-18](../open-questions.md)
+an order of magnitude more often — and permanent, for the reason
+[D-33](../product/platforms-and-distribution.md#d-33--platform-channels-only-sift-never-updates-itself)
 gives about addresses a build keeps calling for years.
 
 The [debug panels](../runtime/observability.md) expose a great deal about a message and about Sift's

@@ -37,6 +37,12 @@ pub enum Scope {
     Selection,
     /// Requires an open message.
     OpenMessage,
+    /// Requires an open message whose sender D-11 attests — FR-8's durable allowance keys on
+    /// that origin, and an unattested one has nothing trustworthy to key on (#198).
+    AttestedSender,
+    /// Requires a selection of exactly one message whose thread holds more than it — D-54's
+    /// native rows (#199). A message that is its own thread has nothing to expand.
+    Thread,
 }
 
 /// Whether anything behind this boundary can actually carry an action out.
@@ -139,21 +145,18 @@ const fn mutate(id: &'static str, kind: MutationKind) -> Action {
 }
 
 /// An action the register declares and nothing can perform yet, with the reason.
+///
+/// The register holds none today — FR-9's raw source was the last (#213) — and the mechanism
+/// stays for the next action a shell is given before anything can perform it.
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "no action in the register is unperformable today")
+)]
 const fn not_yet(id: &'static str, scope: Scope, why: &'static str) -> Action {
     Action {
         id,
         scope,
         mutates: None,
-        reach: Reach::NotYet(why),
-    }
-}
-
-/// The same, for one of FR-13's intents whose gesture has no surface to supply its parameter.
-const fn mutate_not_yet(id: &'static str, kind: MutationKind, why: &'static str) -> Action {
-    Action {
-        id,
-        scope: Scope::Selection,
-        mutates: Some(kind),
         reach: Reach::NotYet(why),
     }
 }
@@ -167,15 +170,10 @@ pub const ACTIONS: &[Action] = &[
         "message.permanently-delete",
         MutationKind::PermanentlyDelete,
     ),
-    // **The parameter has nowhere to come from, for either shell.** A tag is a string a
-    // person types; a folder is one of a set, and no folder crosses this boundary — sync
-    // discovers them into the store and nothing lists them back. So this is the layer's gap
-    // rather than a missing picker, and it is absent until the folder list exists.
-    mutate_not_yet(
-        "message.move-to-folder",
-        MutationKind::MoveTo,
-        "no folder crosses this boundary yet, so there is no destination to move to",
-    ),
+    // The destination is the gesture's parameter: a folder is one of a set, and the set
+    // crosses the boundary as `sift_folders` (#196), so a shell offers a picker over it. The
+    // folder must be one of the message's own account's — the gesture refuses the rest.
+    mutate("message.move-to-folder", MutationKind::MoveTo),
     mutate("message.flag", MutationKind::Flag),
     mutate("message.mark-read", MutationKind::MarkRead),
     mutate("message.mark-unread", MutationKind::MarkUnread),
@@ -190,53 +188,34 @@ pub const ACTIONS: &[Action] = &[
     act("read.previous-message", Scope::Window),
     act("read.next-unread", Scope::Window),
     act("read.previous-unread", Scope::Window),
-    not_yet(
-        "read.expand-thread",
-        Scope::Selection,
-        "the list presents no threads to expand — D-54's native rows are not built yet",
-    ),
-    not_yet(
-        "read.collapse-thread",
-        Scope::Selection,
-        "the list presents no threads to collapse — D-54's native rows are not built yet",
-    ),
-    not_yet(
-        "read.show-plain-text",
-        Scope::OpenMessage,
-        "the pipeline offers one rendering across this boundary, and it is the sanitized one",
-    ),
-    not_yet(
-        "read.show-raw-source",
-        Scope::OpenMessage,
-        "a raw payload never crosses this boundary; FR-33's debug view is what shows the stages",
-    ),
+    // D-54's native rows (#199): the shell lists the thread's members beneath its row
+    // through `sift_thread_rows`, and whether a thread is open is the shell's own state.
+    act("read.expand-thread", Scope::Thread),
+    act("read.collapse-thread", Scope::Thread),
+    // FR-9's two views, each drawn natively rather than through the body view. The plain-text
+    // view crosses as `sift_document_text`, the sanitized tree's text; the raw source as
+    // `sift_request_source`, D-126's one whole-message fetch, made only on this request.
+    act("read.show-plain-text", Scope::OpenMessage),
+    act("read.show-raw-source", Scope::OpenMessage),
     act("read.toggle-dark-transform", Scope::OpenMessage),
-    not_yet(
+    // FR-8's durable allowance, offered exactly where the blocked-content bar offers its own
+    // button: an open message whose stored authentication results attest the sender (#198).
+    // Absent otherwise, per D-98, because there is no sender to record the choice against.
+    act(
         "read.allow-remote-content-for-sender",
-        Scope::OpenMessage,
-        "the sender's origin is not attested, so there is no sender to record the choice against",
+        Scope::AttestedSender,
     ),
-    not_yet(
-        "read.find-in-message",
-        Scope::OpenMessage,
-        "finding inside a body needs a search surface the reader does not have, and the body \
-         view runs no script that could provide one",
-    ),
+    // D-116: the engine's own find, driven from a native field in the reader. It needs no
+    // script, which D-50 forbids in the body view, and no intent — nothing is mutated.
+    act("read.find-in-message", Scope::OpenMessage),
     // FR-41. These hand off to the platform's mail handler and construct nothing.
     act("read.reply", Scope::OpenMessage),
     act("read.reply-all", Scope::OpenMessage),
     act("read.forward", Scope::OpenMessage),
-    // Navigation.
-    not_yet(
-        "navigate.next-folder",
-        Scope::Window,
-        "no folder crosses this boundary yet — sync discovers them and nothing lists them",
-    ),
-    not_yet(
-        "navigate.previous-folder",
-        Scope::Window,
-        "no folder crosses this boundary yet — sync discovers them and nothing lists them",
-    ),
+    // Navigation. Stepping between folders moves a window's sidebar over the folders
+    // `sift_folders` lists (#196) — the shell's own work, like stepping between accounts.
+    act("navigate.next-folder", Scope::Window),
+    act("navigate.previous-folder", Scope::Window),
     act("navigate.next-account", Scope::Window),
     act("navigate.previous-account", Scope::Window),
     act("navigate.unified-inbox", Scope::Window),
@@ -248,11 +227,9 @@ pub const ACTIONS: &[Action] = &[
     act("search.begin", Scope::Window),
     act("search.clear", Scope::Window),
     act("search.narrow-to-account", Scope::Window),
-    not_yet(
-        "search.narrow-to-folder",
-        Scope::Window,
-        "no folder crosses this boundary yet, so there is nothing to narrow to",
-    ),
+    // A scope rather than a query term, like the account: the search entry points take the
+    // folder a window is looking at (#196).
+    act("search.narrow-to-folder", Scope::Window),
     // Application.
     act("app.new-window", Scope::Application),
     act("app.close-window", Scope::Window),
@@ -260,6 +237,11 @@ pub const ACTIONS: &[Action] = &[
     act("app.pause-sync", Scope::Application),
     act("app.resume-sync", Scope::Application),
     act("app.add-account", Scope::Application),
+    // FR-4. **Not a mutation in D-98's sense**, which is why it carries no intent: it changes
+    // nothing in any mailbox. It erases what this installation holds, and the queue that every
+    // mailbox change passes through is one of the things it erases. The shell confirms, stating
+    // what is lost, and then crosses through `sift_request_forget_account` by identity.
+    act("app.remove-account", Scope::Application),
     act("app.open-settings", Scope::Application),
     act("app.open-message-debug-view", Scope::OpenMessage),
     act("app.open-runtime-panel", Scope::Application),
@@ -272,7 +254,12 @@ pub const ACTIONS: &[Action] = &[
 #[derive(Debug, Clone, Copy)]
 pub struct Context<'a> {
     pub selection_len: usize,
+    /// Whether the selection is exactly one message whose thread holds more than it.
+    pub selection_is_thread: bool,
     pub has_open_message: bool,
+    /// Whether the open message's sender is attested, so FR-8's durable allowance has an
+    /// origin to key on. False wherever no message is open.
+    pub open_sender_attested: bool,
     pub has_window: bool,
     /// The **intersection** of the capabilities of every account in the selection.
     ///
@@ -300,6 +287,8 @@ impl Action {
             Scope::Window => ctx.has_window,
             Scope::Selection => ctx.selection_len > 0,
             Scope::OpenMessage => ctx.has_open_message,
+            Scope::AttestedSender => ctx.has_open_message && ctx.open_sender_attested,
+            Scope::Thread => ctx.selection_is_thread,
         };
         if !scope_ok {
             return false;
@@ -328,8 +317,9 @@ pub fn palette(ctx: &Context<'_>) -> Vec<&'static Action> {
 mod tests {
     use super::*;
     use sift_provider::capability::{
-        ArchiveSemantics, DeltaMechanism, IdStability, JunkReporting, LocationCardinality,
-        Magnitude, PushMechanism, SnippetSource, TagSupport, ThreadOperations, TrashSemantics,
+        ArchiveSemantics, AuthenticationVerdict, DeltaMechanism, IdStability, JunkReporting,
+        LocationCardinality, Magnitude, PushMechanism, SnippetSource, TagSupport, ThreadOperations,
+        TrashSemantics,
     };
     use std::collections::BTreeSet;
 
@@ -345,10 +335,11 @@ mod tests {
             delta: DeltaMechanism::FullScan,
             push: PushMechanism::PollOnly,
             id_stability: IdStability::StablePerFolder,
-            server_search: true,
+            server_search: sift_provider::capability::ServerSearch::ALL,
             max_batch_size: Magnitude::Unknown,
             request_budget: Magnitude::Unknown,
             snippet_source: SnippetSource::ClientDerived,
+            authentication_verdict: AuthenticationVerdict::WithEnvelope,
             unrecognised: Vec::new(),
         }
     }
@@ -356,7 +347,9 @@ mod tests {
     fn full<'a>(c: &'a Capabilities) -> Context<'a> {
         Context {
             selection_len: 1,
+            selection_is_thread: true,
             has_open_message: true,
+            open_sender_attested: true,
             has_window: true,
             capabilities: Some(c),
         }
@@ -441,7 +434,9 @@ mod tests {
         let c = caps(TagSupport::ReadWrite, JunkReporting::NativeReport);
         let empty = Context {
             selection_len: 0,
+            selection_is_thread: false,
             has_open_message: false,
+            open_sender_attested: false,
             has_window: true,
             capabilities: Some(&c),
         };
@@ -454,10 +449,14 @@ mod tests {
     #[test]
     fn application_actions_work_with_no_window_open() {
         // Sift is resident with nothing on screen. Quitting, pausing and adding an account
-        // all have to work in that state — FR-25's whole distinction depends on it.
+        // all have to work in that state — FR-25's whole distinction depends on it. So does
+        // removing one: FR-2's re-authentication alert arrives with no window open, and it is
+        // one of the places removal is offered.
         let nothing = Context {
             selection_len: 0,
+            selection_is_thread: false,
             has_open_message: false,
+            open_sender_attested: false,
             has_window: false,
             capabilities: None,
         };
@@ -465,6 +464,7 @@ mod tests {
             "app.quit",
             "app.pause-sync",
             "app.add-account",
+            "app.remove-account",
             "app.command-palette",
         ] {
             assert!(
@@ -481,7 +481,9 @@ mod tests {
         // action that writes must not be offered.
         let unknown = Context {
             selection_len: 1,
+            selection_is_thread: true,
             has_open_message: true,
+            open_sender_attested: true,
             has_window: true,
             capabilities: None,
         };
@@ -495,30 +497,135 @@ mod tests {
     }
 
     #[test]
+    fn find_in_message_is_offered_exactly_when_a_message_is_open() {
+        // D-116 answered the P0 spike with the engine's own find, so FR-24's keyboard route to
+        // finding text is a real action rather than one carried as not-yet.
+        let find = by_id("read.find-in-message").expect("in the register");
+        assert_eq!(find.reach, Reach::Now);
+        assert_eq!(find.mutates, None, "finding text mutates nothing");
+        let open = Context {
+            selection_len: 1,
+            selection_is_thread: true,
+            has_open_message: true,
+            open_sender_attested: true,
+            has_window: true,
+            capabilities: None,
+        };
+        let closed = Context {
+            has_open_message: false,
+            open_sender_attested: false,
+            ..open
+        };
+        assert!(find.is_available(&open));
+        assert!(!find.is_available(&closed), "there is nothing to find in");
+    }
+
+    #[test]
+    fn show_plain_text_is_offered_exactly_when_a_message_is_open() {
+        // FR-9: the plain-text view reads the open document's text through
+        // `sift_document_text`, so it is reachable wherever a message is open and nowhere else.
+        let plain = by_id("read.show-plain-text").expect("in the register");
+        assert_eq!(plain.reach, Reach::Now);
+        assert_eq!(plain.mutates, None, "showing a view mutates nothing");
+        let open = Context {
+            selection_len: 1,
+            selection_is_thread: false,
+            has_open_message: true,
+            open_sender_attested: true,
+            has_window: true,
+            capabilities: None,
+        };
+        let closed = Context {
+            has_open_message: false,
+            open_sender_attested: false,
+            ..open
+        };
+        assert!(plain.is_available(&open));
+        assert!(!plain.is_available(&closed), "there is no message to show");
+    }
+
+    #[test]
+    fn show_raw_source_is_offered_exactly_when_a_message_is_open() {
+        // FR-9 and D-126: the raw view fetches the open message's source through
+        // `sift_request_source`, so it is reachable wherever a message is open and nowhere else.
+        let raw = by_id("read.show-raw-source").expect("in the register");
+        assert_eq!(raw.reach, Reach::Now);
+        assert_eq!(raw.mutates, None, "showing a view mutates nothing");
+        let open = Context {
+            selection_len: 1,
+            selection_is_thread: false,
+            has_open_message: true,
+            open_sender_attested: false,
+            has_window: true,
+            capabilities: None,
+        };
+        let closed = Context {
+            has_open_message: false,
+            ..open
+        };
+        assert!(raw.is_available(&open));
+        assert!(!raw.is_available(&closed), "there is no message to show");
+    }
+
+    #[test]
+    fn always_allow_from_sender_is_offered_exactly_when_the_open_sender_is_attested() {
+        // #198, FR-8: the durable allowance keys on an attested origin, so the menu item is
+        // absent — not greyed, D-98 — wherever the bar's own button is absent.
+        let allow = by_id("read.allow-remote-content-for-sender").expect("in the register");
+        assert_eq!(allow.reach, Reach::Now);
+        assert_eq!(
+            allow.mutates, None,
+            "an allowance is not a mailbox mutation"
+        );
+        let attested = Context {
+            selection_len: 1,
+            selection_is_thread: false,
+            has_open_message: true,
+            open_sender_attested: true,
+            has_window: true,
+            capabilities: None,
+        };
+        let unattested = Context {
+            open_sender_attested: false,
+            ..attested
+        };
+        // A stale bit with no message open still offers nothing.
+        let closed = Context {
+            has_open_message: false,
+            ..attested
+        };
+        assert!(allow.is_available(&attested));
+        assert!(
+            !allow.is_available(&unattested),
+            "nothing to key the allowance on"
+        );
+        assert!(!allow.is_available(&closed), "there is no open message");
+    }
+
+    #[test]
     fn an_action_nothing_can_perform_is_absent_whatever_the_account_declares() {
         // D-98's rule is that an unavailable action is absent rather than greyed, and until
         // `Reach` existed the mechanism could only express scope and capability — so an action
         // no shell could carry out was offered everywhere and did nothing when pressed.
         let everything = Context {
             selection_len: 1,
+            selection_is_thread: true,
             has_open_message: true,
+            open_sender_attested: true,
             has_window: true,
             capabilities: None,
         };
-        for id in [
-            "read.show-raw-source",
-            "read.find-in-message",
-            "navigate.next-folder",
-            "search.narrow-to-folder",
-        ] {
-            let action = by_id(id).expect("in the register");
-            assert!(
-                matches!(action.reach, Reach::NotYet(_)),
-                "`{id}` should carry the reason it cannot be performed"
+        // The register holds no such action today, so one is declared here the way the
+        // register would declare it.
+        {
+            let action = not_yet(
+                "read.something-unperformable",
+                Scope::OpenMessage,
+                "nothing in any shell can perform this yet",
             );
             assert!(
                 !action.is_available(&everything),
-                "`{id}` is offered in a context that satisfies its scope"
+                "an unperformable action is offered in a context that satisfies its scope"
             );
         }
         // And the reason is a sentence rather than an empty marker: it is what a person
@@ -531,6 +638,51 @@ mod tests {
                     action.id
                 );
             }
+        }
+    }
+
+    #[test]
+    fn the_not_yet_set_is_exactly_the_one_the_qa_checklist_and_release_notes_name() {
+        // `packaging/QA_CHECKLIST.md` (READ-3, READ-7) and the release
+        // notes' known limitation tell a tester which menu items never appear, citing the issue
+        // that tracks each. An action that becomes reachable — or one newly declared not yet —
+        // fails here, which is the prompt to correct those rows in the same change.
+        let not_yet: BTreeSet<&str> = ACTIONS
+            .iter()
+            .filter(|a| matches!(a.reach, Reach::NotYet(_)))
+            .map(|a| a.id)
+            .collect();
+        // Empty since FR-9's raw source became reachable (#213): every menu item a tester is
+        // told about appears.
+        let expected: BTreeSet<&str> = BTreeSet::new();
+        assert_eq!(not_yet, expected);
+    }
+
+    #[test]
+    fn the_thread_gestures_are_offered_exactly_when_the_selection_is_a_thread() {
+        // D-54's native rows (#199). A selection of a message that is its own thread, or of
+        // several, has nothing to expand into and no one place to put it.
+        let thread = Context {
+            selection_len: 1,
+            selection_is_thread: true,
+            has_open_message: false,
+            open_sender_attested: false,
+            has_window: true,
+            capabilities: None,
+        };
+        let lone = Context {
+            selection_is_thread: false,
+            ..thread
+        };
+        for id in ["read.expand-thread", "read.collapse-thread"] {
+            let action = by_id(id).expect("in the register");
+            assert_eq!(action.reach, Reach::Now, "`{id}` is reachable");
+            assert_eq!(action.mutates, None, "showing a thread mutates nothing");
+            assert!(action.is_available(&thread), "`{id}` hidden over a thread");
+            assert!(
+                !action.is_available(&lone),
+                "`{id}` offered over a lone message"
+            );
         }
     }
 

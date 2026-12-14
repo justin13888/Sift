@@ -13,9 +13,10 @@
 //! 1. **A public client with PKCE and no embedded secret.** In
 //!    [`sift_provider::oauth`], because the request bodies are built there and a reviewer
 //!    checking for a client secret should have one place to look.
-//! 2. **A permanent minimum scope set with no send or compose scope ever requested.**
-//!    Declared by the adapter, and checked here by [`begin`] before the user is sent
-//!    anywhere.
+//! 2. **A permanent minimum scope set, with none requested for sending and none wider than
+//!    the minimum.** Declared by the adapter, and checked here by [`begin`] before the user
+//!    is sent anywhere. Where the minimum itself can send, the adapter's committed endpoint
+//!    list is the check instead.
 //! 3. **Single-flight refresh per account.** [`Broker::refresh`], over
 //!    [`SingleFlight`](crate::refresh::SingleFlight).
 //! 4. **Write before use, retaining the previous pair.** [`Broker::store_pair`], and the
@@ -41,11 +42,13 @@ pub enum AuthError {
     /// Checked **before** a flow starts, per D-36 — discovering it afterwards means the user
     /// has already been sent to a browser and returned to nothing.
     NoCallbackRegistration,
-    /// The profile asks for a scope that would authorize sending.
+    /// The profile asks for a scope named for sending, or one the adapter declared as adding
+    /// a submission path over the minimum.
     ///
-    /// The no-send constraint, where a reviewer can check it against an authorization
-    /// screen. This refuses to *begin*: a granted submission capability is an outbound
-    /// message path whether or not any code calls it.
+    /// D-88's check against scopes wider than the minimum for read, search and FR-13. This
+    /// refuses to *begin*: a granted submission capability beyond the minimum is an outbound
+    /// message path whether or not any code calls it. It does not prove the grant cannot
+    /// send; where the minimum itself can, no-send rests on the adapter's endpoint list.
     ScopeWouldAuthorizeSending,
     /// The callback matched no flow in progress.
     ///
@@ -113,7 +116,54 @@ fn classify_transport(error: &TransportError) -> FailureKind {
     match error {
         TransportError::Throttled { .. } => FailureKind::Throttled,
         TransportError::Unknown => FailureKind::Timeout,
+        TransportError::ServerError { .. } => FailureKind::ServerError,
         _ => FailureKind::Transport,
+    }
+}
+
+/// What revoking a grant at the provider came to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Revoked {
+    /// The provider accepted the revocation.
+    Accepted,
+    /// The profile declares no revocation endpoint, so nothing was sent. Not a failure: some
+    /// platforms offer a public client no way to revoke its own grant, and FR-4's erasure is
+    /// local and complete without it.
+    NoEndpoint,
+}
+
+/// FR-4's best-effort revocation of a grant at the provider — **after** local erasure, and
+/// never in its way.
+///
+/// A free function rather than a broker method, because by the time it runs the credential
+/// store holds nothing for the account: the token was read out before the erasure, and this is
+/// the one use it is put to. `transport` is bound to the revocation endpoint's host by the
+/// caller, as it is for a refresh.
+///
+/// # Errors
+/// [`AuthError::Failed`] where the request did not reach the provider or the provider refused
+/// it. The caller reports it and does nothing else — the account is already gone here.
+pub fn revoke<T: Transport>(
+    transport: &mut T,
+    profile: &OAuthProfile,
+    token: &str,
+) -> Result<Revoked, AuthError> {
+    let Some(endpoint) = &profile.revoke else {
+        return Ok(Revoked::NoEndpoint);
+    };
+    let body = oauth::revoke_body(token);
+    let request = Request::new("POST", &endpoint.path)
+        .header("content-type", "application/x-www-form-urlencoded")
+        .body(body.as_bytes());
+    match transport.exchange(&request) {
+        // RFC 7009 §2.2: 200 whether or not the token was valid, so a token the provider had
+        // already invalidated is a success rather than something to retry.
+        Ok(response) if (200..300).contains(&response.status) => Ok(Revoked::Accepted),
+        Ok(response) => Err(AuthError::Failed(classify(&oauth::read_token_answer(
+            response.status,
+            &response.body,
+        )))),
+        Err(e) => Err(AuthError::Failed(classify_transport(&e))),
     }
 }
 
@@ -199,9 +249,12 @@ impl<S: CredentialStore> Broker<S> {
 
     /// Complete an authorization from the address the system handed back.
     ///
+    /// [`Broker::begin_complete`], [`Completing::exchange`] and [`Completing::finish`] in one
+    /// call, for a caller with nothing to let go of while the token endpoint answers.
+    ///
     /// # Errors
     /// See [`AuthError`].
-    pub fn complete<T: Transport>(
+    pub fn complete<T: Transport + ?Sized>(
         &mut self,
         transport: &mut T,
         registration: &Registration,
@@ -209,7 +262,28 @@ impl<S: CredentialStore> Broker<S> {
         callback: &str,
         now_millis: u64,
     ) -> Result<Pair, AuthError> {
-        let profile = &registration.profile;
+        let completing = self.begin_complete(registration, callback, now_millis)?;
+        let answer = completing.exchange(transport);
+        completing.finish(&self.store, account, answer)
+    }
+
+    /// The first of a completion's three steps: match the callback to its flow, spend the
+    /// flow, and build the request that redeems its code (#271).
+    ///
+    /// **Split so the round trip and the credential store's writes can run with nothing else
+    /// held** (D-122): only this step touches the broker, and it touches no network and no
+    /// store. A callback that matches no flow, or that carries the user's refusal, ends here
+    /// with nothing sent.
+    ///
+    /// # Errors
+    /// [`AuthError::NoSuchFlow`] where the callback matches no flow in progress or carries no
+    /// code, and [`AuthError::Declined`] where it carries a refusal.
+    pub fn begin_complete(
+        &mut self,
+        registration: &Registration,
+        callback: &str,
+        now_millis: u64,
+    ) -> Result<Completing, AuthError> {
         let state = oauth::callback_parameter(callback, "state").ok_or(AuthError::NoSuchFlow)?;
         let flow = self
             .flows
@@ -229,21 +303,10 @@ impl<S: CredentialStore> Broker<S> {
             &code,
             &flow.verifier,
         );
-        let answer = self.post_token(transport, profile, body.as_bytes())?;
-        let TokenAnswer::Granted(grant) = answer else {
-            return Err(AuthError::Failed(classify(&answer)));
-        };
-        if !granted_covers(&profile.scopes, grant.scope.as_deref()) {
-            return Err(AuthError::NarrowerThanAsked {
-                granted: grant.scope.unwrap_or_default(),
-            });
-        }
-        let pair = Pair {
-            access: grant.access,
-            refresh: grant.refresh.unwrap_or_default(),
-        };
-        self.store_pair(account, &pair)?;
-        Ok(pair)
+        Ok(Completing {
+            profile: registration.profile.clone(),
+            body,
+        })
     }
 
     /// The pair to present, read from the store.
@@ -251,59 +314,90 @@ impl<S: CredentialStore> Broker<S> {
     /// # Errors
     /// See [`AuthError`].
     pub fn usable(&self, account: AccountId) -> Result<Pair, AuthError> {
-        let access = self
-            .store
-            .read(account, Item::Access)
-            .or_else(|_| self.store.read(account, Item::SupersededAccess))?;
-        let refresh = self
-            .store
-            .read(account, Item::Refresh)
-            .or_else(|_| self.store.read(account, Item::SupersededRefresh))?;
-        Ok(Pair { access, refresh })
+        usable(&self.store, account)
     }
 
     /// Refresh an account's pair — D-88's third and fourth points together.
     ///
+    /// [`Broker::begin_refresh`], [`Refreshing::exchange`] and [`Broker::finish_refresh`] in
+    /// one call, for a caller with nothing to let go of while the token endpoint answers.
+    ///
     /// # Errors
     /// See [`AuthError`].
-    pub fn refresh<T: Transport>(
+    pub fn refresh<T: Transport + ?Sized>(
         &mut self,
         transport: &mut T,
         registration: &Registration,
         account: AccountId,
     ) -> Result<Pair, AuthError> {
+        let refreshing = self.begin_refresh(registration, account)?;
+        let answer = refreshing.exchange(transport);
+        self.finish_refresh(refreshing, answer)
+    }
+
+    /// The first of a refresh's three steps: take the account's single-flight slot and read
+    /// the refresh token to present.
+    ///
+    /// **Split so the round trip can run with nothing else held** (D-122): the store work is
+    /// here and in [`Broker::finish_refresh`], and only [`Refreshing::exchange`] reaches the
+    /// network. The slot is held from here until `finish_refresh` is given the answer, so a
+    /// second refresh of the account in between is refused rather than sent — D-88's third
+    /// point, which a rotating provider punishes by invalidating the grant.
+    ///
+    /// # Errors
+    /// [`AuthError::Failed`] with a transient kind where a refresh of this account is already
+    /// out; and anything reading the held pair can answer.
+    pub fn begin_refresh(
+        &mut self,
+        registration: &Registration,
+        account: AccountId,
+    ) -> Result<Refreshing, AuthError> {
         // Concurrent refusals otherwise produce concurrent refreshes, and against a provider
         // that rotates refresh tokens the second presents a spent token and the grant is
         // invalidated. "The uncoordinated implementation logs the user out by trying too
         // hard."
-        if !self.in_flight.begin(account.as_u128()) {
+        if !self.claim_refresh(account) {
             return Err(AuthError::Failed(FailureKind::Transport));
         }
-        let outcome = self.refresh_inner(transport, registration, account);
-        self.in_flight.finish(account.as_u128());
-        outcome
+        match Refreshing::prepare(&self.store, registration, account) {
+            Ok(refreshing) => Ok(refreshing),
+            Err(e) => {
+                self.release_refresh(account);
+                Err(e)
+            }
+        }
     }
 
-    fn refresh_inner<T: Transport>(
+    /// Take the account's single-flight slot, or answer `false` where a refresh of it is
+    /// already out — D-88's third point, without reading anything.
+    ///
+    /// For a caller that reads the held pair and stores the new one with the broker let go of
+    /// (#271): it claims here, prepares with [`Refreshing::prepare`], settles with
+    /// [`Refreshing::settle`], and gives the slot back with [`Broker::release_refresh`]
+    /// whatever came of it.
+    pub fn claim_refresh(&mut self, account: AccountId) -> bool {
+        self.in_flight.begin(account.as_u128())
+    }
+
+    /// Give back the slot [`Broker::claim_refresh`] took.
+    pub fn release_refresh(&mut self, account: AccountId) {
+        self.in_flight.finish(account.as_u128());
+    }
+
+    /// The last of a refresh's three steps: store what was granted, before anything uses it,
+    /// and give the account's single-flight slot back whatever the answer was.
+    ///
+    /// # Errors
+    /// See [`AuthError`]. Only [`FailureKind::ProviderDeniedTheGrant`] is non-transient.
+    pub fn finish_refresh(
         &mut self,
-        transport: &mut T,
-        registration: &Registration,
-        account: AccountId,
+        refreshing: Refreshing,
+        answer: Result<TokenAnswer, AuthError>,
     ) -> Result<Pair, AuthError> {
-        let held = self.usable(account)?;
-        let body = refresh_body(&registration.client_id, &held.refresh);
-        let answer = self.post_token(transport, &registration.profile, body.as_bytes())?;
-        let TokenAnswer::Granted(grant) = answer else {
-            return Err(AuthError::Failed(classify(&answer)));
-        };
-        let pair = Pair {
-            access: grant.access,
-            // A provider that does not rotate returns no new refresh token, and the one
-            // held is still good. Treating the absence as a loss would break the account.
-            refresh: grant.refresh.unwrap_or(held.refresh),
-        };
-        self.store_pair(account, &pair)?;
-        Ok(pair)
+        let account = refreshing.account;
+        let outcome = refreshing.settle(&self.store, answer);
+        self.release_refresh(account);
+        outcome
     }
 
     /// D-88's fourth point: **the write precedes the use, and the previous pair is kept.**
@@ -316,17 +410,7 @@ impl<S: CredentialStore> Broker<S> {
     /// # Errors
     /// [`AuthError::Store`] where the credential store refused.
     pub fn store_pair(&self, account: AccountId, pair: &Pair) -> Result<(), AuthError> {
-        if let Ok(previous) = self.store.read(account, Item::Access) {
-            self.store
-                .write(account, Item::SupersededAccess, &previous)?;
-        }
-        if let Ok(previous) = self.store.read(account, Item::Refresh) {
-            self.store
-                .write(account, Item::SupersededRefresh, &previous)?;
-        }
-        self.store.write(account, Item::Access, &pair.access)?;
-        self.store.write(account, Item::Refresh, &pair.refresh)?;
-        Ok(())
+        store_pair(&self.store, account, pair)
     }
 
     /// The new pair completed a request. The old one can go.
@@ -347,21 +431,221 @@ impl<S: CredentialStore> Broker<S> {
         self.store.erase(account)?;
         Ok(())
     }
+}
 
-    fn post_token<T: Transport>(
+/// A refresh begun by [`Broker::begin_refresh`] and not yet finished: the request to send, and
+/// the account whose single-flight slot it holds.
+///
+/// **Holds the refresh token**, because the request body is made of it — so it has no
+/// `Debug` that prints it, and lives only for the one round trip.
+pub struct Refreshing {
+    account: AccountId,
+    profile: OAuthProfile,
+    body: String,
+    held_refresh: String,
+}
+
+impl core::fmt::Debug for Refreshing {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("Refreshing")
+            .field("account", &self.account)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Refreshing {
+    /// The host the token endpoint is on, which the caller binds a transport to.
+    #[must_use]
+    pub fn host(&self) -> &str {
+        &self.profile.token.host
+    }
+
+    /// The middle step, and the only one that reaches the network: present the refresh token
+    /// to the token endpoint. Needs nothing from the broker, so nothing need be held across it.
+    ///
+    /// # Errors
+    /// [`AuthError::Failed`] where the request did not reach the provider; what the provider
+    /// answered is read by [`Broker::finish_refresh`].
+    pub fn exchange<T: Transport + ?Sized>(
         &self,
         transport: &mut T,
-        profile: &OAuthProfile,
-        body: &[u8],
     ) -> Result<TokenAnswer, AuthError> {
-        let request = Request::new("POST", &profile.token.path)
-            .header("content-type", "application/x-www-form-urlencoded")
-            .header("accept", "application/json")
-            .body(body);
-        match transport.exchange(&request) {
-            Ok(response) => Ok(oauth::read_token_answer(response.status, &response.body)),
-            Err(e) => Err(AuthError::Failed(classify_transport(&e))),
+        post_token(transport, &self.profile, self.body.as_bytes())
+    }
+}
+
+impl Refreshing {
+    /// Read the pair a refresh presents, for an account whose slot the caller has claimed —
+    /// the store's half of [`Broker::begin_refresh`], which a caller can make with the broker
+    /// let go of (#271).
+    ///
+    /// # Errors
+    /// Anything reading the held pair can answer.
+    pub fn prepare<S: CredentialStore + ?Sized>(
+        store: &S,
+        registration: &Registration,
+        account: AccountId,
+    ) -> Result<Self, AuthError> {
+        let held = usable(store, account)?;
+        Ok(Self {
+            account,
+            profile: registration.profile.clone(),
+            body: refresh_body(&registration.client_id, &held.refresh),
+            held_refresh: held.refresh,
+        })
+    }
+
+    /// Store what was granted, before anything uses it — the store's half of
+    /// [`Broker::finish_refresh`]. It does not give the slot back; the caller does.
+    ///
+    /// # Errors
+    /// See [`AuthError`]. Only [`FailureKind::ProviderDeniedTheGrant`] is non-transient.
+    pub fn settle<S: CredentialStore + ?Sized>(
+        self,
+        store: &S,
+        answer: Result<TokenAnswer, AuthError>,
+    ) -> Result<Pair, AuthError> {
+        let Self {
+            account,
+            held_refresh,
+            ..
+        } = self;
+        answer.and_then(|answer| {
+            let TokenAnswer::Granted(grant) = answer else {
+                return Err(AuthError::Failed(classify(&answer)));
+            };
+            let pair = Pair {
+                access: grant.access,
+                // A provider that does not rotate returns no new refresh token, and the one
+                // held is still good. Treating the absence as a loss would break the account.
+                refresh: grant.refresh.unwrap_or(held_refresh),
+            };
+            store_pair(store, account, &pair)?;
+            Ok(pair)
+        })
+    }
+}
+
+/// An authorization begun by [`Broker::begin_complete`] and not yet finished: the request
+/// that redeems the callback's code.
+///
+/// **Holds the code and the PKCE verifier**, because the request body is made of them — so it
+/// has no `Debug` that prints them, and lives only for the one round trip.
+pub struct Completing {
+    profile: OAuthProfile,
+    body: String,
+}
+
+impl core::fmt::Debug for Completing {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("Completing").finish_non_exhaustive()
+    }
+}
+
+impl Completing {
+    /// The host the token endpoint is on, which the caller binds a transport to.
+    #[must_use]
+    pub fn host(&self) -> &str {
+        &self.profile.token.host
+    }
+
+    /// The middle step, and the only one that reaches the network: redeem the code at the
+    /// token endpoint. Needs nothing from the broker, so nothing need be held across it.
+    ///
+    /// # Errors
+    /// [`AuthError::Failed`] where the request did not reach the provider; what the provider
+    /// answered is read by [`Completing::finish`].
+    pub fn exchange<T: Transport + ?Sized>(
+        &self,
+        transport: &mut T,
+    ) -> Result<TokenAnswer, AuthError> {
+        post_token(transport, &self.profile, self.body.as_bytes())
+    }
+
+    /// The last step: refuse a grant narrower than was asked for, and store the pair under
+    /// `account` before anything uses it (D-88's fourth point).
+    ///
+    /// # Errors
+    /// See [`AuthError`].
+    pub fn finish<S: CredentialStore + ?Sized>(
+        self,
+        store: &S,
+        account: AccountId,
+        answer: Result<TokenAnswer, AuthError>,
+    ) -> Result<Pair, AuthError> {
+        let answer = answer?;
+        let TokenAnswer::Granted(grant) = answer else {
+            return Err(AuthError::Failed(classify(&answer)));
+        };
+        if !granted_covers(&self.profile.scopes, grant.scope.as_deref()) {
+            return Err(AuthError::NarrowerThanAsked {
+                granted: grant.scope.unwrap_or_default(),
+            });
         }
+        let pair = Pair {
+            access: grant.access,
+            refresh: grant.refresh.unwrap_or_default(),
+        };
+        store_pair(store, account, &pair)?;
+        Ok(pair)
+    }
+}
+
+/// The pair to present, read from `store` — [`Broker::usable`] for a caller holding the
+/// store and not the broker (#271).
+///
+/// # Errors
+/// See [`AuthError`].
+pub fn usable<S: CredentialStore + ?Sized>(
+    store: &S,
+    account: AccountId,
+) -> Result<Pair, AuthError> {
+    let access = store
+        .read(account, Item::Access)
+        .or_else(|_| store.read(account, Item::SupersededAccess))?;
+    let refresh = store
+        .read(account, Item::Refresh)
+        .or_else(|_| store.read(account, Item::SupersededRefresh))?;
+    Ok(Pair { access, refresh })
+}
+
+/// D-88's fourth point: **the write precedes the use, and the previous pair is kept.**
+///
+/// The failure it prevents is total. Against a provider that rotates refresh tokens, a crash
+/// between receiving a new pair and successfully using it would leave the account with a
+/// token the provider has already invalidated and no way back — the user's only recovery
+/// being to re-add the account.
+///
+/// # Errors
+/// [`AuthError::Store`] where the credential store refused.
+pub fn store_pair<S: CredentialStore + ?Sized>(
+    store: &S,
+    account: AccountId,
+    pair: &Pair,
+) -> Result<(), AuthError> {
+    if let Ok(previous) = store.read(account, Item::Access) {
+        store.write(account, Item::SupersededAccess, &previous)?;
+    }
+    if let Ok(previous) = store.read(account, Item::Refresh) {
+        store.write(account, Item::SupersededRefresh, &previous)?;
+    }
+    store.write(account, Item::Access, &pair.access)?;
+    store.write(account, Item::Refresh, &pair.refresh)?;
+    Ok(())
+}
+
+fn post_token<T: Transport + ?Sized>(
+    transport: &mut T,
+    profile: &OAuthProfile,
+    body: &[u8],
+) -> Result<TokenAnswer, AuthError> {
+    let request = Request::new("POST", &profile.token.path)
+        .header("content-type", "application/x-www-form-urlencoded")
+        .header("accept", "application/json")
+        .body(body);
+    match transport.exchange(&request) {
+        Ok(response) => Ok(oauth::read_token_answer(response.status, &response.body)),
+        Err(e) => Err(AuthError::Failed(classify_transport(&e))),
     }
 }
 
@@ -451,7 +735,8 @@ mod tests {
 
     #[test]
     fn an_authorization_that_would_ask_for_a_sending_scope_never_starts() {
-        // The no-send constraint at the point a reviewer can check it: the consent screen.
+        // D-88's check against scopes wider than the minimum, made before the user is sent
+        // to a browser. It refuses a sending scope; it does not prove the minimum cannot send.
         let mut sending = registration();
         sending
             .profile
@@ -613,6 +898,65 @@ mod tests {
     }
 
     #[test]
+    fn a_refresh_split_around_its_round_trip_stays_single_flight() {
+        // D-122 lets the token endpoint's round trip run with the application let go of, so
+        // the slot D-88's third point needs has to span the gap rather than one call.
+        let mut b = broker();
+        b.store_pair(
+            account(),
+            &Pair {
+                access: "old-at".into(),
+                refresh: "old-rt".into(),
+            },
+        )
+        .unwrap();
+        let out = b.begin_refresh(&registration(), account()).unwrap();
+        assert_eq!(out.host(), "token.example.test");
+        assert!(
+            !format!("{out:?}").contains("old-rt"),
+            "a begun refresh printed its token"
+        );
+        assert_eq!(
+            b.begin_refresh(&registration(), account()).unwrap_err(),
+            AuthError::Failed(FailureKind::Transport),
+            "a second refresh began while one was out"
+        );
+
+        let mut t = granting(r#"{"access_token":"new-at"}"#);
+        let answer = out.exchange(&mut t);
+        let sent = String::from_utf8(t.bodies[0].clone()).unwrap();
+        assert!(sent.contains("refresh_token=old-rt"), "{sent}");
+        let pair = b.finish_refresh(out, answer).unwrap();
+        assert_eq!(pair.access, "new-at");
+        assert_eq!(
+            pair.refresh, "old-rt",
+            "a non-rotating provider lost the token"
+        );
+        assert_eq!(b.store().read(account(), Item::Access).unwrap(), "new-at");
+
+        // Finished, whatever the answer, so the next one may begin.
+        let again = b.begin_refresh(&registration(), account()).unwrap();
+        b.finish_refresh(again, Err(AuthError::Failed(FailureKind::Timeout)))
+            .unwrap_err();
+        assert!(b.begin_refresh(&registration(), account()).is_ok());
+    }
+
+    #[test]
+    fn a_refresh_that_cannot_read_its_token_gives_its_slot_back() {
+        let mut b = broker();
+        assert!(b.begin_refresh(&registration(), account()).is_err());
+        b.store_pair(
+            account(),
+            &Pair {
+                access: "at".into(),
+                refresh: "rt".into(),
+            },
+        )
+        .unwrap();
+        assert!(b.begin_refresh(&registration(), account()).is_ok());
+    }
+
+    #[test]
     fn a_provider_that_does_not_rotate_does_not_lose_the_refresh_token() {
         let mut b = broker();
         b.store_pair(
@@ -714,6 +1058,52 @@ mod tests {
             Err(AuthError::Failed(FailureKind::Throttled))
         );
         assert!(!FailureKind::Throttled.is_non_transient());
+    }
+
+    #[test]
+    fn a_profile_with_no_revocation_endpoint_sends_nothing() {
+        let mut t = Replay::new();
+        assert_eq!(revoke(&mut t, &profile(), "rt"), Ok(Revoked::NoEndpoint));
+        assert!(t.performed.is_empty(), "a revocation reached the network");
+    }
+
+    #[test]
+    fn a_revocation_posts_the_refresh_token_to_the_declared_endpoint() {
+        let mut p = profile();
+        p.revoke = Some(Endpoint::new("token.example.test", "/revoke"));
+        let mut t = Replay::new();
+        t.on("POST", "/revoke", b"");
+        assert_eq!(revoke(&mut t, &p, "the-rt"), Ok(Revoked::Accepted));
+        let sent = String::from_utf8(t.bodies[0].clone()).unwrap();
+        assert!(sent.contains("token=the-rt"), "{sent}");
+        assert!(!sent.contains("client_secret"));
+    }
+
+    #[test]
+    fn a_refused_or_unreachable_revocation_is_reported_rather_than_retried() {
+        let mut p = profile();
+        p.revoke = Some(Endpoint::new("token.example.test", "/revoke"));
+        let mut refused = Replay::new();
+        refused.respond(
+            "POST",
+            "/revoke",
+            Response {
+                status: 400,
+                headers: vec![],
+                body: br#"{"error":"invalid_request"}"#.to_vec(),
+            },
+        );
+        assert!(matches!(
+            revoke(&mut refused, &p, "rt"),
+            Err(AuthError::Failed(_))
+        ));
+        let mut down = Replay::new();
+        down.on("POST", "/revoke", b"")
+            .fail_nth("POST", "/revoke", 0, TransportError::Unknown);
+        assert!(matches!(
+            revoke(&mut down, &p, "rt"),
+            Err(AuthError::Failed(_))
+        ));
     }
 
     #[test]

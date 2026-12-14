@@ -24,8 +24,14 @@ struct MessageRow: Equatable {
     /// D-4: marked rather than joined.
     let duplicateAcrossAccounts: Bool
     let threadCount: UInt32
+    /// FR-21: only the provider's own search found it — a search result, never a list row.
+    let fromServer: Bool
+    /// D-54: drawn beneath an expanded thread's row as one of its messages (#199). The list's
+    /// own presentation, set by the list rather than by the layer.
+    var threadMember = false
 
-    init(_ raw: SiftMessageRow) {
+    init(_ raw: SiftMessageRow, source: UInt32 = UInt32(SIFT_SOURCE_LOCAL)) {
+        fromServer = source == UInt32(SIFT_SOURCE_SERVER)
         id = raw.id
         account = raw.account
         receivedMillis = raw.received_millis

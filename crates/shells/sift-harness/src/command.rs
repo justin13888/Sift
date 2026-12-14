@@ -22,7 +22,9 @@ pub fn run(session: &mut Session, line: &str) -> Output {
     // D-24: the tag is task-scoped and re-established at each boundary, not set once. A
     // command is this shell's equivalent of a stage boundary.
     let subsystem = match verb {
-        "ingest" | "list" | "row" | "folders" | "watch" => Subsystem::Store,
+        "ingest" | "list" | "row" | "thread" | "folders" | "folder-list" | "watch" => {
+            Subsystem::Store
+        }
         "observe" | "poll" => Subsystem::Presentation,
         "do" | "queue" | "flush" | "restart" => Subsystem::Mutations,
         "actions" | "select" | "open" => Subsystem::Presentation,
@@ -55,14 +57,16 @@ fn dispatch(session: &mut Session, verb: &str, rest: &[&str]) -> Output {
         "ingest" => ingest(app, &rest),
         "list" => list(app, &rest),
         "row" => row(app, &rest),
+        "thread" => thread(app, &rest),
         "select" => select(app, &rest),
         "open" => open(app, &rest),
         "window" => window(app, &rest),
         "queue" => queue(app, &rest),
         "flush" => flush(app, &rest),
         "restart" => restart(app, &rest),
-        "memory" => memory(),
+        "memory" => memory(app),
         "folders" => folders(app, &rest),
+        "folder-list" => folder_list(app, &rest),
         "watch" => watch(app, &rest),
         "sync" => sync(app, &rest),
         "body" => body(app, &rest),
@@ -70,6 +74,7 @@ fn dispatch(session: &mut Session, verb: &str, rest: &[&str]) -> Output {
         "links" => links(app, &rest),
         "attachments" => attachments(app, &rest),
         "search" => search(app, &rest),
+        "relevance" => relevance(app, &rest),
         "save" => save(app, &rest),
         "resource" => resource(app, &rest),
         "close" => close(app, &rest),
@@ -83,18 +88,22 @@ fn help() -> Vec<String> {
         "account add <name> <rich|minimal|unstable-ids>   add an account of a capability shape",
         "account add-replayed <name>                      an account backed by D-65's fixture corpus",
         "account writes <name> <on|off>                   authorize writes to a mailbox, or withdraw it",
-        "account authorize <name> <client-id>             begin a real authorization; prints the address",
+        "account authorize <name> <client-id> [kind]      begin a real authorization; prints the address",
         "account callback <name> <url>                    finish one, from what the scheme handed back",
         "account forget <name>                            FR-4: erase every credential, by enumeration",
         "account list                                     accounts and what they declare",
         "folders <account>                                what the provider enumerates (D-83)",
+        "folder-list <account>                            what a shell lists: id, role, name (#196)",
         "watch <account> <remote-id> <on|off>             FR-43's watched set",
         "sync <account> [max-pages]                       cursor, delta, envelopes, one transaction",
         "body <id|#n>                                     fetch and render through the seven stages",
         "blocked <id|#n>                                  FR-29: what was withheld, and the rule",
         "links <id|#n>                                    FR-30/FR-42: where each link really goes",
         "attachments <id|#n>                              FR-10: what is carried, fetching none of it",
-        "search [--in <account>] <query>                  FR-20: operators, and how they were read",
+        "search [--server] [--in <account> [--folder <id>]] <query>",
+        "                                                 FR-20: operators, and how they were read;",
+        "                                                 --server also asks each provider (FR-21)",
+        "relevance record <file> <#n|id> <query>          #24: <query> sought its hit n (unscoped) or <id>",
         "save <id|#n> <part> <dir> [write]                NFR-53: the final path, shown before the write",
         "resource <url|#n>                                answer one load, as the scheme handler does",
         "close <token|#>                                  revoke a document — D-90's navigation",
@@ -104,6 +113,7 @@ fn help() -> Vec<String> {
         "observe <account|*> [limit]                      register a D-18 observation; prints its handle",
         "poll                                             deliver what changed since the last poll",
         "row <account>                                    FR-6's fields, as a shell receives them",
+        "thread <id|#n>                                   D-54: the message's thread, oldest first",
         "select <id>...                                   set the selection (D-99, keyed on identity)",
         "open <id|#n>                                     open a message in the reader",
         "window <open|close>                              a window exists, or does not",
@@ -113,7 +123,7 @@ fn help() -> Vec<String> {
         "queue [account]                                  the durable queue, by state",
         "flush <account> [--leave-in-flight]              issue one batch; optionally stop there",
         "restart <account>                                what a crash leaves: Issued -> Reconciling",
-        "memory                                           per-subsystem attribution (D-24)",
+        "memory                                           per-subsystem attribution (D-24), and the caches",
     ]
     .into_iter()
     .map(str::to_owned)
@@ -139,20 +149,35 @@ fn account(app: &mut App, args: &[&str]) -> Output {
             let id = app.add_account_of_kind(name, adapter, sift_app::REPLAYED_KIND)?;
             Ok(vec![format!("added `{name}` (replayed)  id={id}")])
         }
-        ["authorize", name, client_id] => {
+        ["authorize", name, client_id] | ["authorize", name, client_id, _] => {
+            // The kind is the register's opaque string; with none given, the first one
+            // registered, which is what this command did before there were two.
+            let kind = requested_kind(match args {
+                [_, _, _, kind] => Some(kind),
+                _ => None,
+            })?;
             // D-36's registration is checked *before* the flow starts. This shell has not
             // registered the scheme with the system — a bundle does that, and a bundle is
             // what this binary is not — so it says so rather than opening a browser the user
             // would return from to nothing.
-            // D-71's fact, which the shell owns. This binary is not a bundle, so it is false
-            // unless a test forces it to exercise the URL's shape.
-            app.scheme_is_registered = std::env::var("SIFT_CALLBACK_SCHEME_REGISTERED").is_ok();
-            let registered = app.scheme_is_registered;
-            let url =
-                sift_app::authorize::begin(&mut app.broker, client_id, registered, now_millis())
-                    .map_err(|e| e.to_string())?;
+            // D-71's fact, which the shell owns. This binary is not a bundle, so it claims no
+            // scheme unless a test forces it to exercise the URL's shape.
+            app.registered_schemes = if std::env::var("SIFT_CALLBACK_SCHEME_REGISTERED").is_ok() {
+                vec![sift_foundation::identifiers::callback_scheme_for(client_id)]
+            } else {
+                Vec::new()
+            };
+            let registered = app.scheme_is_registered(client_id);
+            let url = sift_app::authorize::begin(
+                &mut app.broker,
+                kind,
+                client_id,
+                registered,
+                now_millis(),
+            )
+            .map_err(|e| e.to_string())?;
             app.pending_authorization
-                .insert((*name).to_owned(), (*client_id).to_owned());
+                .insert((*name).to_owned(), (kind, (*client_id).to_owned()));
             Ok(vec![
                 format!(
                     "the callback returns through the registered scheme{}",
@@ -169,22 +194,13 @@ fn account(app: &mut App, args: &[&str]) -> Output {
             ])
         }
         ["callback", name, callback] => {
-            let client_id = app
+            let (kind, client_id) = app
                 .pending_authorization
                 .get(*name)
                 .cloned()
                 .ok_or_else(|| format!("no authorization is in progress for `{name}`"))?;
-            let id = app.reserve_identity();
-            let adapter = sift_app::authorize::complete(
-                &mut app.broker,
-                &client_id,
-                id,
-                callback,
-                now_millis(),
-            )
-            .map_err(|e| e.to_string())?;
+            let id = app.complete_authorization(name, kind, &client_id, callback, now_millis())?;
             app.pending_authorization.remove(*name);
-            let id = app.add_provider_account(name, adapter)?;
             Ok(vec![format!("added `{name}`  id={id}")])
         }
         ["writes", name, state] => {
@@ -298,7 +314,11 @@ fn observe(session: &mut Session, args: &[&str]) -> Output {
     } else {
         Some(session.app_mut().account(target)?.id)
     };
-    let id = session.observe(Watching::Messages { account, limit });
+    let id = session.observe(Watching::Messages {
+        account,
+        folder: None,
+        limit,
+    });
     Ok(vec![format!("observing {} as #{}", target, id.0)])
 }
 
@@ -354,6 +374,34 @@ fn row(app: &mut App, args: &[&str]) -> Output {
     }
     if out.is_empty() {
         out.push("(empty)".to_owned());
+    }
+    Ok(out)
+}
+
+/// D-54's native rows (#199): the thread a message belongs to, oldest first, as a shell
+/// expanding that row receives it through `sift_thread_rows`.
+fn thread(app: &mut App, args: &[&str]) -> Output {
+    let [reference] = args else {
+        return Err("thread <id|#n>".to_owned());
+    };
+    let message = resolve(app, reference)?;
+    let rows = app.thread_rows(message, L_LIST)?;
+    let mut out: Vec<String> = rows
+        .iter()
+        .map(|r| {
+            format!(
+                "{}{}  received={} unread={} sender={} subject={}",
+                if r.id == message { "> " } else { "  " },
+                r.id,
+                r.received_millis,
+                r.unread,
+                r.sender,
+                r.subject,
+            )
+        })
+        .collect();
+    if out.is_empty() {
+        out.push("(no account holds this message)".to_owned());
     }
     Ok(out)
 }
@@ -444,11 +492,11 @@ fn open(app: &mut App, args: &[&str]) -> Output {
 fn window(app: &mut App, args: &[&str]) -> Output {
     match args {
         ["open"] => {
-            app.has_window = true;
+            app.set_window_present(true);
             Ok(vec!["window open".to_owned()])
         }
         ["close"] => {
-            app.has_window = false;
+            app.set_window_present(false);
             // FR-25: closing the window is not quitting. Sync continues, the queue
             // continues, and the process stays resident.
             Ok(vec![
@@ -680,7 +728,7 @@ fn restart(app: &mut App, args: &[&str]) -> Output {
     )])
 }
 
-fn memory() -> Output {
+fn memory(app: &App) -> Output {
     let mut out = Vec::new();
     for s in Subsystem::ALL {
         let bytes = sift_alloc::live_bytes(*s);
@@ -696,6 +744,19 @@ fn memory() -> Output {
     out.push(
         "   (the residual — footprint minus this — is what the soak gate sends you to)".to_owned(),
     );
+    // The declared caches, each by its own report. The body cache is on disk, so it is listed
+    // beside the attribution rather than counted in it.
+    let body = app.body_cache_report();
+    out.push(format!(
+        "{:<14} {:>12} of {} ({} entries, {} hits, {} misses, {} evicted; on disk)",
+        body.name,
+        body.live_bytes,
+        body.capacity_bytes,
+        body.entries,
+        body.hits,
+        body.misses,
+        body.evictions
+    ));
     Ok(out)
 }
 
@@ -759,6 +820,34 @@ fn folders(app: &mut App, args: &[&str]) -> Output {
         ));
     }
     Ok(out)
+}
+
+/// The folders a shell lists — the read `sift_folders` makes, through the same function (#196).
+///
+/// Distinct from `folders`, which asks the provider: this asks only the store, so it is what a
+/// shell would draw with no network, and the identities it prints are what `do
+/// message.move-to-folder <id>` and `search --folder <id>` take.
+fn folder_list(app: &mut App, args: &[&str]) -> Output {
+    let [name] = args else {
+        return Err("folder-list <account>".to_owned());
+    };
+    let account = app.account(name)?;
+    let folders = sift_app::folder::folders(account)?;
+    if folders.is_empty() {
+        return Ok(vec!["(no folders)".to_owned()]);
+    }
+    Ok(folders
+        .iter()
+        .map(|f| {
+            format!(
+                "  {:<4} {:<8} {}{}",
+                f.id,
+                f.role.as_deref().unwrap_or("-"),
+                f.name,
+                if f.watched { "  (watched)" } else { "" }
+            )
+        })
+        .collect())
 }
 
 /// FR-43's watched set, per account and persisted.
@@ -885,20 +974,81 @@ fn refresh_credential(
     name: &str,
     account: sift_foundation::identity::AccountId,
 ) -> Result<String, String> {
-    let client_id = app
-        .pending_authorization
-        .get(name)
-        .cloned()
-        .or_else(|| std::env::var("SIFT_OAUTH_CLIENT_ID").ok())
-        .ok_or("no client identifier is known for this account, so it cannot be refreshed")?;
-    let registration =
-        sift_app::authorize::registration(sift_app::authorize::default_kind(), &client_id)?;
+    // The account's own kind, as the container recorded it — never the first one registered,
+    // which would present one provider's refresh token to another's token endpoint.
+    let recorded = app.account(name)?.kind.clone();
+    let kind = sift_registry::by_persisted(&recorded)
+        .ok_or_else(|| format!("`{name}` is of a kind this build does not have: {recorded}"))?
+        .kind;
+    let client_id = refresh_client(app.pending_authorization.get(name), kind, |var| {
+        std::env::var(var).ok()
+    })
+    .ok_or_else(|| {
+        format!(
+            "no client identifier is known for this account, so it cannot be refreshed — set {}",
+            client_variable(kind)
+        )
+    })?;
+    let registration = sift_app::authorize::registration(kind, &client_id)?;
     let mut transport = sift_http::Https::to(&registration.profile.token.host)
         .map_err(|why| format!("the trust store could not be consulted: {why}"))?;
     app.broker
         .refresh(&mut transport, &registration, account)
         .map(|pair| pair.access)
         .map_err(|e| e.to_string())
+}
+
+/// The kind `account authorize` begins with: the one named, or — with none named — the first
+/// one registered, which is what the command did before there were two.
+fn requested_kind(named: Option<&str>) -> Result<sift_registry::ProviderKind, String> {
+    match named {
+        Some(kind) => sift_app::authorize::kind(kind).ok_or_else(|| {
+            let known: Vec<&str> = sift_registry::KINDS
+                .iter()
+                .map(|d| d.kind.as_str())
+                .collect();
+            format!("no such provider kind `{kind}` — try {}", known.join(", "))
+        }),
+        None => Ok(sift_registry::KINDS
+            .first()
+            .ok_or("this build has no provider adapters")?
+            .kind),
+    }
+}
+
+/// The environment variable that configures a kind's client: `SIFT_OAUTH_CLIENT_ID_<KIND>`,
+/// the same name `mise run macos` reads, spelled from the register's opaque kind string.
+fn client_variable(kind: sift_registry::ProviderKind) -> String {
+    format!(
+        "SIFT_OAUTH_CLIENT_ID_{}",
+        kind.as_str().to_ascii_uppercase()
+    )
+}
+
+/// Which client refreshes an account of `kind`.
+///
+/// The flow this session began for the account, if it began one for **this** kind; otherwise
+/// the kind's own variable. A client is issued by one provider and is meaningless at another's
+/// token endpoint, so one variable for every kind would refresh a second kind's account with
+/// the first kind's client. The unsuffixed `SIFT_OAUTH_CLIENT_ID` predates the second kind and
+/// still configures the first one, exactly as the macOS build reads it — and no other.
+fn refresh_client(
+    pending: Option<&(sift_registry::ProviderKind, String)>,
+    kind: sift_registry::ProviderKind,
+    env: impl Fn(&str) -> Option<String>,
+) -> Option<String> {
+    let usable = |client: String| (!client.trim().is_empty()).then(|| client.trim().to_owned());
+    pending
+        .filter(|(pending, _)| *pending == kind)
+        .map(|(_, client)| client.clone())
+        .or_else(|| env(&client_variable(kind)).and_then(usable))
+        .or_else(|| {
+            let first = sift_registry::KINDS.first().map(|d| d.kind);
+            (first == Some(kind))
+                .then(|| env("SIFT_OAUTH_CLIENT_ID"))
+                .flatten()
+                .and_then(usable)
+        })
 }
 
 /// Fetch a message's body and run it through the seven stages.
@@ -913,7 +1063,7 @@ fn body(app: &mut App, args: &[&str]) -> Output {
         return Err("body <id|#n>".to_owned());
     };
     let id = resolve(app, reference)?;
-    let document = app.open_document(id, false)?;
+    let document = app.open_document(id, false, false)?;
 
     let mut out = vec![
         format!("stages: {}", document.stages.join(" -> ")),
@@ -940,7 +1090,7 @@ fn blocked(app: &mut App, args: &[&str]) -> Output {
         return Err("blocked <id|#n>".to_owned());
     };
     let id = resolve(app, reference)?;
-    let document = app.open_document(id, false)?;
+    let document = app.open_document(id, false, false)?;
     let mut out = vec![match document.blocked {
         0 => "nothing was withheld".to_owned(),
         1 => "1 remote resource not loaded".to_owned(),
@@ -963,7 +1113,7 @@ fn links(app: &mut App, args: &[&str]) -> Output {
         return Err("links <id|#n>".to_owned());
     };
     let id = resolve(app, reference)?;
-    let document = app.open_document(id, false)?;
+    let document = app.open_document(id, false, false)?;
     let mut out = vec![format!("{} link(s)", document.links.len())];
     out.extend(link_lines(&document));
     out.push(match &document.unsubscribe {
@@ -1018,40 +1168,172 @@ fn link_lines(document: &sift_app::document::Document) -> Vec<String> {
 /// The interpretation is printed **before** the results, because that is the order in which it
 /// is useful: a query that found nothing and one that was misread look identical from the
 /// results alone, and `form:alice` is a plausible typo for `from:alice`.
+///
+/// `--server` runs FR-21's second half as well, as a shell does once the local half is on
+/// screen: each provider whose declared capability covers the query is asked, what it found
+/// that the store did not hold is ingested as envelopes, and each result is labelled by where
+/// it came from. Without it nothing leaves the process.
 fn search(app: &mut App, args: &[&str]) -> Output {
+    const USAGE: &str = "search [--server] [--in <account> [--folder <id>]] <query>";
+    let (server, args) = match args {
+        ["--server", rest @ ..] => (true, rest),
+        rest => (false, rest),
+    };
     let (account, terms) = match args {
         ["--in", account, rest @ ..] => (Some(*account), rest),
         rest => (None, rest),
     };
+    // FR-20's folder scope (#196), by the identity `folder-list` prints.
+    let (folder, terms) = match terms {
+        ["--folder", folder, rest @ ..] => (
+            Some(
+                folder
+                    .parse::<i64>()
+                    .map_err(|_| format!("`{folder}` is not a folder identity"))?,
+            ),
+            rest,
+        ),
+        rest => (None, rest),
+    };
     if terms.is_empty() {
-        return Err("search [--in <account>] <query>".to_owned());
+        return Err(USAGE.to_owned());
     }
-    let report = app.search(&terms.join(" "), account, 50)?;
+    let query = terms.join(" ");
+    let report = if server {
+        // The same whole-mailbox reach as the local half below, so the two transcripts of one
+        // query differ only by what the providers added.
+        app.search_with_server_in(&query, account, folder, u32::MAX)?
+    } else {
+        app.search_in(&query, account, folder, u32::MAX)?
+    };
 
     let mut out = vec![format!("read as: {}", report.interpretation.join("; "))];
     out.extend(report.caveats.iter().map(|c| format!("-- {c}")));
     out.push(format!(
-        "{} result(s){}",
+        "{} result(s){}{}",
         report.hits.len(),
-        if report.delegable_accounts == 0 {
-            ", all from this machine — nothing was asked of a provider"
+        if server {
+            let from_server = report
+                .hits
+                .iter()
+                .filter(|h| h.source == sift_app::search::Source::Server)
+                .count();
+            format!(", {from_server} found only by a provider's own search")
+        } else if report.delegable_accounts == 0 {
+            ", all from this machine — nothing was asked of a provider".to_owned()
         } else {
-            ""
+            // FR-21: this command is the local half. Saying how many providers the server half
+            // would ask keeps the absence of server results from implying none could.
+            format!(
+                ", all from this machine — nothing was asked of a provider, though {} could \
+                 search its server (`search --server` asks)",
+                report.delegable_accounts
+            )
+        },
+        if report.hits.len() > SEARCH_SHOWN {
+            format!(", the newest {SEARCH_SHOWN} shown")
+        } else {
+            String::new()
         }
     ));
-    out.extend(report.hits.iter().map(|h| {
-        format!(
-            "  [{}] {}  {}  {}",
-            match h.source {
-                sift_app::search::Source::Local => "local",
-                sift_app::search::Source::Server => "server",
-            },
-            h.row.id,
-            h.row.sender,
-            h.row.subject
-        )
-    }));
+    // Numbered, so that `relevance record` can name the hit the person was looking for by the
+    // position they saw it at.
+    out.extend(
+        report
+            .hits
+            .iter()
+            .take(SEARCH_SHOWN)
+            .enumerate()
+            .map(|(n, h)| {
+                format!(
+                    "  #{} [{}] {}  {}  {}",
+                    n + 1,
+                    match h.source {
+                        sift_app::search::Source::Local => "local",
+                        sift_app::search::Source::Server => "server",
+                    },
+                    h.row.id,
+                    h.row.sender,
+                    h.row.subject
+                )
+            }),
+    );
     Ok(out)
+}
+
+/// How many results `search` prints, and so how far `relevance record`'s `#n` can reach.
+///
+/// A display cap only. `App::search`'s limit also bounds how many of each account's newest
+/// messages it reads before filtering, so passing this number to it would make everything older
+/// than an account's newest 50 unfindable here — and a relevance corpus recorded through that
+/// window could only ever name recent mail.
+const SEARCH_SHOWN: usize = 50;
+
+/// `search`, reading every message of every account searched rather than a recent window, so
+/// the harness can find — and `relevance record` can name — a message of any age. The ranking
+/// report reads the same whole set, so what is recorded and what is scored agree.
+fn whole_mailbox_search(
+    app: &mut App,
+    query: &str,
+    account: Option<&str>,
+) -> Result<sift_app::search::Report, String> {
+    app.search(query, account, u32::MAX)
+}
+
+/// #24 — record one relevance judgement: this query was issued, and this was the message sought.
+///
+/// `#n` is position n of `search <query>`'s results — the same query over the same whole
+/// mailbox, in the same order, so the number a person read off the transcript names the
+/// message they meant. A message past the shown results is named by the identity `search`
+/// prints for it under a narrower query, with the original query recorded. The judgement is keyed
+/// on the provider's identifiers rather than the local identity, so it survives a resync; see
+/// `sift_app::relevance`. Nothing is ranked here: `mise run relevance-eval` does that.
+fn relevance(app: &mut App, args: &[&str]) -> Output {
+    let ["record", file, target, query @ ..] = args else {
+        return Err("relevance record <file> <#n|id> <query>".to_owned());
+    };
+    if query.is_empty() {
+        return Err("relevance record <file> <#n|id> <query>".to_owned());
+    }
+    let query = query.join(" ");
+    let id = match target.strip_prefix('#') {
+        Some(n) => {
+            let n: usize = n
+                .parse()
+                .map_err(|_| format!("`{target}` is not a result number"))?;
+            let report = whole_mailbox_search(app, &query, None)?;
+            report
+                .hits
+                .get(n.checked_sub(1).ok_or("results are numbered from 1")?)
+                .filter(|_| n <= SEARCH_SHOWN)
+                .map(|h| h.row.id)
+                .ok_or_else(|| {
+                    format!(
+                        "`{query}` has no result {n}; it returned {}, and `search` numbers \
+                         at most {SEARCH_SHOWN} — name a message past them by its identity",
+                        report.hits.len()
+                    )
+                })?
+        }
+        None => parse_id(target)?,
+    };
+    let judgement = app.relevance_judgement(&query, id)?;
+    judgement.append_to(&home_relative(file)?)?;
+    Ok(vec![format!(
+        "recorded: `{}` sought {id} in {}",
+        judgement.query, judgement.account
+    )])
+}
+
+/// A leading `~` or `~/` read as the home directory. A whole session is one quoted argument per
+/// command, so the shell that launched the harness never saw the path and expanded nothing.
+fn home_relative(path: &str) -> Result<std::path::PathBuf, String> {
+    let rest = match path.strip_prefix('~') {
+        Some(rest) if rest.is_empty() || rest.starts_with('/') => rest.trim_start_matches('/'),
+        _ => return Ok(std::path::PathBuf::from(path)),
+    };
+    let home = std::env::var_os("HOME").ok_or_else(|| format!("`{path}`: HOME is not set"))?;
+    Ok(std::path::Path::new(&home).join(rest))
 }
 
 /// FR-10 — what a message carries, without fetching any of it.
@@ -1206,4 +1488,252 @@ fn net(app: &mut App, args: &[&str]) -> Output {
             .to_owned(),
     );
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A session over the replayed account, synced. Identities are minted per run, so a test
+    /// that names one by its identity has to read it off this session's own output.
+    fn synced() -> Session {
+        let mut session = Session::new(App::new());
+        run(&mut session, "account add-replayed mail").unwrap();
+        run(&mut session, "sync mail").unwrap();
+        session
+    }
+
+    /// A temporary directory, removed when dropped — on success and on panic alike (#137).
+    struct Scratch(std::path::PathBuf);
+
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    impl std::ops::Deref for Scratch {
+        type Target = std::path::Path;
+        fn deref(&self) -> &std::path::Path {
+            &self.0
+        }
+    }
+
+    fn scratch(tag: &str) -> Scratch {
+        let dir = std::env::temp_dir().join(format!(
+            "sift-harness-relevance-{tag}-{}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        Scratch(dir)
+    }
+
+    /// #24: the protocol's failed search — the sought message found some other way and named by
+    /// the identity `search` printed for it, not by a position in the failed query's results.
+    #[test]
+    fn a_judgement_can_name_the_sought_message_by_its_identity() {
+        let mut session = synced();
+        let hits = run(&mut session, "search receipt").unwrap();
+        let line = hits
+            .iter()
+            .find(|l| l.trim_start().starts_with("#1 "))
+            .unwrap_or_else(|| panic!("{hits:?}"));
+        let id = line.split_whitespace().nth(2).unwrap().to_owned();
+
+        let dir = scratch("id");
+        let file = dir.join("corpus.tsv");
+        // A query that does not return the message: exactly the judgement that path is for.
+        let out = run(
+            &mut session,
+            &format!(
+                "relevance record {} {id} where is that thing",
+                file.display()
+            ),
+        )
+        .unwrap();
+        assert_eq!(
+            out,
+            vec![format!(
+                "recorded: `where is that thing` sought {id} in mail"
+            )]
+        );
+
+        let written = std::fs::read_to_string(&file).unwrap();
+        let recorded = sift_app::relevance::parse(&written).unwrap();
+        assert_eq!(recorded.len(), 1, "{written}");
+        assert_eq!(recorded[0].query, "where is that thing");
+        assert!(recorded[0].remote_id.is_some(), "{written}");
+    }
+
+    #[test]
+    fn result_zero_and_a_result_past_the_end_are_refused_and_nothing_is_written() {
+        let mut session = synced();
+        let dir = scratch("range");
+        let file = dir.join("corpus.tsv");
+
+        let zero = run(
+            &mut session,
+            &format!("relevance record {} #0 receipt", file.display()),
+        )
+        .unwrap_err();
+        assert_eq!(zero, "results are numbered from 1");
+
+        let past = run(
+            &mut session,
+            &format!("relevance record {} #999 receipt", file.display()),
+        )
+        .unwrap_err();
+        assert!(past.starts_with("`receipt` has no result 999;"), "{past}");
+
+        let word = run(
+            &mut session,
+            &format!("relevance record {} #one receipt", file.display()),
+        )
+        .unwrap_err();
+        assert!(word.contains("is not a result number"), "{word}");
+
+        assert!(!file.exists(), "a refused judgement was written");
+    }
+
+    /// `account authorize`'s optional kind: an invented one is refused, naming the kinds there
+    /// are; none given is the first one registered; each registered one is itself.
+    #[test]
+    fn authorize_resolves_the_named_kind_defaults_to_the_first_and_refuses_an_invented_one() {
+        let refused = requested_kind(Some("no-such-kind")).unwrap_err();
+        assert!(
+            refused.contains("no such provider kind `no-such-kind`"),
+            "{refused}"
+        );
+        for d in sift_registry::KINDS {
+            assert!(refused.contains(d.kind.as_str()), "{refused}");
+            assert_eq!(requested_kind(Some(d.kind.as_str())), Ok(d.kind));
+        }
+        assert_eq!(requested_kind(None), Ok(sift_registry::KINDS[0].kind));
+
+        // Through the command, too: the refusal comes before any flow begins.
+        let mut session = Session::new(App::new());
+        let out = run(
+            &mut session,
+            "account authorize mail some-client no-such-kind",
+        )
+        .unwrap_err();
+        assert!(out.contains("no such provider kind"), "{out}");
+    }
+
+    /// D1: a refresh uses the client of the account's own kind — the pending flow's only if it
+    /// was begun for that kind, else `SIFT_OAUTH_CLIENT_ID_<KIND>`; the unsuffixed variable
+    /// configures the first kind alone.
+    #[test]
+    fn a_refresh_uses_the_client_of_the_accounts_own_kind() {
+        let [first, second, ..] = sift_registry::KINDS else {
+            panic!("this test needs two kinds");
+        };
+        let (first, second) = (first.kind, second.kind);
+        let env = |vars: &[(String, &str)]| {
+            let vars: std::collections::BTreeMap<String, String> = vars
+                .iter()
+                .map(|(k, v)| (k.clone(), (*v).to_owned()))
+                .collect();
+            move |name: &str| vars.get(name).cloned()
+        };
+        let legacy = "SIFT_OAUTH_CLIENT_ID".to_owned();
+        let first_var = client_variable(first);
+        let second_var = client_variable(second);
+        assert_eq!(
+            second_var,
+            format!(
+                "SIFT_OAUTH_CLIENT_ID_{}",
+                second.as_str().to_ascii_uppercase()
+            )
+        );
+
+        // A flow begun for this kind supplies its client.
+        let pending = (second, "pending-client".to_owned());
+        assert_eq!(
+            refresh_client(Some(&pending), second, env(&[])).as_deref(),
+            Some("pending-client")
+        );
+        // A flow begun for another kind does not, and neither does the unsuffixed variable.
+        let other = (first, "first-client".to_owned());
+        assert_eq!(
+            refresh_client(Some(&other), second, env(&[(legacy.clone(), "legacy")])),
+            None
+        );
+        // The second kind's own variable does.
+        let vars = [
+            (legacy.clone(), "legacy"),
+            (second_var.clone(), "second-client"),
+        ];
+        assert_eq!(
+            refresh_client(Some(&other), second, env(&vars)).as_deref(),
+            Some("second-client")
+        );
+        // The first kind still reads the unsuffixed variable, after its own.
+        assert_eq!(
+            refresh_client(None, first, env(&vars)).as_deref(),
+            Some("legacy")
+        );
+        let both = [(legacy.clone(), "legacy"), (first_var, "first-own")];
+        assert_eq!(
+            refresh_client(None, first, env(&both)).as_deref(),
+            Some("first-own")
+        );
+        // An empty variable is not a client.
+        assert_eq!(
+            refresh_client(None, second, env(&[(second_var, "  ")])),
+            None
+        );
+    }
+
+    /// `search` reads the whole mailbox, not the newest [`SEARCH_SHOWN`] messages, so a message
+    /// older than that is still found — and so still recordable.
+    #[test]
+    fn search_finds_a_message_older_than_the_shown_results() {
+        let mut session = Session::new(App::new());
+        run(&mut session, "account add work rich").unwrap();
+        run(&mut session, "ingest work Needle in the stack").unwrap();
+        for _ in 0..SEARCH_SHOWN + 10 {
+            run(&mut session, "ingest work Hay").unwrap();
+        }
+
+        let needle = run(&mut session, "search needle").unwrap();
+        assert!(
+            needle.iter().any(|l| l.starts_with("1 result(s)")),
+            "{needle:?}"
+        );
+        assert!(
+            needle
+                .iter()
+                .any(|l| l.starts_with("  #1 ") && l.contains("Needle in the stack")),
+            "{needle:?}"
+        );
+
+        let hay = run(&mut session, "search hay").unwrap();
+        let total = SEARCH_SHOWN + 10;
+        assert!(
+            hay.iter()
+                .any(|l| l.starts_with(&format!("{total} result(s)"))
+                    && l.ends_with(&format!("the newest {SEARCH_SHOWN} shown"))),
+            "{hay:?}"
+        );
+        let numbered = hay
+            .iter()
+            .filter(|l| l.trim_start().starts_with('#'))
+            .count();
+        assert_eq!(numbered, SEARCH_SHOWN);
+
+        // A position past the numbered results names nothing the person saw.
+        let past = run(
+            &mut session,
+            &format!(
+                "relevance record /nonexistent/corpus.tsv #{} hay",
+                SEARCH_SHOWN + 1
+            ),
+        )
+        .unwrap_err();
+        assert!(
+            past.contains(&format!("numbers at most {SEARCH_SHOWN}")),
+            "{past}"
+        );
+    }
 }

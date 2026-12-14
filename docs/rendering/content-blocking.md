@@ -32,7 +32,11 @@ The broker is the authority; the compiled rules are the backstop. **If the two e
 bug**, and the debug view MUST surface the disagreement rather than silently taking either answer.
 
 **NFR-42.** Filter engine memory MUST stay at or under 40 MB with the standard blocking and privacy lists
-plus the bundled email list loaded. It is a declared, budgeted cache like any other, and it has an
+plus the bundled email list loaded, **in every build, however those lists arrive**: bundled where the
+build carries them, and imported as custom rules where it does not (see
+[D-112](../product/platforms-and-distribution.md#d-112--bundle-only-what-each-channels-licence-can-carry)). A build that does
+not ship a list does not earn a smaller rule set to budget against, because its users can load the same
+list themselves. It is a declared, budgeted cache like any other, and it has an
 eviction policy like any other: **the engine is loaded when a window opens, released when the last window
 closes, and dropped at the L1 shed tier.** No window means no body view and therefore no caller, so
 holding it resident with none open would spend the largest single cache budget in the design on a
@@ -74,9 +78,21 @@ rather than a message that quietly fetched something.
 Content blocking with uBlock Origin-syntax filter lists: the standard public blocking and privacy lists,
 plus a **bundled email-specific list**. List subscriptions and custom rules MUST be user-manageable.
 
+**Which lists those are is fixed by licence, not preference**, and
+[D-112](../product/platforms-and-distribution.md#d-112--bundle-only-what-each-channels-licence-can-carry)
+owns the choice. The standard blocking and privacy lists are **EasyList** and **EasyPrivacy**, carried
+by the Homebrew Cask and Flatpak builds and absent from the App Store build, whose channel cannot carry
+their copyleft terms. The **email list is written by the Sift project** and ships in every build; it is
+where email tracking is covered, since the public lists cover it poorly, and it MUST NOT be derived from a
+copyleft list. NFR-42's budget covers the same three lists in every build, including the App Store
+build where EasyList and EasyPrivacy can only arrive as imported custom rules.
+
 Under D-111 below, a *subscription* is the choice of which bundled lists are enabled, and a *custom rule*
 is one the user writes or imports from a file they choose. Neither names a remote source: a list Sift does
-not bundle reaches the engine as the user's own custom rules, never as an address Sift fetches.
+not bundle reaches the engine as the user's own custom rules, never as an address Sift fetches — which is
+also how a user of the App Store build who wants EasyList gets it: they obtain it and import it, and Sift
+never distributes it in that build. A subscription to a list the running build does not carry is kept and
+shown as inactive rather than dropped or silently satisfied.
 
 **NFR-43.** Filter-list updates MUST NEVER block rendering. A stale list is acceptable; an absent one is
 not. Under D-111 an update is a new build rather than a fetch, so it is not network traffic and no
@@ -199,6 +215,22 @@ not practical.
 "Bounded" is load-bearing in both paths: dimensions and resource limits MUST be checked before a decode is
 attempted, because a decode bomb reaching Sift is a denial of service on the user's mail under
 NFR-19.
+
+**What "bounded structural validation" is.** The leading bytes of what arrives must identify one of the
+common raster formats — PNG, GIF, JPEG, WebP — and the dimensions that format's own header states are
+held to L-12 before a single byte is handed to the engine, which is the component that will decode it.
+The search for the header is itself bounded: a JPEG's frame header follows whatever metadata the sender
+put first, and a sender who could make the broker read without limit to find it would have found the
+buffering [D-91](../architecture/resource-broker.md) rejects. Anything else is refused as a deterministic
+blocked answer — a format the broker cannot bound is one whose decode it cannot bound.
+
+**Vector images are refused today.** Rasterizing in the broker needs a vector renderer inside the core,
+facing hostile input, and none is in it; D-29 names refusal as the honest fallback for exactly this
+case. A vector image the reader allowed is therefore reported blocked, with its reason, rather than
+handed to the engine's own parser.
+
+Every byte that arrives is counted against L-10 and L-13 as it arrives, whatever length was declared,
+and a resource that crosses either is refused rather than truncated.
 
 **What it costs:** two paths through the broker instead of one, and metadata in original bytes is passed
 to the engine rather than stripped. The latter is acceptable because the body view has no network and no

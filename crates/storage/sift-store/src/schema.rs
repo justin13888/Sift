@@ -17,7 +17,10 @@
 //! left to whoever writes the code.
 //!
 //! **Both files version and migrate together, and a build MUST refuse to open an account
-//! whose two halves disagree about their version.**
+//! whose two halves disagree about their version.** The one disagreement the migration order
+//! itself produces — a journal one version ahead of its store, because the store's half of a
+//! step failed or never ran — is an interrupted migration, and the open finishes it rather than
+//! refusing; see [`admit_pair`].
 //!
 //! # Forward-only (D-32)
 //!
@@ -34,7 +37,12 @@
 use rusqlite::{Connection, Result as SqlResult};
 
 /// The schema version this build writes.
-pub const CURRENT_VERSION: u32 = 1;
+///
+/// Version 2 is [`STORE_MIGRATION_V2`]: the two lookups ingest makes per message, indexed.
+/// Version 3 is [`STORE_MIGRATION_V3`]: D-80's full-text index.
+/// Version 4 is [`STORE_MIGRATION_V4`]: D-44's held departures, indexed.
+/// Version 5 is [`STORE_MIGRATION_V5`]: NFR-14's body cache.
+pub const CURRENT_VERSION: u32 = 5;
 
 /// The oldest version this build can migrate forward from — D-62's migration floor.
 ///
@@ -110,11 +118,28 @@ pub enum Migration {
 }
 
 /// The two halves must agree before either is used.
+///
+/// With **one** exception, which [`migrate`]'s own order produces: a journal exactly one version
+/// ahead of its store is a migration interrupted between its two halves — the journal's step
+/// committed, the store's did not (a crash, a full disk, an I/O error). That state is resumed
+/// rather than refused, because refusing it would make an ordinary failure during an upgrade
+/// cost the account a removal and resync, which D-32 forbids. The resumed migration runs the
+/// store's half of the step the journal already took, and carries both on from there.
+///
+/// Every other disagreement is refused, as D-74 requires: a store ahead of its journal, a gap of
+/// more than one version, or a half at zero beside one that is not. None of them is a state
+/// [`migrate`] can leave.
 pub fn admit_pair(store: u32, journal: u32) -> Result<Migration, SchemaError> {
-    if store != journal {
-        return Err(SchemaError::HalvesDisagree { store, journal });
+    if store == journal {
+        return admit(store);
     }
-    admit(store)
+    if store != 0 && store.checked_add(1) == Some(journal) {
+        // Both halves must be versions this build understands: a journal from a newer build
+        // is refused as too new, not resumed.
+        admit(journal)?;
+        return admit(store);
+    }
+    Err(SchemaError::HalvesDisagree { store, journal })
 }
 
 /// The store's schema — everything that may be discarded and refetched.
@@ -328,10 +353,224 @@ CREATE TABLE overlay (
 CREATE INDEX overlay_message ON overlay(message_id);
 ";
 
+/// Version 2 of the store: the lookups ingest makes **once per message**, indexed.
+///
+/// Sync resolves every change in a delta page by provider identifier — is this message held,
+/// which local identity is it — and every threaded envelope by the provider's conversation
+/// identifier. Version 1 indexed neither, so each lookup scanned the whole table beneath the
+/// page-decryption layer, and a first sync cost the square of the mailbox: a backfill of ten
+/// thousand messages took minutes and one of the reference environment's 50,000-message inbox
+/// did not finish. The scale corpus found it, by being written through that path.
+///
+/// Partial, because a message recorded as present before its envelope arrived may have no
+/// conversation identifier, and these indexes serve only lookups by value. The one lookup by a
+/// message's *absent* provider identifier is version 4's ([`STORE_MIGRATION_V4`]). **Not
+/// unique**: that would be a claim about provider identifiers this layer has no standing to
+/// make, and a violation would turn a delta page into a refused transaction.
+pub const STORE_MIGRATION_V2: &str = r"
+CREATE INDEX message_remote ON message(remote_id) WHERE remote_id IS NOT NULL;
+CREATE INDEX thread_remote ON thread(remote_thread_id) WHERE remote_thread_id IS NOT NULL;
+";
+
+/// Version 3 of the store: D-80's full-text index, one per account (D-6).
+///
+/// **Content-storing** (D-80): the table holds its own copy of the text it indexes, because
+/// after a body is evicted for space the index is the only copy of that text on the machine,
+/// and an index pointing at content that no longer exists could never be rebuilt.
+///
+/// **Kept by triggers on the message row**, so an index entry is created, rewritten and
+/// destroyed in the same transaction as the row it describes, by whichever path writes that
+/// row. That is D-5's no-drift argument made mechanical rather than a rule each writer has to
+/// remember, and NFR-52's "an envelope and its index entry evicted together as one unit": a
+/// deleted message cannot leave its text behind. Envelope fields enter at ingest (D-81); body
+/// text and attachment filenames are written at first fetch, and survive an envelope update
+/// because the update trigger rewrites the envelope columns only.
+///
+/// The index is keyed through `message_text_key` rather than on the message table's implicit
+/// row number, which a vacuum may renumber: a renumbered key would silently attach one
+/// message's text to another.
+///
+/// Existing mail is indexed by the migration itself, from the envelope columns it already
+/// holds. Bodies were never retained, so they enter as they are next opened — which is D-81's
+/// rule for every body anyway.
+pub const STORE_MIGRATION_V3: &str = r"
+CREATE VIRTUAL TABLE message_text USING fts5(
+    subject, sender, recipients, snippet, body, attachments,
+    tokenize = 'sift'
+);
+
+CREATE TABLE message_text_key (
+    docid               INTEGER PRIMARY KEY,
+    message_id          BLOB NOT NULL UNIQUE
+) STRICT;
+
+INSERT INTO message_text_key (message_id) SELECT id FROM message;
+INSERT INTO message_text (rowid, subject, sender, recipients, snippet)
+    SELECT k.docid, m.subject, m.sender, m.recipients, m.snippet
+    FROM message_text_key k JOIN message m ON m.id = k.message_id;
+
+CREATE TRIGGER message_text_insert AFTER INSERT ON message BEGIN
+    INSERT INTO message_text_key (message_id) VALUES (new.id);
+    INSERT INTO message_text (rowid, subject, sender, recipients, snippet)
+        VALUES ((SELECT docid FROM message_text_key WHERE message_id = new.id),
+                new.subject, new.sender, new.recipients, new.snippet);
+END;
+
+CREATE TRIGGER message_text_envelope
+    AFTER UPDATE OF subject, sender, recipients, snippet ON message
+    WHEN old.subject IS NOT new.subject OR old.sender IS NOT new.sender
+      OR old.recipients IS NOT new.recipients OR old.snippet IS NOT new.snippet
+BEGIN
+    UPDATE message_text
+        SET subject = new.subject, sender = new.sender,
+            recipients = new.recipients, snippet = new.snippet
+        WHERE rowid = (SELECT docid FROM message_text_key WHERE message_id = new.id);
+END;
+
+CREATE TRIGGER message_text_delete AFTER DELETE ON message BEGIN
+    DELETE FROM message_text
+        WHERE rowid = (SELECT docid FROM message_text_key WHERE message_id = old.id);
+    DELETE FROM message_text_key WHERE message_id = old.id;
+END;
+";
+
+/// Version 4 of the store: D-44's held departures, found without a scan.
+///
+/// On an account whose provider identifiers do not survive a move, sync holds a message that
+/// left its last folder rather than deleting it, until the round that may rejoin it to its
+/// arrival settles. A held departure is the row whose provider identifier was cleared (the
+/// provider reissued it), and every settle looks for those rows — once per sync round, beneath
+/// the page-decryption layer. [`STORE_MIGRATION_V2`]'s index cannot serve that lookup, because
+/// it holds only rows that *have* an identifier, so without this one every round of such an
+/// account read the whole message table to find what is almost always nothing.
+///
+/// Partial on the absence itself, so it holds only the held rows: empty outside a round that
+/// saw a move, and costing nothing on the ordinary write path.
+pub const STORE_MIGRATION_V4: &str = r"
+CREATE INDEX message_held ON message(remote_id) WHERE remote_id IS NULL;
+";
+
+/// Version 5 of the store: NFR-14's body cache, one row per message whose body was fetched.
+///
+/// **Its own table rather than the message row's `mime_structure` and `body_blob` columns**,
+/// which version 1 declared and nothing ever wrote. A body is kilobytes to megabytes, and a
+/// value that large in the message row spills to overflow pages that every list read whose
+/// columns sit after it would walk — the envelope table is what NFR-1's scrolling reads, and
+/// it should not pay for bodies it is not showing. Here the bodies are read only on open and
+/// on eviction, and the two unwritten columns stay null, as FR-12's "not cached" already reads.
+///
+/// Inlined in the account database rather than written to D-77's content-addressed files:
+/// a body part is bounded by L-1, which is the "small parts inlined" case the blob store's
+/// own description makes, and the database is already sealed page by page under D-76, so a
+/// body at rest is encrypted exactly as the envelope beside it is.
+///
+/// - `structure` is the provider's description of the parts, and `parts` the bytes of the
+///   parts the open fetched — never an attachment, which is fetched only when asked for.
+/// - `bytes` is what the entry costs against NFR-14's budget, recorded so the live size and
+///   an eviction pass read one column rather than every body.
+/// - `opened_millis` is wall-clock, the clock NFR-14's ninety days is measured on.
+/// - `retired` is D-102's mark: the message is held only in Archive or Trash, or in no folder,
+///   and is evicted before anything least-recently-used.
+///
+/// Cascades with its message, so an envelope evicted under NFR-52 takes its body with it.
+pub const STORE_MIGRATION_V5: &str = r"
+CREATE TABLE body_cache (
+    message_id          BLOB PRIMARY KEY NOT NULL REFERENCES message(id) ON DELETE CASCADE,
+    structure           BLOB NOT NULL,
+    parts               BLOB NOT NULL,
+    bytes               INTEGER NOT NULL,
+    stored_millis       INTEGER NOT NULL,
+    opened_millis       INTEGER NOT NULL,
+    retired             INTEGER NOT NULL DEFAULT 0
+) STRICT;
+
+CREATE INDEX body_cache_eviction ON body_cache(retired DESC, opened_millis);
+";
+
+/// The columns D-44's settle reads for a held row, in this order: id, thread id, the thread's
+/// remote conversation identifier, `Message-ID`, fallback digest, digest rule version.
+macro_rules! held_select {
+    () => {
+        "SELECT m.id, m.thread_id, t.remote_thread_id, m.internet_message_id,
+                m.fallback_digest, m.digest_rule_version
+         FROM message m LEFT JOIN thread t ON t.id = m.thread_id"
+    };
+}
+
+/// [`HELD_DEPARTURES`]'s columns with no filter, for a caller that narrows to one row.
+pub const HELD_SELECT: &str = held_select!();
+
+/// Every held departure: a message whose provider identifier was cleared and that is in no
+/// folder. This is the statement sync's settle runs, once per round of an account whose
+/// identifiers do not survive a move, and it is planned through [`STORE_MIGRATION_V4`]'s
+/// `message_held` index — a test in this crate pins that it never scans the message table.
+pub const HELD_DEPARTURES: &str = concat!(
+    held_select!(),
+    " WHERE m.remote_id IS NULL
+       AND NOT EXISTS (SELECT 1 FROM message_location l WHERE l.message_id = m.id)"
+);
+
 /// Apply a schema to a fresh connection.
 pub fn create(conn: &Connection, sql: &str, version: u32) -> SqlResult<()> {
     conn.execute_batch(sql)?;
     conn.pragma_update(None, "user_version", version)?;
+    Ok(())
+}
+
+/// What one version adds to each half, in D-74's order: `(journal, store)`.
+const fn step(version: u32) -> (&'static str, &'static str) {
+    match version {
+        2 => ("", STORE_MIGRATION_V2),
+        3 => ("", STORE_MIGRATION_V3),
+        4 => ("", STORE_MIGRATION_V4),
+        5 => ("", STORE_MIGRATION_V5),
+        _ => ("", ""),
+    }
+}
+
+/// Carry both halves forward from `from` to [`CURRENT_VERSION`], one version at a time.
+///
+/// Each version is one transaction per half, and the half's version is stamped **inside** that
+/// transaction, so a half is never left with a version its contents do not match. **Journal
+/// first, store second** — D-74's order for everything written to the pair.
+///
+/// A failure or crash between the two leaves the journal exactly one version ahead of the
+/// store. [`admit_pair`] admits that one state, and this resumes it: a half already stamped at a
+/// version skips that version's step, so the store takes the step the journal already took and
+/// both carry on together. Nothing runs twice, and no ordinary failure during an upgrade leaves
+/// an account that only removal and resync can recover (D-32).
+///
+/// A fresh account runs this too, from version 1, so there is one path to the current schema
+/// rather than a creation script and a migration chain that could drift apart.
+///
+/// # Errors
+/// The engine refused a statement. The half that failed is left at the version it had, and the
+/// next open resumes from there.
+pub fn migrate(store: &Connection, journal: &Connection, from: u32) -> SqlResult<()> {
+    migrate_to(store, journal, from, CURRENT_VERSION)
+}
+
+/// [`migrate`], stopping at `to` — which is how a test builds an account exactly as an older
+/// build left it.
+pub(crate) fn migrate_to(
+    store: &Connection,
+    journal: &Connection,
+    from: u32,
+    to: u32,
+) -> SqlResult<()> {
+    for version in from.saturating_add(1)..=to.min(CURRENT_VERSION) {
+        let (journal_sql, store_sql) = step(version);
+        for (conn, sql) in [(journal, journal_sql), (store, store_sql)] {
+            if version_of(conn)? >= version {
+                // This half took the step before an interruption; the other has yet to.
+                continue;
+            }
+            let tx = conn.unchecked_transaction()?;
+            tx.execute_batch(sql)?;
+            tx.pragma_update(None, "user_version", version)?;
+            tx.commit()?;
+        }
+    }
     Ok(())
 }
 
@@ -380,6 +619,30 @@ mod tests {
                 journal: 0
             })
         );
+    }
+
+    #[test]
+    fn a_journal_one_step_ahead_is_an_interrupted_migration_and_resumes() {
+        // Journal first, store second: a store step that fails or never runs leaves exactly
+        // this. Refusing it would cost the account a resync, which D-32 forbids.
+        assert_eq!(admit_pair(1, 2), Ok(Migration::Forward { from: 1 }));
+    }
+
+    #[test]
+    fn every_other_disagreement_is_still_refused() {
+        // None of these is a state `migrate` can leave, so D-74's refusal stands for them.
+        for (store, journal) in [(2, 1), (1, 3), (0, 1)] {
+            assert_eq!(
+                admit_pair(store, journal),
+                Err(SchemaError::HalvesDisagree { store, journal }),
+                "store {store} and journal {journal} opened"
+            );
+        }
+        // A journal one ahead but from a newer build is too new, not resumable.
+        assert!(matches!(
+            admit_pair(CURRENT_VERSION, CURRENT_VERSION + 1),
+            Err(SchemaError::TooNew { .. })
+        ));
     }
 
     #[test]

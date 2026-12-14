@@ -1,4 +1,4 @@
-import Foundation
+import AppKit
 import CSift
 
 /// One account, copied out of the layer's borrowed record.
@@ -24,6 +24,19 @@ struct Account: Equatable {
     let writesEnabled: Bool
     /// Intents recorded and held because writes are not authorized.
     let held: UInt32
+    /// Every intent not yet settled with the provider, held or not — what removing the account
+    /// would discard, and what FR-4's confirmation states first.
+    let queued: UInt32
+    /// Why the server is unreachable, where the condition says it is — a `SIFT_UNREACHABLE_*`.
+    let unreachable: UInt32
+    /// Why the server refused access, where the condition says it did — a `SIFT_REFUSED_*`.
+    let refused: UInt32
+    /// A sync or a flush has the account's server in conversation right now.
+    let syncing: Bool
+    /// The network path is down — the network's, so the same on every account (D-49).
+    let networkOffline: Bool
+    /// When the account last synced, or `nil` where it has not since launch.
+    let lastSynced: Date?
 
     init(_ raw: SiftAccount) {
         id = raw.id
@@ -32,6 +45,12 @@ struct Account: Equatable {
         condition = raw.condition
         writesEnabled = raw.writes_enabled != 0
         held = raw.held
+        queued = raw.queued
+        unreachable = raw.unreachable
+        refused = raw.refused
+        syncing = raw.syncing != 0
+        networkOffline = raw.network_offline != 0
+        lastSynced = raw.last_synced > 0 ? Date(timeIntervalSince1970: TimeInterval(raw.last_synced)) : nil
     }
 
     /// Every account the container holds, in the order the layer returns them.
@@ -46,6 +65,166 @@ struct Account: Equatable {
 
     static func == (a: Account, b: Account) -> Bool {
         a.name == b.name && a.writesEnabled == b.writesEnabled && a.held == b.held
-            && a.condition == b.condition
+            && a.condition == b.condition && a.unreachable == b.unreachable
+            && a.refused == b.refused
+            && a.syncing == b.syncing && a.networkOffline == b.networkOffline
+            && a.lastSynced == b.lastSynced
+    }
+}
+
+/// What the sidebar says about one account at a glance (#250): a few words, a symbol and a
+/// tint. **Never the tint alone** — the words carry it, the symbol repeats it, and VoiceOver
+/// reads the words.
+///
+/// The condition comes first where it is something the person did or must do; offline, which is
+/// the network's and every account's, comes before a server's own reachability; and a healthy
+/// account says when it last synced.
+struct AccountStatus: Equatable {
+    let text: String
+    let symbol: String
+    let tint: NSColor
+
+    static func of(_ account: Account, now: Date = Date()) -> AccountStatus {
+        switch account.condition {
+        case Annunciator.needsAuthentication:
+            return AccountStatus(
+                text: "Needs sign-in", symbol: "person.crop.circle.badge.exclamationmark",
+                tint: .systemRed)
+        case Annunciator.storageUnavailable:
+            return AccountStatus(
+                text: "Can\u{2019}t save changes", symbol: "externaldrive.badge.xmark",
+                tint: .systemRed)
+        case Annunciator.pausedByUser:
+            return AccountStatus(text: "Paused", symbol: "pause.circle", tint: .secondaryLabelColor)
+        case Annunciator.pausedByDataCap:
+            return AccountStatus(
+                text: "Paused \u{2014} data limit reached", symbol: "pause.circle",
+                tint: .systemOrange)
+        default:
+            break
+        }
+        if account.networkOffline {
+            return AccountStatus(text: "Offline", symbol: "wifi.slash", tint: .secondaryLabelColor)
+        }
+        switch account.condition {
+        case Annunciator.serverUnreachable:
+            return AccountStatus(
+                text: "Server unreachable \u{2014} \(unreachableReason(account.unreachable))",
+                symbol: "wifi.exclamationmark", tint: .systemOrange)
+        case Annunciator.accessRefused:
+            return AccountStatus(
+                text: "The server refused access \u{2014} \(refusedReason(account.refused))",
+                symbol: "lock.trianglebadge.exclamationmark", tint: .systemOrange)
+        default:
+            break
+        }
+        if account.syncing {
+            return AccountStatus(
+                text: "Syncing\u{2026}", symbol: "arrow.triangle.2.circlepath",
+                tint: .secondaryLabelColor)
+        }
+        switch account.condition {
+        case Annunciator.recovering:
+            return AccountStatus(
+                text: "Catching up\u{2026}", symbol: "arrow.triangle.2.circlepath",
+                tint: .secondaryLabelColor)
+        case Annunciator.degraded:
+            return AccountStatus(
+                text: "Working, with less than usual", symbol: "exclamationmark.triangle",
+                tint: .systemOrange)
+        case Annunciator.attention:
+            return AccountStatus(
+                text: "Needs attention", symbol: "exclamationmark.circle", tint: .systemOrange)
+        default:
+            return AccountStatus(
+                text: syncedText(account.lastSynced, now: now), symbol: "checkmark.circle",
+                tint: .secondaryLabelColor)
+        }
+    }
+
+    /// D-56: the layer says which transport failure it was; the words are this shell's.
+    static func unreachableReason(_ reason: UInt32) -> String {
+        switch reason {
+        case UInt32(SIFT_UNREACHABLE_NAME_UNRESOLVED):
+            return "its name doesn\u{2019}t resolve. Check the address, or connect to the VPN or network that reaches it."
+        case UInt32(SIFT_UNREACHABLE_NO_ADDRESS_ANSWERED):
+            return "nothing answered at its address."
+        case UInt32(SIFT_UNREACHABLE_NO_ANSWER):
+            return "the connection dropped or timed out."
+        default:
+            return "it didn\u{2019}t answer."
+        }
+    }
+
+    /// D-56: the layer says why the server refused; the words are this shell's.
+    static func refusedReason(_ reason: UInt32) -> String {
+        switch reason {
+        case UInt32(SIFT_REFUSED_SERVICE_DISABLED):
+            return "the provider\u{2019}s API is turned off for this app."
+        default:
+            return "it won\u{2019}t let this app read the mailbox."
+        }
+    }
+
+    /// *Synced N min ago*, by the minute — the layer restates the account once a minute at
+    /// most, so finer would be a promise the sidebar does not keep.
+    static func syncedText(_ last: Date?, now: Date) -> String {
+        guard let last else { return "Online \u{2014} not synced yet" }
+        let minutes = Int(now.timeIntervalSince(last) / 60)
+        switch minutes {
+        case ..<1: return "Online \u{2014} synced just now"
+        case 1: return "Online \u{2014} synced 1 min ago"
+        case 2..<60: return "Online \u{2014} synced \(minutes) min ago"
+        default:
+            let formatter = DateFormatter()
+            formatter.dateStyle = .none
+            formatter.timeStyle = .short
+            return "Online \u{2014} synced at \(formatter.string(from: last))"
+        }
+    }
+}
+
+/// One folder of one account, copied out of the layer's borrowed record (#196).
+///
+/// The identity is D-83's local one, so it means something only beside the account it was
+/// listed for: it is what *Move to Folder…* hands the layer as its parameter, and what a list
+/// observation and a search take as their folder scope.
+struct Folder: Equatable {
+    let id: Int64
+    let name: String
+    /// FR-5's role (`Inbox`, `Archive`, `Sent`, `Trash`, `Spam`, `Drafts`), or empty. The icon
+    /// is chosen by this and never by the name, which is the provider's and may be any language.
+    let role: String
+    /// Whether Sift holds this folder's mail. Only these are drawn in the sidebar; any folder
+    /// may be a destination.
+    let watched: Bool
+
+    init(_ raw: SiftFolder) {
+        id = raw.id
+        name = SiftText.string(raw.name)
+        role = SiftText.string(raw.role)
+        watched = raw.watched != 0
+    }
+
+    /// Every folder of one account that the provider still enumerates, roles first.
+    static func all(app: OpaquePointer?, account: SiftId) -> [Folder] {
+        guard let app else { return [] }
+        var rows = SiftRows_SiftFolder()
+        guard sift_folders(UnsafeMutablePointer(app), account, &rows) == Ok, let ptr = rows.ptr
+        else { return [] }
+        return (0..<rows.len).map { Folder(ptr[$0]) }
+    }
+
+    /// The sidebar's symbol for a folder, by its role.
+    var symbol: String {
+        switch role {
+        case "Inbox": return "tray"
+        case "Archive": return "archivebox"
+        case "Sent": return "paperplane"
+        case "Trash": return "trash"
+        case "Spam": return "xmark.bin"
+        case "Drafts": return "doc"
+        default: return "folder"
+        }
     }
 }

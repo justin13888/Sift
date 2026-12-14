@@ -47,8 +47,13 @@ pub struct Generation(pub u64);
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Watching {
     /// One account's message list, or every account's merged, windowed to `limit`.
+    ///
+    /// `folder` narrows an account's list to one of its folders (#196), by D-83's local
+    /// identity. It means nothing without the account it belongs to, so it is ignored where
+    /// no account is named.
     Messages {
         account: Option<AccountId>,
+        folder: Option<i64>,
         limit: u32,
     },
 }
@@ -160,6 +165,56 @@ impl Session {
         }
     }
 
+    /// FR-4 — remove an account, and every observation anchored on it with it.
+    ///
+    /// **Cancelled rather than left to deliver an empty window.** A registration anchored on
+    /// an identity that no longer exists can never show anything again, and one left live is
+    /// a projection recomputed on every signal for the life of the process on behalf of a list
+    /// that has nothing to draw. The unified inbox is not anchored on it and keeps running; it
+    /// simply stops containing the account's rows.
+    ///
+    /// Returns what was cancelled, so the boundary can drop the sinks behind them in the same
+    /// step — a sink with no registration is a callback nothing will ever call.
+    ///
+    /// # Errors
+    /// See [`App::forget_account`]. Nothing is cancelled where the removal was refused.
+    pub fn forget_account(
+        &mut self,
+        name: &str,
+    ) -> Result<(sift_app::Forgotten, Vec<ObservationId>), String> {
+        let (forgetting, anchored) = self.begin_forget(name)?;
+        let revocation = forgetting.erase()?;
+        let forgotten = self.app.finish_forget(forgetting, revocation)?;
+        Ok((forgotten, anchored))
+    }
+
+    /// FR-4's first held step (#271): the account closed and out of the application, and every
+    /// observation anchored on it cancelled — so nothing names it while its credentials and
+    /// files are erased with the session let go of. [`sift_app::Forgetting::erase`] and
+    /// [`App::finish_forget`] are the rest.
+    ///
+    /// # Errors
+    /// There is no such account. Nothing is cancelled where the removal was refused.
+    pub fn begin_forget(
+        &mut self,
+        name: &str,
+    ) -> Result<(sift_app::Forgetting, Vec<ObservationId>), String> {
+        let forgetting = self.app.begin_forget(name)?;
+        let gone = forgetting.id();
+        let anchored: Vec<ObservationId> = self
+            .observations
+            .iter()
+            .filter(|(_, r)| {
+                matches!(r.watching, Watching::Messages { account: Some(a), .. } if a == gone)
+            })
+            .map(|(id, _)| ObservationId(*id))
+            .collect();
+        for id in &anchored {
+            self.cancel(*id);
+        }
+        Ok((forgetting, anchored))
+    }
+
     #[must_use]
     pub fn live(&self) -> usize {
         self.observations.len()
@@ -185,7 +240,11 @@ impl Session {
                 continue;
             };
             let fresh = match registration.watching {
-                Watching::Messages { account, limit } => self.project_messages(account, limit)?,
+                Watching::Messages {
+                    account,
+                    folder,
+                    limit,
+                } => self.project_messages(account, folder, limit)?,
             };
 
             let Some(registration) = self.observations.get_mut(&id) else {
@@ -233,6 +292,7 @@ impl Session {
     fn project_messages(
         &self,
         account: Option<AccountId>,
+        folder: Option<i64>,
         limit: u32,
     ) -> Result<Vec<MessageRow>, String> {
         let mut merged: Vec<MessageRow> = Vec::new();
@@ -240,7 +300,10 @@ impl Session {
             if account.is_some_and(|wanted| wanted != open.id) {
                 continue;
             }
-            merged.extend(sift_app::rows::message_rows(open, limit)?);
+            merged.extend(match folder.filter(|_| account.is_some()) {
+                Some(folder) => sift_app::rows::folder_rows(open, folder, limit)?,
+                None => sift_app::rows::message_rows(open, limit)?,
+            });
         }
         // D-55, applied across accounts as well as within one. Identity breaks ties so the
         // order is total — without that, two messages sharing a millisecond would swap
@@ -272,6 +335,7 @@ mod tests {
         for _ in 0..100 {
             let id = s.observe(Watching::Messages {
                 account: None,
+                folder: None,
                 limit: 50,
             });
             assert_ne!(id.0, 0);
@@ -287,10 +351,12 @@ mod tests {
         let mut s = session();
         let a = s.observe(Watching::Messages {
             account: None,
+            folder: None,
             limit: 50,
         });
         let b = s.observe(Watching::Messages {
             account: None,
+            folder: None,
             limit: 50,
         });
         assert!(s.cancel(a));
@@ -305,6 +371,7 @@ mod tests {
         let mut s = session();
         let id = s.observe(Watching::Messages {
             account: None,
+            folder: None,
             limit: 50,
         });
         s.cancel(id);
@@ -322,10 +389,57 @@ mod tests {
         let mut s = session();
         s.observe(Watching::Messages {
             account: None,
+            folder: None,
             limit: 50,
         });
         assert!(s.poll().expect("poll").is_empty());
         assert!(s.poll().expect("poll").is_empty());
+    }
+
+    #[test]
+    fn a_folder_observation_delivers_only_that_folders_rows() {
+        // #196: selecting a folder in the sidebar scopes the list to it, by D-83's identity.
+        let mut s = session();
+        s.app_mut().add_account("a", "rich").expect("account");
+        let account = s.app_mut().account("a").expect("open");
+        account
+            .store
+            .store
+            .execute(
+                "INSERT INTO folder (id, remote_id, special_use, display_name, watched)
+                 VALUES (2, 'work', NULL, 'Work', 1)",
+                [],
+            )
+            .expect("folder");
+        let inbox = sift_foundation::identity::LocalId::from_u128(1);
+        let filed = sift_foundation::identity::LocalId::from_u128(2);
+        sift_app::insert_message(account, inbox, "in the inbox", 100).expect("insert");
+        sift_app::insert_message(account, filed, "filed", 200).expect("insert");
+        account
+            .store
+            .store
+            .execute(
+                "UPDATE message_location SET folder_id = 2 WHERE message_id = ?1",
+                [filed.to_bytes().to_vec()],
+            )
+            .expect("file it");
+        let id = account.id;
+
+        let observed = s.observe(Watching::Messages {
+            account: Some(id),
+            folder: Some(2),
+            limit: 50,
+        });
+        let deliveries = s.poll().expect("poll");
+        let window: Vec<_> = deliveries
+            .iter()
+            .find(|d| d.observation == observed)
+            .expect("a first delivery")
+            .window
+            .iter()
+            .map(|r| r.id)
+            .collect();
+        assert_eq!(window, [filed]);
     }
 
     #[test]
@@ -334,6 +448,7 @@ mod tests {
         s.app_mut().add_account("a", "rich").expect("account");
         s.observe(Watching::Messages {
             account: None,
+            folder: None,
             limit: 50,
         });
         let _ = s.poll().expect("poll");

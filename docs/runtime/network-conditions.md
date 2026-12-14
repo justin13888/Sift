@@ -20,12 +20,47 @@ stable network identity for per-network overrides.
 **When nothing resolves, report unknown. Never guess "not metered."** The cost of a wrong optimistic guess
 is the user's data allowance; the cost of a wrong pessimistic guess is a delayed prefetch.
 
+**The shell reports facts; the layer resolves the tier.** Each shell's backend hands the layer what its
+platform monitor observed — reachability, link class, metered, constrained, and the network identity where
+there is one — once at launch and again on every change, and the layer resolves the tier from it under the
+table below. Deciding the six rows in each shell would be two products. On macOS, the platform's own
+*expensive* flag is the metered answer: where it is raised the link is metered, and where it is not, *not
+metered* is believed only for a wired or wifi link — a link the platform could classify, and so a
+resolution rather than a guess — while any other link stays unknown. A wifi network the platform misjudges
+is corrected by marking it low-data in the system's own settings, which arrives as constrained and resolves
+to Minimal.
+
+**On macOS the network's identity is a digest of the default gateway's link-layer address.** The path
+monitor offers no identity, and the one the platform does have — the wifi network's name — sits behind a
+location permission a mail client should not ask for. The gateway's hardware address is in the system's
+own neighbour table, readable without any permission, and it matches what a person means by *this
+network*: the same router is the same network over wifi or wired, and two networks that both hand out the
+same private gateway address are not confused, which an identity built from addresses alone would do. It
+is digested so the stored value is opaque rather than a hardware address. A path with no IPv4 gateway, or
+whose gateway the neighbour table does not yet hold, reports no identity, and is offered no override until
+it does. **Rejected:** the wifi network's name, for the permission; the gateway's IP address, alone or
+with the interface, for the collisions.
+
 ## FR-35 — The override is what makes this reliable
 
 **Detection will be wrong sometimes** — tethered Ethernet, a corporate VPN over cellular, a mobile hotspot
 appearing as wifi. A persisted **per-network user override that always wins** is what converts unreliable
 detection into reliable behaviour, and it MUST be designed in from the start rather than bolted on when
 detection is found wanting.
+
+**What it overrides is detection's judgement of cost, never reachability.** The user chooses among the
+three rows a working path resolves to — Unrestricted, Conservative, Minimal — or hands the network back to
+detection, and the answer replaces only those three. No path stays *Offline — no path*, because NFR-38's
+zero attempts is a fact about the network rather than a judgement about it; a portal stays a portal under
+D-96; and Paused is not a network row at all, since D-95 makes it the account's. An override that could
+lift any of them would be a way to make Sift dial with nowhere to dial to.
+
+**It is installation policy, keyed by network identity**, and persisted before it is applied: a network is
+no one account's, so removing an account does not forget what was said about the user's home network, and
+an answer the store refused is never planned against, because one the next launch would forget is an
+override that silently stops winning. A network that reports no identity is offered no override — there
+is nothing to recognise it by when it returns — and the platform's own low-data marking remains the
+correction there.
 
 ## Policy tiers
 
@@ -40,6 +75,17 @@ detection is found wanting.
 
 Mutations flush in every tier above offline, **including Paused**. They are tiny, and a triage action that
 does not take effect because the user is on cellular is a broken product.
+
+**Server-side search follows on-demand fetching.** [FR-21](../storage/search.md) puts it under this table,
+and it is sent in Unrestricted, Conservative and Minimal: it is one request a person asked for, bounded by
+L-32 in [limits](../limits.md), which NFR-31 excludes from Minimal's steady-state figure exactly as it
+excludes opening a message. It is **not** sent while Paused — pause stops fetching, and a search is a
+fetch — nor behind a captive portal, where D-96's one reattempt belongs to the account's own next
+operation, nor with no path, where NFR-38 allows zero attempts. A search held back by any of the three
+returns its local results with a caveat naming the account whose server half was skipped, never a
+silently smaller set. The tier consulted is the account's: the network's row, and the account's own
+pause under D-95. Until the platform reports a tier, the application plans against Conservative, which
+is NFR-30's rule for an unknown metered state.
 
 No tier mentions filter-list updates, which earlier revisions ran only when unrestricted. Under
 [D-111](../rendering/content-blocking.md) every list ships in the binary, so there is no list traffic for a
@@ -94,11 +140,11 @@ spends two paragraphs on for the list-update rows it has since struck under
 [D-111](../rendering/content-blocking.md), and it would have been worse: those were occasional, this is
 once a minute.
 
-It is also permanent, for the reason [Q-18](../open-questions.md) gives about the list endpoint —
-[D-33](../product/platforms-and-distribution.md) means a build keeps calling the address it shipped with
-for as long as it stays installed. Q-18 is scoped to the list endpoint and does not reach this one, so
-adding a probe endpoint would have created a permanent operational commitment without anyone noticing it
-was one.
+It is also permanent:
+[D-33](../product/platforms-and-distribution.md#d-33--platform-channels-only-sift-never-updates-itself)
+means a build keeps calling the address it shipped with for as long as it stays installed. That argument
+was first raised about the list endpoint, as Q-18, and was scoped to it, so adding a probe endpoint would
+have created a permanent operational commitment without anyone noticing it was one.
 
 **Why the provider connection is a better signal anyway.** A portal that intercepts a TLS connection
 cannot present a valid certificate for the provider's name, so interception is *distinguishable from

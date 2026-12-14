@@ -3,7 +3,7 @@
 What happens between launch and an interactive list, what happens on the way out, and what is true when
 a subsystem never starts.
 
-**Owns:** D-69, D-70, D-71, D-72.
+**Owns:** D-69, D-70, D-71, D-72, D-122.
 
 [Process model](process-model.md) settles that there is one resident process and what FR-25's two exits
 mean to a user. It does not say what the process does when it starts, in what order, or what "started"
@@ -84,7 +84,7 @@ direction and expensive in the other, which is why it is drawn here.
 the stores, exit — under a stated bound, after which the process exits regardless. **No provider call is
 awaited and no queue is flushed.**
 **Rejected:** draining the mutation queue before exit; awaiting in-flight network calls; an unbounded
-graceful shutdown.
+graceful shutdown; joining the blocking pool; freeing state a running job still uses.
 
 **Why nothing is flushed, which reads wrong and is right.** [FR-25](process-model.md) calls the
 close-versus-quit distinction *"the single most likely source of user distrust in the whole design"*, so
@@ -115,6 +115,19 @@ worker-side work and can wait; a quit that cancelled every live observation firs
 path's duration depend on whatever query happened to be running. Teardown discards observations by
 advancing their generation, which is [D-66](view-protocol.md)'s mechanism used in the direction it is
 already correct for.
+
+**Work already running on the blocking pool is abandoned, and what it uses outlives the quit rather
+than being freed under it.** Sync and the queue flush run on [D-19](overview.md)'s blocking pool rather
+than on the shell's loop, so a quit can arrive while one of them is inside a provider round trip. Waiting
+for it is exactly what the paragraphs above rule out, and freeing the state it is using would turn an
+abandoned call into a use-after-free. So a quit does three things and waits for none of them: the pool
+stops taking work and discards what is queued; the running job loses the ability to reach the shell, so
+nothing it finishes is posted to a loop that may no longer exist; and the layer's state is released by
+whichever lets go of it last — the shell's handle at the quit, or the running job when it returns. The
+one wait this admits is for a post already in progress, which returns immediately by the view protocol's
+own contract. The stores such a job holds close when it returns, which on a normal quit is before the
+process exits and on a hung provider is never — the same outcome as the bound expiring, and covered by
+the same recovery.
 
 **The bound exists because the ordered path can hang.** A store that will not close, a body view that
 will not tear down, and a blocking-pool task that will not return are all possible, and a quit that waits
@@ -207,6 +220,97 @@ the reason [scheduling](../runtime/scheduling.md) gives about everything else th
 **Contestable because:** restoring the reader's open message means a launch that opens a message, which
 runs the pipeline and spawns a body view on the cold-start path NFR-1 measures. The alternative — restore
 the folder and not the message — is defensible and loses the thing users most often want back.
+
+## D-122 — A provider round trip holds nothing the shell's loop waits for
+
+**Chosen:** a sync, a queue flush, or FR-21's server search holds the application's state only across
+its store work — reading what to ask the provider, and writing what came back — and **never across a
+provider round trip**. For the length of one job — a sync's turn, a flush's batch, or one account's
+search request and the envelope fetch for its unheld hits — an account's adapter is *lent* to that job,
+and each of its round trips runs with nothing else held.
+**Rejected:** holding the application for a whole account's walk, which is what moving the work onto
+[D-19](overview.md)'s blocking pool left behind; a lock per account; one adapter shared between threads; lending the adapter per round trip rather than
+per job; a gesture on the shell's loop waiting for the job that has its account's adapter; a second
+connection to the provider for that gesture.
+
+**Why.** Moving sync and the flush off the shell's loop removed the freeze nobody caused, and left the
+one a person causes. Every call a shell makes that reads or changes application state takes the same
+hold, and a walk that kept it through every page kept it through every round trip — so a click, a
+selection, or a triage gesture made while a provider was slow or unreachable waited on the main loop for
+that provider's timeout, which is what NFR-6 and NFR-7 exist to prevent. Each page already has the
+three-part shape this needs: read what to ask for, ask, then write the rows and the next cursor in one
+transaction. Only the middle part reaches the network, and it needs nothing the hold protects.
+
+**Why lend rather than share or lock per account.** An adapter holds one connection's state and is not
+safe to use from two threads at once, so it cannot be shared; and a lock per account would still be
+taken by a gesture that needs nothing from the provider. Lending makes the exclusivity the adapter needs
+a property of who holds it, rather than of a lock everyone else must also take.
+
+**The concurrency this opens, and its answer.** Between two held steps of one job, anything a person can
+do may happen. Each case is decided here rather than left to whichever interleaving occurs first:
+
+| While a job is inside a round trip… | What happens |
+|---|---|
+| A second sync, flush, or server search of the **same account** is asked for | It is refused as busy; a server search reports that account's half as skipped. It does not reconnect — the adapter is lent, not lost — and it does not wait. One conversation per account at a time |
+| A gesture that **needs no provider** — selecting, observing, triaging, searching what is held | It proceeds at once. It never waits for a round trip |
+| A **read** that needs the provider — opening a message's body, its source, or its attachment list | It is **asked, not made**: the call returns at once and is answered later, on the shell's loop, through a callback of its own. The body cache is consulted first, and a body it holds is answered with no provider asked and no adapter lent. Otherwise the request is **queued for whoever has the account**: the job that has it lent serves it between two of its held steps — a sync between its pages, a flush or a server search between its round trips — through the conversation it already has open, and with nobody holding the account the worker borrows it for the request alone. It is never refused as busy, and never makes a second conversation |
+| **Saving an attachment** | **Amended (#262):** queued exactly as a read is, and served the same way — by the job that has the account between two of its held steps, or by the worker borrowing a free account for it alone. The fetch and the write to disk are both made with the application let go of. It is never refused as busy, and nothing on the shell's loop waits for it: the answer arrives through the save's own callback |
+| The **runtime panel's own flush** | **Amended (#262):** a job like any other, asked from the shell's loop and run on the worker; the call returns at once and the answer arrives through its own callback. If another job has **its own account's** adapter out, the flush is ended as busy rather than queued behind that conversation. The layer remembers the refusal, and the main-loop hop after the adapter comes back tells the shell, through a [D-67](view-protocol.md) host callback, that the account is back and the flush may be asked again. An adapter lent for another account does not refuse it. A job does not return its adapter between its round trips, for the reason the next paragraph gives |
+| The user **triages a message whose earlier intent is in flight** | [D-85](../mail/mutations.md)'s durable marker is written under the hold *before* the request leaves, exactly as before. The new intent — an undo included — is queued behind the issued one: coalescing considers only intents not yet issued, and the account has one flush out at a time, so the new intent cannot be sent until the issued one is answered. Per-message order holds |
+| The **account is removed** | Every held step finds the account again by identity. Finding none, the job stops: a page already fetched is discarded, an answer to a flush has no queue left to settle, and the adapter is dropped. Nothing is written for an account that no longer exists, and removal already discards its queue under FR-4 |
+| The job **fails inside a round trip** | The adapter is returned before the failure travels further, so an account is never left lent to a job that has ended |
+
+**Two things are not narrowed.** The page and its cursor are still written in one transaction, and the
+cursor a page is asked against is still the one read before asking: no other job can write that
+folder's cursor while the adapter is lent. That is why the lend spans the job rather than each round
+trip: an adapter returned between two pages could be lent to a second job, which could move the cursor
+the first is about to write past. A refresh after the provider refuses an access token mid-run (D-88)
+holds only its store work, and its request to the token endpoint is made with the application let go
+of. **Amended (#271):** so does a reconnect — the credential read and the token refresh an account the
+last run left behind needs before its first round trip, once per account per launch. Its first held step
+marks the account lent, so no other job reconnects it or borrows it meanwhile; the read, the refresh and
+the store of the new pair are made with the application let go of; and its last held step hands the
+account its adapter, or the condition that says why it has none.
+
+**Why queue a read rather than refuse it (#258).** The version before this amendment refused every
+gesture that needed a lent account's provider, reads included, and asked again when told the account
+was back. For a body that was the worst of both: the person clicking a message while its account
+synced saw it a sync's whole turn later, and one clicking several in a row saw none of them, because
+each click was refused and only the last was asked again. A read needs nothing a job's lend protects —
+it writes no cursor and settles no queue — so it can be served by the job that has the account,
+between two of that job's round trips, with the adapter that job already holds. That keeps one
+conversation per account, delays a read by at most the round trip in flight rather than by the job,
+and costs nothing at idle: a job with nothing queued takes the check in the same hold as its own step.
+A **throttle** — the provider asking for a delay — is the read's own answer, carried with the delay, so
+the shell asks again after it rather than reporting the message as unreadable.
+
+**Why the save and the panel's flush left the shell's loop (#262).** The version before that amendment
+still made both in the call that asked: refused as busy while a job had the account, and otherwise
+holding the loop for the whole round trip — and, for a save, for the write of a part whose size the
+sender chose. Refusing removed the wait on a *job*; it left the wait on the *provider*. A save needs
+nothing a lend protects, so it joins the reads' queue; a flush settles the queue, so it stays a job of
+its own — one at a time per account — and only moves off the loop.
+
+**Why refuse rather than wait.** The first version of this decision let a gesture that needs the
+provider wait, on the shell's loop, for the lent adapter to come back. Since the lend spans the job, that
+wait was a sync's whole turn — seconds on every account, every minute, and longer while one backfills —
+and it put back on the main loop exactly the stall the rest of this decision took off it (#233). A
+second conversation with the provider for the gesture was the other way out, and is rejected for the
+reason a lock per account is: it is a second connection's cost and, for an account that refreshes a
+token, a second holder of a rotating credential.
+
+**What it costs:** every held step has to tolerate the world having moved since the previous one. A
+step that assumed the account, its queue, or its selection were as it left them is a defect the old
+hold made impossible, and nothing but review prevents a new one. A read that waits behind a job is
+delayed by the round trip in flight — for a slow or unreachable provider, its timeout — and the shell is
+responsible for showing that it is waiting and for ignoring an answer the person has moved on from. A
+panel flush made while another job has its account is still refused, and asked again when the shell is
+told; a save waits behind that job like a read. A save's plan is spent by the request, so one that fails
+is asked for again from a new plan, which shows its path again.
+
+**Contestable because:** a read or a save is delayed by the round trip in flight, and a panel flush
+refused while another job holds the account; removing either would mean a second, independent
+conversation per account, which is a second connection's cost on every account at idle.
 
 ## Related
 

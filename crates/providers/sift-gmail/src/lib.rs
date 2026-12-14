@@ -41,9 +41,9 @@ pub mod wire;
 pub use adapter::{Gmail, GmailError};
 
 use sift_provider::capability::{
-    ArchiveSemantics, Capabilities, DeltaMechanism, IdStability, JunkReporting,
-    LocationCardinality, Magnitude, MagnitudeSource, PushMechanism, SnippetSource, TagSupport,
-    ThreadOperations, TrashSemantics,
+    ArchiveSemantics, AuthenticationVerdict, Capabilities, DeltaMechanism, IdStability,
+    JunkReporting, LocationCardinality, Magnitude, MagnitudeSource, PushMechanism, ServerSearch,
+    SnippetSource, TagSupport, ThreadOperations, TrashSemantics,
 };
 
 /// What a Gmail account declares.
@@ -66,7 +66,14 @@ pub fn capabilities() -> Capabilities {
         // No doorbell. See `oauth`, and D-7 as amended.
         push: PushMechanism::PollOnly,
         id_stability: IdStability::StableGlobally,
-        server_search: true,
+        // Every FR-20 operator but location. The provider's `in:` takes its own label
+        // vocabulary, and Sift's location term matches a semantic kind *or* a display name —
+        // `in:archive` names nothing here — so the term is applied locally to what the search
+        // returns rather than translated into something that means a different set.
+        server_search: ServerSearch {
+            location: false,
+            ..ServerSearch::ALL
+        },
         // Q-9, answered for this provider. See `BATCH_SIZE` for why it is the smaller of the
         // two numbers the provider publishes.
         max_batch_size: Magnitude::Known {
@@ -80,6 +87,7 @@ pub fn capabilities() -> Capabilities {
         // failure D-12's rule 4 exists to prevent. It needs a measurement, which is #2.
         request_budget: Magnitude::Unknown,
         snippet_source: SnippetSource::ProviderSupplied,
+        authentication_verdict: AuthenticationVerdict::WithEnvelope,
         unrecognised: Vec::new(),
     }
 }
