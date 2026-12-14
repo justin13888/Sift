@@ -1,6 +1,6 @@
 # Every command this project needs, defined once.
 #
-# `mise run <task>` is the single spelling of each command: the dev loop, the five
+# `mise run <task>` is the single spelling of each command: the dev loop, the six
 # architecture gates, the two blessing paths, both shells, and the live probes. CI calls
 # these same tasks (`.github/workflows/per-change.yml`), and the git hooks call them too
 # (`hk.pkl`), so a gate's flags live here and nowhere else.
@@ -160,10 +160,14 @@ run = "cargo xtask header"
 description = "Traceability — every requirement is named somewhere in the source"
 run = "cargo xtask trace"
 
+[tasks.lines]
+description = "#297 — no tracked source file over 800 lines, past a ratchet list that only shrinks"
+run = "cargo xtask lines"
+
 [tasks.gates]
-description = "All five architecture gates in one process (short-circuits on the first)"
-# CI keeps them as five separate steps so a failure names the gate; this is the local
-# convenience, and it is one process rather than five cargo invocations.
+description = "All six architecture gates in one process (short-circuits on the first)"
+# CI keeps them as six separate steps so a failure names the gate; this is the local
+# convenience, and it is one process rather than six cargo invocations.
 run = "cargo xtask all"
 
 [tasks.rule-coverage]
@@ -216,6 +220,7 @@ depends = [
   "deps",
   "header",
   "trace",
+  "lines",
   "deny",
   "check-floor",
   "fuzz",
