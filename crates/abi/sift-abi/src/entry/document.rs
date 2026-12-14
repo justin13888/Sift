@@ -1,0 +1,273 @@
+use super::*;
+
+/// A rendered message body, as the reader receives it.
+///
+/// The strings point into layer-owned storage that lives until the document is closed, which
+/// is longer than a delivery: the body view holds the HTML while it renders, and resolves
+/// resources against the token afterwards.
+#[derive(Debug)]
+#[repr(C)]
+pub struct SiftDocument<'a> {
+    /// **Post-sanitization.** A raw provider payload never reaches a shell.
+    pub html: SiftStr<'a>,
+    /// D-28's per-document capability token. Every address in `html` is under it.
+    pub token: SiftStr<'a>,
+    /// Every position in the document that would fetch something, refused or not.
+    ///
+    /// Beside the refusal count rather than inferred from it: "three images, all three
+    /// withheld" and "three images, one withheld" are different sentences, and only the pair
+    /// distinguishes them.
+    pub fetching_positions: u32,
+    /// How many were refused. For the reader's **native** chrome — a count drawn inside the
+    /// document is one a sender can counterfeit, and so is a control drawn inside it.
+    pub blocked: u32,
+    /// How many navigation targets the body carries.
+    pub links: u32,
+    /// Whether "always load from this sender" has anything to key a durable allowance on.
+    /// Where this is zero the control is **absent** rather than disabled: an allowance keyed
+    /// on nothing applies to everyone, which is the opposite of what the control says.
+    pub may_always_allow: u8,
+    /// Whether FR-42's destination exists. Read it with [`sift_document_unsubscribe`].
+    pub has_unsubscribe: u8,
+    /// Nonzero where the body opened from the cache before its sender's FR-28 verdict was
+    /// stored, so it was drawn under a null origin and the verdict is being read behind it
+    /// (#269). Ask what it changes with [`sift_request_verdict`].
+    pub verifying: u8,
+    /// D-39's *message is encrypted and unreadable* state: [`SIFT_SEALED_NONE`],
+    /// [`SIFT_SEALED_ENCRYPTED`] or [`SIFT_SEALED_SIGNED`].
+    ///
+    /// Anything but none means `html` holds nothing of the message, and the reader shows the
+    /// state in its place, in its own words (D-56). The raw source and the attachment list
+    /// are read by message rather than through this document — [`sift_request_source`] and
+    /// [`sift_request_attachments`] — so both still work.
+    pub sealed: u32,
+    /// The state's parameter: [`SIFT_SCHEME_SMIME`] or [`SIFT_SCHEME_OPENPGP`], and
+    /// [`SIFT_SCHEME_UNKNOWN`] where nothing is sealed.
+    pub scheme: u32,
+}
+
+/// The message's content is readable, and `html` is its body.
+pub const SIFT_SEALED_NONE: u32 = 0;
+/// The content is encrypted to a key Sift does not hold.
+pub const SIFT_SEALED_ENCRYPTED: u32 = 1;
+/// The content sits inside an opaque S/MIME signature Sift does not unwrap. **Not
+/// encrypted**, and a shell that says it is misdescribes the message.
+pub const SIFT_SEALED_SIGNED: u32 = 2;
+/// No scheme is known.
+pub const SIFT_SCHEME_UNKNOWN: u32 = 0;
+/// S/MIME.
+pub const SIFT_SCHEME_SMIME: u32 = 1;
+/// OpenPGP.
+pub const SIFT_SCHEME_OPENPGP: u32 = 2;
+
+/// D-39's state and its scheme, as the two words [`SiftDocument`] carries.
+pub(super) const fn sealed_words(sealed: Option<sift_app::document::Sealed>) -> (u32, u32) {
+    use sift_app::document::{Scheme, Wrapper};
+    match sealed {
+        None => (SIFT_SEALED_NONE, SIFT_SCHEME_UNKNOWN),
+        Some(s) => (
+            match s.wrapper {
+                Wrapper::Encrypted => SIFT_SEALED_ENCRYPTED,
+                Wrapper::OpaqueSigned => SIFT_SEALED_SIGNED,
+            },
+            match s.scheme {
+                Scheme::Smime => SIFT_SCHEME_SMIME,
+                Scheme::OpenPgp => SIFT_SCHEME_OPENPGP,
+            },
+        ),
+    }
+}
+
+/// One refused fetching position, and the rule that refused it.
+///
+/// The strings borrow from the open document and die with it.
+#[derive(Debug)]
+#[repr(C)]
+pub struct SiftWithheld<'a> {
+    /// Where it appeared, so the disclosure says *what* was lost rather than only how much.
+    pub element: SiftStr<'a>,
+    pub attribute: SiftStr<'a>,
+    /// The address, decoded and bidi-stripped. Safe to render in native chrome.
+    pub displayed: SiftStr<'a>,
+    /// Why. Where no filter list is loaded this says so, rather than naming a rule that did
+    /// not run — a user who believes a rule matched believes in a protection that is absent.
+    pub rule: SiftStr<'a>,
+}
+
+impl SiftWithheld<'static> {
+    /// # Safety
+    /// The borrowed document must outlive every use of the result.
+    pub(super) unsafe fn of(w: &sift_app::document::Withheld) -> Self {
+        unsafe {
+            Self {
+                element: SiftStr::new(extend(&w.element)),
+                attribute: SiftStr::new(extend(&w.attribute)),
+                displayed: SiftStr::new(extend(&w.displayed)),
+                rule: SiftStr::new(extend(&w.rule)),
+            }
+        }
+    }
+}
+
+/// One navigation target, as FR-30 requires it be shown.
+#[derive(Debug)]
+#[repr(C)]
+pub struct SiftLink<'a> {
+    /// Punycode-decoded and bidi-**stripped** — the opposite of what NFR-54 does to a display
+    /// name, because a URL's component order carries meaning and prose's does not.
+    pub displayed: SiftStr<'a>,
+    /// What will actually be opened.
+    pub target: SiftStr<'a>,
+    /// The wrapper this was recovered from, or null where there was none. Never followed to
+    /// find out where it goes — following it *is* the tracking event.
+    pub wrapper: SiftStr<'a>,
+    /// A `mailto:`, shown and reported as needing a mail handler rather than omitted.
+    pub needs_a_mail_handler: u8,
+}
+
+impl SiftLink<'static> {
+    /// # Safety
+    /// The borrowed document must outlive every use of the result.
+    pub(super) unsafe fn of(l: &sift_app::document::Link) -> Self {
+        unsafe {
+            Self {
+                displayed: SiftStr::new(extend(&l.displayed)),
+                target: SiftStr::new(extend(&l.target)),
+                wrapper: l
+                    .wrapper
+                    .as_deref()
+                    .map_or_else(SiftStr::null, |w| SiftStr::new(extend(w))),
+                needs_a_mail_handler: u8::from(l.needs_a_mail_handler),
+            }
+        }
+    }
+}
+
+/// One attachment, as FR-10 lists it. Nothing here has been downloaded.
+#[derive(Debug)]
+#[repr(C)]
+pub struct SiftAttachment<'a> {
+    /// The identifier a save takes. Opaque above the adapter.
+    pub part: SiftStr<'a>,
+    /// What the sender declared. Advisory, and one of three sources.
+    pub media_type: SiftStr<'a>,
+    /// The sender's name, normalized for chrome under NFR-54.
+    pub display_name: SiftStr<'a>,
+    /// The name a save would derive under NFR-53. Shown beside the sender's where they
+    /// differ, because a name that changed silently is one the user did not agree to.
+    pub file_name: SiftStr<'a>,
+    /// What the provider says it costs. Advisory: L-13 bounds what is transferred.
+    pub declared_size: u64,
+    /// [`SIFT_WARN_DECLARED`], [`SIFT_WARN_EXTENSION`] and [`SIFT_WARN_DISAGREES`], or-ed.
+    /// Non-zero means FR-10's explicit warning is required before opening.
+    pub warning: u32,
+}
+
+/// The declared media type is an executable one.
+pub const SIFT_WARN_DECLARED: u32 = 1;
+/// The name ends in an extension the platform will execute. **This is the source that decides
+/// what actually happens**, and the one a type check never sees.
+pub const SIFT_WARN_EXTENSION: u32 = 2;
+/// The sources disagree, which FR-10 makes suspicious in its own right: a sender who labels
+/// an executable as a document has said something about their intent.
+pub const SIFT_WARN_DISAGREES: u32 = 4;
+
+pub(super) const fn warning_bits(w: sift_app::attachment::Warning) -> u32 {
+    (if w.declared { SIFT_WARN_DECLARED } else { 0 })
+        | (if w.extension { SIFT_WARN_EXTENSION } else { 0 })
+        | (if w.disagrees { SIFT_WARN_DISAGREES } else { 0 })
+}
+
+impl SiftAttachment<'static> {
+    /// # Safety
+    /// The borrowed listing must outlive every use of the result.
+    pub(super) unsafe fn of(a: &sift_app::attachment::Attachment) -> Self {
+        unsafe {
+            Self {
+                part: SiftStr::new(extend(&a.part)),
+                media_type: SiftStr::new(extend(&a.media_type)),
+                display_name: SiftStr::new(extend(a.display_name.as_str())),
+                file_name: SiftStr::new(extend(&a.file_name)),
+                declared_size: a.declared_size,
+                warning: warning_bits(a.warning),
+            }
+        }
+    }
+}
+
+/// One message's list row, by identity alone — FR-23's activation.
+///
+/// **What makes a message addressable from a cold start.** A notification carries identifiers
+/// and nothing else across a relaunch, and a reader needs the row a list would have handed it:
+/// subject and sender to title the window, attachments to show. With no window there is no
+/// list to find it in, so the shell asks here.
+///
+/// The row is read through D-51's overlay like the list's, so a message put away since the
+/// notification was posted — or removed by the server — is `Failed`, and the shell opens
+/// Sift rather than a reader over something the list no longer shows. The strings are held by
+/// the layer until the next call.
+///
+/// # Safety
+/// `app` and `out` must be valid.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sift_message_row(
+    app: *mut SiftApp,
+    message: SiftId,
+    out: *mut SiftMessageRow<'static>,
+) -> SiftStatus {
+    unsafe {
+        guard_out(out, || {
+            let layer = layer(app).ok_or(())?;
+            let id = sift_foundation::identity::LocalId::from_u128(message.to_u128());
+            let row = {
+                let session = layer.session.lock().map_err(|_| ())?;
+                session.app().message_row(id).map_err(|_| ())?.ok_or(())?
+            };
+            let mut held = layer.looked_up.lock().map_err(|_| ())?;
+            let row = held.insert(row);
+            // SAFETY: the row borrows from `looked_up`, which only the next call to this
+            // function replaces — the lifetime the documentation above gives the shell.
+            Ok(extend_row(row_of(row)))
+        })
+    }
+}
+
+/// The thread a message belongs to, oldest first — D-54's native rows (#199).
+///
+/// What a shell draws beneath a row it expands: every message of that row's thread, the row
+/// itself among them, read through D-51's overlay like the list. Each record is a list row,
+/// so a shell draws a member with the code that draws the list. A message that is its own
+/// thread lists itself; one no account holds lists nothing. At most `limit` rows are read.
+///
+/// The rows and their text are held by the layer until the next call replaces them. Whether a
+/// thread is shown open is the shell's own state: nothing here records it.
+///
+/// # Safety
+/// `app` and `out` must be valid.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sift_thread_rows(
+    app: *mut SiftApp,
+    message: SiftId,
+    limit: u32,
+    out: *mut SiftRows<'static, SiftMessageRow<'static>>,
+) -> SiftStatus {
+    unsafe {
+        guard_out(out, || {
+            let layer = layer(app).ok_or(())?;
+            let id = sift_foundation::identity::LocalId::from_u128(message.to_u128());
+            let rows = {
+                let session = layer.session.lock().map_err(|_| ())?;
+                session.app().thread_rows(id, limit).map_err(|_| ())?
+            };
+            let mut held = layer.thread.lock().map_err(|_| ())?;
+            // The records point into the rows, so the old records go before the rows they
+            // borrow.
+            held.rows.clear();
+            held.owned = rows;
+            // SAFETY: the records borrow from `held.owned`, which only the next call to this
+            // function replaces — and that clears these first.
+            held.rows = held.owned.iter().map(|r| extend_row(row_of(r))).collect();
+            Ok(SiftRows::new(extend_rows(&held.rows)))
+        })
+    }
+}
