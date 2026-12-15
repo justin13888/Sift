@@ -169,20 +169,43 @@ fn open_streams(layer: &std::sync::Arc<Layer>) {
     };
     for opening in openings {
         let account = opening.account();
-        let weak = std::sync::Arc::downgrade(layer);
-        let spawned = std::thread::Builder::new()
-            .name("sift-stream".to_owned())
-            .spawn(move || {
-                use sift_subsystem::Subsystem;
-                let rang = sift_alloc::tagged(Subsystem::Adapters, || opening.hold());
-                if let Some(layer) = weak.upgrade() {
-                    stream_ended(&layer, rang);
-                }
-            });
+        let spawned = hold_on_thread(
+            std::sync::Arc::downgrade(layer),
+            account,
+            move || opening.hold(),
+            stream_ended,
+        );
         if spawned.is_err() {
             stream_ended(layer, sift_app::Rang::not_held(account));
         }
     }
+}
+
+/// Run one `hold` on a thread of its own, and hand what it came to to `ended` — if `target`
+/// is still alive by then.
+///
+/// **A hold that panics is handed back as one that did not happen.** The thread is not the
+/// worker, whose jobs are caught; an unwind that ended it here would skip `ended`, and the
+/// account would stay marked as holding a stream for the rest of the run — never holding one
+/// again, and keeping one of L-23's places.
+pub(super) fn hold_on_thread<T: Send + Sync + 'static>(
+    target: std::sync::Weak<T>,
+    account: sift_foundation::identity::AccountId,
+    hold: impl FnOnce() -> sift_app::Rang + Send + 'static,
+    ended: fn(&T, sift_app::Rang),
+) -> std::io::Result<std::thread::JoinHandle<()>> {
+    std::thread::Builder::new()
+        .name("sift-stream".to_owned())
+        .spawn(move || {
+            use sift_subsystem::Subsystem;
+            let rang = sift_alloc::tagged(Subsystem::Adapters, || {
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(hold))
+                    .unwrap_or_else(|_| sift_app::Rang::not_held(account))
+            });
+            if let Some(target) = target.upgrade() {
+                ended(&target, rang);
+            }
+        })
 }
 
 /// A stream's hold came back: record it, and where it rang, bring the platform timer forward

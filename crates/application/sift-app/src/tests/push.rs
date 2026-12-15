@@ -349,6 +349,22 @@ fn no_more_streams_open_than_l23_leaves_after_every_accounts_own_conversation() 
 }
 
 #[test]
+fn a_hold_that_never_happened_frees_its_accounts_place() {
+    // What the boundary hands back for a thread it could not start, or a hold that panicked:
+    // the account is no longer marked as holding a stream, and is opened again after the
+    // backoff rather than never.
+    let mut p = pushed(PushMechanism::EventStream, Ok(()));
+    let opening = p.app.streams_to_open().into_iter().next().expect("opened");
+    let account = opening.account();
+    drop(opening);
+    assert!(!p.app.stream_ended(Rang::not_held(account)));
+    assert_eq!(p.app.next_wake(), None, "a hold that never happened rang");
+    p.hand.advance(sift_foundation::limits::L30_SYNC_POLL * 2);
+    assert_eq!(p.app.streams_to_open().len(), 1);
+    assert_eq!(p.held.load(std::sync::atomic::Ordering::Relaxed), 0);
+}
+
+#[test]
 fn a_paused_account_opens_no_stream_and_a_ring_after_a_pause_arms_nothing() {
     let scratch =
         Scratch(std::env::temp_dir().join(format!("sift-app-push-paused-{}", std::process::id())));

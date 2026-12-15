@@ -8,6 +8,7 @@ mod on_the_hop;
 mod reader;
 mod search;
 mod sign_in;
+mod streams;
 mod timer;
 
 use super::*;
