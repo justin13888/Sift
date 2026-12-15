@@ -278,11 +278,25 @@ impl Https {
     }
 
     /// One attempt over one connection. The caller decides whether a failure may be retried.
-    fn attempt(&mut self, mut tls: Tls, bytes: &[u8]) -> Result<Response, TransportError> {
+    fn attempt(
+        &mut self,
+        mut tls: Tls,
+        bytes: &[u8],
+        held: Option<Duration>,
+    ) -> Result<Response, TransportError> {
         tls.write_all(bytes)
             .and_then(|()| tls.flush())
             .map_err(|e| unanswered(&e, tls.conn.is_handshaking()))?;
 
+        // The hold replaces the I/O timeout for this answer only (#176). A zero hold is no
+        // hold: the socket would read it as "wait forever", which is not what anyone asked.
+        let held = held.filter(|hold| !hold.is_zero());
+        if let Some(hold) = held {
+            tls.sock
+                .inner
+                .set_read_timeout(Some(hold))
+                .map_err(|_| TransportError::Transient)?;
+        }
         let mut incoming = wire::Incoming::new(tls);
         let head = incoming.head().map_err(|e| unread(e, incoming.received))?;
         let framing = head.framing();
@@ -293,7 +307,11 @@ impl Https {
         let body = decode(&head, body, self.cap)?;
 
         if keep {
-            self.connection = incoming.into_source();
+            // Pooled only once its own timeout is back: the next request on it is an ordinary
+            // one, and a socket that could not be reset is not one to send it on.
+            self.connection = incoming.into_source().filter(|tls| {
+                held.is_none() || tls.sock.inner.set_read_timeout(Some(IO_TIMEOUT)).is_ok()
+            });
         }
         answer(head, body)
     }
@@ -503,7 +521,16 @@ fn unanswered(e: &std::io::Error, handshaking: bool) -> TransportError {
 /// attempt's failure is returned as it is, because a connection that failed when new says
 /// something about the server rather than about the pool.
 fn redial(request: &Request<'_>, error: &TransportError) -> bool {
-    request.may_be_reissued() && matches!(error, TransportError::Unknown(_))
+    match error {
+        // A held answer that broke off or never began ran out its hold, and a second hold on a
+        // fresh connection would only double it (#176). A pooled connection the far end had
+        // already closed is the pool's failure, not the hold's, and is redialled as any is.
+        TransportError::Unknown(Stage::FirstByte | Stage::Answer) if request.held.is_some() => {
+            false
+        }
+        TransportError::Unknown(_) => request.may_be_reissued(),
+        _ => false,
+    }
 }
 
 /// One exchange: over the `pooled` connection where there is one, and on a fresh one from
@@ -592,7 +619,7 @@ impl Transport for Https {
             self,
             pooled,
             request,
-            |https, tls| https.attempt(tls, &bytes),
+            |https, tls| https.attempt(tls, &bytes, request.held),
             Self::connect,
         )
     }

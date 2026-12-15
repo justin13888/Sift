@@ -72,6 +72,21 @@ fn a_pooled_connection_that_lost_a_read_is_redialled_and_one_that_lost_a_write_i
     assert!(!redial(&read, &TransportError::ServerError { status: 502 }));
 }
 
+#[test]
+fn a_held_answer_that_ran_out_its_hold_is_not_redialled() {
+    // #176: a change stream that said nothing for the whole hold is not held again on a fresh
+    // connection — that would double the hold. A pooled connection already closed is still
+    // the pool's failure, and is redialled.
+    let held = Request::new("GET", "/events").held(core::time::Duration::from_secs(60));
+    assert!(!redial(&held, &TransportError::Unknown(Stage::FirstByte)));
+    assert!(!redial(&held, &TransportError::Unknown(Stage::Answer)));
+    assert!(redial(&held, &TransportError::Unknown(Stage::Reset)));
+    // An ordinary read is redialled after either.
+    let read = Request::new("GET", "/x");
+    assert!(redial(&read, &TransportError::Unknown(Stage::FirstByte)));
+    assert!(redial(&read, &TransportError::Unknown(Stage::Answer)));
+}
+
 /// Drive [`reissuing`] with a pooled connection that loses its exchange as `lost`, and a fresh
 /// one that answers as `fresh`; return the outcome and every step taken, in order.
 fn reissue(
@@ -341,6 +356,7 @@ fn a_provider_exchange_is_held_to_the_same_rule() {
         headers: vec![],
         body: b"",
         replayable: false,
+        held: None,
     });
     assert!(
         matches!(got, Err(TransportError::Inadmissible(_))),
