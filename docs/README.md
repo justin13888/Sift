@@ -124,7 +124,7 @@ contestable. A decision without its counter-argument is an assertion.
 **Open questions are not resolved by deletion.** Answering one means writing the answer into its owning
 document and striking the entry in [open questions](open-questions.md) with a pointer.
 
-**The design is settled *pending* six open questions, two of which are load-bearing. That is a
+**The design is settled *pending* five open questions, two of which are load-bearing. That is a
 weaker claim than settled, and the distinction between the two groups is the useful part.**
 
 The two that can still move the design: Q-10 leaves every number in this set unfalsifiable until the
@@ -141,10 +141,11 @@ D-27's resolved cascade depended on viewport width while the transform built fro
 answer — a body view pinned to the width the cascade resolves at — keeps D-27 whole rather than
 narrowing it.
 
-The remaining four are bounded. Q-9 needs a number per provider and now has a rule that makes its absence
-legal in the meantime. Q-13 asks whether one feature works on one platform. Q-20 asks
-whether one guarantee survives one sandbox, and Q-22 now asks only for the threshold
-[D-64](build/verification.md) requires of every gate — its metric and derivation rule are recorded.
+The remaining three are bounded. Q-9, which needed a number per provider, was answered by splitting the
+batch row in two and giving each provider a value and source for both. Q-13 asks whether one feature
+works on one platform. Q-20 asks whether one guarantee survives one sandbox, and Q-22 now asks only for
+the threshold [D-64](build/verification.md) requires of every gate — its metric and derivation rule are
+recorded.
 
 Q-16 — what licence the App Store channel requires of Sift's own code — is now
 [D-113](product/platforms-and-distribution.md): the App Store channel is deferred, AGPL-3.0 is kept, and
