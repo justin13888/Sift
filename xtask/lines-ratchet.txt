@@ -17,4 +17,3 @@
 #
 # Format: `COUNT PATH`, sorted by path.
 
-1059 crates/abi/sift-abi/src/layer.rs
