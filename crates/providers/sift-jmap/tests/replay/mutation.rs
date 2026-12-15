@@ -46,6 +46,158 @@ fn a_batch_is_one_set_and_each_intent_is_the_patch_it_should_be() {
     assert!(posts[1].2["methodCalls"][0][1].get("ifInState").is_none());
 }
 
+/// The recorded mailbox list with the `archive` and `junk` roles taken off.
+fn mailboxes_without_roles() -> Value {
+    let mut response = serde_json::from_slice::<Value>(MAILBOXES).unwrap()["response"].take();
+    for mailbox in response["methodResponses"][0][1]["list"]
+        .as_array_mut()
+        .unwrap()
+    {
+        if matches!(mailbox["role"].as_str(), Some("archive" | "junk")) {
+            mailbox["role"] = Value::Null;
+        }
+    }
+    response
+}
+
+/// Every operation in one batch, one message each, and the exact patch each must become.
+///
+/// The set is answered only to the request built from these patches, so a patch that differs
+/// in any property fails with `NoFixture` rather than being answered.
+fn every_intent(with_roles: bool) -> (Vec<WireMutation>, serde_json::Map<String, Value>) {
+    let tag = || "receipts".to_owned();
+    let mut cases = vec![
+        (
+            "r1",
+            Operation::SetRead(true),
+            json!({ "keywords/$seen": true }),
+        ),
+        (
+            "r0",
+            Operation::SetRead(false),
+            json!({ "keywords/$seen": null }),
+        ),
+        (
+            "f1",
+            Operation::SetFlagged(true),
+            json!({ "keywords/$flagged": true }),
+        ),
+        (
+            "f0",
+            Operation::SetFlagged(false),
+            json!({ "keywords/$flagged": null }),
+        ),
+        (
+            "t1",
+            Operation::AddTag(tag()),
+            json!({ "keywords/receipts": true }),
+        ),
+        (
+            "t0",
+            Operation::RemoveTag(tag()),
+            json!({ "keywords/receipts": null }),
+        ),
+        (
+            "mv",
+            Operation::MoveTo(RemoteFolderId("i".into())),
+            json!({ "mailboxIds": { "i": true } }),
+        ),
+        (
+            "nj",
+            Operation::ReportNotJunk,
+            json!({ "keywords/$junk": null, "keywords/$notjunk": true, "mailboxIds": { "a": true } }),
+        ),
+        (
+            "tr",
+            Operation::DeleteToTrash,
+            json!({ "mailboxIds": { "b": true } }),
+        ),
+    ];
+    if with_roles {
+        cases.extend([
+            (
+                "ar",
+                Operation::Archive,
+                json!({ "mailboxIds/a": null, "mailboxIds/h": true }),
+            ),
+            (
+                "jk",
+                Operation::ReportJunk,
+                json!({ "keywords/$junk": true, "keywords/$notjunk": null, "mailboxIds": { "c": true } }),
+            ),
+        ]);
+    } else {
+        // With no archive mailbox the message only leaves the inbox, which the protocol
+        // refuses for a message in no other mailbox — #310 decides what is sent instead.
+        // With no junk mailbox the report is the keywords alone, and nothing moves (#313).
+        cases.extend([
+            ("ar", Operation::Archive, json!({ "mailboxIds/a": null })),
+            (
+                "jk",
+                Operation::ReportJunk,
+                json!({ "keywords/$junk": true, "keywords/$notjunk": null }),
+            ),
+        ]);
+    }
+    let mut update = serde_json::Map::new();
+    let mut batch = Vec::new();
+    for (id, operation, patch) in cases {
+        update.insert(id.to_owned(), patch);
+        batch.push(mutation(id, operation));
+    }
+    // A permanent deletion is a destruction in the same set, never a patch.
+    batch.push(mutation("pd", Operation::PermanentlyDelete));
+    (batch, update)
+}
+
+/// Apply [`every_intent`] over the recorded mailbox list, or the one without its archive and
+/// junk roles, and return the outcomes and the methods each request carried.
+fn apply_every_intent(with_roles: bool) -> (Vec<MutationOutcome>, Vec<Vec<String>>) {
+    let (batch, update) = every_intent(with_roles);
+    let mut r = discovered();
+    let mailboxes = if with_roles {
+        serde_json::from_slice::<Value>(MAILBOXES).unwrap()["response"].clone()
+    } else {
+        mailboxes_without_roles()
+    };
+    constructed(&mut r, &[wire::mailboxes_call(ACCOUNT)], mailboxes);
+    let updated: serde_json::Map<String, Value> =
+        update.keys().map(|id| (id.clone(), Value::Null)).collect();
+    constructed(
+        &mut r,
+        &[wire::set_call(ACCOUNT, &update, &["pd"])],
+        json!({ "methodResponses": [["Email/set", {
+            "accountId": ACCOUNT, "updated": updated, "destroyed": ["pd"],
+        }, "u"]] }),
+    );
+    let j = jmap(r);
+    let outcomes = j.apply(&batch).unwrap();
+    let posts = asked(&j)
+        .into_iter()
+        .filter(|(verb, _, _)| verb == "POST")
+        .map(|(_, _, body)| methods(&body))
+        .collect();
+    (outcomes, posts)
+}
+
+#[test]
+fn every_intent_makes_exactly_the_patch_it_should_and_no_other_method() {
+    // FR-13's intent set, each pinned to its wire form (#298). The Gmail suite has the same
+    // check; this is JMAP's.
+    for with_roles in [true, false] {
+        let (outcomes, posts) = apply_every_intent(with_roles);
+        assert!(
+            outcomes.iter().all(|o| *o == MutationOutcome::Applied),
+            "roles: {with_roles}: {outcomes:?}"
+        );
+        assert_eq!(
+            posts,
+            [vec!["Mailbox/get".to_owned()], vec!["Email/set".to_owned()]],
+            "roles: {with_roles}"
+        );
+    }
+}
+
 #[test]
 fn permanent_deletion_is_a_destruction_and_destroying_what_is_gone_has_succeeded() {
     let j = jmap(account(&[DESTROY]));
