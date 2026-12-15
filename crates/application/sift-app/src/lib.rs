@@ -54,6 +54,9 @@ pub use open_account::{
 pub use released::{Completion, Exchanged, Forgetting, PasswordChange};
 pub use schedule::{Due, TickReport};
 pub use selection::takes_password;
+/// Where an exchange with no answer was lost, as [`OutOfReach::NoAnswer`] carries it — named
+/// here so the ABI layer reads it without an edge to the adapter contract.
+pub use sift_provider::transport::Stage;
 pub use sync::SyncReport;
 pub use writes::{Flushed, Forgotten, Revocation};
 

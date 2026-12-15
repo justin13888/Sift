@@ -10,17 +10,175 @@ fn a_certificate_the_trust_store_refused_is_named_and_nothing_else_is() {
         std::io::ErrorKind::InvalidData,
         rustls::Error::InvalidCertificate(rustls::CertificateError::UnknownIssuer),
     );
-    assert_eq!(unanswered(&refused), TransportError::Untrusted);
+    assert_eq!(unanswered(&refused, true), TransportError::Untrusted);
     let expired = std::io::Error::new(
         std::io::ErrorKind::InvalidData,
         rustls::Error::InvalidCertificate(rustls::CertificateError::Expired),
     );
-    assert_eq!(unanswered(&expired), TransportError::Untrusted);
+    assert_eq!(unanswered(&expired, true), TransportError::Untrusted);
     // Any other TLS failure, or a plain I/O one, is still an unknown outcome.
     let alert = std::io::Error::new(std::io::ErrorKind::InvalidData, rustls::Error::DecryptError);
-    assert_eq!(unanswered(&alert), TransportError::Unknown);
+    assert_eq!(
+        unanswered(&alert, false),
+        TransportError::Unknown(Stage::Tls)
+    );
     let reset = std::io::Error::from(std::io::ErrorKind::ConnectionReset);
-    assert_eq!(unanswered(&reset), TransportError::Unknown);
+    assert_eq!(
+        unanswered(&reset, false),
+        TransportError::Unknown(Stage::Reset)
+    );
+}
+
+#[test]
+fn a_failed_write_names_the_stage_it_failed_at() {
+    // #284: `no_answer` alone could not tell a handshake the far end refused from a pooled
+    // connection it had closed.
+    use std::io::{Error, ErrorKind};
+    // The far end hanging up mid-handshake is the handshake failing, not a reset.
+    assert_eq!(
+        unanswered(&Error::from(ErrorKind::UnexpectedEof), true),
+        TransportError::Unknown(Stage::Tls)
+    );
+    for kind in [
+        ErrorKind::ConnectionReset,
+        ErrorKind::ConnectionAborted,
+        ErrorKind::BrokenPipe,
+        ErrorKind::UnexpectedEof,
+    ] {
+        assert_eq!(
+            unanswered(&Error::from(kind), false),
+            TransportError::Unknown(Stage::Reset),
+            "{kind:?}"
+        );
+    }
+    assert_eq!(
+        unanswered(&Error::from(ErrorKind::TimedOut), false),
+        TransportError::Unknown(Stage::Write)
+    );
+}
+
+#[test]
+fn a_pooled_connection_that_lost_a_read_is_redialled_and_one_that_lost_a_write_is_not() {
+    // #284: a read-only JMAP call is a POST, and a pooled connection the server had closed
+    // failed it with no answer every poll.
+    let reset = TransportError::Unknown(Stage::Reset);
+    let read = Request::new("POST", "/jmap").replayable(true);
+    let write = Request::new("POST", "/jmap");
+    assert!(redial(&read, &reset));
+    assert!(redial(&Request::new("GET", "/x"), &reset));
+    assert!(!redial(&write, &reset), "NFR-17: a write is reconciled");
+    // An answer, or a failure that is not an unknown outcome, is never redialled.
+    assert!(!redial(&read, &TransportError::Untrusted));
+    assert!(!redial(&read, &TransportError::ServerError { status: 502 }));
+}
+
+/// Drive [`reissuing`] with a pooled connection that loses its exchange as `lost`, and a fresh
+/// one that answers as `fresh`; return the outcome and every step taken, in order.
+fn reissue(
+    request: &Request<'_>,
+    lost: TransportError,
+    fresh: Result<Response, TransportError>,
+) -> (Result<Response, TransportError>, Vec<&'static str>) {
+    let mut steps = Vec::new();
+    let got = reissuing(
+        &mut steps,
+        Some("pooled"),
+        request,
+        |steps, connection| {
+            steps.push(connection);
+            if connection == "pooled" {
+                Err(lost.clone())
+            } else {
+                fresh.clone()
+            }
+        },
+        |steps| {
+            steps.push("dial");
+            Ok("fresh")
+        },
+    );
+    (got, steps)
+}
+
+#[test]
+fn a_read_only_post_lost_on_a_pooled_connection_is_sent_once_more_on_a_fresh_one() {
+    // #284, composed: the JMAP adapter declares a read-only call replayable, and the transport
+    // reissues exactly that once, on a fresh connection, after a pooled unknown outcome.
+    let reset = TransportError::Unknown(Stage::Reset);
+    let read = Request::new("POST", "/jmap").replayable(true);
+    let (got, steps) = reissue(&read, reset.clone(), Ok(Response::ok(b"{}")));
+    assert_eq!(got.map(|r| r.status), Ok(200));
+    assert_eq!(steps, ["pooled", "dial", "fresh"]);
+
+    // Once: a fresh connection's failure is returned as it is.
+    let (got, steps) = reissue(&read, reset.clone(), Err(reset.clone()));
+    assert_eq!(got.map(|r| r.status), Err(reset.clone()));
+    assert_eq!(steps, ["pooled", "dial", "fresh"]);
+
+    // A write is never sent twice (NFR-17): its unknown outcome is the caller's to reconcile.
+    let write = Request::new("POST", "/jmap");
+    let (got, steps) = reissue(&write, reset.clone(), Ok(Response::ok(b"{}")));
+    assert_eq!(got.map(|r| r.status), Err(reset));
+    assert_eq!(steps, ["pooled"]);
+
+    // With nothing pooled, the request goes out once on a fresh connection, whatever it is.
+    let mut steps = Vec::new();
+    let got = reissuing(
+        &mut steps,
+        None,
+        &write,
+        |steps: &mut Vec<&str>, connection| {
+            steps.push(connection);
+            Ok(Response::ok(b"{}"))
+        },
+        |steps| {
+            steps.push("dial");
+            Ok("fresh")
+        },
+    );
+    assert_eq!(got.map(|r| r.status), Ok(200));
+    assert_eq!(steps, ["dial", "fresh"]);
+}
+
+#[test]
+fn a_failed_read_names_the_stage_it_failed_at() {
+    use std::io::ErrorKind;
+    // Nothing arrived, and the stream ended or was reset: the far end closed.
+    assert_eq!(
+        unread(
+            wire::WireError::Malformed("the answer ended inside its headers"),
+            0
+        ),
+        TransportError::Unknown(Stage::Reset)
+    );
+    assert_eq!(
+        unread(wire::WireError::Io(ErrorKind::ConnectionReset), 0),
+        TransportError::Unknown(Stage::Reset)
+    );
+    // Nothing arrived before the read gave up waiting.
+    assert_eq!(
+        unread(wire::WireError::Io(ErrorKind::WouldBlock), 0),
+        TransportError::Unknown(Stage::FirstByte)
+    );
+    assert_eq!(
+        unread(wire::WireError::Io(ErrorKind::TimedOut), 0),
+        TransportError::Unknown(Stage::FirstByte)
+    );
+    // Nothing arrived and the read failed some other way — a TLS alert surfaces as invalid
+    // data. That is not a timeout, so it is not told as one (#284).
+    assert_eq!(
+        unread(wire::WireError::Io(ErrorKind::InvalidData), 0),
+        TransportError::Unknown(Stage::Answer)
+    );
+    // Something arrived, and then it stopped: the answer broke off, however it ended.
+    assert_eq!(
+        unread(wire::WireError::Io(ErrorKind::ConnectionReset), 12),
+        TransportError::Unknown(Stage::Answer)
+    );
+    assert_eq!(
+        unread(wire::WireError::TooLarge { limit_bytes: 7 }, 12),
+        TransportError::TooLarge { limit_bytes: 7 }
+    );
 }
 
 #[test]
@@ -138,10 +296,11 @@ fn an_answer_that_ends_mid_body_is_unknown_rather_than_transient() {
     // D-85's distinction: the request went out. Retrying it blindly is what NFR-17
     // forbids.
     assert_eq!(
-        from_wire(wire::WireError::Malformed(
-            "the answer ended inside its body"
-        )),
-        TransportError::Unknown
+        unread(
+            wire::WireError::Malformed("the answer ended inside its body"),
+            40
+        ),
+        TransportError::Unknown(Stage::Answer)
     );
 }
 
@@ -181,6 +340,7 @@ fn a_provider_exchange_is_held_to_the_same_rule() {
         },
         headers: vec![],
         body: b"",
+        replayable: false,
     });
     assert!(
         matches!(got, Err(TransportError::Inadmissible(_))),

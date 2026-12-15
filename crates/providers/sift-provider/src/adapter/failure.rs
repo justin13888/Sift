@@ -53,8 +53,9 @@ pub enum Reason {
     /// The server's certificate was not trusted by the platform's trust store (D-30).
     CertificateUntrusted,
     /// The request went out and no usable answer came back: the connection closed, reset or
-    /// timed out mid-exchange, or what came back was not HTTP.
-    NoAnswer,
+    /// timed out mid-exchange, or what came back was not HTTP. The stage is where it was lost,
+    /// written beside the name as a status's number is (#284).
+    NoAnswer(crate::transport::Stage),
     /// The answer exceeded the fetch ceiling.
     TooLarge,
     /// No fixture covers the exchange. Only reachable under replay.
@@ -196,7 +197,7 @@ impl Reason {
             Self::Retryable => "retryable",
             Self::TransportRefused => "transport_refused",
             Self::CertificateUntrusted => "certificate_untrusted",
-            Self::NoAnswer => "no_answer",
+            Self::NoAnswer(_) => "no_answer",
             Self::TooLarge => "too_large",
             Self::NoFixture => "no_fixture",
             Self::Throttled => "throttled",

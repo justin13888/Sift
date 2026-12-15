@@ -290,7 +290,7 @@ fn a_batch_that_half_succeeds_is_resolved_per_element() {
 #[test]
 fn a_batch_whose_answer_never_came_back_is_unknown_rather_than_failed() {
     let mut r = Replay::new();
-    r.fail_nth("POST", BATCH, 0, TransportError::Unknown);
+    r.fail_nth("POST", BATCH, 0, TransportError::Unknown(Stage::FirstByte));
     let g = graph(r);
     let error = g.apply(&[mutation("m1", Operation::Archive)]).unwrap_err();
     assert_eq!(g.classify(&error), Failure::Unknown);
@@ -303,7 +303,7 @@ fn a_later_chunk_that_fails_does_not_discard_the_outcomes_of_one_already_applied
         .collect();
     let mut r = Replay::new();
     all(&mut r, 20, 201);
-    r.fail_nth("POST", BATCH, 1, TransportError::Unknown);
+    r.fail_nth("POST", BATCH, 1, TransportError::Unknown(Stage::FirstByte));
     let g = graph(r);
     let outcomes = g.apply(&batch).unwrap();
     assert!(

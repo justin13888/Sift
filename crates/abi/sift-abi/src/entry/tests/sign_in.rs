@@ -472,13 +472,13 @@ impl sift_provider::adapter::Adapter for Failing {
 /// there is no account to store it under.
 #[test]
 fn a_sign_in_the_server_does_not_accept_answers_why_and_adds_nothing() {
-    use sift_provider::adapter::Reason;
+    use sift_provider::{adapter::Reason, transport::Stage};
     let app = start(run_inline, ignored_root());
     let kind = password_providers(app)[0].0.clone();
     for (reason, outcome) in [
         (Reason::NameUnresolved, SIFT_SIGN_IN_NAME_UNRESOLVED),
         (Reason::Unreachable, SIFT_SIGN_IN_UNREACHABLE),
-        (Reason::NoAnswer, SIFT_SIGN_IN_UNREACHABLE),
+        (Reason::NoAnswer(Stage::Reset), SIFT_SIGN_IN_UNREACHABLE),
         (
             Reason::CertificateUntrusted,
             SIFT_SIGN_IN_CERTIFICATE_UNTRUSTED,

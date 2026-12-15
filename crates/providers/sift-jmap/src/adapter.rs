@@ -195,7 +195,8 @@ impl<T: Transport> Jmap<T> {
             Request::new("POST", &session.api)
                 .header("content-type", "application/json")
                 .header("accept", "application/json")
-                .body(&body),
+                .body(&body)
+                .replayable(wire::reads_only(calls)),
         )?;
         if !response.is_success() {
             return Err(wire::refusal(response.status, &response.body).into());
@@ -742,7 +743,7 @@ impl<T: Transport> Adapter for Jmap<T> {
                 // trust store refuses; settling on it would degrade every account at once.
                 | TransportError::Untrusted,
             ) => Failure::Transient,
-            Self::Error::Transport(TransportError::Unknown) => Failure::Unknown,
+            Self::Error::Transport(TransportError::Unknown(_)) => Failure::Unknown,
             // An answer that did not parse says nothing about the account. A captive portal's
             // sign-in page arrives here, and settling it would degrade every account on a
             // hotel network.

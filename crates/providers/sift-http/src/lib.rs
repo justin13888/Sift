@@ -34,7 +34,7 @@ pub mod wire;
 
 use core::time::Duration;
 use sift_foundation::limits::L13_FETCH_BYTES;
-use sift_provider::transport::{Request, Response, Transport, TransportError};
+use sift_provider::transport::{Request, Response, Stage, Transport, TransportError};
 use std::io::{Read, Write};
 use std::net::TcpStream;
 use std::sync::Arc;
@@ -281,13 +281,15 @@ impl Https {
     fn attempt(&mut self, mut tls: Tls, bytes: &[u8]) -> Result<Response, TransportError> {
         tls.write_all(bytes)
             .and_then(|()| tls.flush())
-            .map_err(|e| unanswered(&e))?;
+            .map_err(|e| unanswered(&e, tls.conn.is_handshaking()))?;
 
         let mut incoming = wire::Incoming::new(tls);
-        let head = incoming.head().map_err(from_wire)?;
+        let head = incoming.head().map_err(|e| unread(e, incoming.received))?;
         let framing = head.framing();
         let keep = head.keeps_alive();
-        let body = incoming.body(framing, self.cap).map_err(from_wire)?;
+        let body = incoming
+            .body(framing, self.cap)
+            .map_err(|e| unread(e, incoming.received))?;
         let body = decode(&head, body, self.cap)?;
 
         if keep {
@@ -362,9 +364,9 @@ impl Https {
         let mut tls = self.connect()?;
         tls.write_all(&bytes)
             .and_then(|()| tls.flush())
-            .map_err(|e| unanswered(&e))?;
+            .map_err(|e| unanswered(&e, tls.conn.is_handshaking()))?;
         let mut incoming = wire::Incoming::new(tls);
-        let head = incoming.head().map_err(from_wire)?;
+        let head = incoming.head().map_err(|e| unread(e, incoming.received))?;
         let coding = head
             .get("content-encoding")
             .unwrap_or("")
@@ -435,30 +437,96 @@ fn answer(head: wire::Head, body: Vec<u8>) -> Result<Response, TransportError> {
     }
 }
 
-fn from_wire(e: wire::WireError) -> TransportError {
-    match e {
-        wire::WireError::TooLarge { limit_bytes } => TransportError::TooLarge { limit_bytes },
-        // The request went out and no usable answer came back. D-85 moves an intent to
-        // *Reconciling* on exactly this, rather than replaying it blindly.
-        wire::WireError::Io(_) | wire::WireError::Malformed(_) => TransportError::Unknown,
-    }
+/// A failure reading the answer, after `received` bytes of it had arrived.
+///
+/// The request went out and no usable answer came back. D-85 moves an intent to
+/// *Reconciling* on exactly this, rather than replaying it blindly. The [`Stage`] says where
+/// it was lost (#284): before the first byte, a close is the far end hanging up and a read
+/// timeout is the wait for an answer running out; any other failure — a TLS alert surfacing
+/// as invalid data, say — is the read of the answer failing, as is anything after the first
+/// byte, where the answer itself broke off.
+fn unread(e: wire::WireError, received: u64) -> TransportError {
+    use std::io::ErrorKind;
+    let stage = match e {
+        wire::WireError::TooLarge { limit_bytes } => {
+            return TransportError::TooLarge { limit_bytes };
+        }
+        _ if received > 0 => Stage::Answer,
+        // End of stream where the head should have begun: the far end closed.
+        wire::WireError::Malformed(_) => Stage::Reset,
+        wire::WireError::Io(kind) if closed(kind) => Stage::Reset,
+        // A socket read timeout reports one or the other, by platform.
+        wire::WireError::Io(ErrorKind::WouldBlock | ErrorKind::TimedOut) => Stage::FirstByte,
+        wire::WireError::Io(_) => Stage::Answer,
+    };
+    TransportError::Unknown(stage)
 }
 
-/// An I/O failure on an established connection, as the transport reports it.
+/// Whether an I/O failure is the far end closing or resetting the connection.
+const fn closed(kind: std::io::ErrorKind) -> bool {
+    use std::io::ErrorKind;
+    matches!(
+        kind,
+        ErrorKind::ConnectionReset
+            | ErrorKind::ConnectionAborted
+            | ErrorKind::BrokenPipe
+            | ErrorKind::UnexpectedEof
+            | ErrorKind::NotConnected
+    )
+}
+
+/// A failure writing the request, as the transport reports it; `handshaking` is whether the
+/// TLS handshake had yet to complete when it happened.
 ///
 /// **A certificate the trust store refused is told apart** — FR-1's add flow names it, because
 /// it is the one setup failure a person can do something about. The TLS handshake runs inside
 /// the first write, so this is where it surfaces, as the TLS library's own error inside the
 /// I/O error; nothing was sent, since the request follows the handshake. Every other failure
-/// is D-85's unknown outcome: the request may have gone out, and no usable answer came back.
-fn unanswered(e: &std::io::Error) -> TransportError {
+/// is D-85's unknown outcome: the request may have gone out, and no usable answer came back —
+/// at the TLS stage where the handshake never finished, as a reset where the far end hung up,
+/// and as a failed write otherwise (#284).
+fn unanswered(e: &std::io::Error, handshaking: bool) -> TransportError {
     let tls = e
         .get_ref()
         .and_then(|inner| inner.downcast_ref::<rustls::Error>());
     match tls {
         Some(rustls::Error::InvalidCertificate(_)) => TransportError::Untrusted,
-        _ => TransportError::Unknown,
+        _ if handshaking || tls.is_some() => TransportError::Unknown(Stage::Tls),
+        _ if closed(e.kind()) => TransportError::Unknown(Stage::Reset),
+        _ => TransportError::Unknown(Stage::Write),
     }
+}
+
+/// Whether a pooled attempt that failed with `error` is tried once more on a fresh connection.
+///
+/// Only an unknown outcome, and only for a request that may be reissued. Once: the fresh
+/// attempt's failure is returned as it is, because a connection that failed when new says
+/// something about the server rather than about the pool.
+fn redial(request: &Request<'_>, error: &TransportError) -> bool {
+    request.may_be_reissued() && matches!(error, TransportError::Unknown(_))
+}
+
+/// One exchange: over the `pooled` connection where there is one, and on a fresh one from
+/// `connect` where there is none or where [`redial`] says the pooled attempt may be tried again.
+///
+/// Generic over the connection so the composed retry is tested without a socket (#284); the
+/// transport's only caller passes its TLS connection, its dialler and one attempt over it.
+fn reissuing<S, C>(
+    state: &mut S,
+    pooled: Option<C>,
+    request: &Request<'_>,
+    mut attempt: impl FnMut(&mut S, C) -> Result<Response, TransportError>,
+    connect: impl FnOnce(&mut S) -> Result<C, TransportError>,
+) -> Result<Response, TransportError> {
+    if let Some(pooled) = pooled {
+        match attempt(state, pooled) {
+            Ok(response) => return Ok(response),
+            Err(e) if !redial(request, &e) => return Err(e),
+            Err(_) => {}
+        }
+    }
+    let fresh = connect(state)?;
+    attempt(state, fresh)
 }
 
 /// Undo a content coding, bounded.
@@ -484,7 +552,7 @@ fn decode(head: &wire::Head, body: Vec<u8>, cap: u64) -> Result<Vec<u8>, Transpo
     flate2::read::GzDecoder::new(body.as_slice())
         .take(cap + 1)
         .read_to_end(&mut out)
-        .map_err(|_| TransportError::Unknown)?;
+        .map_err(|_| TransportError::Unknown(Stage::Answer))?;
     if out.len() as u64 > cap {
         return Err(TransportError::TooLarge { limit_bytes: cap });
     }
@@ -504,11 +572,13 @@ impl Transport for Https {
         // A pooled connection may have been closed by the far end since it was last used,
         // and that failure is indistinguishable from one where the request was received.
         //
-        // So the retry is conditional on the **verb** rather than on the failure: a GET may
-        // be reissued on a fresh connection because reissuing it changes nothing, and a POST
-        // may not, because the answer to "did the server apply this?" is unknown and
-        // guessing at it is precisely what NFR-17 forbids. An unknown POST becomes D-85's
-        // *Reconciling*, where the adapter establishes server state before trying again.
+        // So the retry is conditional on **what the request does** rather than on the failure:
+        // a GET — or a POST its caller declared replayable, a read carried over the one verb a
+        // protocol has (#284) — may be reissued on a fresh connection because reissuing it
+        // changes nothing, and any other POST may not, because the answer to "did the server
+        // apply this?" is unknown and guessing at it is precisely what NFR-17 forbids. An
+        // unknown POST becomes D-85's *Reconciling*, where the adapter establishes server
+        // state before trying again.
         //
         // **What can be known before writing is checked before writing.** A server closes a
         // connection it has kept idle past its own timeout — the JMAP server #237 was seen
@@ -517,17 +587,14 @@ impl Transport for Https {
         // every other poll as an unknown outcome, for a request the server never received.
         // A connection that has anything to say while no request is outstanding has either
         // closed or is out of step with this parser, and neither is one to send on.
-        let idempotent = matches!(request.exchange.verb.as_str(), "GET" | "HEAD");
         let pooled = self.connection.take().filter(|tls| quiet(&tls.sock.inner));
-        if let Some(pooled) = pooled {
-            match self.attempt(pooled, &bytes) {
-                Ok(response) => return Ok(response),
-                Err(e) if !idempotent || !matches!(e, TransportError::Unknown) => return Err(e),
-                Err(_) => {}
-            }
-        }
-        let fresh = self.connect()?;
-        self.attempt(fresh, &bytes)
+        reissuing(
+            self,
+            pooled,
+            request,
+            |https, tls| https.attempt(tls, &bytes),
+            Self::connect,
+        )
     }
 
     fn wire_bytes(&self) -> (u64, u64) {

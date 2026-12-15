@@ -580,7 +580,7 @@ impl<T: Transport> Adapter for Graph<T> {
                 // trust store refuses; settling on it would degrade every account at once.
                 | TransportError::Untrusted,
             ) => Failure::Transient,
-            Self::Error::Transport(TransportError::Unknown) => Failure::Unknown,
+            Self::Error::Transport(TransportError::Unknown(_)) => Failure::Unknown,
             // An answer that did not parse says nothing about the account and everything about
             // what answered. A captive portal's sign-in page arrives here, and treating it as
             // settled would degrade every account on a hotel network — NFR-34's cascade.

@@ -151,6 +151,12 @@ struct AccountStatus: Equatable {
             return "nothing answered at its address."
         case UInt32(SIFT_UNREACHABLE_NO_ANSWER):
             return "the connection dropped or timed out."
+        case UInt32(SIFT_UNREACHABLE_SECURE_CONNECTION_FAILED):
+            return "a secure connection to it couldn\u{2019}t be set up."
+        case UInt32(SIFT_UNREACHABLE_CLOSED_WITHOUT_ANSWER):
+            return "it closed the connection without answering."
+        case UInt32(SIFT_UNREACHABLE_NO_ANSWER_IN_TIME):
+            return "it didn\u{2019}t answer in time."
         default:
             return "it didn\u{2019}t answer."
         }

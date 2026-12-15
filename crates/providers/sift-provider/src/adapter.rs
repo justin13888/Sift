@@ -486,7 +486,7 @@ mod tests {
         Reason::Retryable,
         Reason::TransportRefused,
         Reason::CertificateUntrusted,
-        Reason::NoAnswer,
+        Reason::NoAnswer(crate::transport::Stage::FirstByte),
         Reason::TooLarge,
         Reason::NoFixture,
         Reason::Throttled,
@@ -579,6 +579,28 @@ mod tests {
             .name(),
             "http_4xx"
         );
+    }
+
+    #[test]
+    fn every_stage_is_named_in_the_logs_alphabet() {
+        use crate::transport::Stage;
+        for stage in [
+            Stage::Tls,
+            Stage::Write,
+            Stage::Reset,
+            Stage::FirstByte,
+            Stage::Answer,
+        ] {
+            let name = stage.name();
+            assert!(
+                !name.is_empty()
+                    && name.len() <= 32
+                    && name
+                        .bytes()
+                        .all(|b| matches!(b, b'a'..=b'z' | b'0'..=b'9' | b'_')),
+                "{stage:?} is named `{name}`"
+            );
+        }
     }
 
     #[test]

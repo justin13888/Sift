@@ -155,3 +155,61 @@ fn a_set_the_server_failed_is_retryable_and_one_it_refused_is_settled() {
         );
     }
 }
+
+#[test]
+fn a_read_may_be_reissued_after_an_unknown_outcome_and_a_set_may_not() {
+    // #284: a pooled connection the server closed lost a read every poll, and a read is the
+    // one request that may simply be sent again. A set is reconciled instead (NFR-17).
+    let id = RemoteMessageId("m1".into());
+    let folder = RemoteFolderId("a".into());
+    for reads in [
+        vec![wire::mailboxes_call(ACCOUNT)],
+        wire::changes_calls(ACCOUNT, "s1", 50),
+        vec![wire::changes_call(ACCOUNT, "s1", 50)],
+        vec![wire::page_call(ACCOUNT, &folder, None, 50)],
+        vec![wire::envelopes_call(ACCOUNT, core::slice::from_ref(&id))],
+        vec![wire::structure_call(ACCOUNT, &id)],
+        vec![wire::source_call(ACCOUNT, &id)],
+        vec![wire::search_call(ACCOUNT, json!({}), 50)],
+    ] {
+        assert!(wire::reads_only(&reads), "{reads:?}");
+    }
+    let set = wire::set_call(ACCOUNT, &serde_json::Map::new(), &["m1"]);
+    assert!(!wire::reads_only(std::slice::from_ref(&set)));
+    assert!(!wire::reads_only(&[wire::mailboxes_call(ACCOUNT), set]));
+    assert!(!wire::reads_only(&[wire::call(
+        "Email/import",
+        json!({}),
+        "i"
+    )]));
+    assert!(!wire::reads_only(&[json!("not a call")]));
+}
+
+#[test]
+fn the_adapter_declares_its_reads_reissuable_and_its_set_not() {
+    // #284, the wiring: the transport reissues what the request declares, so the declaration
+    // is what has to be right. The mailbox list is a read; the set is not.
+    // The recorded set answers only the batch it was recorded for.
+    let j = jmap(account(&[SET]));
+    j.apply(&[
+        mutation("eaaaaab", Operation::Archive),
+        mutation("uaaaaaf", Operation::SetRead(true)),
+        mutation("maaaaad", Operation::AddTag("receipts".into())),
+        mutation("qaaaaae", Operation::DeleteToTrash),
+        mutation("zzzzzzz", Operation::SetFlagged(true)),
+    ])
+    .unwrap();
+    let posts: Vec<_> = asked(&j)
+        .into_iter()
+        .zip(&j.transport().0.reissuable)
+        .filter(|((verb, _, _), _)| verb == "POST")
+        .map(|((_, _, body), &reissuable)| (methods(&body), reissuable))
+        .collect();
+    assert_eq!(
+        posts,
+        [
+            (vec!["Mailbox/get".to_owned()], true),
+            (vec!["Email/set".to_owned()], false),
+        ]
+    );
+}

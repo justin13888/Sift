@@ -15,7 +15,7 @@ use sift_provider::adapter::{
     Adapter, Change, Cursor, Envelope, Failure, MutationOutcome, Operation, Provenance,
     RemoteFolderId, RemoteMessageId, SearchTerm, SpecialUse, WireMutation,
 };
-use sift_provider::transport::{Replay, Response, TransportError};
+use sift_provider::transport::{Replay, Response, Stage, TransportError};
 
 mod account;
 mod fetch;

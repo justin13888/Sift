@@ -54,6 +54,14 @@ pub struct Request<'a> {
     /// caller wrote them.
     pub headers: Vec<(String, String)>,
     pub body: &'a [u8],
+    /// Whether the caller declares that the request changes nothing on the server, so that
+    /// sending it twice is the same as sending it once.
+    ///
+    /// A `GET` or `HEAD` is that by its verb. A `POST` is only by its caller's word — a
+    /// protocol that carries reads and writes over the one verb knows which a body is, and the
+    /// transport does not. Kept beside the exchange, not in it: it is not part of what a
+    /// fixture is keyed on.
+    pub replayable: bool,
 }
 
 impl<'a> Request<'a> {
@@ -63,7 +71,23 @@ impl<'a> Request<'a> {
             exchange: Exchange::new(verb, target),
             headers: Vec::new(),
             body: &[],
+            replayable: false,
         }
+    }
+
+    /// Declare whether this request changes nothing on the server, as the `replayable` field
+    /// says.
+    #[must_use]
+    pub const fn replayable(mut self, replayable: bool) -> Self {
+        self.replayable = replayable;
+        self
+    }
+
+    /// Whether a transport may send this request again after an attempt whose outcome is
+    /// unknown: its verb is `GET` or `HEAD`, or its caller declared it `replayable`.
+    #[must_use]
+    pub fn may_be_reissued(&self) -> bool {
+        self.replayable || matches!(self.exchange.verb.as_str(), "GET" | "HEAD")
     }
 
     #[must_use]
@@ -118,6 +142,43 @@ impl Response {
     }
 }
 
+/// Where on an established connection an exchange was lost — what a
+/// [`TransportError::Unknown`] carries (#284).
+///
+/// A connection that could not be made at all is not one of these: that is
+/// [`TransportError::Unresolved`] or [`TransportError::Unreachable`]. Each stage is decided by
+/// the transport from the socket's own state, never from text the far end sent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Stage {
+    /// The TLS handshake failed for a reason other than an untrusted certificate: a protocol
+    /// or cipher the far end would not agree to, an alert, or a close mid-handshake. Nothing
+    /// was sent.
+    Tls,
+    /// Writing the request failed, for a reason other than the far end closing.
+    Write,
+    /// The far end closed or reset the connection before any byte of an answer arrived.
+    Reset,
+    /// The answer's first byte did not arrive before the read timed out.
+    FirstByte,
+    /// Reading the answer failed in a way that is neither a close nor a timeout, or an answer
+    /// began and was cut off, or was not HTTP this transport reads.
+    Answer,
+}
+
+impl Stage {
+    /// The stage's name, as the log writes it: lowercase ASCII letters and `_`.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Tls => "tls",
+            Self::Write => "write",
+            Self::Reset => "reset",
+            Self::FirstByte => "first_byte",
+            Self::Answer => "answer",
+        }
+    }
+}
+
 /// What can go wrong on the wire.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TransportError {
@@ -151,12 +212,13 @@ pub enum TransportError {
     /// proxy — and FR-1's add flow says which it was. Nothing was sent: verification happens
     /// before the request is written.
     Untrusted,
-    /// The request went out and no answer came back.
+    /// The request went out and no answer came back, failing at the [`Stage`] it carries.
     ///
     /// D-85 moves the intent to *Reconciling*: the adapter establishes server state before
     /// retrying rather than blindly replaying, which is what NFR-17 means by exactly-once
-    /// **observable**.
-    Unknown,
+    /// **observable**. The stage changes none of that; it is what NFR-55's log and the
+    /// account's condition say about *where* the exchange was lost (#284).
+    Unknown(Stage),
     /// The answer exceeded L-13 without the explicit confirmation NFR-39 requires.
     ///
     /// Refused rather than truncated, which is `docs/limits.md`'s rule for every bound it
@@ -182,7 +244,7 @@ impl TransportError {
             Self::Inadmissible(_) => Reason::AddressRefused,
             Self::Refused(_) => Reason::TransportRefused,
             Self::Untrusted => Reason::CertificateUntrusted,
-            Self::Unknown => Reason::NoAnswer,
+            Self::Unknown(stage) => Reason::NoAnswer(*stage),
             Self::TooLarge { .. } => Reason::TooLarge,
             Self::NoFixture(_) => Reason::NoFixture,
         }
@@ -231,6 +293,12 @@ pub struct Replay {
     pub headers: Vec<Vec<(String, String)>>,
     /// The bodies each performed request carried, in step with `performed`.
     pub bodies: Vec<Vec<u8>>,
+    /// Whether each performed request [may be reissued](Request::may_be_reissued), in step with
+    /// `performed`.
+    ///
+    /// The transport sends a lost read once more and never a lost write (NFR-17, #284); which
+    /// one a request is, is the adapter's declaration, and only this can check it.
+    pub reissuable: Vec<bool>,
     /// Deliberate failures, keyed by how many times the exchange has been seen.
     faults: BTreeMap<(Exchange, usize), TransportError>,
     /// How many times each exchange has been performed.
@@ -241,7 +309,7 @@ pub struct Replay {
     /// loudly and gets no entry, so it is bounded by the corpus rather than by how long the
     /// replay runs or what it is asked for.
     seen: BTreeMap<Exchange, usize>,
-    /// Whether `performed`, `headers` and `bodies` are kept.
+    /// Whether `performed`, `headers`, `bodies` and `reissuable` are kept.
     ///
     /// A test asserts on them, so they are kept by default. A replay handed to the
     /// application as a recorded account is boxed behind an adapter where nothing can read
@@ -351,6 +419,7 @@ impl Transport for Replay {
             self.performed.push(exchange.clone());
             self.headers.push(request.headers.clone());
             self.bodies.push(request.body.to_vec());
+            self.reissuable.push(request.may_be_reissued());
         }
 
         if let Some(fault) = self.faults.get(&(exchange.clone(), seen)) {
@@ -397,7 +466,10 @@ mod tests {
             TransportError::Refused("a content coding".into()).reason(),
             Reason::TransportRefused
         );
-        assert_eq!(TransportError::Unknown.reason(), Reason::NoAnswer);
+        assert_eq!(
+            TransportError::Unknown(Stage::Reset).reason(),
+            Reason::NoAnswer(Stage::Reset)
+        );
         assert_eq!(
             TransportError::Untrusted.reason(),
             Reason::CertificateUntrusted
@@ -413,6 +485,20 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn only_a_read_or_a_request_declared_harmless_may_be_reissued() {
+        // #284: NFR-17 forbids replaying a write whose outcome is unknown; a read its caller
+        // vouches for is not one.
+        assert!(Request::new("GET", "/x").may_be_reissued());
+        assert!(Request::new("HEAD", "/x").may_be_reissued());
+        assert!(!Request::new("POST", "/api").may_be_reissued());
+        assert!(
+            Request::new("POST", "/api")
+                .replayable(true)
+                .may_be_reissued()
+        );
+    }
 
     #[test]
     fn an_unrecorded_exchange_fails_loudly() {

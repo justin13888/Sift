@@ -144,8 +144,9 @@ pub enum OutOfReach {
     NameUnresolved,
     /// The name resolved, and no address it named accepted a connection.
     NoAddressAnswered,
-    /// A connection was made and closed, reset or timed out before an answer came back.
-    NoAnswer,
+    /// A connection was made and closed, reset or timed out before an answer came back, at
+    /// the stage it carries — the cause the account's status names (#284).
+    NoAnswer(sift_provider::transport::Stage),
 }
 
 impl OutOfReach {
@@ -157,7 +158,7 @@ impl OutOfReach {
         match reason {
             Reason::NameUnresolved => Some(Self::NameUnresolved),
             Reason::Unreachable => Some(Self::NoAddressAnswered),
-            Reason::NoAnswer => Some(Self::NoAnswer),
+            Reason::NoAnswer(stage) => Some(Self::NoAnswer(stage)),
             _ => None,
         }
     }
