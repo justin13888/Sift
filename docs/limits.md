@@ -2,7 +2,7 @@
 
 Every numeric bound Sift enforces at runtime, in one place.
 
-**Owns:** L-1 through L-39.
+**Owns:** L-1 through L-40.
 
 **"Enforces at runtime" is the boundary, and it is narrower than the old wording.** This page previously
 claimed every numeric bound in the project, which reached two populations it does not own and should not.
@@ -125,6 +125,7 @@ does rather than how fast it does it.
 | **L-19** | Time the pressure signal must stay clear before a shed tier is released | 60 seconds | The hysteresis [D-93](runtime/memory-pressure.md) requires. Without it a system oscillating around the threshold reparses the 40 MB filter engine on every crossing. One value serves every tier, which that decision records as its weakest point |
 | **L-34** | Age beyond which a line of the local diagnostic log is deleted | 7 days | The retention period [NFR-55](product/platform-baseline.md) requires be stated. A segment is closed once its first line is half the period old and deleted once its last line is, which together keep no line longer than the period; both are checked whenever the log is opened or written. Long enough to cover the days between a failure and the report about it, and short enough that the log does not become a long record of when the machine was in use |
 | **L-39** | Age beyond which a message is no longer a candidate for opportunistic prefetch | 7 days | The window [D-73](storage/cache-and-blobs.md)'s prefetch reaches, counted from a message's received time back from now. L-38 bounds one run; this bounds the set every run draws from, so once the unread, uncached inbox mail inside it is cached a run finds nothing and does not begin. Without it a large unread backlog was fetched L-38 bodies per poll, indefinitely, until the cache budget or the memory governor stopped it (#287). A week, so a morning's or a weekend's mail is ready before the signal goes; mail left unread longer than that is fetched when somebody opens it, as any uncached body is. A hypothesis, like every number here: it moves if the reference environment shows people routinely open unread mail older than a week while offline, or that a week of unread mail routinely exceeds the cache's low-water mark |
+| **L-40** | Longest a provider's change stream is held waiting for a change | 29 minutes | The hold the [JMAP](mail/providers/jmap.md) event stream is asked for under, and the only thing that ends a stream with nothing to say. The stream is asked for with no keep-alive, because a ping is a socket wake and [NFR-11](runtime/scheduling.md) counts it; so a connection the network dropped silently is noticed only when the hold runs out, and running out is one uncoalesced wake per watched account. L-27's half hour, for L-27's reasons. The L-30 poll carries on beside a held stream, so a stream lost early costs latency and never mail. A hypothesis, like every number here: it shortens if the reference environment shows streams routinely dropped well inside it, where the latency push exists for is lost for most of the hold |
 
 ## Changing a limit
 

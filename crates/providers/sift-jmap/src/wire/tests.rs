@@ -224,3 +224,55 @@ fn a_location_that_names_no_mailbox_matches_nothing() {
         None
     );
 }
+
+#[test]
+fn the_change_stream_is_asked_for_mail_closing_after_one_change_and_without_pings() {
+    // #176: a ping is a socket wake NFR-11 counts, and the transport reads an answer whole.
+    assert_eq!(
+        event_target("/jmap/eventsource/?types={types}&closeafter={closeafter}&ping={ping}"),
+        "/jmap/eventsource/?types=Email&closeafter=state&ping=0"
+    );
+}
+
+#[test]
+fn only_a_state_event_with_data_is_a_change() {
+    let change = b"event: state\ndata: {\"@type\":\"StateChange\",\"changed\":{}}\n\n";
+    assert!(rang(change));
+    // Every line ending the format allows.
+    assert!(rang(b"event: state\r\ndata: {}\r\n\r\n"));
+    assert!(rang(b"event: state\rdata: {}\r\r"));
+    // A keep-alive, another type, an event with no data, nothing at all.
+    assert!(!rang(b"event: ping\ndata: {\"interval\":0}\n\n"));
+    assert!(!rang(b"event: other\ndata: {}\n\n"));
+    assert!(!rang(b"event: state\n\n"));
+    assert!(!rang(b""));
+    // The type belongs to one event: a state type before a blank line does not carry over.
+    assert!(!rang(b"event: state\n\ndata: {}\n\n"));
+    // A ping first, then the change.
+    assert!(rang(b"event: ping\ndata: {}\n\nevent: state\ndata: {}\n\n"));
+    // A server that closed straight after the change, before its blank line.
+    assert!(rang(b"event: state\ndata: {}"));
+}
+
+#[test]
+fn a_session_names_its_change_stream_only_on_its_own_origin() {
+    let session = |source: &str| {
+        let body = serde_json::json!({
+            "capabilities": { CORE: {}, MAIL: {} },
+            "primaryAccounts": { MAIL: "a" },
+            "apiUrl": "/jmap/",
+            "downloadUrl": "/jmap/download/{accountId}/{blobId}/{name}?accept={type}",
+            "eventSourceUrl": source,
+        });
+        parse_session(&origin(), &serde_json::to_vec(&body).unwrap()).unwrap()
+    };
+    assert_eq!(
+        session("https://mail.example.test/events?types={types}").event_source,
+        Some("/events?types={types}".into())
+    );
+    // Another origin is not followed — and is not a reason to refuse the session either.
+    assert_eq!(
+        session("https://elsewhere.example.test/events").event_source,
+        None
+    );
+}

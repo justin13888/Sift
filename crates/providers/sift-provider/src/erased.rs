@@ -77,6 +77,8 @@ pub trait ErasedAdapter: Send {
     /// FR-28's per-message verdict, where the envelope fetch does not carry it.
     fn authentication(&self, id: &RemoteMessageId) -> Result<AuthenticationReport, ProviderError>;
     fn apply(&self, batch: &[WireMutation]) -> Result<Vec<MutationOutcome>, ProviderError>;
+    /// One blocking hold of the change stream, as [`Adapter::watch`] says — on an adapter lent
+    /// to nothing else.
     fn watch(&self, folders: &[RemoteFolderId]) -> Result<(), ProviderError>;
     fn search(
         &self,
