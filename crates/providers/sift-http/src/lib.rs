@@ -506,6 +506,29 @@ fn redial(request: &Request<'_>, error: &TransportError) -> bool {
     request.may_be_reissued() && matches!(error, TransportError::Unknown(_))
 }
 
+/// One exchange: over the `pooled` connection where there is one, and on a fresh one from
+/// `connect` where there is none or where [`redial`] says the pooled attempt may be tried again.
+///
+/// Generic over the connection so the composed retry is tested without a socket (#284); the
+/// transport's only caller passes its TLS connection, its dialler and one attempt over it.
+fn reissuing<S, C>(
+    state: &mut S,
+    pooled: Option<C>,
+    request: &Request<'_>,
+    mut attempt: impl FnMut(&mut S, C) -> Result<Response, TransportError>,
+    connect: impl FnOnce(&mut S) -> Result<C, TransportError>,
+) -> Result<Response, TransportError> {
+    if let Some(pooled) = pooled {
+        match attempt(state, pooled) {
+            Ok(response) => return Ok(response),
+            Err(e) if !redial(request, &e) => return Err(e),
+            Err(_) => {}
+        }
+    }
+    let fresh = connect(state)?;
+    attempt(state, fresh)
+}
+
 /// Undo a content coding, bounded.
 ///
 /// **The decompressed length is capped at the same ceiling as the transfer.** A client that
@@ -565,15 +588,13 @@ impl Transport for Https {
         // A connection that has anything to say while no request is outstanding has either
         // closed or is out of step with this parser, and neither is one to send on.
         let pooled = self.connection.take().filter(|tls| quiet(&tls.sock.inner));
-        if let Some(pooled) = pooled {
-            match self.attempt(pooled, &bytes) {
-                Ok(response) => return Ok(response),
-                Err(e) if !redial(request, &e) => return Err(e),
-                Err(_) => {}
-            }
-        }
-        let fresh = self.connect()?;
-        self.attempt(fresh, &bytes)
+        reissuing(
+            self,
+            pooled,
+            request,
+            |https, tls| https.attempt(tls, &bytes),
+            Self::connect,
+        )
     }
 
     fn wire_bytes(&self) -> (u64, u64) {

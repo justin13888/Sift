@@ -72,6 +72,74 @@ fn a_pooled_connection_that_lost_a_read_is_redialled_and_one_that_lost_a_write_i
     assert!(!redial(&read, &TransportError::ServerError { status: 502 }));
 }
 
+/// Drive [`reissuing`] with a pooled connection that loses its exchange as `lost`, and a fresh
+/// one that answers as `fresh`; return the outcome and every step taken, in order.
+fn reissue(
+    request: &Request<'_>,
+    lost: TransportError,
+    fresh: Result<Response, TransportError>,
+) -> (Result<Response, TransportError>, Vec<&'static str>) {
+    let mut steps = Vec::new();
+    let got = reissuing(
+        &mut steps,
+        Some("pooled"),
+        request,
+        |steps, connection| {
+            steps.push(connection);
+            if connection == "pooled" {
+                Err(lost.clone())
+            } else {
+                fresh.clone()
+            }
+        },
+        |steps| {
+            steps.push("dial");
+            Ok("fresh")
+        },
+    );
+    (got, steps)
+}
+
+#[test]
+fn a_read_only_post_lost_on_a_pooled_connection_is_sent_once_more_on_a_fresh_one() {
+    // #284, composed: the JMAP adapter declares a read-only call replayable, and the transport
+    // reissues exactly that once, on a fresh connection, after a pooled unknown outcome.
+    let reset = TransportError::Unknown(Stage::Reset);
+    let read = Request::new("POST", "/jmap").replayable(true);
+    let (got, steps) = reissue(&read, reset.clone(), Ok(Response::ok(b"{}")));
+    assert_eq!(got.map(|r| r.status), Ok(200));
+    assert_eq!(steps, ["pooled", "dial", "fresh"]);
+
+    // Once: a fresh connection's failure is returned as it is.
+    let (got, steps) = reissue(&read, reset.clone(), Err(reset.clone()));
+    assert_eq!(got.map(|r| r.status), Err(reset.clone()));
+    assert_eq!(steps, ["pooled", "dial", "fresh"]);
+
+    // A write is never sent twice (NFR-17): its unknown outcome is the caller's to reconcile.
+    let write = Request::new("POST", "/jmap");
+    let (got, steps) = reissue(&write, reset.clone(), Ok(Response::ok(b"{}")));
+    assert_eq!(got.map(|r| r.status), Err(reset));
+    assert_eq!(steps, ["pooled"]);
+
+    // With nothing pooled, the request goes out once on a fresh connection, whatever it is.
+    let mut steps = Vec::new();
+    let got = reissuing(
+        &mut steps,
+        None,
+        &write,
+        |steps: &mut Vec<&str>, connection| {
+            steps.push(connection);
+            Ok(Response::ok(b"{}"))
+        },
+        |steps| {
+            steps.push("dial");
+            Ok("fresh")
+        },
+    );
+    assert_eq!(got.map(|r| r.status), Ok(200));
+    assert_eq!(steps, ["dial", "fresh"]);
+}
+
 #[test]
 fn a_failed_read_names_the_stage_it_failed_at() {
     use std::io::ErrorKind;

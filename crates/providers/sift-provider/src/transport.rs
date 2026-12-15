@@ -293,6 +293,12 @@ pub struct Replay {
     pub headers: Vec<Vec<(String, String)>>,
     /// The bodies each performed request carried, in step with `performed`.
     pub bodies: Vec<Vec<u8>>,
+    /// Whether each performed request [may be reissued](Request::may_be_reissued), in step with
+    /// `performed`.
+    ///
+    /// The transport sends a lost read once more and never a lost write (NFR-17, #284); which
+    /// one a request is, is the adapter's declaration, and only this can check it.
+    pub reissuable: Vec<bool>,
     /// Deliberate failures, keyed by how many times the exchange has been seen.
     faults: BTreeMap<(Exchange, usize), TransportError>,
     /// How many times each exchange has been performed.
@@ -303,7 +309,7 @@ pub struct Replay {
     /// loudly and gets no entry, so it is bounded by the corpus rather than by how long the
     /// replay runs or what it is asked for.
     seen: BTreeMap<Exchange, usize>,
-    /// Whether `performed`, `headers` and `bodies` are kept.
+    /// Whether `performed`, `headers`, `bodies` and `reissuable` are kept.
     ///
     /// A test asserts on them, so they are kept by default. A replay handed to the
     /// application as a recorded account is boxed behind an adapter where nothing can read
@@ -413,6 +419,7 @@ impl Transport for Replay {
             self.performed.push(exchange.clone());
             self.headers.push(request.headers.clone());
             self.bodies.push(request.body.to_vec());
+            self.reissuable.push(request.may_be_reissued());
         }
 
         if let Some(fault) = self.faults.get(&(exchange.clone(), seen)) {

@@ -184,3 +184,32 @@ fn a_read_may_be_reissued_after_an_unknown_outcome_and_a_set_may_not() {
     )]));
     assert!(!wire::reads_only(&[json!("not a call")]));
 }
+
+#[test]
+fn the_adapter_declares_its_reads_reissuable_and_its_set_not() {
+    // #284, the wiring: the transport reissues what the request declares, so the declaration
+    // is what has to be right. The mailbox list is a read; the set is not.
+    // The recorded set answers only the batch it was recorded for.
+    let j = jmap(account(&[SET]));
+    j.apply(&[
+        mutation("eaaaaab", Operation::Archive),
+        mutation("uaaaaaf", Operation::SetRead(true)),
+        mutation("maaaaad", Operation::AddTag("receipts".into())),
+        mutation("qaaaaae", Operation::DeleteToTrash),
+        mutation("zzzzzzz", Operation::SetFlagged(true)),
+    ])
+    .unwrap();
+    let posts: Vec<_> = asked(&j)
+        .into_iter()
+        .zip(&j.transport().0.reissuable)
+        .filter(|((verb, _, _), _)| verb == "POST")
+        .map(|((_, _, body), &reissuable)| (methods(&body), reissuable))
+        .collect();
+    assert_eq!(
+        posts,
+        [
+            (vec!["Mailbox/get".to_owned()], true),
+            (vec!["Email/set".to_owned()], false),
+        ]
+    );
+}
