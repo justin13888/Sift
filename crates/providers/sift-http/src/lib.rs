@@ -441,9 +441,12 @@ fn answer(head: wire::Head, body: Vec<u8>) -> Result<Response, TransportError> {
 ///
 /// The request went out and no usable answer came back. D-85 moves an intent to
 /// *Reconciling* on exactly this, rather than replaying it blindly. The [`Stage`] says where
-/// it was lost (#284): before the first byte, a close is the far end hanging up and anything
-/// else is the wait for an answer failing; after it, the answer itself broke off.
+/// it was lost (#284): before the first byte, a close is the far end hanging up and a read
+/// timeout is the wait for an answer running out; any other failure — a TLS alert surfacing
+/// as invalid data, say — is the read of the answer failing, as is anything after the first
+/// byte, where the answer itself broke off.
 fn unread(e: wire::WireError, received: u64) -> TransportError {
+    use std::io::ErrorKind;
     let stage = match e {
         wire::WireError::TooLarge { limit_bytes } => {
             return TransportError::TooLarge { limit_bytes };
@@ -452,7 +455,9 @@ fn unread(e: wire::WireError, received: u64) -> TransportError {
         // End of stream where the head should have begun: the far end closed.
         wire::WireError::Malformed(_) => Stage::Reset,
         wire::WireError::Io(kind) if closed(kind) => Stage::Reset,
-        wire::WireError::Io(_) => Stage::FirstByte,
+        // A socket read timeout reports one or the other, by platform.
+        wire::WireError::Io(ErrorKind::WouldBlock | ErrorKind::TimedOut) => Stage::FirstByte,
+        wire::WireError::Io(_) => Stage::Answer,
     };
     TransportError::Unknown(stage)
 }

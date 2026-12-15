@@ -41,7 +41,8 @@
 
 /**
  * A connection was made and dropped before the server answered, at a point none of the
- * values below names: the request could not be written, or an answer began and broke off.
+ * values below names: the request could not be written, reading the answer failed, or an
+ * answer began and broke off.
  */
 #define SIFT_UNREACHABLE_NO_ANSWER 3
 

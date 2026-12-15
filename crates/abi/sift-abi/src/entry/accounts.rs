@@ -82,7 +82,8 @@ pub const SIFT_UNREACHABLE_NAME_UNRESOLVED: u32 = 1;
 /// The name resolved and no address it named accepted a connection: refused, or timed out.
 pub const SIFT_UNREACHABLE_NO_ADDRESS_ANSWERED: u32 = 2;
 /// A connection was made and dropped before the server answered, at a point none of the
-/// values below names: the request could not be written, or an answer began and broke off.
+/// values below names: the request could not be written, reading the answer failed, or an
+/// answer began and broke off.
 pub const SIFT_UNREACHABLE_NO_ANSWER: u32 = 3;
 /// A connection was made and the secure connection over it could not be set up — a protocol
 /// the server would not agree to, or a close during the handshake. The certificate was not the

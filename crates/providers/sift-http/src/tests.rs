@@ -92,6 +92,16 @@ fn a_failed_read_names_the_stage_it_failed_at() {
         unread(wire::WireError::Io(ErrorKind::WouldBlock), 0),
         TransportError::Unknown(Stage::FirstByte)
     );
+    assert_eq!(
+        unread(wire::WireError::Io(ErrorKind::TimedOut), 0),
+        TransportError::Unknown(Stage::FirstByte)
+    );
+    // Nothing arrived and the read failed some other way — a TLS alert surfaces as invalid
+    // data. That is not a timeout, so it is not told as one (#284).
+    assert_eq!(
+        unread(wire::WireError::Io(ErrorKind::InvalidData), 0),
+        TransportError::Unknown(Stage::Answer)
+    );
     // Something arrived, and then it stopped: the answer broke off, however it ended.
     assert_eq!(
         unread(wire::WireError::Io(ErrorKind::ConnectionReset), 12),

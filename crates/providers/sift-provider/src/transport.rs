@@ -158,10 +158,10 @@ pub enum Stage {
     Write,
     /// The far end closed or reset the connection before any byte of an answer arrived.
     Reset,
-    /// The answer's first byte did not arrive: the read timed out, or failed in a way that is
-    /// not a close.
+    /// The answer's first byte did not arrive before the read timed out.
     FirstByte,
-    /// An answer began and was cut off, or was not HTTP this transport reads.
+    /// Reading the answer failed in a way that is neither a close nor a timeout, or an answer
+    /// began and was cut off, or was not HTTP this transport reads.
     Answer,
 }
 
