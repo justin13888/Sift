@@ -195,7 +195,8 @@ impl<T: Transport> Jmap<T> {
             Request::new("POST", &session.api)
                 .header("content-type", "application/json")
                 .header("accept", "application/json")
-                .body(&body),
+                .body(&body)
+                .replayable(wire::reads_only(calls)),
         )?;
         if !response.is_success() {
             return Err(wire::refusal(response.status, &response.body).into());

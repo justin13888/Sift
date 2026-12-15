@@ -492,6 +492,15 @@ fn unanswered(e: &std::io::Error, handshaking: bool) -> TransportError {
     }
 }
 
+/// Whether a pooled attempt that failed with `error` is tried once more on a fresh connection.
+///
+/// Only an unknown outcome, and only for a request that may be reissued. Once: the fresh
+/// attempt's failure is returned as it is, because a connection that failed when new says
+/// something about the server rather than about the pool.
+fn redial(request: &Request<'_>, error: &TransportError) -> bool {
+    request.may_be_reissued() && matches!(error, TransportError::Unknown(_))
+}
+
 /// Undo a content coding, bounded.
 ///
 /// **The decompressed length is capped at the same ceiling as the transfer.** A client that
@@ -535,11 +544,13 @@ impl Transport for Https {
         // A pooled connection may have been closed by the far end since it was last used,
         // and that failure is indistinguishable from one where the request was received.
         //
-        // So the retry is conditional on the **verb** rather than on the failure: a GET may
-        // be reissued on a fresh connection because reissuing it changes nothing, and a POST
-        // may not, because the answer to "did the server apply this?" is unknown and
-        // guessing at it is precisely what NFR-17 forbids. An unknown POST becomes D-85's
-        // *Reconciling*, where the adapter establishes server state before trying again.
+        // So the retry is conditional on **what the request does** rather than on the failure:
+        // a GET — or a POST its caller declared replayable, a read carried over the one verb a
+        // protocol has (#284) — may be reissued on a fresh connection because reissuing it
+        // changes nothing, and any other POST may not, because the answer to "did the server
+        // apply this?" is unknown and guessing at it is precisely what NFR-17 forbids. An
+        // unknown POST becomes D-85's *Reconciling*, where the adapter establishes server
+        // state before trying again.
         //
         // **What can be known before writing is checked before writing.** A server closes a
         // connection it has kept idle past its own timeout — the JMAP server #237 was seen
@@ -548,12 +559,11 @@ impl Transport for Https {
         // every other poll as an unknown outcome, for a request the server never received.
         // A connection that has anything to say while no request is outstanding has either
         // closed or is out of step with this parser, and neither is one to send on.
-        let idempotent = matches!(request.exchange.verb.as_str(), "GET" | "HEAD");
         let pooled = self.connection.take().filter(|tls| quiet(&tls.sock.inner));
         if let Some(pooled) = pooled {
             match self.attempt(pooled, &bytes) {
                 Ok(response) => return Ok(response),
-                Err(e) if !idempotent || !matches!(e, TransportError::Unknown(_)) => return Err(e),
+                Err(e) if !redial(request, &e) => return Err(e),
                 Err(_) => {}
             }
         }

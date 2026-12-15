@@ -14,6 +14,23 @@ pub fn request_body(calls: &[Value]) -> Vec<u8> {
     serde_json::to_vec(&json!({ "using": USING, "methodCalls": calls })).unwrap_or_default()
 }
 
+/// Whether every call in `calls` is one of the protocol's standard reads — `/get`,
+/// `/changes`, `/query`, `/queryChanges` — so that the request carrying them changes nothing
+/// on the server and may be sent again after an attempt whose outcome is unknown (#284).
+///
+/// A list of what reads, rather than of what writes: a method this does not know is treated
+/// as a write, which is the side NFR-17 needs a mistake to fall on.
+#[must_use]
+pub fn reads_only(calls: &[Value]) -> bool {
+    calls.iter().all(|c| {
+        c.get(0).and_then(Value::as_str).is_some_and(|method| {
+            method.rsplit_once('/').is_some_and(|(_, verb)| {
+                matches!(verb, "get" | "changes" | "query" | "queryChanges")
+            })
+        })
+    })
+}
+
 /// A back-reference to a path in an earlier call's answer — the property that lets several
 /// dependent calls share one round trip.
 #[must_use]

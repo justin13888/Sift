@@ -58,6 +58,21 @@ fn a_failed_write_names_the_stage_it_failed_at() {
 }
 
 #[test]
+fn a_pooled_connection_that_lost_a_read_is_redialled_and_one_that_lost_a_write_is_not() {
+    // #284: a read-only JMAP call is a POST, and a pooled connection the server had closed
+    // failed it with no answer every poll.
+    let reset = TransportError::Unknown(Stage::Reset);
+    let read = Request::new("POST", "/jmap").replayable(true);
+    let write = Request::new("POST", "/jmap");
+    assert!(redial(&read, &reset));
+    assert!(redial(&Request::new("GET", "/x"), &reset));
+    assert!(!redial(&write, &reset), "NFR-17: a write is reconciled");
+    // An answer, or a failure that is not an unknown outcome, is never redialled.
+    assert!(!redial(&read, &TransportError::Untrusted));
+    assert!(!redial(&read, &TransportError::ServerError { status: 502 }));
+}
+
+#[test]
 fn a_failed_read_names_the_stage_it_failed_at() {
     use std::io::ErrorKind;
     // Nothing arrived, and the stream ended or was reset: the far end closed.
@@ -247,6 +262,7 @@ fn a_provider_exchange_is_held_to_the_same_rule() {
         },
         headers: vec![],
         body: b"",
+        replayable: false,
     });
     assert!(
         matches!(got, Err(TransportError::Inadmissible(_))),

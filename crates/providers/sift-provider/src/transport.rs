@@ -54,6 +54,14 @@ pub struct Request<'a> {
     /// caller wrote them.
     pub headers: Vec<(String, String)>,
     pub body: &'a [u8],
+    /// Whether the caller declares that the request changes nothing on the server, so that
+    /// sending it twice is the same as sending it once.
+    ///
+    /// A `GET` or `HEAD` is that by its verb. A `POST` is only by its caller's word — a
+    /// protocol that carries reads and writes over the one verb knows which a body is, and the
+    /// transport does not. Kept beside the exchange, not in it: it is not part of what a
+    /// fixture is keyed on.
+    pub replayable: bool,
 }
 
 impl<'a> Request<'a> {
@@ -63,7 +71,23 @@ impl<'a> Request<'a> {
             exchange: Exchange::new(verb, target),
             headers: Vec::new(),
             body: &[],
+            replayable: false,
         }
+    }
+
+    /// Declare whether this request changes nothing on the server, as the `replayable` field
+    /// says.
+    #[must_use]
+    pub const fn replayable(mut self, replayable: bool) -> Self {
+        self.replayable = replayable;
+        self
+    }
+
+    /// Whether a transport may send this request again after an attempt whose outcome is
+    /// unknown: its verb is `GET` or `HEAD`, or its caller declared it `replayable`.
+    #[must_use]
+    pub fn may_be_reissued(&self) -> bool {
+        self.replayable || matches!(self.exchange.verb.as_str(), "GET" | "HEAD")
     }
 
     #[must_use]
@@ -454,6 +478,20 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn only_a_read_or_a_request_declared_harmless_may_be_reissued() {
+        // #284: NFR-17 forbids replaying a write whose outcome is unknown; a read its caller
+        // vouches for is not one.
+        assert!(Request::new("GET", "/x").may_be_reissued());
+        assert!(Request::new("HEAD", "/x").may_be_reissued());
+        assert!(!Request::new("POST", "/api").may_be_reissued());
+        assert!(
+            Request::new("POST", "/api")
+                .replayable(true)
+                .may_be_reissued()
+        );
+    }
 
     #[test]
     fn an_unrecorded_exchange_fails_loudly() {
