@@ -30,7 +30,11 @@ pub fn gmail() -> Replay {
     r.on(
         "GET",
         &wire::labels_target(),
+        // A category label listed **before** the inbox, as the provider lists them: an inbox
+        // tab is a place of its own, and real inbox mail almost always carries one beside
+        // `INBOX`, so a message here is in more than one location.
         br#"{"labels":[
+            {"id":"CATEGORY_UPDATES","name":"CATEGORY_UPDATES","type":"system"},
             {"id":"INBOX","name":"Inbox","type":"system"},
             {"id":"SENT","name":"Sent","type":"system"},
             {"id":"TRASH","name":"Trash","type":"system"},
@@ -322,6 +326,9 @@ fn batch(envelopes: &[(&str, &str, &str, u64, bool)]) -> Response {
         // An archived message carries no location label at all.
         let labels = if *id == "m5" {
             ""
+        } else if *id == "m3" {
+            // The newsletter is in its inbox tab as well as the inbox.
+            r#""CATEGORY_UPDATES","INBOX""#
         } else if *read {
             r#""INBOX""#
         } else {
