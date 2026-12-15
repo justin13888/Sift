@@ -1988,6 +1988,7 @@ dependencies = [
 name = "sift-registry"
 version = "0.1.0"
 dependencies = [
+ "serde_json",
  "sift-foundation",
  "sift-gmail",
  "sift-graph",

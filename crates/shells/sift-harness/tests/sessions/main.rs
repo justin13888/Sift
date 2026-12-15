@@ -10,6 +10,7 @@ use std::process::Command;
 
 mod authorization;
 mod chrome;
+mod jmap;
 mod live;
 mod observation;
 mod resources;

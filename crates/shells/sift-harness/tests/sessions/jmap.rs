@@ -1,0 +1,119 @@
+//! A replayed JMAP account, driven through the same commands as the Gmail one (#298).
+
+use super::*;
+
+/// The JMAP corpus, synced through its walk and its delta, writes allowed.
+fn jmap() -> Vec<&'static str> {
+    vec![
+        "account add-replayed mail jmap",
+        "window open",
+        "sync mail",
+        "sync mail",
+        "account writes mail on",
+    ]
+}
+
+#[test]
+fn an_account_is_added_over_the_kind_a_session_names() {
+    let out = session(&[
+        "account add-replayed mail jmap",
+        "account add-replayed other",
+    ]);
+    assert!(out.contains("added `mail` (replayed jmap)"), "{out}");
+    // With no kind, as it always was.
+    assert!(out.contains("added `other` (replayed)  id="), "{out}");
+}
+
+#[test]
+fn a_corpus_the_register_does_not_have_is_refused_by_name() {
+    let out = session(&["account add-replayed mail a-corpus-from-the-future", "list"]);
+    assert!(
+        out.contains("no recorded corpus `a-corpus-from-the-future`"),
+        "{out}"
+    );
+    assert!(out.contains("jmap-without-roles"), "{out}");
+    assert!(
+        out.contains("(empty)"),
+        "an account was added anyway:\n{out}"
+    );
+}
+
+#[test]
+fn a_jmap_account_syncs_its_walk_and_then_its_delta() {
+    let mut cmds = jmap();
+    cmds.push("list mail");
+    let out = session(&cmds);
+    assert!(out.contains("3 inserted, 0 updated, 0 removed"), "{out}");
+    // One arrival, one message flagged, one moved to the archive.
+    assert!(out.contains("1 inserted, 1 updated, 1 removed"), "{out}");
+    assert!(out.contains("Something new"), "{out}");
+    assert!(
+        !out.contains("Re: A receipt"),
+        "the message the delta archived is still listed:\n{out}"
+    );
+}
+
+#[test]
+fn a_jmap_archive_is_flushed_applied_and_undone() {
+    let mut cmds = jmap();
+    cmds.extend([
+        "select #1",
+        "do message.archive",
+        "list mail",
+        "flush mail",
+        "undo",
+        "flush mail",
+        "list mail",
+        "queue mail",
+    ]);
+    let out = session(&cmds);
+    assert!(out.contains("optimistic: yes"), "{out}");
+    let flushes: Vec<_> = out.lines().filter(|l| l.contains(" issued: ")).collect();
+    assert_eq!(
+        flushes,
+        [
+            "1 issued: 1 applied, 0 refused, 0 deferred, 0 reconciling, 0 quarantined",
+            "1 issued: 1 applied, 0 refused, 0 deferred, 0 reconciling, 0 quarantined",
+        ],
+        "{out}"
+    );
+    // Hidden by the archive, and back after its undo.
+    let (archived, undone) = out.split_once("reversed by compensation").expect("an undo");
+    let archived = archived
+        .rsplit("optimistic: yes")
+        .next()
+        .unwrap_or_default();
+    assert!(!archived.contains("Something new"), "{out}");
+    assert!(undone.contains("Something new"), "{out}");
+    assert!(out.contains("(queue empty)"), "{out}");
+}
+
+#[test]
+fn the_variant_without_roles_is_selectable_and_lists_no_archive_or_junk_role() {
+    let out = session(&[
+        "account add-replayed mail jmap-without-roles",
+        "sync mail",
+        "folder-list mail",
+    ]);
+    assert!(
+        out.contains("added `mail` (replayed jmap-without-roles)"),
+        "{out}"
+    );
+    assert!(out.contains("3 inserted"), "{out}");
+    let roles: Vec<&str> = out
+        .lines()
+        .filter_map(|l| l.split_whitespace().nth(1))
+        .collect();
+    assert!(
+        roles.contains(&"Inbox") && roles.contains(&"Trash"),
+        "{out}"
+    );
+    assert!(
+        !roles.contains(&"Archive") && !roles.contains(&"Spam"),
+        "{out}"
+    );
+    assert!(
+        out.contains("Archive") && out.contains("Junk Mail"),
+        "{out}"
+    );
+}

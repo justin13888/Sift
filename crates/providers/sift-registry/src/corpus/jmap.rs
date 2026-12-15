@@ -1,0 +1,147 @@
+//! The JMAP corpus — the adapter's own recorded exchanges, assembled into one mailbox.
+//!
+//! The same files `sift-jmap`'s replay tests read, so there is one scrubbed corpus for this
+//! provider rather than two that drift. Every `POST` is answered **only to the request it was
+//! recorded for**: the replay is handed to the adapter behind [`sift_jmap::wire::Keyed`], so an
+//! adapter that changed what it asks fails loudly here as well as in its own suite.
+
+use serde_json::{Value, json};
+use sift_jmap::wire;
+use sift_provider::transport::{Replay, Response};
+
+const SESSION: &[u8] = include_bytes!("../../../sift-jmap/fixtures/session.json");
+const MAILBOXES: &[u8] = include_bytes!("../../../sift-jmap/fixtures/mailboxes.json");
+const WALK: &[u8] = include_bytes!("../../../sift-jmap/fixtures/walk.json");
+const ENVELOPES: &[u8] = include_bytes!("../../../sift-jmap/fixtures/envelopes.json");
+const CHANGES_ARRIVAL: &[u8] = include_bytes!("../../../sift-jmap/fixtures/changes-arrival.json");
+const ENVELOPES_ARRIVAL: &[u8] =
+    include_bytes!("../../../sift-jmap/fixtures/envelopes-arrival.json");
+const CHANGES_QUIET: &[u8] = include_bytes!("../../../sift-jmap/fixtures/changes-quiet.json");
+const STRUCTURE: &[u8] = include_bytes!("../../../sift-jmap/fixtures/structure.json");
+
+/// The recorded account's identifier and API path.
+const ACCOUNT: &str = "d333333";
+const API: &str = "/jmap/";
+
+/// The message the corpus's writes are about: the delta's one arrival, newest in the inbox.
+const ARRIVAL: &str = "uaaaaaf";
+
+/// The recorded account, with `inbox`, `archive`, `trash` and `junk` role mailboxes.
+///
+/// It answers what adding and keeping an account asks, in the order it asks it: session
+/// discovery, the mailbox list, the inbox's walk and its envelopes, a delta with one arrival
+/// and two changes, and then quiet. The writes it answers are `Email/set`s on [`ARRIVAL`],
+/// constructed beside the recordings: archived by role, and put back in the inbox, which is
+/// what undoing the archive asks for.
+#[must_use]
+pub fn jmap() -> Replay {
+    let mut r = discovery();
+    recorded(&mut r, MAILBOXES);
+    mail(&mut r);
+    set(
+        &mut r,
+        json!({ "mailboxIds/a": null, "mailboxIds/h": true }),
+        "sbj",
+    );
+    set(&mut r, json!({ "mailboxIds": { "a": true } }), "sbk");
+    r
+}
+
+/// The same account and mail as [`jmap`], over a mailbox list whose `Archive` and `Junk Mail`
+/// carry **no role** — the shape a server that assigns only the roles it must presents.
+///
+/// Archive and junk reporting both branch on those roles, and no recording has the other
+/// branch. It answers no write: what such an account does on archive (#310) and on a junk
+/// report (#313) is not yet decided, and the answer is recorded with the decision.
+#[must_use]
+pub fn jmap_without_roles() -> Replay {
+    let mut r = discovery();
+    let mut mailboxes = parsed(MAILBOXES);
+    if let Some(list) = mailboxes["response"]["methodResponses"][0][1]["list"].as_array_mut() {
+        for mailbox in list {
+            if matches!(mailbox["role"].as_str(), Some("archive" | "junk")) {
+                mailbox["role"] = Value::Null;
+            }
+        }
+    }
+    recorded(&mut r, &bytes(&mailboxes));
+    mail(&mut r);
+    r
+}
+
+/// Session discovery: the well-known address redirects to the recorded session resource on the
+/// same origin, as the server the fixtures were recorded from does. It is what FR-1's add flow
+/// asks before an account is saved.
+fn discovery() -> Replay {
+    let mut r = Replay::new();
+    r.respond(
+        "GET",
+        wire::WELL_KNOWN,
+        Response {
+            status: 307,
+            headers: vec![("location".into(), "/jmap/session".into())],
+            body: Vec::new(),
+        },
+    );
+    r.on("GET", "/jmap/session", SESSION);
+    r
+}
+
+/// The inbox's mail: the walk, its envelopes, a delta, then quiet, and the one message's
+/// structure.
+///
+/// The envelope fetches are re-keyed on the request the application makes, which is not the
+/// one the recordings were made with: it asks **in identifier order**, and after the delta
+/// only for the message it does not already hold. Each answer is cut to what was asked.
+fn mail(r: &mut Replay) {
+    for fixture in [WALK, CHANGES_ARRIVAL, CHANGES_QUIET, STRUCTURE] {
+        recorded(r, fixture);
+    }
+    for (fixture, ids) in [
+        (ENVELOPES, &["eaaaaab", "eaaaaac", "maaaaad"][..]),
+        (ENVELOPES_ARRIVAL, &[ARRIVAL][..]),
+    ] {
+        let mut fixture = parsed(fixture);
+        fixture["request"]["methodCalls"][0][1]["ids"] = json!(ids);
+        if let Some(list) = fixture["response"]["methodResponses"][0][1]["list"].as_array_mut() {
+            list.retain(|envelope| envelope["id"].as_str().is_some_and(|id| ids.contains(&id)));
+        }
+        recorded(r, &bytes(&fixture));
+    }
+}
+
+/// An `Email/set` patching [`ARRIVAL`] with exactly `patch`, applied in full, moving the state
+/// to `state`.
+fn set(r: &mut Replay, patch: Value, state: &str) {
+    let mut update = serde_json::Map::new();
+    update.insert(ARRIVAL.to_owned(), patch);
+    let request: Value = serde_json::from_slice(&wire::request_body(&[wire::set_call(
+        ACCOUNT,
+        &update,
+        &[],
+    )]))
+    .unwrap_or_default();
+    let fixture = json!({
+        "request": request,
+        "response": { "methodResponses": [["Email/set", {
+            "accountId": ACCOUNT, "oldState": "sba", "newState": state,
+            "updated": { ARRIVAL: null },
+        }, "u"]], "sessionState": "12a06551" },
+    });
+    recorded(r, &bytes(&fixture));
+}
+
+/// Queue one exchange, answered only to its own request.
+fn recorded(r: &mut Replay, fixture: &[u8]) {
+    wire::record(r, API, fixture)
+        .unwrap_or_else(|e| unreachable!("a committed fixture is not one: {e}"));
+}
+
+fn parsed(fixture: &[u8]) -> Value {
+    serde_json::from_slice(fixture)
+        .unwrap_or_else(|e| unreachable!("a committed fixture is not JSON: {e}"))
+}
+
+fn bytes(value: &Value) -> Vec<u8> {
+    serde_json::to_vec(value).unwrap_or_default()
+}

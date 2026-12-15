@@ -112,9 +112,26 @@ pub fn begin<S: CredentialStore>(
 }
 
 /// An account backed by the fixture corpus rather than by a socket — D-65.
+///
+/// The first kind registered's corpus; [`replayed_from`] names another.
 #[must_use]
 pub fn replayed() -> Live {
     sift_registry::KINDS[0].replayed()
+}
+
+/// [`replayed`] over the corpus `corpus` names: a kind the register has, or one of its
+/// variants — an account of that kind in a shape no single recording has.
+///
+/// # Errors
+/// The register has no corpus by that name.
+pub fn replayed_from(corpus: &str) -> Result<Live, String> {
+    sift_registry::replayed(corpus).ok_or_else(|| {
+        let known: Vec<&str> = sift_registry::corpora().collect();
+        format!(
+            "no recorded corpus `{corpus}` — one of: {}",
+            known.join(", ")
+        )
+    })
 }
 
 /// Whether the callback returns through a socket.
