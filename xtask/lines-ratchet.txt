@@ -18,7 +18,6 @@
 # Format: `COUNT PATH`, sorted by path.
 
 1059 crates/abi/sift-abi/src/layer.rs
-1164 crates/application/sift-sync/src/ingest.rs
 1799 crates/application/sift-sync/tests/ingest.rs
 878 crates/foundation/sift-foundation/src/limits.rs
 817 crates/foundation/sift-observe/src/log.rs
