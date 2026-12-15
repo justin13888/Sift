@@ -151,7 +151,7 @@ Every intent is undone after it is checked. Do WRITE-1 before anything else in t
 | WRITE-1 | On a newly added account, archive a message, then open *Sift → Runtime…* | The message leaves Sift's list but is still in the inbox on the web. The runtime window lists the intent as *Pending* and says *Nothing was sent — this mailbox is only being watched* | D-110 | | |
 | WRITE-2 | Turn on *Sift may change this mailbox* for that account | The pending intent is sent to the provider, and the web client shows it archived. Undo it (⌘Z) | D-110, FR-15 | | |
 | WRITE-3 | Turn the switch off again and triage a message | Nothing reaches the server, and the intent waits as *Pending* | D-110 | | |
-| TRI-1 | *Archive* (⌃⌘A) | Leaves the list at once and reaches the server. Undo puts it back in both places | FR-13, FR-15, NFR-7 | | |
+| TRI-1 | *Archive* (⌃⌘A), once on the JMAP account and once on the Gmail account | Leaves the list at once and reaches the server, and stays gone after the next poll. In each provider's web client the message is out of the inbox and still in some folder: Archive on JMAP, All Mail on Gmail. Undo puts it back in both places | FR-13, FR-15, NFR-7, #310 | | |
 | TRI-2 | *Move to Folder…* (⇧⌘M), and choose a folder from the list it offers | Same as TRI-1, into the chosen folder. The list offers only the message's own account's folders | FR-13, FR-15 | | |
 | TRI-3 | *Move to Trash* (⌫) | Same as TRI-1, into Trash | FR-13, FR-15 | | |
 | TRI-4 | *Flag* (⇧⌘L) | The flag shows at once and on the server, and undo clears it | FR-13, FR-15 | | |

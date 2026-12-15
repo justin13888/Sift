@@ -404,17 +404,15 @@ impl<T: Transport> Jmap<T> {
             patch.insert(path, value);
         };
         match operation {
-            // Leaving the inbox, which is what `RemoveFromInbox` declares — and landing in the
-            // archive mailbox where the account has one, because a message the protocol
-            // requires to be in at least one mailbox cannot be left in none.
+            // Leaving the inbox, which is what `RemoveFromInbox` declares, and landing in the
+            // archive mailbox, because a message the protocol requires to be in at least one
+            // mailbox cannot be left in none (#310). An account with no archive mailbox has
+            // nowhere to land it, so the intent is refused without a request, as trash is.
             Operation::Archive => {
-                set(wire::mailbox_patch(
-                    &role("inbox").ok_or(MutationOutcome::Refused)?,
-                    false,
-                ));
-                if let Some(archive) = role("archive") {
-                    set(wire::mailbox_patch(&archive, true));
-                }
+                let inbox = role("inbox").ok_or(MutationOutcome::Refused)?;
+                let archive = role("archive").ok_or(MutationOutcome::Refused)?;
+                set(wire::mailbox_patch(&inbox, false));
+                set(wire::mailbox_patch(&archive, true));
             }
             Operation::DeleteToTrash => {
                 set(wire::only_in(

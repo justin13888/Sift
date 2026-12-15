@@ -127,23 +127,23 @@ fn every_intent(with_roles: bool) -> (Vec<WireMutation>, serde_json::Map<String,
             ),
         ]);
     } else {
-        // With no archive mailbox the message only leaves the inbox, which the protocol
-        // refuses for a message in no other mailbox — #310 decides what is sent instead.
         // With no junk mailbox the report is the keywords alone, and nothing moves (#313).
-        cases.extend([
-            ("ar", Operation::Archive, json!({ "mailboxIds/a": null })),
-            (
-                "jk",
-                Operation::ReportJunk,
-                json!({ "keywords/$junk": true, "keywords/$notjunk": null }),
-            ),
-        ]);
+        cases.push((
+            "jk",
+            Operation::ReportJunk,
+            json!({ "keywords/$junk": true, "keywords/$notjunk": null }),
+        ));
     }
     let mut update = serde_json::Map::new();
     let mut batch = Vec::new();
     for (id, operation, patch) in cases {
         update.insert(id.to_owned(), patch);
         batch.push(mutation(id, operation));
+    }
+    // With no archive mailbox there is nowhere to land the message, and leaving it in no
+    // mailbox is a patch the protocol forbids, so archive puts nothing in the set (#310).
+    if !with_roles {
+        batch.push(mutation("ar", Operation::Archive));
     }
     // A permanent deletion is a destruction in the same set, never a patch.
     batch.push(mutation("pd", Operation::PermanentlyDelete));
@@ -185,17 +185,44 @@ fn every_intent_makes_exactly_the_patch_it_should_and_no_other_method() {
     // FR-13's intent set, each pinned to its wire form (#298). The Gmail suite has the same
     // check; this is JMAP's.
     for with_roles in [true, false] {
+        let (batch, _) = every_intent(with_roles);
         let (outcomes, posts) = apply_every_intent(with_roles);
-        assert!(
-            outcomes.iter().all(|o| *o == MutationOutcome::Applied),
-            "roles: {with_roles}: {outcomes:?}"
-        );
+        for (mutation, outcome) in batch.iter().zip(&outcomes) {
+            // Archive with no archive mailbox is refused without a request (#310).
+            let expected = if !with_roles && mutation.operation == Operation::Archive {
+                MutationOutcome::Refused
+            } else {
+                MutationOutcome::Applied
+            };
+            assert_eq!(*outcome, expected, "roles: {with_roles}: {mutation:?}");
+        }
         assert_eq!(
             posts,
             [vec!["Mailbox/get".to_owned()], vec!["Email/set".to_owned()]],
             "roles: {with_roles}"
         );
     }
+}
+
+#[test]
+fn archive_with_no_archive_mailbox_is_refused_without_emptying_a_membership() {
+    // #310: removing the inbox from a message in no other mailbox leaves it in none, which
+    // RFC 8621 forbids. With nowhere to land it, nothing is sent.
+    let mut r = discovered();
+    constructed(
+        &mut r,
+        &[wire::mailboxes_call(ACCOUNT)],
+        mailboxes_without_roles(),
+    );
+    let j = jmap(r);
+    let outcomes = j.apply(&[mutation("eaaaaab", Operation::Archive)]).unwrap();
+    assert_eq!(outcomes, [MutationOutcome::Refused]);
+    let posts: Vec<_> = asked(&j)
+        .into_iter()
+        .filter(|(verb, _, _)| verb == "POST")
+        .map(|(_, _, body)| methods(&body))
+        .collect();
+    assert_eq!(posts, [vec!["Mailbox/get".to_owned()]]);
 }
 
 #[test]

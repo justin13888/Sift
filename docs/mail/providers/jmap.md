@@ -82,7 +82,11 @@ over every request it can build.
 Each intent is a patch that sets a property to a value, so applying it twice is applying it once and a
 retry re-issues it. No state precondition is sent: the state is account-wide, and a precondition would
 fail every queued intent whenever any message in the account changed. Archive removes the inbox and adds
-the archive mailbox where the account has one, because a message must remain in at least one mailbox.
+the archive mailbox, because a message must remain in at least one mailbox. An account with no mailbox in
+the archive role has nowhere to land the message, so archive there is refused without a request, as
+delete-to-trash is on an account with no trash mailbox: the message stays in the inbox, and no patch that
+could leave it in no mailbox is ever sent (#310). Offering no archive on such an account at all, as D-98
+would have it, needs a declared capability the session's mailboxes refine, and is not yet built.
 A tag is a keyword, and a tag name the protocol cannot carry as a keyword is refused rather than
 rewritten.
 
