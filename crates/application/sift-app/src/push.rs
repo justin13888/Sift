@@ -259,8 +259,14 @@ impl App {
         // (D-87); any other outcome clears one an earlier hold left.
         match rang.outcome {
             Err(Failure::Throttled { retry_after_millis }) => {
-                let delay = core::time::Duration::from_millis(retry_after_millis);
-                self.streams.throttled.insert(id, now.after(delay));
+                // Saturating, not `after`: the delay is the server's number, and its nanoseconds
+                // can exceed what `after` narrows to without wrapping into an earlier instant.
+                let nanos =
+                    u64::try_from(core::time::Duration::from_millis(retry_after_millis).as_nanos())
+                        .unwrap_or(u64::MAX);
+                self.streams
+                    .throttled
+                    .insert(id, Monotonic(now.0.saturating_add(nanos)));
             }
             _ => {
                 self.streams.throttled.remove(&id);

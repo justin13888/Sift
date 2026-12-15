@@ -424,6 +424,21 @@ fn a_stated_retry_delay_is_a_floor_under_the_backoff() {
 }
 
 #[test]
+fn a_stated_delay_too_large_to_count_does_not_wrap_into_an_early_reopening() {
+    // The delay is the server's number: one past what nanoseconds hold must not come round
+    // as a short wait.
+    let mut p = pushed(
+        PushMechanism::EventStream,
+        Err(Failure::Throttled {
+            retry_after_millis: u64::MAX,
+        }),
+    );
+    assert_eq!(hold_all(&mut p.app), [false]);
+    p.hand.advance(sift_foundation::limits::L24_BACKOFF_CAP * 4);
+    assert!(hold_all(&mut p.app).is_empty());
+}
+
+#[test]
 fn a_backoff_longer_than_the_stated_delay_still_governs() {
     let poll = sift_foundation::limits::L30_SYNC_POLL;
     let mut p = pushed(
