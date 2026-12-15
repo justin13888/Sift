@@ -31,8 +31,8 @@ const ARRIVAL: &str = "uaaaaaf";
 /// It answers what adding and keeping an account asks, in the order it asks it: session
 /// discovery, the mailbox list, the inbox's walk and its envelopes, a delta with one arrival
 /// and two changes, and then quiet. The writes it answers are `Email/set`s on [`ARRIVAL`],
-/// constructed beside the recordings: archived by role, and put back in the inbox, which is
-/// what undoing the archive asks for.
+/// constructed beside the recordings: archived by role, put back in the inbox, which is what
+/// undoing the archive asks for, and marked read and unread.
 #[must_use]
 pub fn jmap() -> Replay {
     let mut r = discovery();
@@ -44,6 +44,9 @@ pub fn jmap() -> Replay {
         "sbj",
     );
     set(&mut r, json!({ "mailboxIds": { "a": true } }), "sbk");
+    // FR-13's read state in both directions, which a dwell and the manual actions send (#309).
+    set(&mut r, json!({ "keywords/$seen": true }), "sbl");
+    set(&mut r, json!({ "keywords/$seen": null }), "sbm");
     r
 }
 
