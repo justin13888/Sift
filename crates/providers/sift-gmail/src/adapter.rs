@@ -238,17 +238,47 @@ impl<T: Transport> Gmail<T> {
         Ok(())
     }
 
+    /// Replace each envelope's tag identifiers with the label names they stand for (#312).
+    ///
+    /// The wire carries identifiers and every layer above this one plans by name: the store
+    /// keeps what an envelope says, a shell offers those names to remove, and a removal
+    /// resolves a name back to an identifier here. An identifier left in place would be
+    /// offered as a tag and then removed as a name no label has, which settles as success
+    /// and changes nothing. The label set is enumerated again only where it does not know an
+    /// identifier; one that is still unknown after that is a label deleted in between, and is
+    /// dropped rather than shown as a name nobody gave it.
+    fn name_tags(&self, envelopes: &mut [Envelope]) -> Result<(), GmailError> {
+        let known = |id: &str| self.labels.borrow().iter().any(|l| l.id == id);
+        if envelopes.iter().flat_map(|e| &e.tags).any(|t| !known(t)) {
+            self.load_labels()?;
+        }
+        let labels = self.labels.borrow();
+        for envelope in envelopes {
+            envelope.tags = envelope
+                .tags
+                .iter()
+                .filter_map(|id| labels.iter().find(|l| l.id == *id))
+                .map(|l| l.name.clone())
+                .collect();
+        }
+        Ok(())
+    }
+
     /// The identifier a tag name resolves to, creating it where FR-37 permits.
+    ///
+    /// A system label on the tag axis (D-12's residual case) resolves by its name too, so the
+    /// names [`Self::name_tags`] reports are the names a removal finds.
     fn label_id_for(&self, name: &str, create: bool) -> Result<Option<String>, GmailError> {
         if self.labels.borrow().is_empty() {
             self.load_labels()?;
         }
-        if let Some(found) = self
-            .labels
-            .borrow()
-            .iter()
-            .find(|l| !l.system && l.name == name)
-        {
+        if let Some(found) = self.labels.borrow().iter().find(|l| {
+            l.name == name
+                && matches!(
+                    l.axis(),
+                    label::Axis::Tag | label::Axis::UndecidedByTheModel
+                )
+        }) {
             return Ok(Some(found.id.clone()));
         }
         if !create {
@@ -432,6 +462,7 @@ impl<T: Transport> Adapter for Gmail<T> {
                 out.push(envelope);
             }
         }
+        self.name_tags(&mut out)?;
         Ok(out)
     }
 

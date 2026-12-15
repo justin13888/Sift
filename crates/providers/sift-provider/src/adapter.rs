@@ -388,10 +388,12 @@ pub struct Envelope {
     /// is a declared capability: on a provider that says `OneOrMore` a message is in several
     /// places at once, and a single-valued field would silently pick one.
     pub folders: Vec<RemoteFolderId>,
-    /// Tags applied to this message, as the provider identifies them — FR-37.
+    /// Tags applied to this message, **by name** — FR-37.
     ///
-    /// Identifiers rather than names, because the two are not the same thing on every
-    /// provider and only the adapter holds the mapping.
+    /// Names, because a tag operation takes one: a shell offers these to remove, and
+    /// [`Operation::RemoveTag`](crate::adapter::Operation) is given the same string back. On a
+    /// provider whose wire names a tag by an identifier the two differ, and the adapter, which
+    /// alone holds the mapping, resolves it before an envelope leaves it (#312).
     pub tags: Vec<String>,
     pub read: bool,
     pub flagged: bool,

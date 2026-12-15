@@ -64,6 +64,45 @@ fn a_move_leaves_the_system_locations_and_never_touches_a_classification() {
 }
 
 #[test]
+fn a_move_of_a_message_carrying_a_user_label_keeps_the_label() {
+    // #312: on a provider whose cardinality is one-or-more a move is not an untag. The move
+    // names the target and the system places only, so `Receipts` (`Label_11`) stays put.
+    let g = gmail(modifying());
+    g.apply(&[mutation(
+        "m1",
+        Operation::MoveTo(RemoteFolderId("CATEGORY_UPDATES".into())),
+    )])
+    .unwrap();
+    let body = sent_body(&g, &wire::batch_modify_target());
+    assert_eq!(body["addLabelIds"], serde_json::json!(["CATEGORY_UPDATES"]));
+    let removed = body["removeLabelIds"].as_array().unwrap();
+    assert!(
+        !removed.iter().any(|l| l == "Label_11"),
+        "the move untagged the message: {body}"
+    );
+    assert_eq!(
+        body["removeLabelIds"],
+        serde_json::json!(["INBOX", "SPAM", "TRASH"])
+    );
+}
+
+#[test]
+fn removing_a_tag_by_the_name_an_envelope_reported_sends_its_identifier() {
+    // #312: the names a fetch reports are the names a removal resolves, including D-12's
+    // residual system label, which is on the tag axis under its own name.
+    for (name, id) in [("Receipts", "Label_11"), ("IMPORTANT", "IMPORTANT")] {
+        let g = gmail(modifying());
+        g.apply(&[mutation("m1", Operation::RemoveTag(name.into()))])
+            .unwrap();
+        assert_eq!(
+            sent_body(&g, &wire::batch_modify_target())["removeLabelIds"],
+            serde_json::json!([id]),
+            "{name}"
+        );
+    }
+}
+
+#[test]
 fn reporting_junk_and_reporting_not_junk_are_opposites_rather_than_the_same_call_twice() {
     let g = gmail(modifying());
     g.apply(&[mutation("m1", Operation::ReportJunk)]).unwrap();
