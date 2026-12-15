@@ -28,7 +28,6 @@
 1282 crates/providers/sift-graph/src/wire.rs
 895 crates/providers/sift-jmap/src/adapter.rs
 1488 crates/providers/sift-jmap/src/wire.rs
-817 crates/providers/sift-provider/src/adapter.rs
 1333 crates/storage/sift-crypto/src/page.rs
 877 crates/storage/sift-store/src/account.rs
 1148 crates/storage/sift-store/src/vfs.rs
