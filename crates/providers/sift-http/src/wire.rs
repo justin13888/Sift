@@ -36,8 +36,8 @@ pub enum WireError {
     Malformed(&'static str),
     /// The head exceeded [`MAX_HEAD_BYTES`], or the body a stated cap.
     TooLarge { limit_bytes: u64 },
-    /// The socket failed.
-    Io(String),
+    /// The socket failed, in the way its kind says — what tells a close from a timeout (#284).
+    Io(std::io::ErrorKind),
 }
 
 /// A response's status line and headers.
@@ -205,7 +205,7 @@ impl<R: Read + core::fmt::Debug> Incoming<R> {
                 self.received += n as u64;
                 Ok(true)
             }
-            Err(e) => Err(WireError::Io(e.to_string())),
+            Err(e) => Err(WireError::Io(e.kind())),
         }
     }
 
@@ -469,7 +469,7 @@ impl<R: Read + core::fmt::Debug> Body<R> {
 impl<R: Read + core::fmt::Debug> Read for Body<R> {
     fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
         self.next(buf).map_err(|e| match e {
-            WireError::Io(message) => std::io::Error::other(message),
+            WireError::Io(kind) => std::io::Error::from(kind),
             WireError::Malformed(why) => std::io::Error::new(std::io::ErrorKind::InvalidData, why),
             WireError::TooLarge { .. } => std::io::Error::new(
                 std::io::ErrorKind::InvalidData,

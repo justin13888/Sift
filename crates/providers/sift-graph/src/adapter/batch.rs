@@ -106,7 +106,7 @@ pub fn element_outcome(status: u16) -> MutationOutcome {
 pub(super) fn unanswered(error: &GraphError) -> MutationOutcome {
     match error {
         // The request went out and the answer did not come back. D-85's *Reconciling*.
-        GraphError::Transport(TransportError::Unknown) => MutationOutcome::Unknown,
+        GraphError::Transport(TransportError::Unknown(_)) => MutationOutcome::Unknown,
         GraphError::Refusal(Refusal::Denied { status, .. }) => element_outcome(*status),
         _ => MutationOutcome::Transient,
     }

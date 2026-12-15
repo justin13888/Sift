@@ -22,7 +22,7 @@ use sift_provider::adapter::{
     RemoteFolderId, RemoteMessageId, SearchTerm, SpecialUse, WireMutation,
 };
 use sift_provider::capability::{Magnitude, MagnitudeSource, PushMechanism};
-use sift_provider::transport::{Replay, Response, TransportError};
+use sift_provider::transport::{Replay, Response, Stage, TransportError};
 
 mod account;
 mod fetch;

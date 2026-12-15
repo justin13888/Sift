@@ -382,8 +382,8 @@ fn every_failure_names_its_reason() {
             Reason::AddressRefused,
         ),
         (
-            JmapError::Transport(TransportError::Unknown),
-            Reason::NoAnswer,
+            JmapError::Transport(TransportError::Unknown(Stage::Reset)),
+            Reason::NoAnswer(Stage::Reset),
         ),
         (
             JmapError::Transport(TransportError::ServerError { status: 502 }),

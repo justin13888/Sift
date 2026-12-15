@@ -157,7 +157,7 @@ impl OutOfReach {
         match reason {
             Reason::NameUnresolved => Some(Self::NameUnresolved),
             Reason::Unreachable => Some(Self::NoAddressAnswered),
-            Reason::NoAnswer => Some(Self::NoAnswer),
+            Reason::NoAnswer(_) => Some(Self::NoAnswer),
             _ => None,
         }
     }

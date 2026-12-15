@@ -34,7 +34,7 @@ pub mod wire;
 
 use core::time::Duration;
 use sift_foundation::limits::L13_FETCH_BYTES;
-use sift_provider::transport::{Request, Response, Transport, TransportError};
+use sift_provider::transport::{Request, Response, Stage, Transport, TransportError};
 use std::io::{Read, Write};
 use std::net::TcpStream;
 use std::sync::Arc;
@@ -281,13 +281,15 @@ impl Https {
     fn attempt(&mut self, mut tls: Tls, bytes: &[u8]) -> Result<Response, TransportError> {
         tls.write_all(bytes)
             .and_then(|()| tls.flush())
-            .map_err(|e| unanswered(&e))?;
+            .map_err(|e| unanswered(&e, tls.conn.is_handshaking()))?;
 
         let mut incoming = wire::Incoming::new(tls);
-        let head = incoming.head().map_err(from_wire)?;
+        let head = incoming.head().map_err(|e| unread(e, incoming.received))?;
         let framing = head.framing();
         let keep = head.keeps_alive();
-        let body = incoming.body(framing, self.cap).map_err(from_wire)?;
+        let body = incoming
+            .body(framing, self.cap)
+            .map_err(|e| unread(e, incoming.received))?;
         let body = decode(&head, body, self.cap)?;
 
         if keep {
@@ -362,9 +364,9 @@ impl Https {
         let mut tls = self.connect()?;
         tls.write_all(&bytes)
             .and_then(|()| tls.flush())
-            .map_err(|e| unanswered(&e))?;
+            .map_err(|e| unanswered(&e, tls.conn.is_handshaking()))?;
         let mut incoming = wire::Incoming::new(tls);
-        let head = incoming.head().map_err(from_wire)?;
+        let head = incoming.head().map_err(|e| unread(e, incoming.received))?;
         let coding = head
             .get("content-encoding")
             .unwrap_or("")
@@ -435,29 +437,58 @@ fn answer(head: wire::Head, body: Vec<u8>) -> Result<Response, TransportError> {
     }
 }
 
-fn from_wire(e: wire::WireError) -> TransportError {
-    match e {
-        wire::WireError::TooLarge { limit_bytes } => TransportError::TooLarge { limit_bytes },
-        // The request went out and no usable answer came back. D-85 moves an intent to
-        // *Reconciling* on exactly this, rather than replaying it blindly.
-        wire::WireError::Io(_) | wire::WireError::Malformed(_) => TransportError::Unknown,
-    }
+/// A failure reading the answer, after `received` bytes of it had arrived.
+///
+/// The request went out and no usable answer came back. D-85 moves an intent to
+/// *Reconciling* on exactly this, rather than replaying it blindly. The [`Stage`] says where
+/// it was lost (#284): before the first byte, a close is the far end hanging up and anything
+/// else is the wait for an answer failing; after it, the answer itself broke off.
+fn unread(e: wire::WireError, received: u64) -> TransportError {
+    let stage = match e {
+        wire::WireError::TooLarge { limit_bytes } => {
+            return TransportError::TooLarge { limit_bytes };
+        }
+        _ if received > 0 => Stage::Answer,
+        // End of stream where the head should have begun: the far end closed.
+        wire::WireError::Malformed(_) => Stage::Reset,
+        wire::WireError::Io(kind) if closed(kind) => Stage::Reset,
+        wire::WireError::Io(_) => Stage::FirstByte,
+    };
+    TransportError::Unknown(stage)
 }
 
-/// An I/O failure on an established connection, as the transport reports it.
+/// Whether an I/O failure is the far end closing or resetting the connection.
+const fn closed(kind: std::io::ErrorKind) -> bool {
+    use std::io::ErrorKind;
+    matches!(
+        kind,
+        ErrorKind::ConnectionReset
+            | ErrorKind::ConnectionAborted
+            | ErrorKind::BrokenPipe
+            | ErrorKind::UnexpectedEof
+            | ErrorKind::NotConnected
+    )
+}
+
+/// A failure writing the request, as the transport reports it; `handshaking` is whether the
+/// TLS handshake had yet to complete when it happened.
 ///
 /// **A certificate the trust store refused is told apart** — FR-1's add flow names it, because
 /// it is the one setup failure a person can do something about. The TLS handshake runs inside
 /// the first write, so this is where it surfaces, as the TLS library's own error inside the
 /// I/O error; nothing was sent, since the request follows the handshake. Every other failure
-/// is D-85's unknown outcome: the request may have gone out, and no usable answer came back.
-fn unanswered(e: &std::io::Error) -> TransportError {
+/// is D-85's unknown outcome: the request may have gone out, and no usable answer came back —
+/// at the TLS stage where the handshake never finished, as a reset where the far end hung up,
+/// and as a failed write otherwise (#284).
+fn unanswered(e: &std::io::Error, handshaking: bool) -> TransportError {
     let tls = e
         .get_ref()
         .and_then(|inner| inner.downcast_ref::<rustls::Error>());
     match tls {
         Some(rustls::Error::InvalidCertificate(_)) => TransportError::Untrusted,
-        _ => TransportError::Unknown,
+        _ if handshaking || tls.is_some() => TransportError::Unknown(Stage::Tls),
+        _ if closed(e.kind()) => TransportError::Unknown(Stage::Reset),
+        _ => TransportError::Unknown(Stage::Write),
     }
 }
 
@@ -484,7 +515,7 @@ fn decode(head: &wire::Head, body: Vec<u8>, cap: u64) -> Result<Vec<u8>, Transpo
     flate2::read::GzDecoder::new(body.as_slice())
         .take(cap + 1)
         .read_to_end(&mut out)
-        .map_err(|_| TransportError::Unknown)?;
+        .map_err(|_| TransportError::Unknown(Stage::Answer))?;
     if out.len() as u64 > cap {
         return Err(TransportError::TooLarge { limit_bytes: cap });
     }
@@ -522,7 +553,7 @@ impl Transport for Https {
         if let Some(pooled) = pooled {
             match self.attempt(pooled, &bytes) {
                 Ok(response) => return Ok(response),
-                Err(e) if !idempotent || !matches!(e, TransportError::Unknown) => return Err(e),
+                Err(e) if !idempotent || !matches!(e, TransportError::Unknown(_)) => return Err(e),
                 Err(_) => {}
             }
         }

@@ -2,7 +2,7 @@
 
 use super::*;
 use sift_provider::oauth::Endpoint;
-use sift_provider::transport::{Replay, Response};
+use sift_provider::transport::{Replay, Response, Stage};
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 
@@ -447,8 +447,12 @@ fn a_refused_or_unreachable_revocation_is_reported_rather_than_retried() {
         Err(AuthError::Failed(_))
     ));
     let mut down = Replay::new();
-    down.on("POST", "/revoke", b"")
-        .fail_nth("POST", "/revoke", 0, TransportError::Unknown);
+    down.on("POST", "/revoke", b"").fail_nth(
+        "POST",
+        "/revoke",
+        0,
+        TransportError::Unknown(Stage::FirstByte),
+    );
     assert!(matches!(
         revoke(&mut down, &p, "rt"),
         Err(AuthError::Failed(_))

@@ -10,17 +10,82 @@ fn a_certificate_the_trust_store_refused_is_named_and_nothing_else_is() {
         std::io::ErrorKind::InvalidData,
         rustls::Error::InvalidCertificate(rustls::CertificateError::UnknownIssuer),
     );
-    assert_eq!(unanswered(&refused), TransportError::Untrusted);
+    assert_eq!(unanswered(&refused, true), TransportError::Untrusted);
     let expired = std::io::Error::new(
         std::io::ErrorKind::InvalidData,
         rustls::Error::InvalidCertificate(rustls::CertificateError::Expired),
     );
-    assert_eq!(unanswered(&expired), TransportError::Untrusted);
+    assert_eq!(unanswered(&expired, true), TransportError::Untrusted);
     // Any other TLS failure, or a plain I/O one, is still an unknown outcome.
     let alert = std::io::Error::new(std::io::ErrorKind::InvalidData, rustls::Error::DecryptError);
-    assert_eq!(unanswered(&alert), TransportError::Unknown);
+    assert_eq!(
+        unanswered(&alert, false),
+        TransportError::Unknown(Stage::Tls)
+    );
     let reset = std::io::Error::from(std::io::ErrorKind::ConnectionReset);
-    assert_eq!(unanswered(&reset), TransportError::Unknown);
+    assert_eq!(
+        unanswered(&reset, false),
+        TransportError::Unknown(Stage::Reset)
+    );
+}
+
+#[test]
+fn a_failed_write_names_the_stage_it_failed_at() {
+    // #284: `no_answer` alone could not tell a handshake the far end refused from a pooled
+    // connection it had closed.
+    use std::io::{Error, ErrorKind};
+    // The far end hanging up mid-handshake is the handshake failing, not a reset.
+    assert_eq!(
+        unanswered(&Error::from(ErrorKind::UnexpectedEof), true),
+        TransportError::Unknown(Stage::Tls)
+    );
+    for kind in [
+        ErrorKind::ConnectionReset,
+        ErrorKind::ConnectionAborted,
+        ErrorKind::BrokenPipe,
+        ErrorKind::UnexpectedEof,
+    ] {
+        assert_eq!(
+            unanswered(&Error::from(kind), false),
+            TransportError::Unknown(Stage::Reset),
+            "{kind:?}"
+        );
+    }
+    assert_eq!(
+        unanswered(&Error::from(ErrorKind::TimedOut), false),
+        TransportError::Unknown(Stage::Write)
+    );
+}
+
+#[test]
+fn a_failed_read_names_the_stage_it_failed_at() {
+    use std::io::ErrorKind;
+    // Nothing arrived, and the stream ended or was reset: the far end closed.
+    assert_eq!(
+        unread(
+            wire::WireError::Malformed("the answer ended inside its headers"),
+            0
+        ),
+        TransportError::Unknown(Stage::Reset)
+    );
+    assert_eq!(
+        unread(wire::WireError::Io(ErrorKind::ConnectionReset), 0),
+        TransportError::Unknown(Stage::Reset)
+    );
+    // Nothing arrived before the read gave up waiting.
+    assert_eq!(
+        unread(wire::WireError::Io(ErrorKind::WouldBlock), 0),
+        TransportError::Unknown(Stage::FirstByte)
+    );
+    // Something arrived, and then it stopped: the answer broke off, however it ended.
+    assert_eq!(
+        unread(wire::WireError::Io(ErrorKind::ConnectionReset), 12),
+        TransportError::Unknown(Stage::Answer)
+    );
+    assert_eq!(
+        unread(wire::WireError::TooLarge { limit_bytes: 7 }, 12),
+        TransportError::TooLarge { limit_bytes: 7 }
+    );
 }
 
 #[test]
@@ -138,10 +203,11 @@ fn an_answer_that_ends_mid_body_is_unknown_rather_than_transient() {
     // D-85's distinction: the request went out. Retrying it blindly is what NFR-17
     // forbids.
     assert_eq!(
-        from_wire(wire::WireError::Malformed(
-            "the answer ended inside its body"
-        )),
-        TransportError::Unknown
+        unread(
+            wire::WireError::Malformed("the answer ended inside its body"),
+            40
+        ),
+        TransportError::Unknown(Stage::Answer)
     );
 }
 

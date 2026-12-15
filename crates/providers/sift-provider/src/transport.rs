@@ -118,6 +118,43 @@ impl Response {
     }
 }
 
+/// Where on an established connection an exchange was lost — what a
+/// [`TransportError::Unknown`] carries (#284).
+///
+/// A connection that could not be made at all is not one of these: that is
+/// [`TransportError::Unresolved`] or [`TransportError::Unreachable`]. Each stage is decided by
+/// the transport from the socket's own state, never from text the far end sent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Stage {
+    /// The TLS handshake failed for a reason other than an untrusted certificate: a protocol
+    /// or cipher the far end would not agree to, an alert, or a close mid-handshake. Nothing
+    /// was sent.
+    Tls,
+    /// Writing the request failed, for a reason other than the far end closing.
+    Write,
+    /// The far end closed or reset the connection before any byte of an answer arrived.
+    Reset,
+    /// The answer's first byte did not arrive: the read timed out, or failed in a way that is
+    /// not a close.
+    FirstByte,
+    /// An answer began and was cut off, or was not HTTP this transport reads.
+    Answer,
+}
+
+impl Stage {
+    /// The stage's name, as the log writes it: lowercase ASCII letters and `_`.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Tls => "tls",
+            Self::Write => "write",
+            Self::Reset => "reset",
+            Self::FirstByte => "first_byte",
+            Self::Answer => "answer",
+        }
+    }
+}
+
 /// What can go wrong on the wire.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TransportError {
@@ -151,12 +188,13 @@ pub enum TransportError {
     /// proxy — and FR-1's add flow says which it was. Nothing was sent: verification happens
     /// before the request is written.
     Untrusted,
-    /// The request went out and no answer came back.
+    /// The request went out and no answer came back, failing at the [`Stage`] it carries.
     ///
     /// D-85 moves the intent to *Reconciling*: the adapter establishes server state before
     /// retrying rather than blindly replaying, which is what NFR-17 means by exactly-once
-    /// **observable**.
-    Unknown,
+    /// **observable**. The stage changes none of that; it is what NFR-55's log and the
+    /// account's condition say about *where* the exchange was lost (#284).
+    Unknown(Stage),
     /// The answer exceeded L-13 without the explicit confirmation NFR-39 requires.
     ///
     /// Refused rather than truncated, which is `docs/limits.md`'s rule for every bound it
@@ -182,7 +220,7 @@ impl TransportError {
             Self::Inadmissible(_) => Reason::AddressRefused,
             Self::Refused(_) => Reason::TransportRefused,
             Self::Untrusted => Reason::CertificateUntrusted,
-            Self::Unknown => Reason::NoAnswer,
+            Self::Unknown(stage) => Reason::NoAnswer(*stage),
             Self::TooLarge { .. } => Reason::TooLarge,
             Self::NoFixture(_) => Reason::NoFixture,
         }
@@ -397,7 +435,10 @@ mod tests {
             TransportError::Refused("a content coding".into()).reason(),
             Reason::TransportRefused
         );
-        assert_eq!(TransportError::Unknown.reason(), Reason::NoAnswer);
+        assert_eq!(
+            TransportError::Unknown(Stage::Reset).reason(),
+            Reason::NoAnswer(Stage::Reset)
+        );
         assert_eq!(
             TransportError::Untrusted.reason(),
             Reason::CertificateUntrusted

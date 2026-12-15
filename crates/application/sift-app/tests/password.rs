@@ -16,6 +16,7 @@ use sift_provider::adapter::{
     RemoteFolder, RemoteFolderId, RemoteMessageId, SearchTerm, WireMutation,
 };
 use sift_provider::capability::Capabilities;
+use sift_provider::transport::Stage;
 use sift_registry::ProviderKind;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -422,7 +423,7 @@ fn a_server_that_does_not_accept_the_sign_in_adds_nothing_and_says_which_failure
     for (reason, class) in [
         (Reason::NameUnresolved, ServerCheck::NameUnresolved),
         (Reason::Unreachable, ServerCheck::Unreachable),
-        (Reason::NoAnswer, ServerCheck::Unreachable),
+        (Reason::NoAnswer(Stage::Reset), ServerCheck::Unreachable),
         (
             Reason::CertificateUntrusted,
             ServerCheck::CertificateUntrusted,

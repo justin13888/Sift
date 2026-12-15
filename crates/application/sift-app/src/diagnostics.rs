@@ -216,6 +216,14 @@ pub(crate) fn reason_fields(reason: Reason) -> (Word, [Option<(Word, Value)>; 2]
             )),
             None,
         ],
+        // #284: where on the connection the exchange was lost.
+        Reason::NoAnswer(stage) => [
+            Some((
+                Word::new("stage"),
+                Value::Word(Word::try_new(stage.name()).unwrap_or(other)),
+            )),
+            None,
+        ],
         _ => [None, None],
     };
     (name, detail)
@@ -441,6 +449,7 @@ impl App {
 mod tests {
     use super::*;
     use sift_provider::adapter::{Denial, MethodError};
+    use sift_provider::transport::Stage;
 
     #[test]
     fn every_provider_failure_has_a_class() {
@@ -509,6 +518,16 @@ mod tests {
         ));
         assert!(
             text.ends_with(" outcome=transient reason=name_unresolved elapsed=2ms\n"),
+            "{text}"
+        );
+        // #284: an exchange with no answer says where on the connection it was lost.
+        let text = line(&sync_event(
+            7,
+            Ended::Failed(Outcome::Unknown, Reason::NoAnswer(Stage::Reset)),
+            Duration::from_millis(11),
+        ));
+        assert!(
+            text.ends_with(" outcome=unknown reason=no_answer stage=reset elapsed=11ms\n"),
             "{text}"
         );
         let text = line(&flush_event(
@@ -637,7 +656,11 @@ mod tests {
             Reason::Retryable,
             Reason::TransportRefused,
             Reason::CertificateUntrusted,
-            Reason::NoAnswer,
+            Reason::NoAnswer(Stage::Tls),
+            Reason::NoAnswer(Stage::Write),
+            Reason::NoAnswer(Stage::Reset),
+            Reason::NoAnswer(Stage::FirstByte),
+            Reason::NoAnswer(Stage::Answer),
             Reason::TooLarge,
             Reason::NoFixture,
             Reason::Throttled,

@@ -11,6 +11,7 @@ use sift_provider::adapter::{
     RemoteFolder, RemoteFolderId, RemoteMessageId, SearchTerm, WireMutation,
 };
 use sift_provider::capability::Capabilities;
+use sift_provider::transport::Stage;
 use std::sync::{Arc, Mutex};
 
 /// A server that answers, or fails every exchange as the test says.
@@ -132,7 +133,7 @@ fn consecutive_transport_failures_while_the_path_is_up_set_it_with_their_reason(
     for (reason, why) in [
         (Reason::NameUnresolved, OutOfReach::NameUnresolved),
         (Reason::Unreachable, OutOfReach::NoAddressAnswered),
-        (Reason::NoAnswer, OutOfReach::NoAnswer),
+        (Reason::NoAnswer(Stage::Reset), OutOfReach::NoAnswer),
     ] {
         let server = Server::new();
         let mut app = added(&server);

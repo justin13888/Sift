@@ -76,7 +76,7 @@ impl ServerCheck {
             | Reason::AddressRefused
             | Reason::Retryable
             | Reason::TransportRefused
-            | Reason::NoAnswer => Self::Unreachable,
+            | Reason::NoAnswer(_) => Self::Unreachable,
             Reason::CertificateUntrusted => Self::CertificateUntrusted,
             // 403 too: at session discovery it is the server declining this credential.
             Reason::CredentialRejected
@@ -217,7 +217,7 @@ mod tests {
             Reason::AddressRefused,
             Reason::Retryable,
             Reason::TransportRefused,
-            Reason::NoAnswer,
+            Reason::NoAnswer(sift_provider::transport::Stage::Tls),
         ] {
             assert_eq!(
                 ServerCheck::of(reason),
