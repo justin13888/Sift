@@ -173,6 +173,10 @@ pub struct App {
     /// one gets passed.
     pub resources: sift_broker::broker::Broker,
     pub selection: Vec<LocalId>,
+    /// Whether [`App::selection`] was made in a list of search results rather than a folder's
+    /// — the shell's fact, written with the selection. FR-17 withholds permanent delete from
+    /// several hits on it (#311).
+    pub selection_from_search: bool,
     pub open_message: Option<LocalId>,
     pub has_window: bool,
     /// D-71 — every URI scheme the shell's bundle claims.
@@ -425,6 +429,7 @@ impl App {
                 broker
             },
             selection: Vec::new(),
+            selection_from_search: false,
             open_message: None,
             has_window: false,
             registered_schemes: Vec::new(),

@@ -86,6 +86,37 @@ fn permanent_delete_is_confirmed_before_it_is_issued_and_never_optimistic() {
 }
 
 #[test]
+fn permanent_delete_is_not_offered_over_several_search_hits() {
+    // FR-17 (#311): bulk destruction over a result set the user has not read is excluded.
+    let mut cmds = base();
+    cmds.extend([
+        "ingest work Doomed invoice",
+        "ingest work Doomed receipt",
+        "ingest work Kept",
+        "select --hits doomed",
+        "actions",
+        "do message.permanently-delete --confirmed",
+        "queue work",
+        "select --hits receipt",
+        "actions",
+    ]);
+    let out = session(&cmds);
+    let (several, one) = out
+        .split_once("1 selected, from a search")
+        .unwrap_or_else(|| panic!("{out}"));
+    assert!(several.contains("2 selected, from a search"), "{out}");
+    assert!(several.contains("  message.delete-to-trash\n"), "{out}");
+    assert!(!several.contains("  message.permanently-delete\n"), "{out}");
+    assert!(
+        several.contains("not offered over several search results"),
+        "{out}"
+    );
+    assert!(several.contains("(queue empty)"), "{out}");
+    // A single hit is one message the user can see, and is offered as in a folder.
+    assert!(one.contains("  message.permanently-delete\n"), "{out}");
+}
+
+#[test]
 fn a_crash_between_issuing_and_answering_leaves_intents_reconciling() {
     // D-85: restart moves Issued to Reconciling, because a request that went out and whose
     // answer never came back is exactly that — and inferring sent-versus-unsent at startup

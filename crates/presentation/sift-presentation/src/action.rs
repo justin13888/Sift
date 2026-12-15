@@ -256,6 +256,9 @@ pub struct Context<'a> {
     pub selection_len: usize,
     /// Whether the selection is exactly one message whose thread holds more than it.
     pub selection_is_thread: bool,
+    /// Whether the selection was made in a list of search results rather than a folder's. A
+    /// shell reports it with the selection, because only the shell knows what its list shows.
+    pub selection_from_search: bool,
     pub has_open_message: bool,
     /// Whether the open message's sender is attested, so FR-8's durable allowance has an
     /// origin to key on. False wherever no message is open.
@@ -290,7 +293,7 @@ impl Action {
             Scope::AttestedSender => ctx.has_open_message && ctx.open_sender_attested,
             Scope::Thread => ctx.selection_is_thread,
         };
-        if !scope_ok {
+        if !scope_ok || self.excluded_over_search_hits(ctx) {
             return false;
         }
         match (self.mutates, ctx.capabilities) {
@@ -298,6 +301,18 @@ impl Action {
             (Some(_), None) => false,
             (None, _) => true,
         }
+    }
+
+    /// FR-17: an intent confirmed because nothing can undo it — permanent delete — is not
+    /// offered over **several** search results, where a wrong query and one confirmation would
+    /// destroy mail nobody read. A single hit is one message the user can see, as in a folder.
+    #[must_use]
+    pub fn excluded_over_search_hits(&self, ctx: &Context<'_>) -> bool {
+        ctx.selection_from_search
+            && ctx.selection_len > 1
+            && self
+                .mutates
+                .is_some_and(|kind| kind.representative().requires_confirmation())
     }
 }
 
@@ -349,6 +364,7 @@ mod tests {
         Context {
             selection_len: 1,
             selection_is_thread: true,
+            selection_from_search: false,
             has_open_message: true,
             open_sender_attested: true,
             has_window: true,
@@ -436,6 +452,7 @@ mod tests {
         let empty = Context {
             selection_len: 0,
             selection_is_thread: false,
+            selection_from_search: false,
             has_open_message: false,
             open_sender_attested: false,
             has_window: true,
@@ -456,6 +473,7 @@ mod tests {
         let nothing = Context {
             selection_len: 0,
             selection_is_thread: false,
+            selection_from_search: false,
             has_open_message: false,
             open_sender_attested: false,
             has_window: false,
@@ -483,6 +501,7 @@ mod tests {
         let unknown = Context {
             selection_len: 1,
             selection_is_thread: true,
+            selection_from_search: false,
             has_open_message: true,
             open_sender_attested: true,
             has_window: true,
@@ -507,6 +526,7 @@ mod tests {
         let open = Context {
             selection_len: 1,
             selection_is_thread: true,
+            selection_from_search: false,
             has_open_message: true,
             open_sender_attested: true,
             has_window: true,
@@ -531,6 +551,7 @@ mod tests {
         let open = Context {
             selection_len: 1,
             selection_is_thread: false,
+            selection_from_search: false,
             has_open_message: true,
             open_sender_attested: true,
             has_window: true,
@@ -555,6 +576,7 @@ mod tests {
         let open = Context {
             selection_len: 1,
             selection_is_thread: false,
+            selection_from_search: false,
             has_open_message: true,
             open_sender_attested: false,
             has_window: true,
@@ -581,6 +603,7 @@ mod tests {
         let attested = Context {
             selection_len: 1,
             selection_is_thread: false,
+            selection_from_search: false,
             has_open_message: true,
             open_sender_attested: true,
             has_window: true,
@@ -611,6 +634,7 @@ mod tests {
         let everything = Context {
             selection_len: 1,
             selection_is_thread: true,
+            selection_from_search: false,
             has_open_message: true,
             open_sender_attested: true,
             has_window: true,
@@ -666,6 +690,7 @@ mod tests {
         let thread = Context {
             selection_len: 1,
             selection_is_thread: true,
+            selection_from_search: false,
             has_open_message: false,
             open_sender_attested: false,
             has_window: true,
@@ -683,6 +708,27 @@ mod tests {
             assert!(
                 !action.is_available(&lone),
                 "`{id}` offered over a lone message"
+            );
+        }
+    }
+
+    #[test]
+    fn permanent_delete_is_absent_over_several_search_hits_and_nowhere_else() {
+        // FR-17 excludes it from the search-result form of a bulk operation. A single hit is
+        // one message the user can see, and a folder's selection is not a search's.
+        let c = caps(TagSupport::ReadWrite, JunkReporting::NativeReport);
+        let destroy = by_id("message.permanently-delete").unwrap();
+        let trash = by_id("message.delete-to-trash").unwrap();
+        for (len, from_search, offered) in [(2, true, false), (1, true, true), (2, false, true)] {
+            let ctx = Context {
+                selection_len: len,
+                selection_from_search: from_search,
+                ..full(&c)
+            };
+            assert_eq!(destroy.is_available(&ctx), offered, "{len}, {from_search}");
+            assert!(
+                trash.is_available(&ctx),
+                "only the irreversible intent goes"
             );
         }
     }

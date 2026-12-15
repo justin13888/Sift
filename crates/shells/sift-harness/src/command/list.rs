@@ -151,6 +151,25 @@ pub(super) fn parse_id(s: &str) -> Result<LocalId, String> {
 }
 
 pub(super) fn select(app: &mut App, args: &[&str]) -> Output {
+    // A search result list's selection, as a shell reports it (FR-17, #311): every hit `search
+    // <query>` shows, which is what selecting several hits on screen comes to.
+    if let ["--hits", query @ ..] = args {
+        if query.is_empty() {
+            return Err("select --hits <query>".to_owned());
+        }
+        let report = app.search(&query.join(" "), None, u32::MAX)?;
+        app.selection = report
+            .hits
+            .iter()
+            .take(super::search::SEARCH_SHOWN)
+            .map(|h| h.row.id)
+            .collect();
+        app.selection_from_search = true;
+        return Ok(vec![format!(
+            "{} selected, from a search",
+            app.selection.len()
+        )]);
+    }
     // Identities are minted per run, so a scripted session cannot name them in advance.
     // `#n` selects the nth row of the current list instead, which is what a person driving
     // this by hand means anyway — and what makes a QA session reproducible.
@@ -170,6 +189,7 @@ pub(super) fn select(app: &mut App, args: &[&str]) -> Output {
         }
     }
     app.selection = ids;
+    app.selection_from_search = false;
     Ok(vec![format!("{} selected", app.selection.len())])
 }
 
@@ -218,6 +238,7 @@ pub(super) fn open(app: &mut App, args: &[&str]) -> Output {
     let id = resolve(app, reference)?;
     app.open_message = Some(id);
     app.selection = vec![id];
+    app.selection_from_search = false;
     Ok(vec![format!("open {id}")])
 }
 

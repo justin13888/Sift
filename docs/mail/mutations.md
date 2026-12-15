@@ -45,6 +45,12 @@ rather than qualifying it.
 It is deliberately not offered as a bulk operation over search results under FR-17. Bulk destruction over
 a result set the user has not read is the one place where a wrong query and a wrong click compose into
 unrecoverable loss, and the product this documentation set describes has no reason to make that cheap.
+The exclusion covers a selection of **more than one** search result, whether the query's every hit or
+several picked from the list: the action is absent there under D-98, not offered and refused. A single
+hit stays eligible, because it is one message the user can see and the confirmation names it, exactly
+as in a folder. Whether a selection was made over search results is a fact the shell reports with the
+selection, since only the shell knows what its list is showing, and the rule itself lives in the
+presentation layer so every shell applies it the same way.
 
 ## D-40, FR-39 — Reporting junk is an intent, and it is not a move
 
