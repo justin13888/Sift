@@ -17,10 +17,3 @@
 #
 # Format: `COUNT PATH`, sorted by path.
 
-1059 crates/abi/sift-abi/src/layer.rs
-878 crates/foundation/sift-foundation/src/limits.rs
-817 crates/foundation/sift-observe/src/log.rs
-1333 crates/storage/sift-crypto/src/page.rs
-877 crates/storage/sift-store/src/account.rs
-1148 crates/storage/sift-store/src/vfs.rs
-1060 crates/storage/sift-store/tests/sealed_vfs.rs
