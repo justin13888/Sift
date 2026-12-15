@@ -27,10 +27,12 @@ next fire decides whether to hold the stream again. **The poll is armed regardle
 improvement in latency and never the only way mail arrives. An account's stream is opened at most once
 per L-30, so a server that rings at once on every hold costs at most one extra sync a minute; one that
 ends in under L-30 without a change is a failure, and each in a row doubles the wait before the next
-opening to L-24's cap; one the server settles it does not offer is not opened again that run. Nothing is
-opened with no path, where the tier does not prefer push, for a paused account, or past L-23 once every
-account's own conversation and one for on-demand work are counted. **A held stream is not torn down on a
-path change or a pause**: it ends by its own hold, and a ring for a paused account arms nothing.
+opening to L-24's cap, never shorter than a delay the provider stated (D-87); one the server settles it
+does not offer is not opened again that run. Nothing is opened with no path, where the tier does not
+prefer push, for a paused account, or past L-23 once every account's own conversation and one for
+on-demand work are counted. **A held stream is not torn down on a path change or a pause**: it ends by
+its own hold, and a ring for a paused account arms nothing. That is a known gap against NFR-33, recorded
+in [network conditions](network-conditions.md) and tracked as #327.
 
 **Connection budget.** Five accounts watching three folders each is fifteen sockets and fifteen
 keepalive timers; the bound is L-23 in [limits](../limits.md). Sift MUST prefer mechanisms that
