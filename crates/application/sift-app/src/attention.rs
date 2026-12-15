@@ -162,9 +162,19 @@ impl App {
         };
         let undo_group = self.next_intent_id();
         let now = self.clock.wall_millis();
-        // Recorded rather than propagated: the fire is shared with every account's work, and a
-        // journal that refused this row has refused nothing the user did.
-        let _ = self.enqueue_intent(&owner, message, &Intent::MarkRead, undo_group, now);
+        // Logged rather than propagated: the fire is shared with every account's work, and a
+        // journal that refused this row has refused nothing the user did. The intent is
+        // already on the queue, so the overlay shows the message read and the flush still
+        // issues it; what the refusal costs is durability, since a restart before that flush
+        // forgets the mark. NFR-55's line names the account and the refusal, never the message.
+        if self
+            .enqueue_intent(&owner, message, &Intent::MarkRead, undo_group, now)
+            .is_err()
+            && let Ok(account) = self.account(&owner)
+        {
+            let id = account.id.as_u128();
+            self.diagnose(&dwell_refused(id));
+        }
     }
 
     /// D-52's dwell, as the setting holds it — `None` where it is off.
@@ -247,6 +257,19 @@ impl App {
             watch.spent = watch.spent.saturating_add(now.since(since));
         }
     }
+}
+
+/// NFR-55's line for a dwell's mark-read the journal refused: the account by its local
+/// identifier, the intent by name, and the refusal by class.
+fn dwell_refused(account: u128) -> sift_observe::log::Event {
+    use sift_observe::log::{Event, Value, Word};
+    Event::new(
+        sift_subsystem::Subsystem::Mutations,
+        Word::new("dwell_refused"),
+    )
+    .account(account)
+    .field(Word::new("intent"), Value::Word(Word::new("mark_read")))
+    .field(Word::new("refused_by"), Value::Word(Word::new("journal")))
 }
 
 #[cfg(test)]
