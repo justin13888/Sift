@@ -101,6 +101,15 @@ fn online(link: sift_net::condition::LinkClass) -> sift_net::condition::Conditio
 /// One password account declaring `push`, with a stored password, on Wi-Fi; its stream's
 /// adapter answers `ringing`.
 fn pushed(push: PushMechanism, ringing: Result<(), Failure>) -> Pushed {
+    pushed_in(None, push, ringing)
+}
+
+/// [`pushed`], with a container under `root` where one is named — what a setting needs.
+fn pushed_in(
+    root: Option<&std::path::Path>,
+    push: PushMechanism,
+    ringing: Result<(), Failure>,
+) -> Pushed {
     let descriptor = sift_registry::KINDS
         .iter()
         .find(|d| d.authentication == sift_registry::Authentication::Password)
@@ -109,6 +118,9 @@ fn pushed(push: PushMechanism, ringing: Result<(), Failure>) -> Pushed {
     hand.advance(core::time::Duration::from_secs(1_000_000));
     let mut app = App::with_clock(Box::new(hand.clone()));
     app.credentials = Credentials(std::sync::Arc::new(Keys::default()));
+    if let Some(root) = root {
+        app.open_container(root).expect("container");
+    }
     let held = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let mut capabilities = descriptor.replayed().capabilities().clone();
     capabilities.push = push;
@@ -143,6 +155,36 @@ fn pushed(push: PushMechanism, ringing: Result<(), Failure>) -> Pushed {
         held,
         id,
     }
+}
+
+/// One more account named `name`, of a kind signing in by `authentication`, declaring an
+/// event stream, with a server and a stored password — so only the guard a test names can
+/// keep its stream from opening.
+fn another(p: &mut Pushed, name: &str, authentication: sift_registry::Authentication) -> AccountId {
+    let descriptor = sift_registry::KINDS
+        .iter()
+        .find(|d| d.authentication == authentication)
+        .expect("the register has a kind of each sign-in");
+    let mut capabilities = descriptor.replayed().capabilities().clone();
+    capabilities.push = PushMechanism::EventStream;
+    let adapter = Doorbell {
+        capabilities,
+        ringing: Ok(()),
+        held: p.held.clone(),
+    };
+    let id = p
+        .app
+        .add_account_of_kind(name, Box::new(adapter), descriptor.kind.as_str())
+        .expect("added");
+    p.app.account(name).expect("account").server = Some(container::Server {
+        address: "https://mail.example.test".into(),
+        username: "someone".into(),
+    });
+    p.app
+        .credentials
+        .write(id, sift_credentials::store::Item::Password, "a-password")
+        .expect("stored");
+    id
 }
 
 /// Open what there is to open, hold each, and hand each back: what a fire's tail does.
@@ -276,4 +318,108 @@ fn a_ring_landing_beside_the_poll_is_one_sync() {
         1,
         "{due:?}"
     );
+}
+
+#[test]
+fn no_more_streams_open_than_l23_leaves_after_every_accounts_own_conversation() {
+    // Each account's own conversation and one for on-demand work come first: with N accounts
+    // the streams may use L-23 − (N + 1) connections and no more.
+    let mut p = pushed(PushMechanism::EventStream, Ok(()));
+    let l23 = usize::try_from(sift_foundation::limits::L23_CONNECTIONS).expect("small");
+    // Half the budget's worth of accounts, so some streams fit and some do not.
+    let accounts = l23 / 2;
+    for n in 1..accounts {
+        another(
+            &mut p,
+            &format!("more-{n}"),
+            sift_registry::Authentication::Password,
+        );
+    }
+    let budget = l23 - (accounts + 1);
+    assert!(budget < accounts, "the test must reach the cut-off");
+    let openings = p.app.streams_to_open();
+    assert_eq!(openings.len(), budget);
+    // The cut-off holds across fires while those are out.
+    p.hand.advance(sift_foundation::limits::L24_BACKOFF_CAP);
+    assert!(p.app.streams_to_open().is_empty());
+    // One reporting back frees one place, and only one.
+    let first = openings.into_iter().next().expect("one");
+    assert!(p.app.stream_ended(first.hold()));
+    assert_eq!(p.app.streams_to_open().len(), 1);
+}
+
+#[test]
+fn a_paused_account_opens_no_stream_and_a_ring_after_a_pause_arms_nothing() {
+    let scratch =
+        Scratch(std::env::temp_dir().join(format!("sift-app-push-paused-{}", std::process::id())));
+    let _ = std::fs::remove_dir_all(&scratch.0);
+    let mut p = pushed_in(Some(&scratch.0), PushMechanism::EventStream, Ok(()));
+    let opening = p.app.streams_to_open().into_iter().next().expect("opened");
+    p.app
+        .set_account_setting("home", "sync.paused", "true")
+        .expect("paused");
+    // Paused while out: the ring is recorded, and arms no sync.
+    assert!(!p.app.stream_ended(opening.hold()));
+    assert_eq!(p.app.next_wake(), None);
+    // And nothing is opened while it stays paused.
+    p.hand.advance(sift_foundation::limits::L24_BACKOFF_CAP);
+    assert!(p.app.streams_to_open().is_empty());
+    assert_eq!(p.held.load(std::sync::atomic::Ordering::Relaxed), 1);
+}
+
+#[test]
+fn an_account_whose_password_stands_refused_opens_no_stream() {
+    let mut p = pushed(PushMechanism::EventStream, Ok(()));
+    p.app.account("home").expect("account").needs_authentication = true;
+    assert!(p.app.streams_to_open().is_empty());
+    assert_eq!(p.held.load(std::sync::atomic::Ordering::Relaxed), 0);
+}
+
+#[test]
+fn an_account_signed_in_by_a_token_opens_no_stream() {
+    let mut p = pushed(PushMechanism::EventStream, Ok(()));
+    p.app.forget_account("home").expect("removed");
+    another(&mut p, "token", sift_registry::Authentication::OAuth);
+    assert!(p.app.streams_to_open().is_empty());
+    assert_eq!(p.held.load(std::sync::atomic::Ordering::Relaxed), 0);
+}
+
+#[test]
+fn a_stated_retry_delay_is_a_floor_under_the_backoff() {
+    // D-87: the provider's delay is never undercut by the backoff's shorter wait.
+    let poll = sift_foundation::limits::L30_SYNC_POLL;
+    let stated = poll * 5;
+    let millis = u64::try_from(stated.as_millis()).expect("small");
+    let mut p = pushed(
+        PushMechanism::EventStream,
+        Err(Failure::Throttled {
+            retry_after_millis: millis,
+        }),
+    );
+    assert_eq!(hold_all(&mut p.app), [false]);
+    // The backoff alone would reopen after two polls; the stated delay holds it to five.
+    p.hand.advance(stated - poll / 2);
+    assert!(
+        hold_all(&mut p.app).is_empty(),
+        "opened inside the stated delay"
+    );
+    p.hand.advance(poll / 2);
+    assert_eq!(hold_all(&mut p.app), [false]);
+}
+
+#[test]
+fn a_backoff_longer_than_the_stated_delay_still_governs() {
+    let poll = sift_foundation::limits::L30_SYNC_POLL;
+    let mut p = pushed(
+        PushMechanism::EventStream,
+        Err(Failure::Throttled {
+            retry_after_millis: 1,
+        }),
+    );
+    assert_eq!(hold_all(&mut p.app), [false]);
+    // A one-millisecond delay does not shorten the doubled wait.
+    p.hand.advance(poll);
+    assert!(hold_all(&mut p.app).is_empty());
+    p.hand.advance(poll);
+    assert_eq!(hold_all(&mut p.app), [false]);
 }

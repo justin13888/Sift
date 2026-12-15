@@ -27,7 +27,8 @@
 //!   on every hold rings at most once a minute, so a ring can at most double the poll.
 //! - **Failure:** a stream that ended in under L-30 without a change is a failure, and each
 //!   one in a row doubles the wait before the next opening, to L-24's cap — no retry storm,
-//!   on wake or otherwise (NFR-38). One a server has settled it does not offer is not opened
+//!   on wake or otherwise (NFR-38). A delay the provider stated is a floor under that wait,
+//!   never shortened by it (D-87). One a server has settled it does not offer is not opened
 //!   again this run.
 //! - **The path:** nothing is opened with no path, or where the tier does not prefer push —
 //!   cellular, a paused account, or a paused tier (the network-conditions table).
@@ -50,6 +51,9 @@ pub(crate) struct Streams {
     opened: BTreeMap<AccountId, Monotonic>,
     /// Consecutive streams that ended early without a change, per account.
     failures: BTreeMap<AccountId, u32>,
+    /// The earliest a throttled account's stream may be opened again: the delay the provider
+    /// stated, which D-87 treats as a floor under the backoff, never as a replacement for it.
+    throttled: BTreeMap<AccountId, Monotonic>,
     /// Accounts whose server settled that it offers them no stream. Not opened again this
     /// run; a relaunch asks again.
     settled: BTreeSet<AccountId>,
@@ -62,18 +66,25 @@ impl Streams {
         let keep = |id: &AccountId| live.contains(id);
         self.opened.retain(|id, _| keep(id));
         self.failures.retain(|id, _| keep(id));
+        self.throttled.retain(|id, _| keep(id));
         self.settled.retain(keep);
     }
 
     /// The earliest an account's stream may be opened again: L-30 after the last opening,
-    /// doubled for each failure in a row, to L-24's cap.
+    /// doubled for each failure in a row, to L-24's cap — and never before a delay the
+    /// provider stated (D-87), whichever is later.
     fn not_before(&self, id: AccountId) -> Option<Monotonic> {
         let opened = *self.opened.get(&id)?;
         let failures = self.failures.get(&id).copied().unwrap_or(0).min(16);
         let wait = L30_SYNC_POLL
             .saturating_mul(1 << failures)
             .min(L24_BACKOFF_CAP.max(L30_SYNC_POLL));
-        Some(opened.after(wait))
+        let backoff = opened.after(wait);
+        Some(
+            self.throttled
+                .get(&id)
+                .map_or(backoff, |&floor| backoff.max(floor)),
+        )
     }
 
     /// How many streams are out on threads.
@@ -244,6 +255,17 @@ impl App {
         let id = rang.account;
         self.streams.held.remove(&id);
         let now = self.clock.monotonic();
+        // A stated delay is a floor under the next opening however the hold is counted below
+        // (D-87); any other outcome clears one an earlier hold left.
+        match rang.outcome {
+            Err(Failure::Throttled { retry_after_millis }) => {
+                let delay = core::time::Duration::from_millis(retry_after_millis);
+                self.streams.throttled.insert(id, now.after(delay));
+            }
+            _ => {
+                self.streams.throttled.remove(&id);
+            }
+        }
         let lasted = self
             .streams
             .opened
