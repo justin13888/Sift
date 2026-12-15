@@ -34,10 +34,6 @@
 1488 crates/providers/sift-jmap/tests/replay.rs
 817 crates/providers/sift-provider/src/adapter.rs
 911 crates/providers/sift-provider/src/capability.rs
-1564 crates/rendering/sift-broker/src/broker.rs
-849 crates/rendering/sift-broker/src/stream.rs
-896 crates/rendering/sift-css/src/cascade.rs
-1664 crates/rendering/sift-sanitize/src/sanitize.rs
 1739 crates/shells/sift-harness/src/command.rs
 1546 crates/shells/sift-harness/tests/sessions.rs
 860 crates/shells/sift-soak/src/lib.rs
