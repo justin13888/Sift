@@ -83,6 +83,8 @@ struct Scripted {
     pages: RefCell<Vec<Result<Delta, &'static str>>>,
     envelopes: Vec<Envelope>,
     asked_for: RefCell<Vec<RemoteMessageId>>,
+    /// How many identifiers each envelope fetch named, one entry per round trip.
+    fetch_sizes: RefCell<Vec<usize>>,
     cursors_seen: RefCell<Vec<Option<Cursor>>>,
     /// Set while a [`Watched`] hold is inside a step. D-122: no round trip may start then.
     inside: Rc<Cell<bool>>,
@@ -96,6 +98,7 @@ impl Scripted {
             pages: RefCell::new(Vec::new()),
             envelopes: Vec::new(),
             asked_for: RefCell::new(Vec::new()),
+            fetch_sizes: RefCell::new(Vec::new()),
             cursors_seen: RefCell::new(Vec::new()),
             inside: Rc::new(Cell::new(false)),
         }
@@ -176,6 +179,7 @@ impl Adapter for Scripted {
     fn fetch_envelopes(&self, ids: &[RemoteMessageId]) -> Result<Vec<Envelope>, Self::Error> {
         self.outside("fetch_envelopes");
         self.asked_for.borrow_mut().extend_from_slice(ids);
+        self.fetch_sizes.borrow_mut().push(ids.len());
         Ok(self
             .envelopes
             .iter()
