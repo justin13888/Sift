@@ -20,7 +20,8 @@ Consumer and organizational accounts share one code path.
 | Push mechanism | poll only |
 | ID stability | **unstable on move** |
 | Server search | search over mail properties |
-| Maximum batch size | **unknown — plans conservatively pending [Q-9](../../open-questions.md)** |
+| Maximum fetch batch size | **20 — published.** Envelope fetches travel as one JSON batch, and twenty is the provider's cap on requests inside one ([Q-9](../../open-questions.md)) |
+| Maximum mutation batch size | **20 — published.** Mutations travel as the same JSON batch, under the same cap |
 | Snippet source | provider-supplied |
 | Authentication verdict | **per message** — see *Authentication verdict* below |
 

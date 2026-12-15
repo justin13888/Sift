@@ -29,9 +29,22 @@
 
 use sift_provider::capability::{
     ArchiveSemantics, AuthenticationVerdict, Capabilities, DeltaMechanism, IdStability,
-    JunkReporting, LocationCardinality, Magnitude, Probed, PushMechanism, SnippetSource,
-    TagSupport, ThreadOperations, TrashSemantics,
+    JunkReporting, LocationCardinality, Magnitude, MagnitudeSource, Probed, PushMechanism,
+    SnippetSource, TagSupport, ThreadOperations, TrashSemantics,
 };
+
+/// How many messages one fetch names, and how many intents one mutation batch carries — Q-9's
+/// two rows for this protocol, and the same number for both.
+///
+/// **A conservative default, because nothing is published.** Both a fetch and a store or
+/// move name their messages as one identifier set in one command line, and the protocol sets
+/// no limit on that set's length. What bounds it is the line: the protocol's implementation
+/// guidance asks a client to keep command lines to about a thousand octets. Twenty
+/// identifiers that share no range cost at most a couple of hundred, so the bound holds on
+/// any server however sparse the set, and the value is the same small number every unknown
+/// magnitude already plans against. A larger one is a measurement against real servers,
+/// never a guess.
+pub const BATCH_SIZE: u32 = Capabilities::CONSERVATIVE_BATCH;
 
 /// What a server advertised.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -112,7 +125,15 @@ pub fn capabilities_from(advertised: &Advertised) -> Capabilities {
             location: false,
             ..sift_provider::capability::ServerSearch::ALL
         },
-        max_batch_size: Magnitude::Unknown,
+        // Q-9, answered for this protocol with a conservative default. See `BATCH_SIZE`.
+        max_fetch_batch_size: Magnitude::Known {
+            value: BATCH_SIZE,
+            source: MagnitudeSource::ConservativeDefault,
+        },
+        max_mutation_batch_size: Magnitude::Known {
+            value: BATCH_SIZE,
+            source: MagnitudeSource::ConservativeDefault,
+        },
         request_budget: Magnitude::Unknown,
         // No preview field exists. Derived **only from a body already fetched, never by
         // fetching one** — because fetching body text without the peek form sets the seen
@@ -233,6 +254,21 @@ mod tests {
         assert_eq!(c.id_stability, IdStability::StablePerFolder);
         assert!(!c.offers_tags());
         assert!(!c.offers_junk_report() && !c.offers_junk_move());
+    }
+
+    #[test]
+    fn both_batch_rows_are_a_declared_conservative_default_on_any_server() {
+        // Q-9, answered for this protocol: a value and its source, whatever was advertised,
+        // rather than an unknown that says nobody looked.
+        for advertised in [capable(), Advertised::default()] {
+            let c = capabilities_from(&advertised);
+            let declared = Magnitude::Known {
+                value: BATCH_SIZE,
+                source: MagnitudeSource::ConservativeDefault,
+            };
+            assert_eq!(c.max_fetch_batch_size, declared);
+            assert_eq!(c.max_mutation_batch_size, declared);
+        }
     }
 
     #[test]

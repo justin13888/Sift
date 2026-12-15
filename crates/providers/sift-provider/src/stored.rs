@@ -229,7 +229,8 @@ impl Capabilities {
             push: PushMechanism::PollOnly,
             id_stability: IdStability::UnstableOnMove,
             server_search: ServerSearch::NONE,
-            max_batch_size: Magnitude::Unknown,
+            max_fetch_batch_size: Magnitude::Unknown,
+            max_mutation_batch_size: Magnitude::Unknown,
             request_budget: Magnitude::Unknown,
             snippet_source: SnippetSource::None,
             authentication_verdict: AuthenticationVerdict::None,
@@ -264,7 +265,8 @@ impl Capabilities {
              push={}\n\
              id_stability={}\n\
              server_search={}\n\
-             max_batch_size={}\n\
+             max_fetch_batch_size={}\n\
+             max_mutation_batch_size={}\n\
              request_budget={}\n\
              snippet_source={}\n\
              authentication_verdict={}\n",
@@ -279,7 +281,8 @@ impl Capabilities {
             self.push.spelling(),
             self.id_stability.spelling(),
             flags.join(","),
-            magnitude(self.max_batch_size),
+            magnitude(self.max_fetch_batch_size),
+            magnitude(self.max_mutation_batch_size),
             magnitude(self.request_budget),
             self.snippet_source.spelling(),
             self.authentication_verdict.spelling(),
@@ -333,8 +336,19 @@ impl Capabilities {
                     }
                     true
                 }
+                "max_fetch_batch_size" => parse_magnitude(value)
+                    .map(|m| caps.max_fetch_batch_size = m)
+                    .is_some(),
+                "max_mutation_batch_size" => parse_magnitude(value)
+                    .map(|m| caps.max_mutation_batch_size = m)
+                    .is_some(),
+                // The one row builds up to 0.1.3 wrote for both. It was the minimum over the
+                // two, so it bounds each; it is read into both and written back as the two.
                 "max_batch_size" => parse_magnitude(value)
-                    .map(|m| caps.max_batch_size = m)
+                    .map(|m| {
+                        caps.max_fetch_batch_size = m;
+                        caps.max_mutation_batch_size = m;
+                    })
                     .is_some(),
                 "request_budget" => parse_magnitude(value)
                     .map(|m| caps.request_budget = m)
@@ -374,9 +388,13 @@ mod tests {
                 location: false,
                 ..ServerSearch::ALL
             },
-            max_batch_size: Magnitude::Known {
+            max_fetch_batch_size: Magnitude::Known {
                 value: 50,
                 source: MagnitudeSource::Published,
+            },
+            max_mutation_batch_size: Magnitude::Known {
+                value: 1000,
+                source: MagnitudeSource::Measured,
             },
             request_budget: Magnitude::Known {
                 value: 7,
@@ -440,7 +458,26 @@ mod tests {
         assert!(!caps.server_search.offered());
         assert!(!caps.reads_verdict_per_message());
         assert!(!caps.identifier_survives_a_move());
-        assert_eq!(caps.batch_size(), Capabilities::CONSERVATIVE_BATCH);
+        assert_eq!(caps.fetch_batch_size(), Capabilities::CONSERVATIVE_BATCH);
+        assert_eq!(caps.mutation_batch_size(), Capabilities::CONSERVATIVE_BATCH);
+    }
+
+    #[test]
+    fn the_single_batch_row_an_earlier_build_wrote_bounds_both() {
+        // Builds up to 0.1.3 stored one row, the minimum over fetches and mutations, so it
+        // is a limit each of the two may be planned against. Written back, it is the two.
+        let text = format!("{HEADER}\nmax_batch_size=50/published\n");
+        let caps = Capabilities::decode(&text).expect("a set");
+        let fifty = Magnitude::Known {
+            value: 50,
+            source: MagnitudeSource::Published,
+        };
+        assert_eq!(caps.max_fetch_batch_size, fifty);
+        assert_eq!(caps.max_mutation_batch_size, fifty);
+        assert!(caps.unrecognised.is_empty());
+        let written = caps.encode();
+        assert!(!written.contains("max_batch_size="), "{written}");
+        assert_eq!(Capabilities::decode(&written), Some(caps));
     }
 
     #[test]

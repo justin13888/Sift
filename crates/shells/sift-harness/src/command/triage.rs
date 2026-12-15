@@ -139,7 +139,7 @@ pub(super) fn flush(app: &mut App, args: &[&str]) -> Output {
     // It stays here because it is a test affordance rather than something a person does.
     if app.account(&name)?.adapter.is_none() {
         let account = app.account(&name)?;
-        let limit = account.capabilities.batch_size();
+        let limit = account.capabilities.mutation_batch_size();
         let batch: Vec<u128> = account
             .queue
             .next_batch(limit)

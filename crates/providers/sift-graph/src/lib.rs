@@ -42,8 +42,8 @@ pub use adapter::{Graph, GraphError};
 use sift_provider::adapter::Envelope;
 use sift_provider::capability::{
     ArchiveSemantics, AuthenticationVerdict, Capabilities, DeltaMechanism, IdStability,
-    JunkReporting, LocationCardinality, Magnitude, PushMechanism, ServerSearch, SnippetSource,
-    TagSupport, ThreadOperations, TrashSemantics,
+    JunkReporting, LocationCardinality, Magnitude, MagnitudeSource, PushMechanism, ServerSearch,
+    SnippetSource, TagSupport, ThreadOperations, TrashSemantics,
 };
 
 /// What a Graph account declares.
@@ -82,7 +82,16 @@ pub fn capabilities() -> Capabilities {
             attachment: true,
             ..ServerSearch::NONE
         },
-        max_batch_size: Magnitude::Unknown,
+        // Q-9, answered for this provider: fetches and mutations both travel through the JSON
+        // batch, and the provider publishes one cap on requests inside it.
+        max_fetch_batch_size: Magnitude::Known {
+            value: wire::BATCH_CAP,
+            source: MagnitudeSource::Published,
+        },
+        max_mutation_batch_size: Magnitude::Known {
+            value: wire::BATCH_CAP,
+            source: MagnitudeSource::Published,
+        },
         request_budget: Magnitude::Unknown,
         snippet_source: SnippetSource::ProviderSupplied,
         authentication_verdict: AuthenticationVerdict::PerMessage,
@@ -259,6 +268,28 @@ mod tests {
             "the document still claims a report call"
         );
         assert!(DOC.contains("**unstable on move**"));
+        assert!(
+            DOC.contains("| Maximum fetch batch size | **20 — published.**")
+                && DOC.contains("| Maximum mutation batch size | **20 — published.**"),
+            "the document no longer declares the batch cap the adapter plans against"
+        );
+    }
+
+    #[test]
+    fn both_batch_rows_are_the_published_batch_cap() {
+        // Q-9, answered for this provider. Planning above the cap would build a batch the
+        // provider refuses whole; the adapter chunks to it either way.
+        let c = capabilities();
+        assert_eq!(c.fetch_batch_size(), wire::BATCH_CAP);
+        assert_eq!(c.mutation_batch_size(), wire::BATCH_CAP);
+        assert_eq!(c.max_fetch_batch_size, c.max_mutation_batch_size);
+        assert!(matches!(
+            c.max_fetch_batch_size,
+            Magnitude::Known {
+                source: MagnitudeSource::Published,
+                ..
+            }
+        ));
     }
 
     fn arriving(conversation: Option<&str>, message_id: Option<&str>) -> Envelope {

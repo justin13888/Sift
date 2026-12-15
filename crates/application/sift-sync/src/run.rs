@@ -257,7 +257,7 @@ where
         }
     }
 
-    let batch = adapter.capabilities().batch_size() as usize;
+    let batch = adapter.capabilities().fetch_batch_size() as usize;
     let mut envelopes = Vec::with_capacity(fetch.len());
     for chunk in fetch.chunks(batch.max(1)) {
         envelopes.extend(

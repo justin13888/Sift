@@ -196,7 +196,7 @@ pub fn issue(
     resolve: &impl Resolve,
     mark_issued: &mut impl FnMut(&[u128]) -> Result<(), String>,
 ) -> Result<Issued, FlushFailure> {
-    let limit = capabilities.batch_size();
+    let limit = capabilities.mutation_batch_size();
     let candidates: Vec<(u128, LocalId, Intent)> = queue
         .next_batch(limit)
         .iter()
@@ -409,7 +409,8 @@ mod tests {
             push: PushMechanism::PollOnly,
             id_stability: IdStability::StableGlobally,
             server_search: sift_provider::capability::ServerSearch::ALL,
-            max_batch_size: Magnitude::Unknown,
+            max_fetch_batch_size: Magnitude::Unknown,
+            max_mutation_batch_size: Magnitude::Unknown,
             request_budget: Magnitude::Unknown,
             snippet_source: SnippetSource::ProviderSupplied,
             authentication_verdict: AuthenticationVerdict::WithEnvelope,

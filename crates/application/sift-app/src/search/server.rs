@@ -303,7 +303,7 @@ impl App {
                         if account.lent {
                             return Ok(Some(Err(failed("it is already talking to its provider"))));
                         }
-                        let batch = account.capabilities.batch_size() as usize;
+                        let batch = account.capabilities.fetch_batch_size() as usize;
                         if !reconnected && app.needs_reconnect(name) {
                             return Ok(None);
                         }

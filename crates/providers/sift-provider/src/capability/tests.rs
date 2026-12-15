@@ -25,7 +25,8 @@ mod declared {
             push: PushMechanism::EventStream,
             id_stability: IdStability::StableGlobally,
             server_search: ServerSearch::ALL,
-            max_batch_size: Magnitude::Unknown,
+            max_fetch_batch_size: Magnitude::Unknown,
+            max_mutation_batch_size: Magnitude::Unknown,
             request_budget: Magnitude::Unknown,
             snippet_source: SnippetSource::ProviderSupplied,
             authentication_verdict: AuthenticationVerdict::WithEnvelope,
@@ -51,7 +52,8 @@ mod declared {
                 dates: false,
                 ..ServerSearch::ALL
             },
-            max_batch_size: Magnitude::Unknown,
+            max_fetch_batch_size: Magnitude::Unknown,
+            max_mutation_batch_size: Magnitude::Unknown,
             request_budget: Magnitude::Unknown,
             snippet_source: SnippetSource::ProviderSupplied,
             authentication_verdict: AuthenticationVerdict::PerMessage,
@@ -75,7 +77,8 @@ mod declared {
                 location: false,
                 ..ServerSearch::ALL
             },
-            max_batch_size: Magnitude::Unknown,
+            max_fetch_batch_size: Magnitude::Unknown,
+            max_mutation_batch_size: Magnitude::Unknown,
             request_budget: Magnitude::Unknown,
             snippet_source: SnippetSource::ProviderSupplied,
             authentication_verdict: AuthenticationVerdict::WithEnvelope,
@@ -102,7 +105,8 @@ mod declared {
                 location: false,
                 ..ServerSearch::ALL
             },
-            max_batch_size: Magnitude::Unknown,
+            max_fetch_batch_size: Magnitude::Unknown,
+            max_mutation_batch_size: Magnitude::Unknown,
             request_budget: Magnitude::Unknown,
             snippet_source: SnippetSource::ClientDerived,
             authentication_verdict: AuthenticationVerdict::None,
@@ -127,7 +131,11 @@ fn every_declared_table_plans_without_special_casing() {
     // which is which.
     for (name, c) in declared::all() {
         assert!(c.is_usable(), "{name} is not usable");
-        assert!(c.batch_size() > 0, "{name} plans a batch of nothing");
+        assert!(c.fetch_batch_size() > 0, "{name} plans a fetch of nothing");
+        assert!(
+            c.mutation_batch_size() > 0,
+            "{name} plans a mutation batch of nothing"
+        );
         let _ = c.offers_tags();
         let _ = c.offers_junk_report();
         let _ = c.identifier_survives_a_move();
@@ -137,14 +145,41 @@ fn every_declared_table_plans_without_special_casing() {
 }
 
 #[test]
-fn q9_being_open_does_not_block_a_single_adapter() {
-    // All four declare the batch size unknown, and all four still plan. That is the
-    // whole of what rule 4 buys, and why Q-9 "no longer blocks an adapter from being
-    // written".
+fn an_unknown_batch_row_still_plans() {
+    // These tables declare both batch rows unknown, and all four still plan. That is the
+    // whole of what rule 4 buys, and why an adapter whose limit is learned at run time can
+    // declare it unknown until then.
     for (name, c) in declared::all() {
-        assert_eq!(c.max_batch_size, Magnitude::Unknown, "{name}");
-        assert_eq!(c.batch_size(), Capabilities::CONSERVATIVE_BATCH, "{name}");
+        assert_eq!(c.max_fetch_batch_size, Magnitude::Unknown, "{name}");
+        assert_eq!(c.max_mutation_batch_size, Magnitude::Unknown, "{name}");
+        assert_eq!(
+            c.fetch_batch_size(),
+            Capabilities::CONSERVATIVE_BATCH,
+            "{name}"
+        );
+        assert_eq!(
+            c.mutation_batch_size(),
+            Capabilities::CONSERVATIVE_BATCH,
+            "{name}"
+        );
     }
+}
+
+#[test]
+fn the_two_batch_rows_are_planned_independently() {
+    // The reason the row was split: a provider whose read and write limits differ is
+    // planned against each, rather than against the smaller of the two for both.
+    let mut c = declared::jmap();
+    c.max_fetch_batch_size = Magnitude::Known {
+        value: 50,
+        source: MagnitudeSource::Published,
+    };
+    c.max_mutation_batch_size = Magnitude::Known {
+        value: 1000,
+        source: MagnitudeSource::Published,
+    };
+    assert_eq!(c.fetch_batch_size(), 50);
+    assert_eq!(c.mutation_batch_size(), 1000);
 }
 
 #[test]
@@ -311,7 +346,8 @@ fn an_unrecognised_capability_is_ignored_rather_than_fatal() {
         c.is_usable(),
         "the account was refused over a row nobody understands"
     );
-    assert_eq!(c.batch_size(), Capabilities::CONSERVATIVE_BATCH);
+    assert_eq!(c.fetch_batch_size(), Capabilities::CONSERVATIVE_BATCH);
+    assert_eq!(c.mutation_batch_size(), Capabilities::CONSERVATIVE_BATCH);
     assert_eq!(
         c.unrecognised.len(),
         1,

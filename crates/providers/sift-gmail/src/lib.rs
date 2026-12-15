@@ -74,11 +74,15 @@ pub fn capabilities() -> Capabilities {
             location: false,
             ..ServerSearch::ALL
         },
-        // Q-9, answered for this provider. See `BATCH_SIZE` for why it is the smaller of the
-        // two numbers the provider publishes.
-        max_batch_size: Magnitude::Known {
-            value: BATCH_SIZE,
+        // Q-9, answered for this provider: one row per limit. See `FETCH_BATCH_SIZE` and
+        // `MUTATION_BATCH_SIZE` for where each number comes from.
+        max_fetch_batch_size: Magnitude::Known {
+            value: FETCH_BATCH_SIZE,
             source: MagnitudeSource::Published,
+        },
+        max_mutation_batch_size: Magnitude::Known {
+            value: MUTATION_BATCH_SIZE,
+            source: MagnitudeSource::ConservativeDefault,
         },
         // **Still unknown, and deliberately.** The provider publishes a budget in quota
         // units per second rather than in requests, and the units differ per method — a
@@ -92,21 +96,29 @@ pub fn capabilities() -> Capabilities {
     }
 }
 
-/// The batch size this provider is planned against — Q-9, for one of the four.
+/// How many messages one envelope fetch names — Q-9's fetch row for this provider.
 ///
-/// **The smaller of two published numbers**, and the gap between them is a real observation
-/// about the capability model rather than a detail.
+/// Envelopes travel through the batch endpoint, whose hard cap is a hundred calls per
+/// request; the provider's own guidance for this API is fifty, to stay inside the rate
+/// limit. A maximum chosen to be throttled is not a maximum worth planning against, so fifty
+/// is what is declared, and its source is the provider's.
+pub const FETCH_BATCH_SIZE: u32 = 50;
+
+/// How many intents one mutation batch carries — Q-9's mutation row for this provider.
 ///
-/// The batch endpoint's hard cap is a hundred calls per request, and the provider's own
-/// guidance for this API is fifty, to stay inside the rate limit. A maximum chosen to be
-/// throttled is not a maximum worth planning against, so fifty is what is declared.
+/// **A conservative default, not the published limit, and deliberately.** The provider's
+/// label-change call accepts a thousand identifiers, but [`Adapter::apply`] sends each intent
+/// as its own request, because a label change shared across messages succeeds or fails as one
+/// and the per-message outcome D-85 records would be lost. A batch is then that many requests
+/// in sequence on a lent adapter, so planning a thousand would hold the account for the
+/// length of a thousand round trips while buying no fewer of them. Fifty keeps the batch the
+/// fetch row's size, which is what every flush already issued.
 ///
-/// The other number is larger: the label-change endpoint accepts a thousand identifiers in
-/// one call. The capability model has **one** row here, and it governs both envelope fetches
-/// and mutation batches — so a single value has to be the minimum over the operations it
-/// covers, and mutations pay for the tighter of the two. That is a capability the model does
-/// not have rather than a compromise this adapter made, and it is recorded on #2.
-pub const BATCH_SIZE: u32 = 50;
+/// The thousand becomes the declared value, with its published source, when the adapter
+/// coalesces label changes onto that call.
+///
+/// [`Adapter::apply`]: sift_provider::adapter::Adapter::apply
+pub const MUTATION_BATCH_SIZE: u32 = 50;
 
 /// Whether the history feed is the only path by which change is applied.
 ///
@@ -173,21 +185,36 @@ mod tests {
     }
 
     #[test]
-    fn the_batch_size_is_published_rather_than_conservative() {
+    fn the_fetch_batch_size_is_published_rather_than_conservative() {
         // Q-9, answered for this provider. The conservative default is what an unknown
-        // magnitude plans against, and it costs five times the round trips on a backfill.
-        assert_eq!(capabilities().batch_size(), BATCH_SIZE);
+        // magnitude plans against, and it costs two and a half times the round trips on a
+        // backfill.
+        assert_eq!(capabilities().fetch_batch_size(), FETCH_BATCH_SIZE);
         assert_ne!(
-            capabilities().batch_size(),
+            capabilities().fetch_batch_size(),
             Capabilities::CONSERVATIVE_BATCH
         );
         assert!(matches!(
-            capabilities().max_batch_size,
+            capabilities().max_fetch_batch_size,
             Magnitude::Known {
                 source: MagnitudeSource::Published,
                 ..
             }
         ));
+    }
+
+    #[test]
+    fn the_mutation_batch_size_is_declared_and_says_it_is_not_the_published_limit() {
+        // Each intent is its own request, so the label-change call's thousand would be
+        // claimed as published while nothing sent ever used it.
+        assert_eq!(capabilities().mutation_batch_size(), MUTATION_BATCH_SIZE);
+        assert_eq!(
+            capabilities().max_mutation_batch_size,
+            Magnitude::Known {
+                value: MUTATION_BATCH_SIZE,
+                source: MagnitudeSource::ConservativeDefault,
+            }
+        );
     }
 
     #[test]
