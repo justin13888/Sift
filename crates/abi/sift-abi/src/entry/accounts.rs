@@ -81,8 +81,17 @@ pub const SIFT_UNREACHABLE_NONE: u32 = 0;
 pub const SIFT_UNREACHABLE_NAME_UNRESOLVED: u32 = 1;
 /// The name resolved and no address it named accepted a connection: refused, or timed out.
 pub const SIFT_UNREACHABLE_NO_ADDRESS_ANSWERED: u32 = 2;
-/// A connection was made and closed, reset or timed out before the server answered.
+/// A connection was made and dropped before the server answered, at a point none of the
+/// values below names: the request could not be written, or an answer began and broke off.
 pub const SIFT_UNREACHABLE_NO_ANSWER: u32 = 3;
+/// A connection was made and the secure connection over it could not be set up — a protocol
+/// the server would not agree to, or a close during the handshake. The certificate was not the
+/// cause; an untrusted one is told apart before this (#284).
+pub const SIFT_UNREACHABLE_SECURE_CONNECTION_FAILED: u32 = 4;
+/// The server closed or reset the connection without sending any answer (#284).
+pub const SIFT_UNREACHABLE_CLOSED_WITHOUT_ANSWER: u32 = 5;
+/// The request was sent and no answer began before the transport stopped waiting (#284).
+pub const SIFT_UNREACHABLE_NO_ANSWER_IN_TIME: u32 = 6;
 
 /// The account's server has not refused it.
 pub const SIFT_REFUSED_NONE: u32 = 0;
@@ -103,12 +112,20 @@ pub(super) const fn refused_wire(why: Option<sift_app::AccessRefusal>) -> u32 {
 }
 
 /// The wire value of an account's *server unreachable* reason.
+///
+/// A lost exchange is told apart by where it was lost wherever a person reads something
+/// different into it (#284); the stages left on [`SIFT_UNREACHABLE_NO_ANSWER`] keep the value
+/// every earlier shell already words.
 pub(super) const fn unreachable_wire(why: Option<sift_app::OutOfReach>) -> u32 {
+    use sift_app::{OutOfReach, Stage};
     match why {
         None => SIFT_UNREACHABLE_NONE,
-        Some(sift_app::OutOfReach::NameUnresolved) => SIFT_UNREACHABLE_NAME_UNRESOLVED,
-        Some(sift_app::OutOfReach::NoAddressAnswered) => SIFT_UNREACHABLE_NO_ADDRESS_ANSWERED,
-        Some(sift_app::OutOfReach::NoAnswer) => SIFT_UNREACHABLE_NO_ANSWER,
+        Some(OutOfReach::NameUnresolved) => SIFT_UNREACHABLE_NAME_UNRESOLVED,
+        Some(OutOfReach::NoAddressAnswered) => SIFT_UNREACHABLE_NO_ADDRESS_ANSWERED,
+        Some(OutOfReach::NoAnswer(Stage::Tls)) => SIFT_UNREACHABLE_SECURE_CONNECTION_FAILED,
+        Some(OutOfReach::NoAnswer(Stage::Reset)) => SIFT_UNREACHABLE_CLOSED_WITHOUT_ANSWER,
+        Some(OutOfReach::NoAnswer(Stage::FirstByte)) => SIFT_UNREACHABLE_NO_ANSWER_IN_TIME,
+        Some(OutOfReach::NoAnswer(Stage::Write | Stage::Answer)) => SIFT_UNREACHABLE_NO_ANSWER,
     }
 }
 

@@ -389,3 +389,33 @@ fn a_thread_crosses_as_rows_and_its_gestures_follow_the_selection() {
 
     assert_eq!(unsafe { sift_shutdown(app) }, SiftStatus::Ok);
 }
+
+/// #284: a lost exchange reaches the row by where it was lost, wherever a person reads it
+/// differently, and the values a shell already words keep their numbers.
+#[test]
+fn an_exchange_lost_with_no_answer_says_where_on_the_row() {
+    use sift_app::{OutOfReach, Stage};
+    for (stage, wire) in [
+        (Stage::Tls, SIFT_UNREACHABLE_SECURE_CONNECTION_FAILED),
+        (Stage::Reset, SIFT_UNREACHABLE_CLOSED_WITHOUT_ANSWER),
+        (Stage::FirstByte, SIFT_UNREACHABLE_NO_ANSWER_IN_TIME),
+        (Stage::Write, SIFT_UNREACHABLE_NO_ANSWER),
+        (Stage::Answer, SIFT_UNREACHABLE_NO_ANSWER),
+    ] {
+        assert_eq!(
+            unreachable_wire(Some(OutOfReach::NoAnswer(stage))),
+            wire,
+            "{stage:?}"
+        );
+    }
+    assert_eq!(
+        [
+            SIFT_UNREACHABLE_NONE,
+            SIFT_UNREACHABLE_NAME_UNRESOLVED,
+            SIFT_UNREACHABLE_NO_ADDRESS_ANSWERED,
+            SIFT_UNREACHABLE_NO_ANSWER,
+        ],
+        [0, 1, 2, 3],
+        "a value an earlier shell words was renumbered"
+    );
+}

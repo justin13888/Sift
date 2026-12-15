@@ -133,7 +133,14 @@ fn consecutive_transport_failures_while_the_path_is_up_set_it_with_their_reason(
     for (reason, why) in [
         (Reason::NameUnresolved, OutOfReach::NameUnresolved),
         (Reason::Unreachable, OutOfReach::NoAddressAnswered),
-        (Reason::NoAnswer(Stage::Reset), OutOfReach::NoAnswer),
+        (
+            Reason::NoAnswer(Stage::Reset),
+            OutOfReach::NoAnswer(Stage::Reset),
+        ),
+        (
+            Reason::NoAnswer(Stage::Tls),
+            OutOfReach::NoAnswer(Stage::Tls),
+        ),
     ] {
         let server = Server::new();
         let mut app = added(&server);

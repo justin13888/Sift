@@ -40,9 +40,27 @@
 #define SIFT_UNREACHABLE_NO_ADDRESS_ANSWERED 2
 
 /**
- * A connection was made and closed, reset or timed out before the server answered.
+ * A connection was made and dropped before the server answered, at a point none of the
+ * values below names: the request could not be written, or an answer began and broke off.
  */
 #define SIFT_UNREACHABLE_NO_ANSWER 3
+
+/**
+ * A connection was made and the secure connection over it could not be set up — a protocol
+ * the server would not agree to, or a close during the handshake. The certificate was not the
+ * cause; an untrusted one is told apart before this (#284).
+ */
+#define SIFT_UNREACHABLE_SECURE_CONNECTION_FAILED 4
+
+/**
+ * The server closed or reset the connection without sending any answer (#284).
+ */
+#define SIFT_UNREACHABLE_CLOSED_WITHOUT_ANSWER 5
+
+/**
+ * The request was sent and no answer began before the transport stopped waiting (#284).
+ */
+#define SIFT_UNREACHABLE_NO_ANSWER_IN_TIME 6
 
 /**
  * The account's server has not refused it.
