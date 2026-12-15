@@ -1,0 +1,191 @@
+//! The driver.
+
+use super::*;
+
+#[test]
+fn a_first_sync_asks_with_no_cursor_and_then_with_the_one_it_was_given() {
+    let s = Scratch::new("driver-cursor");
+    let mut account = s.open();
+    let adapter = Scripted::new(vec![inbox()]).answering(
+        vec![
+            page(vec![present("m1", Provenance::Discovered)], "c1", true),
+            page(vec![present("m2", Provenance::Discovered)], "c2", false),
+        ],
+        vec![envelope("m1", "one", 100), envelope("m2", "two", 200)],
+    );
+    run::discover_folders(&adapter, &account).unwrap();
+    let folder = ingest::folder_local_id(&account.store, &RemoteFolderId("INBOX".into())).unwrap();
+
+    let report = run::sync_folder(
+        &adapter,
+        &mut account,
+        folder,
+        &RemoteFolderId("INBOX".into()),
+        &ids(),
+        10,
+    )
+    .unwrap();
+    assert_eq!(report.inserted, 2);
+
+    let seen = adapter.cursors_seen.borrow();
+    assert_eq!(seen[0], None, "the first turn presented a cursor");
+    assert_eq!(seen[1], Some(Cursor(b"c1".to_vec())));
+}
+
+#[test]
+fn only_messages_this_account_does_not_hold_are_asked_about() {
+    // A resumed backfill that refetched every envelope would turn a resume into a full
+    // refetch, which is what L-26's page size is meant to avoid.
+    let s = Scratch::new("driver-fetch");
+    let mut account = s.open();
+    let adapter = Scripted::new(vec![inbox()]).answering(
+        vec![
+            page(vec![present("m1", Provenance::Discovered)], "c1", false),
+            page(
+                vec![
+                    present("m1", Provenance::Discovered),
+                    present("m2", Provenance::Discovered),
+                ],
+                "c2",
+                false,
+            ),
+        ],
+        vec![envelope("m1", "one", 100), envelope("m2", "two", 200)],
+    );
+    run::discover_folders(&adapter, &account).unwrap();
+    let folder = ingest::folder_local_id(&account.store, &RemoteFolderId("INBOX".into())).unwrap();
+    let ids = ids();
+    let remote = RemoteFolderId("INBOX".into());
+
+    run::sync_folder(&adapter, &mut account, folder, &remote, &ids, 1).unwrap();
+    run::sync_folder(&adapter, &mut account, folder, &remote, &ids, 1).unwrap();
+
+    let asked: Vec<String> = adapter
+        .asked_for
+        .borrow()
+        .iter()
+        .map(|i| i.0.clone())
+        .collect();
+    assert_eq!(asked, vec!["m1".to_owned(), "m2".to_owned()]);
+}
+
+#[test]
+fn a_flag_change_is_asked_about_even_though_the_message_is_already_held() {
+    let s = Scratch::new("driver-flags");
+    let mut account = s.open();
+    let mut read = envelope("m1", "one", 100);
+    read.read = true;
+    let adapter = Scripted::new(vec![inbox()]).answering(
+        vec![
+            page(vec![present("m1", Provenance::Discovered)], "c1", false),
+            page(
+                vec![Change::FlagsChanged {
+                    id: RemoteMessageId("m1".into()),
+                }],
+                "c2",
+                false,
+            ),
+        ],
+        vec![read],
+    );
+    run::discover_folders(&adapter, &account).unwrap();
+    let folder = ingest::folder_local_id(&account.store, &RemoteFolderId("INBOX".into())).unwrap();
+    let ids = ids();
+    let remote = RemoteFolderId("INBOX".into());
+    run::sync_folder(&adapter, &mut account, folder, &remote, &ids, 1).unwrap();
+    run::sync_folder(&adapter, &mut account, folder, &remote, &ids, 1).unwrap();
+
+    let flags: i64 = account
+        .store
+        .query_row(
+            "SELECT flags FROM message WHERE remote_id = 'm1'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert!(sift_store::flags::is_read(flags));
+    assert_eq!(adapter.asked_for.borrow().len(), 2);
+}
+
+#[test]
+fn an_invalidated_cursor_is_recovery_and_the_next_turn_takes_a_fresh_one() {
+    // D-82: `Invalidated` is not a resting state. NFR-18 forbids requiring the user to ask.
+    let s = Scratch::new("driver-invalidated");
+    let mut account = s.open();
+    let adapter = Scripted::new(vec![inbox()]).answering(
+        vec![
+            page(vec![present("m1", Provenance::Discovered)], "c1", false),
+            Err("cursor"),
+        ],
+        vec![envelope("m1", "one", 100)],
+    );
+    run::discover_folders(&adapter, &account).unwrap();
+    let folder = ingest::folder_local_id(&account.store, &RemoteFolderId("INBOX".into())).unwrap();
+    let ids = ids();
+    let remote = RemoteFolderId("INBOX".into());
+
+    run::sync_folder(&adapter, &mut account, folder, &remote, &ids, 1).unwrap();
+    assert_eq!(
+        run::sync_one_page(&adapter, &mut account, folder, &remote, &ids).unwrap(),
+        Turn::Invalidated
+    );
+    assert_eq!(
+        ingest::state_of(&account.store, folder).unwrap().as_deref(),
+        Some("Invalidated")
+    );
+    run::clear_cursor(&account, folder).unwrap();
+    assert_eq!(ingest::cursor_of(&account.store, folder).unwrap(), None);
+    assert_eq!(
+        ingest::state_of(&account.store, folder).unwrap().as_deref(),
+        Some("Recovering"),
+        "recovery is progress, not a fault"
+    );
+}
+
+#[test]
+fn a_settled_failure_is_recorded_with_the_reason_nfr29_requires() {
+    let s = Scratch::new("driver-degraded");
+    let mut account = s.open();
+    let adapter = Scripted::new(vec![inbox()]).answering(vec![Err("gone")], vec![]);
+    run::discover_folders(&adapter, &account).unwrap();
+    let folder = ingest::folder_local_id(&account.store, &RemoteFolderId("INBOX".into())).unwrap();
+    let outcome = run::sync_one_page(
+        &adapter,
+        &mut account,
+        folder,
+        &RemoteFolderId("INBOX".into()),
+        &ids(),
+    );
+    assert!(outcome.is_err());
+    let reason: Option<String> = account
+        .store
+        .query_row(
+            "SELECT degraded_reason FROM folder_sync_state WHERE folder_id = ?1",
+            rusqlite::params![folder],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(reason.as_deref(), Some("gone"));
+}
+
+#[test]
+fn a_transient_failure_does_not_degrade_the_folder() {
+    // The captive-portal case, reaching the folder state machine instead of the credential
+    // store. An unparseable answer says nothing about the account.
+    let s = Scratch::new("driver-transient");
+    let mut account = s.open();
+    let adapter = Scripted::new(vec![inbox()]).answering(vec![Err("something else")], vec![]);
+    run::discover_folders(&adapter, &account).unwrap();
+    let folder = ingest::folder_local_id(&account.store, &RemoteFolderId("INBOX".into())).unwrap();
+    let _ = run::sync_one_page(
+        &adapter,
+        &mut account,
+        folder,
+        &RemoteFolderId("INBOX".into()),
+        &ids(),
+    );
+    assert_ne!(
+        ingest::state_of(&account.store, folder).unwrap().as_deref(),
+        Some("Degraded")
+    );
+}
