@@ -15,10 +15,10 @@
 //!
 //! # What is built, and what is not yet
 //!
-//! The adapter speaks the protocol by **polling**: session discovery, mailboxes, a walk and a
-//! changes feed, envelopes, structure, parts, the FR-13 intent set and FR-21's search. The
-//! event stream is #176, so the declared push mechanism is `PollOnly` until it lands — the
-//! table says what is built, not what the protocol could do.
+//! The adapter speaks the whole of what Sift reads: session discovery, mailboxes, a walk and a
+//! changes feed, envelopes, structure, parts, the FR-13 intent set and FR-21's search — and
+//! the **event stream**, held once per [`watch`](sift_provider::adapter::Adapter::watch) as
+//! the doorbell that says a delta is worth taking now rather than at the next poll (#176).
 //!
 //! # Where the credential may go
 //!
@@ -62,8 +62,8 @@ pub fn capabilities() -> Capabilities {
         thread_operations: ThreadOperations::Native,
         junk_reporting: JunkReporting::NativeReport,
         delta: DeltaMechanism::ChangesQuery,
-        // What is built. The event stream is #176; until it lands nothing listens for one.
-        push: PushMechanism::PollOnly,
+        // The session's event stream, held by the application beside the poll (#176).
+        push: PushMechanism::EventStream,
         id_stability: IdStability::StableGlobally,
         // The query's filter conditions cover every FR-20 operator, including a mailbox.
         server_search: sift_provider::capability::ServerSearch::ALL,
@@ -101,19 +101,18 @@ mod tests {
     }
 
     #[test]
-    fn the_declared_push_is_what_is_built() {
-        // The event stream is #176. Until it lands the table says polling, so nothing plans
-        // against a doorbell that does not ring.
-        assert_eq!(capabilities().push, PushMechanism::PollOnly);
-        assert_eq!(capabilities().connections_for(20), 0);
+    fn the_declared_push_is_the_event_stream_over_one_connection() {
+        // #176: one stream watches the whole account, however many folders are watched.
+        assert_eq!(capabilities().push, PushMechanism::EventStream);
+        assert_eq!(capabilities().connections_for(20), 1);
     }
 
     #[test]
     fn the_table_agrees_with_the_document_that_owns_it() {
         const DOC: &str = include_str!("../../../../docs/mail/providers/jmap.md");
         assert!(
-            DOC.contains("poll only"),
-            "the document still claims an event stream is built"
+            DOC.contains("| Push mechanism | **event stream**"),
+            "the document no longer declares the event stream the adapter holds"
         );
     }
 

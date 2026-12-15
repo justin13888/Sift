@@ -118,7 +118,7 @@ fn the_batch_size_is_fetched_from_the_session_rather_than_assumed() {
         }
     );
     assert_eq!(j.capabilities().batch_size(), 500);
-    assert_eq!(j.capabilities().push, PushMechanism::PollOnly);
+    assert_eq!(j.capabilities().push, PushMechanism::EventStream);
 }
 
 #[test]
