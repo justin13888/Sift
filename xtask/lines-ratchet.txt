@@ -24,14 +24,11 @@
 878 crates/foundation/sift-foundation/src/limits.rs
 817 crates/foundation/sift-observe/src/log.rs
 1365 crates/providers/sift-gmail/src/wire.rs
-1514 crates/providers/sift-gmail/tests/replay.rs
 804 crates/providers/sift-graph/src/adapter.rs
 1282 crates/providers/sift-graph/src/wire.rs
-1830 crates/providers/sift-graph/tests/replay.rs
 853 crates/providers/sift-http/src/lib.rs
 895 crates/providers/sift-jmap/src/adapter.rs
 1488 crates/providers/sift-jmap/src/wire.rs
-1488 crates/providers/sift-jmap/tests/replay.rs
 817 crates/providers/sift-provider/src/adapter.rs
 911 crates/providers/sift-provider/src/capability.rs
 1333 crates/storage/sift-crypto/src/page.rs
