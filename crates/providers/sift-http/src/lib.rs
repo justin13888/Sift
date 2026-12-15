@@ -288,15 +288,7 @@ impl Https {
             .and_then(|()| tls.flush())
             .map_err(|e| unanswered(&e, tls.conn.is_handshaking()))?;
 
-        // The hold replaces the I/O timeout for this answer only (#176). A zero hold is no
-        // hold: the socket would read it as "wait forever", which is not what anyone asked.
-        let held = held.filter(|hold| !hold.is_zero());
-        if let Some(hold) = held {
-            tls.sock
-                .inner
-                .set_read_timeout(Some(hold))
-                .map_err(|_| TransportError::Transient)?;
-        }
+        let held = hold_reads(&tls.sock.inner, held)?;
         let mut incoming = wire::Incoming::new(tls);
         let head = incoming.head().map_err(|e| unread(e, incoming.received))?;
         let framing = head.framing();
@@ -307,11 +299,9 @@ impl Https {
         let body = decode(&head, body, self.cap)?;
 
         if keep {
-            // Pooled only once its own timeout is back: the next request on it is an ordinary
-            // one, and a socket that could not be reset is not one to send it on.
-            self.connection = incoming.into_source().filter(|tls| {
-                held.is_none() || tls.sock.inner.set_read_timeout(Some(IO_TIMEOUT)).is_ok()
-            });
+            self.connection = incoming
+                .into_source()
+                .filter(|tls| release(&tls.sock.inner, held));
         }
         answer(head, body)
     }
@@ -417,6 +407,46 @@ impl Probe for TcpStream {
     fn peek(&self, buf: &mut [u8]) -> std::io::Result<usize> {
         Self::peek(self, buf)
     }
+}
+
+/// The one call a held answer makes on its socket, so the hold's set and restore are tested
+/// over a socket pair rather than a listening socket, as [`Probe`] is.
+trait Paced {
+    fn set_read_timeout(&self, timeout: Option<Duration>) -> std::io::Result<()>;
+}
+
+impl Paced for TcpStream {
+    fn set_read_timeout(&self, timeout: Option<Duration>) -> std::io::Result<()> {
+        Self::set_read_timeout(self, timeout)
+    }
+}
+
+/// Put a request's hold in place of the I/O timeout for its answer only (#176), and answer
+/// the hold now in force.
+///
+/// A zero hold is no hold: the socket would read it as "wait forever", which is not what
+/// anyone asked. A socket that will not take the hold is a transient failure, before anything
+/// is read — reading under the 30-second timeout would lose the stream every half minute.
+fn hold_reads(
+    socket: &impl Paced,
+    held: Option<Duration>,
+) -> Result<Option<Duration>, TransportError> {
+    let held = held.filter(|hold| !hold.is_zero());
+    if let Some(hold) = held {
+        socket
+            .set_read_timeout(Some(hold))
+            .map_err(|_| TransportError::Transient)?;
+    }
+    Ok(held)
+}
+
+/// Whether a connection whose answer was read under `held` may be pooled.
+///
+/// One read under the I/O timeout always may. One read under a hold may only once its own
+/// timeout is back: the next request on it is an ordinary one, and a socket that could not be
+/// reset is not one to send it on.
+fn release(socket: &impl Paced, held: Option<Duration>) -> bool {
+    held.is_none() || socket.set_read_timeout(Some(IO_TIMEOUT)).is_ok()
 }
 
 /// Whether an idle connection is still open and has nothing to say.

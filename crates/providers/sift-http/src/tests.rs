@@ -483,6 +483,73 @@ fn a_port_other_than_the_default_is_named_in_the_host_header() {
     );
 }
 
+/// A socket that records every read timeout it is given, and refuses them where told.
+#[derive(Default)]
+struct Timed {
+    set: core::cell::RefCell<Vec<Option<Duration>>>,
+    refusing: bool,
+}
+
+impl Paced for Timed {
+    fn set_read_timeout(&self, timeout: Option<Duration>) -> std::io::Result<()> {
+        if self.refusing {
+            return Err(std::io::ErrorKind::InvalidInput.into());
+        }
+        self.set.borrow_mut().push(timeout);
+        Ok(())
+    }
+}
+
+#[test]
+fn a_held_answer_is_read_under_its_hold_and_pooled_only_with_the_io_timeout_back() {
+    // #176: the stream's answer is withheld for up to its hold, never cut at 30 seconds.
+    let socket = Timed::default();
+    let hold = Duration::from_secs(29 * 60);
+    assert_eq!(hold_reads(&socket, Some(hold)), Ok(Some(hold)));
+    assert_eq!(*socket.set.borrow(), [Some(hold)]);
+    assert!(release(&socket, Some(hold)));
+    assert_eq!(
+        *socket.set.borrow(),
+        [Some(hold), Some(IO_TIMEOUT)],
+        "pooled with the hold still on it, so the next ordinary read could wait half an hour"
+    );
+}
+
+#[test]
+fn an_unheld_answer_leaves_the_socket_alone() {
+    let socket = Timed::default();
+    assert_eq!(hold_reads(&socket, None), Ok(None));
+    assert!(release(&socket, None));
+    assert!(socket.set.borrow().is_empty());
+}
+
+#[test]
+fn a_zero_hold_is_no_hold_rather_than_an_unbounded_wait() {
+    let socket = Timed::default();
+    assert_eq!(hold_reads(&socket, Some(Duration::ZERO)), Ok(None));
+    assert!(socket.set.borrow().is_empty());
+}
+
+#[test]
+fn a_socket_that_will_not_take_or_give_back_the_hold_is_not_used() {
+    let socket = Timed {
+        refusing: true,
+        ..Timed::default()
+    };
+    let hold = Duration::from_secs(60);
+    assert_eq!(
+        hold_reads(&socket, Some(hold)),
+        Err(TransportError::Transient),
+        "read under the I/O timeout, the stream would be lost every half minute"
+    );
+    assert!(
+        !release(&socket, Some(hold)),
+        "a socket still under its hold was pooled for an ordinary request"
+    );
+    // With no hold there is nothing to restore, so a socket's refusal is not asked.
+    assert!(release(&socket, None));
+}
+
 #[test]
 fn the_default_ceiling_is_the_registered_limit() {
     // A number that drifts from docs/limits.md is the drift the register exists to stop.
