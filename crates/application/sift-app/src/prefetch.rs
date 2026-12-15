@@ -16,7 +16,9 @@
 //!
 //! A throttle, a transport failure or a refused credential stops the run at once: the next
 //! sync is the retry, on the schedule that already exists. A failure that is about one message
-//! skips that message. At most [`L38_PREFETCH_BODIES_PER_SYNC`] are fetched per run.
+//! skips that message. At most [`L38_PREFETCH_BODIES_PER_SYNC`] are fetched per run, and only
+//! of mail received within [`L39_PREFETCH_RECENCY`], so once that is cached runs stop beginning
+//! rather than walking an unread backlog a poll at a time (#287).
 //!
 //! # What is kept
 //!
@@ -47,7 +49,7 @@
 //! flight.
 
 use sift_foundation::identity::{AccountId, LocalId};
-use sift_foundation::limits::L38_PREFETCH_BODIES_PER_SYNC;
+use sift_foundation::limits::{L38_PREFETCH_BODIES_PER_SYNC, L39_PREFETCH_RECENCY};
 use sift_mime::select::PartDescriptor;
 use sift_observe::log::{Event, Value, Word};
 use sift_provider::adapter::{Failure, RemoteMessageId, SpecialUse};
@@ -297,12 +299,14 @@ impl App {
         None
     }
 
-    /// Up to L-38 of the account's newest unread inbox messages whose bodies are not cached,
-    /// newest first, with their remote identifiers.
+    /// Up to L-38 of the account's newest unread inbox messages received within L-39 whose
+    /// bodies are not cached, newest first, with their remote identifiers.
     ///
     /// A message a queued intent names is left out: the intent — a read, a move — is about to
-    /// make it something prefetch would not choose.
+    /// make it something prefetch would not choose. One older than L-39 is left out too, so
+    /// that once recent mail is cached there is nothing and the run does not begin (#287).
     fn prefetch_candidates(&mut self, id: AccountId) -> Vec<Candidate> {
+        let now = self.clock.wall_millis();
         let Some(account) = self.by_id(id) else {
             return Vec::new();
         };
@@ -315,6 +319,8 @@ impl App {
             .collect();
         let cap = usize::try_from(L38_PREFETCH_BODIES_PER_SYNC).unwrap_or(usize::MAX);
         let limit = i64::try_from(cap.saturating_add(queued.len())).unwrap_or(i64::MAX);
+        let window = u64::try_from(L39_PREFETCH_RECENCY.as_millis()).unwrap_or(u64::MAX);
+        let since = i64::try_from(now.saturating_sub(window)).unwrap_or(i64::MAX);
         let Ok(mut stmt) = account.store.store.prepare(
             "SELECT m.id, m.remote_id,
                     NOT EXISTS (SELECT 1 FROM authentication_result a WHERE a.message_id = m.id)
@@ -324,6 +330,7 @@ impl App {
                AND EXISTS (SELECT 1 FROM message_location l JOIN folder f ON f.id = l.folder_id
                            WHERE l.message_id = m.id AND f.special_use = ?2)
                AND NOT EXISTS (SELECT 1 FROM body_cache b WHERE b.message_id = m.id)
+               AND m.received_at_millis >= ?4
              ORDER BY m.received_at_millis DESC
              LIMIT ?3",
         ) else {
@@ -331,7 +338,7 @@ impl App {
         };
         let inbox = sift_sync::ingest::special_use_name(SpecialUse::Inbox);
         let Ok(rows) = stmt.query_map(
-            rusqlite::params![sift_store::flags::READ, inbox, limit],
+            rusqlite::params![sift_store::flags::READ, inbox, limit, since],
             |r| {
                 Ok((
                     r.get::<_, Vec<u8>>(0)?,
