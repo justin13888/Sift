@@ -89,11 +89,12 @@ impl wire::Adapter for Fake {
 }
 
 /// An account whose inbox holds `n` unread messages with remote identifiers, newest last,
-/// on an unmetered network.
+/// on an unmetered network, received a second apart and ending a second ago — inside L-39.
 fn inbox(n: u64) -> (App, Vec<LocalId>) {
     let mut app = App::new();
     app.add_account("mail", "rich").expect("add");
     app.set_network_tier(Tier::Unrestricted);
+    let now = app.clock.wall_millis();
     let inbox = sift_sync::ingest::special_use_name(SpecialUse::Inbox);
     let account = app.account("mail").expect("open");
     account
@@ -108,7 +109,8 @@ fn inbox(n: u64) -> (App, Vec<LocalId>) {
     let ids: Vec<LocalId> = (1..=n)
         .map(|i| {
             let id = LocalId::from_u128(u128::from(i));
-            crate::insert_message(account, id, "unread", i * 1_000).expect("insert");
+            crate::insert_message(account, id, "unread", now - (n + 1 - i) * 1_000)
+                .expect("insert");
             account
                 .store
                 .store
@@ -336,6 +338,44 @@ fn a_body_already_cached_read_or_queued_is_not_fetched() {
     );
 }
 
+/// #287 — unread mail older than L-39 is not a candidate, so once the recent mail is cached
+/// a run finds nothing and does not begin, however large the unread backlog behind it.
+#[test]
+fn mail_older_than_l39_is_not_prefetched_and_a_cached_window_settles_at_nothing() {
+    let (mut app, ids) = inbox(4);
+    let now = app.clock.wall_millis();
+    let window = u64::try_from(L39_PREFETCH_RECENCY.as_millis()).expect("fits");
+    let account = app.account("mail").expect("open");
+    // The two oldest moved to just past the window, the third to just inside it.
+    for (id, at) in [
+        (ids[0], now - window - 60_000),
+        (ids[1], now - window - 1_000),
+        (ids[2], now - window + 60_000),
+    ] {
+        account
+            .store
+            .store
+            .execute(
+                "UPDATE message SET received_at_millis = ?2 WHERE id = ?1",
+                rusqlite::params![id.to_bytes().to_vec(), i64::try_from(at).expect("fits")],
+            )
+            .expect("received");
+    }
+
+    let (ran, fetched) = run(&mut app, usize::MAX);
+    assert_eq!(ran.expect("it ran").stopped, Stopped::Done);
+    assert_eq!(fetched, 2, "only the two inside the window");
+    let kept: Vec<LocalId> = cached(&mut app).iter().map(|(m, _)| *m).collect();
+    let mut recent = vec![ids[2], ids[3]];
+    recent.sort();
+    assert_eq!(kept, recent);
+
+    // The window is cached: the next sync's prefetch does not begin, and asks for nothing.
+    let (ran, fetched) = run(&mut app, usize::MAX);
+    assert_eq!(ran, None, "a run began with nothing recent left to fetch");
+    assert_eq!(fetched, 0);
+}
+
 #[test]
 fn a_throttle_stops_the_run_at_once() {
     let (mut app, _) = inbox(10);
@@ -388,6 +428,19 @@ fn the_log_line_names_counts_and_a_reason_and_nothing_else() {
     assert!(line.contains("stopped=throttled"), "{line}");
 }
 
+/// The system clock's monotonic time, with the wall clock pinned to `.0` — the recorded
+/// corpus was received long before today, which L-39 would leave out.
+struct Pinned(u64);
+
+impl sift_scheduler::clock::Clock for Pinned {
+    fn monotonic(&self) -> sift_scheduler::clock::Monotonic {
+        sift_scheduler::clock::SystemClock.monotonic()
+    }
+    fn wall_millis(&self) -> u64 {
+        self.0
+    }
+}
+
 /// Through a sync: the replayed corpus's unread inbox is prefetched where the tier allows,
 /// and not where it does not.
 #[test]
@@ -396,8 +449,20 @@ fn a_sync_prefetches_only_where_the_tier_allows() {
     app.add_replayed_account("mail").expect("added");
     app.sync("mail", 5).expect("sync");
     assert!(cached(&mut app).is_empty(), "Conservative prefetched");
+    // As though the sync ran the moment the corpus's newest message arrived.
+    let newest: i64 = app
+        .account("mail")
+        .expect("open")
+        .store
+        .store
+        .query_row("SELECT MAX(received_at_millis) FROM message", [], |r| {
+            r.get(0)
+        })
+        .expect("newest");
 
-    let mut app = App::new();
+    let mut app = App::with_clock(Box::new(Pinned(
+        u64::try_from(newest).expect("after the epoch"),
+    )));
     app.set_network_tier(Tier::Unrestricted);
     app.add_replayed_account("mail").expect("added");
     app.sync("mail", 5).expect("sync");

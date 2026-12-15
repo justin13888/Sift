@@ -1,6 +1,6 @@
 //! Every numeric bound Sift enforces at runtime, in one place.
 //!
-//! Owns L-1 through L-38. See `docs/limits.md`.
+//! Owns L-1 through L-39. See `docs/limits.md`.
 //!
 //! # Why this is a register rather than a scattered set of constants
 //!
@@ -329,6 +329,17 @@ pub const L37_UNREACHABLE_AFTER: u64 = 2;
 /// a fill. What is beyond it is not queued: the next sync's prefetch reaches it, if it is still
 /// unread and still uncached. A hypothesis, like every number here.
 pub const L38_PREFETCH_BODIES_PER_SYNC: u64 = 25;
+
+/// L-39 · Age beyond which a message is no longer a candidate for D-73's opportunistic
+/// prefetch.
+///
+/// Counted from the message's received time back from now. L-38 bounds one run; this bounds
+/// what all of them together reach, so once the unread inbox mail inside the window is cached
+/// a run finds nothing and does not begin, rather than walking an unread backlog L-38 bodies
+/// per poll until the cache budget or the memory governor stops it (#287). A week, so a
+/// morning's or a weekend's mail is ready to read before the trip, and a backlog left unread
+/// for longer is fetched when somebody opens it. A hypothesis, like every number here.
+pub const L39_PREFETCH_RECENCY: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 
 /// L-34 · Age beyond which a line of the local diagnostic log is deleted — NFR-55.
 ///
@@ -668,6 +679,12 @@ pub const ALL: &[Limit] = &[
         magnitude: Count(L38_PREFETCH_BODIES_PER_SYNC),
         bounds: "bodies opportunistic prefetch fetches after one sync of one account",
         consequence: Capacity,
+    },
+    Limit {
+        id: "L-39",
+        magnitude: Time(L39_PREFETCH_RECENCY),
+        bounds: "age beyond which a message is no longer a candidate for opportunistic prefetch",
+        consequence: Deadline,
     },
     Limit {
         id: "L-34",

@@ -440,8 +440,9 @@ alternative was to have downloaded their mail on cellular to prepare for it.
 
 **Amended — what opportunistic prefetch is.** The "plus" above was a direction with no shape, and it now
 has one. **After a sync whose walk succeeded, while that sync still holds the account**, Sift fetches the
-bodies of the account's newest unread inbox messages that are not already cached — at most
-[L-38](../limits.md) per sync, newest first, leaving out any message a queued intent names. It fetches
+bodies of the account's newest unread inbox messages that are not already cached and were received within
+[L-39](../limits.md) of now — at most [L-38](../limits.md) per sync, newest first, leaving out any message
+a queued intent names. It fetches
 **exactly what an open would**: the structure and the one part stage 2 chooses, through the same fetch path,
 never an attachment. It runs only in the **Unrestricted** tier, which is [NFR-32](../runtime/network-conditions.md)
 read as a gate rather than restated; only while the memory governor holds no shed tier, because prefetch is
@@ -463,6 +464,12 @@ application let go of on either side ([D-122](../architecture/lifecycle.md)), L-
 the account stays held for it, and an open queued behind the run (D-122 as amended by #258) is served
 before the next prefetch fetch, through the conversation the run already has — so it waits for the one
 fetch in flight, never for the run.
+
+**Amended (#287) — prefetch settles.** L-38 bounds one run and nothing bounded what the runs reach
+together: each sync took the next L-38 uncached unread bodies, so a large unread backlog was fetched
+continuously, a poll at a time, until the cache's mark or the governor stopped it. L-39's recency window is
+that bound. Once the unread mail inside it is cached a run finds nothing and does not begin, and an older
+unread message is fetched the way every uncached body is, when somebody opens it.
 
 **This does not reintroduce a floor.** L-38 bounds a sync's prefetch rather than promising a corpus; a
 cache at its mark, a metered network or a pressured machine prefetches nothing, and the state a person sees
