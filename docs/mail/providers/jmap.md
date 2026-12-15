@@ -20,7 +20,7 @@ rather than being derived from an awkward case and generalized upward.
 | Thread operations | native |
 | Junk reporting | native report — the standard junk and not-junk keywords |
 | Delta mechanism | changes query |
-| Push mechanism | **poll only, until the event stream is built** — see below (D-123) |
+| Push mechanism | **event stream**, held beside the poll — see below (D-123) |
 | ID stability | stable globally |
 | Server search | filter conditions in the query, negotiated per server |
 | Maximum batch size | **read from the session** — the smaller of the per-call get and set limits the server states; unknown, and planned conservatively per [Q-9](../../open-questions.md), only until the session has been read |
@@ -33,10 +33,15 @@ A first-class changes mechanism, plus a changes query for filtered views, resuma
 identifier. Push is a long-polled event stream that needs no publicly reachable endpoint — the only
 provider of the four where push is both good and practical.
 
-**The adapter polls until that stream is built** (D-123). Nothing above the adapters listens for a
-change notification yet, so the declared push mechanism is the one that is built — poll only — rather
-than the one the protocol offers. The stream is a follow-up; when it lands, this row and D-123 change
-together.
+**The stream is held as a doorbell, beside the poll** (D-123). It is asked for at the address the
+session names — on the account's own origin, or not at all — for mail changes only, **closing after the
+first change and with no keep-alive**: the transport reads an answer whole, and a keep-alive is a socket
+wake that NFR-11 counts. Held for at most L-40, it answers whether a change was reported and never what
+changed; a ring arms the account's ordinary delta on the scheduler's wheel, and the delta below is what
+applies it. The stream is held on a connection of its own, so a sync never waits behind it, and the
+[scheduling](../../runtime/scheduling.md) document says when it is held and how often. **The poll carries
+on beside it**, so a stream the network dropped, one the server refused, and one never held all cost the
+latency push exists to save and never mail. A session that names no stream is polled.
 
 The account's state is taken in the same request as, and before, the first page of a folder's walk;
 each later page is anchored on the identifier of the last message the one before it listed, never on a

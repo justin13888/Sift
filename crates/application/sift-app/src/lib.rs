@@ -41,6 +41,7 @@ mod announce;
 mod network;
 mod open_account;
 mod pressure;
+mod push;
 mod schedule;
 mod selection;
 mod sync;
@@ -51,6 +52,7 @@ pub use open_account::{
     AccessRefusal, Live, Locked, OpenAccount, OutOfReach, PROVIDER_KIND, REPLAYED_KIND, Remote,
     insert_message, list_messages,
 };
+pub use push::{Opening, Rang};
 pub use released::{Completion, Exchanged, Forgetting, PasswordChange};
 pub use schedule::{Due, TickReport};
 pub use selection::takes_password;
@@ -237,6 +239,9 @@ pub struct App {
     clock: Box<dyn sift_scheduler::clock::Clock>,
     /// What `arm_periodic` armed last time, so it can take it back rather than adding to it.
     armed: Vec<sift_scheduler::wheel::TimerId>,
+    /// #176's change streams: which accounts hold one, when each was last opened, and which
+    /// servers have none to offer. A ring arms a sync on `wheel`; nothing here is a timer.
+    streams: push::Streams,
     /// D-93's governor. **One serialized owner of "the current tier"**, so a critical signal
     /// arriving mid-L2 supersedes rather than interleaving.
     governor: sift_governor::Governor,
@@ -437,6 +442,7 @@ impl App {
             wheel: sift_scheduler::wheel::Wheel::new(sift_foundation::limits::L31_WHEEL_SLACK),
             clock,
             armed: Vec::new(),
+            streams: push::Streams::default(),
             governor: sift_governor::Governor::new(),
             last_pressure_at: None,
             last_pressure: sift_governor::Pressure::Normal,

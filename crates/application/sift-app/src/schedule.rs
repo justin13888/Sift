@@ -110,6 +110,11 @@ impl App {
                 }
             })
             .collect();
+        // A ring's sync (#176) landing in the same window as the poll is one sync, not two:
+        // the second would walk a delta the first has just emptied.
+        let mut due = due;
+        let mut seen = std::collections::BTreeSet::new();
+        due.retain(|d| seen.insert(*d));
         // **The wheel is the governor's clock.** The platform's pressure source is
         // edge-triggered, so once the machine is calm nothing signals again — and the
         // hysteresis releases one tier per call. Re-ticking here against the last level the
@@ -139,7 +144,7 @@ impl App {
 /// By identity rather than by label, because the work may run after the account it names was
 /// renamed or removed, and an identity is the one thing that cannot come to mean a different
 /// account in the meantime.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Due {
     Sync(AccountId),
     Flush(AccountId),

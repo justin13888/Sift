@@ -19,6 +19,21 @@ loops are prohibited.** This is a code-review rule.
 **Push over poll, except on cellular.** Where a provider offers practical push it MUST be preferred. The
 exception inverts on cellular links and is described in [network conditions](network-conditions.md).
 
+**A stream rings the wheel; it is not a loop of its own** (#176). Where a provider declares an event
+stream, the account's stream is opened only from a wheel fire, after its work, and held **once**: it
+blocks on the server's answer, taking no wakeups, until a change is reported or L-40 runs out. A ring
+arms the account's ordinary sync on the wheel, now, and the platform timer is brought forward to it; the
+next fire decides whether to hold the stream again. **The poll is armed regardless**, so a stream is an
+improvement in latency and never the only way mail arrives. An account's stream is opened at most once
+per L-30, so a server that rings at once on every hold costs at most one extra sync a minute; one that
+ends in under L-30 without a change is a failure, and each in a row doubles the wait before the next
+opening to L-24's cap, never shorter than a delay the provider stated (D-87); one the server settles it
+does not offer is not opened again that run. Nothing is opened with no path, where the tier does not
+prefer push, for a paused account, or past L-23 once every account's own conversation and one for
+on-demand work are counted. **A held stream is not torn down on a path change or a pause**: it ends by
+its own hold, and a ring for a paused account arms nothing. That is a known gap against NFR-33, recorded
+in [network conditions](network-conditions.md) and tracked as #327.
+
 **Connection budget.** Five accounts watching three folders each is fifteen sockets and fifteen
 keepalive timers; the bound is L-23 in [limits](../limits.md). Sift MUST prefer mechanisms that
 watch many mailboxes over one connection where the provider offers them; otherwise it watches only

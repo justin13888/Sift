@@ -152,6 +152,12 @@ pub struct Session {
     pub api: String,
     /// The download template, as a path on the origin.
     pub download: String,
+    /// The event-source template, as a path on the origin — the change stream #176 holds.
+    ///
+    /// `None` where the session names none, or names one on another origin: the stream is an
+    /// improvement on polling and never a condition of reaching the account, so a session
+    /// whose stream cannot be used is still a session, and is polled.
+    pub event_source: Option<String>,
     /// The account mail is read from.
     pub account: String,
     /// The session's own state, which every API answer echoes. A change means the session
@@ -174,6 +180,7 @@ impl core::fmt::Debug for Session {
         f.debug_struct("Session")
             .field("api", &self.api)
             .field("download", &self.download)
+            .field("event_source", &self.event_source)
             .field("account", &self.account)
             .field("state", &self.state)
             .field("max_objects_in_get", &self.max_objects_in_get)
@@ -215,6 +222,7 @@ pub fn parse_session(origin: &Origin, body: &[u8]) -> Result<Session, Refusal> {
     let download = origin
         .path_of(url("downloadUrl").ok_or(Refusal::Malformed("the session names no download"))?)
         .ok_or(Refusal::CrossOrigin("the session's download address"))?;
+    let event_source = url("eventSourceUrl").and_then(|u| origin.path_of(u));
     let core = &capabilities[CORE];
     let limit = |key: &str, default: u32| {
         core.get(key)
@@ -226,6 +234,7 @@ pub fn parse_session(origin: &Origin, body: &[u8]) -> Result<Session, Refusal> {
     Ok(Session {
         api,
         download,
+        event_source,
         account,
         state: url("state").unwrap_or_default().to_owned(),
         max_objects_in_get: limit("maxObjectsInGet", CONSERVATIVE_OBJECTS),

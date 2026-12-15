@@ -72,6 +72,21 @@ fn a_pooled_connection_that_lost_a_read_is_redialled_and_one_that_lost_a_write_i
     assert!(!redial(&read, &TransportError::ServerError { status: 502 }));
 }
 
+#[test]
+fn a_held_answer_that_ran_out_its_hold_is_not_redialled() {
+    // #176: a change stream that said nothing for the whole hold is not held again on a fresh
+    // connection — that would double the hold. A pooled connection already closed is still
+    // the pool's failure, and is redialled.
+    let held = Request::new("GET", "/events").held(core::time::Duration::from_secs(60));
+    assert!(!redial(&held, &TransportError::Unknown(Stage::FirstByte)));
+    assert!(!redial(&held, &TransportError::Unknown(Stage::Answer)));
+    assert!(redial(&held, &TransportError::Unknown(Stage::Reset)));
+    // An ordinary read is redialled after either.
+    let read = Request::new("GET", "/x");
+    assert!(redial(&read, &TransportError::Unknown(Stage::FirstByte)));
+    assert!(redial(&read, &TransportError::Unknown(Stage::Answer)));
+}
+
 /// Drive [`reissuing`] with a pooled connection that loses its exchange as `lost`, and a fresh
 /// one that answers as `fresh`; return the outcome and every step taken, in order.
 fn reissue(
@@ -341,6 +356,7 @@ fn a_provider_exchange_is_held_to_the_same_rule() {
         headers: vec![],
         body: b"",
         replayable: false,
+        held: None,
     });
     assert!(
         matches!(got, Err(TransportError::Inadmissible(_))),
@@ -465,6 +481,73 @@ fn a_port_other_than_the_default_is_named_in_the_host_header() {
         Https::to_named_server("fd00::1", 8443).unwrap().authority(),
         "[fd00::1]:8443"
     );
+}
+
+/// A socket that records every read timeout it is given, and refuses them where told.
+#[derive(Default)]
+struct Timed {
+    set: core::cell::RefCell<Vec<Option<Duration>>>,
+    refusing: bool,
+}
+
+impl Paced for Timed {
+    fn set_read_timeout(&self, timeout: Option<Duration>) -> std::io::Result<()> {
+        if self.refusing {
+            return Err(std::io::ErrorKind::InvalidInput.into());
+        }
+        self.set.borrow_mut().push(timeout);
+        Ok(())
+    }
+}
+
+#[test]
+fn a_held_answer_is_read_under_its_hold_and_pooled_only_with_the_io_timeout_back() {
+    // #176: the stream's answer is withheld for up to its hold, never cut at 30 seconds.
+    let socket = Timed::default();
+    let hold = Duration::from_secs(29 * 60);
+    assert_eq!(hold_reads(&socket, Some(hold)), Ok(Some(hold)));
+    assert_eq!(*socket.set.borrow(), [Some(hold)]);
+    assert!(release(&socket, Some(hold)));
+    assert_eq!(
+        *socket.set.borrow(),
+        [Some(hold), Some(IO_TIMEOUT)],
+        "pooled with the hold still on it, so the next ordinary read could wait half an hour"
+    );
+}
+
+#[test]
+fn an_unheld_answer_leaves_the_socket_alone() {
+    let socket = Timed::default();
+    assert_eq!(hold_reads(&socket, None), Ok(None));
+    assert!(release(&socket, None));
+    assert!(socket.set.borrow().is_empty());
+}
+
+#[test]
+fn a_zero_hold_is_no_hold_rather_than_an_unbounded_wait() {
+    let socket = Timed::default();
+    assert_eq!(hold_reads(&socket, Some(Duration::ZERO)), Ok(None));
+    assert!(socket.set.borrow().is_empty());
+}
+
+#[test]
+fn a_socket_that_will_not_take_or_give_back_the_hold_is_not_used() {
+    let socket = Timed {
+        refusing: true,
+        ..Timed::default()
+    };
+    let hold = Duration::from_secs(60);
+    assert_eq!(
+        hold_reads(&socket, Some(hold)),
+        Err(TransportError::Transient),
+        "read under the I/O timeout, the stream would be lost every half minute"
+    );
+    assert!(
+        !release(&socket, Some(hold)),
+        "a socket still under its hold was pooled for an ordinary request"
+    );
+    // With no hold there is nothing to restore, so a socket's refusal is not asked.
+    assert!(release(&socket, None));
 }
 
 #[test]

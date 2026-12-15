@@ -34,7 +34,10 @@ pub(super) fn run_tick(layer: &Layer) {
 }
 
 /// Work the worker was handed.
-pub(super) fn run_job(layer: &Layer, job: crate::layer::Job) {
+///
+/// The layer is the shared handle, so a wheel fire can hand a change stream's thread a weak one
+/// of its own (#176).
+pub(super) fn run_job(layer: &std::sync::Arc<Layer>, job: crate::layer::Job) {
     use sift_subsystem::Subsystem;
     match job {
         // D-24: a job's allocations are the subsystem's that owns the work, the same tags the
@@ -93,7 +96,7 @@ pub(super) fn run_job(layer: &Layer, job: crate::layer::Job) {
 /// there would be no second signal to recover from. It re-arms even where the work failed,
 /// for the same reason: an account that could not be reached this minute is exactly the one
 /// that must be tried next minute.
-fn fire(layer: &Layer) {
+fn fire(layer: &std::sync::Arc<Layer>) {
     // **Re-armed on every exit, including the ones that did no work.** Nothing else arms the
     // timer once the process is running, so an early return that skipped the re-arm would end
     // periodic work for the life of the layer.
@@ -139,9 +142,82 @@ fn fire(layer: &Layer) {
     // can recompute: "delivered and unread at that moment" is a fact about this fire. Held for
     // the hop below, which is where D-48 lets a host callback be called.
     hold_new_mail(layer, report.new_mail);
+    // #176: the change streams this fire may hold, after its work — so an account's first
+    // stream follows its first sync, and a stream that rang is held again only from a fire.
+    open_streams(layer);
     // **Only the completion hops.** The delivery is computed and handed over on the shell's
     // loop, which is where D-48 requires every callback to arrive — never from here.
     complete(layer);
+}
+
+/// Hold each change stream the application says to open, each on a thread of its own — #176.
+///
+/// **A thread per held stream, and why that is not a sleep loop.** The hold is one blocking
+/// read that the server answers when something changes, up to L-40: the thread takes no
+/// wakeups while it waits, and it does one hold and ends. What happens next is the wheel's — a
+/// ring arms the account's sync there, and only a later fire opens the stream again. The
+/// application bounds how many are out at once (L-23) and how often each is opened (L-30).
+///
+/// The thread holds the layer **weakly**, as the worker does: a stream held for half an hour
+/// must not keep a layer the shell has shut down alive, and its outcome then has nowhere to go.
+/// A thread that cannot be started is handed back as a hold that did not happen, so the
+/// account is not left marked as holding one.
+fn open_streams(layer: &std::sync::Arc<Layer>) {
+    let openings = match layer.session.lock() {
+        Ok(mut session) => session.app_mut().streams_to_open(),
+        Err(_) => return,
+    };
+    for opening in openings {
+        let account = opening.account();
+        let spawned = hold_on_thread(
+            std::sync::Arc::downgrade(layer),
+            account,
+            move || opening.hold(),
+            stream_ended,
+        );
+        if spawned.is_err() {
+            stream_ended(layer, sift_app::Rang::not_held(account));
+        }
+    }
+}
+
+/// Run one `hold` on a thread of its own, and hand what it came to to `ended` — if `target`
+/// is still alive by then.
+///
+/// **A hold that panics is handed back as one that did not happen.** The thread is not the
+/// worker, whose jobs are caught; an unwind that ended it here would skip `ended`, and the
+/// account would stay marked as holding a stream for the rest of the run — never holding one
+/// again, and keeping one of L-23's places.
+pub(super) fn hold_on_thread<T: Send + Sync + 'static>(
+    target: std::sync::Weak<T>,
+    account: sift_foundation::identity::AccountId,
+    hold: impl FnOnce() -> sift_app::Rang + Send + 'static,
+    ended: fn(&T, sift_app::Rang),
+) -> std::io::Result<std::thread::JoinHandle<()>> {
+    std::thread::Builder::new()
+        .name("sift-stream".to_owned())
+        .spawn(move || {
+            use sift_subsystem::Subsystem;
+            let rang = sift_alloc::tagged(Subsystem::Adapters, || {
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(hold))
+                    .unwrap_or_else(|_| sift_app::Rang::not_held(account))
+            });
+            if let Some(target) = target.upgrade() {
+                ended(&target, rang);
+            }
+        })
+}
+
+/// A stream's hold came back: record it, and where it rang, bring the platform timer forward
+/// to the sync it armed — as a read dwell does (#261).
+fn stream_ended(layer: &Layer, rang: sift_app::Rang) {
+    let armed = match layer.session.lock() {
+        Ok(mut session) => session.app_mut().stream_ended(rang),
+        Err(_) => return,
+    };
+    if armed {
+        layer.while_live(|| crate::layer::hasten_timer(layer));
+    }
 }
 
 /// One account's sync, on the worker, then the completion hopped to the shell's loop.

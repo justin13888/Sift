@@ -140,9 +140,18 @@ pub trait Adapter {
     /// issued — always, including through batching and retry.
     fn apply(&self, batch: &[WireMutation]) -> Result<Vec<MutationOutcome>, Self::Error>;
 
-    /// 6. Expose a change-notification stream.
+    /// 6. Hold the change-notification stream once.
     ///
     /// A doorbell. It says something changed; it never says what.
+    ///
+    /// **One hold, blocking.** It returns `Ok(())` when the provider reports a change, and an
+    /// error when the stream could not be held or ended without reporting one — the hold
+    /// running out among them. Nothing is retried here: the caller decides when to hold it
+    /// again, on the scheduler, and polls meanwhile (#176).
+    ///
+    /// Called only where [`Capabilities::push`](crate::capability::Capabilities) declares a
+    /// stream, and only on an adapter lent to nothing else: it blocks for as long as the
+    /// provider withholds its answer, and a sync waiting behind it would be a stalled account.
     fn watch(&self, folders: &[RemoteFolderId]) -> Result<(), Self::Error>;
 
     /// 7. Answer a server-side search — FR-21.

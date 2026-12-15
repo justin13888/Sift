@@ -15,6 +15,7 @@ use crate::wire::{self, Answers, Mailbox, Origin, Refusal, Session};
 
 mod cursor;
 mod error;
+mod watch;
 
 pub use cursor::Position;
 pub use error::JmapError;
@@ -669,13 +670,11 @@ impl<T: Transport> Adapter for Jmap<T> {
             .collect())
     }
 
-    /// **Polling only, for now.** The protocol has an event stream that needs no publicly
-    /// reachable endpoint, and #176 builds it; until then the declared table says `PollOnly`,
-    /// nothing above this calls it, and it refuses rather than quietly watching nothing.
+    /// One hold of the session's event stream, which needs no publicly reachable endpoint
+    /// (#176). Account-wide, so `folders` narrows nothing: the delta that follows a ring reads
+    /// the watched folders, and the stream only says when.
     fn watch(&self, _folders: &[RemoteFolderId]) -> Result<(), Self::Error> {
-        Err(JmapError::Unsupported(
-            "change notification is not built for this provider yet",
-        ))
+        self.hold_stream()
     }
 
     /// FR-21: one `Email/query`, identifiers only.

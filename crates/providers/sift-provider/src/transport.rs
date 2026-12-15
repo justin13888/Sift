@@ -62,6 +62,15 @@ pub struct Request<'a> {
     /// transport does not. Kept beside the exchange, not in it: it is not part of what a
     /// fixture is keyed on.
     pub replayable: bool,
+    /// How long the far end may withhold its answer, where the caller expects it to: a
+    /// long-polled change stream answers only when something changes (#176).
+    ///
+    /// `None` is every other request, which the transport waits for under its own short I/O
+    /// timeout. `Some` replaces that wait for this exchange's answer only, and an answer the
+    /// far end withheld past it is lost as any unanswered read is — the hold running out, and
+    /// **not redialled**: a stream that said nothing for the whole hold has nothing to say on a
+    /// second connection either.
+    pub held: Option<core::time::Duration>,
 }
 
 impl<'a> Request<'a> {
@@ -72,7 +81,16 @@ impl<'a> Request<'a> {
             headers: Vec::new(),
             body: &[],
             replayable: false,
+            held: None,
         }
+    }
+
+    /// Declare that the far end may withhold its answer for up to `hold`, as the `held` field
+    /// says.
+    #[must_use]
+    pub const fn held(mut self, hold: core::time::Duration) -> Self {
+        self.held = Some(hold);
+        self
     }
 
     /// Declare whether this request changes nothing on the server, as the `replayable` field
@@ -299,6 +317,12 @@ pub struct Replay {
     /// The transport sends a lost read once more and never a lost write (NFR-17, #284); which
     /// one a request is, is the adapter's declaration, and only this can check it.
     pub reissuable: Vec<bool>,
+    /// How long each performed request let the far end withhold its answer, in step with
+    /// `performed` — [`Request::held`].
+    ///
+    /// A change stream held under the transport's short timeout would be lost every half
+    /// minute, so whether the adapter declared its hold is a claim about the request (#176).
+    pub held: Vec<Option<core::time::Duration>>,
     /// Deliberate failures, keyed by how many times the exchange has been seen.
     faults: BTreeMap<(Exchange, usize), TransportError>,
     /// How many times each exchange has been performed.
@@ -309,7 +333,7 @@ pub struct Replay {
     /// loudly and gets no entry, so it is bounded by the corpus rather than by how long the
     /// replay runs or what it is asked for.
     seen: BTreeMap<Exchange, usize>,
-    /// Whether `performed`, `headers`, `bodies` and `reissuable` are kept.
+    /// Whether `performed`, `headers`, `bodies`, `reissuable` and `held` are kept.
     ///
     /// A test asserts on them, so they are kept by default. A replay handed to the
     /// application as a recorded account is boxed behind an adapter where nothing can read
@@ -420,6 +444,7 @@ impl Transport for Replay {
             self.headers.push(request.headers.clone());
             self.bodies.push(request.body.to_vec());
             self.reissuable.push(request.may_be_reissued());
+            self.held.push(request.held);
         }
 
         if let Some(fault) = self.faults.get(&(exchange.clone(), seen)) {

@@ -79,14 +79,73 @@ fn a_user_name_basic_authentication_cannot_carry_is_refused_before_anything_is_s
     assert!(asked(&j).is_empty());
 }
 
+/// The recorded session's change stream, as the adapter asks for it (#176).
+const STREAM: &str = "/jmap/eventsource/?types=Email&closeafter=state&ping=0";
+
 #[test]
-fn asking_for_a_doorbell_refuses_rather_than_quietly_succeeding() {
-    let j = jmap(account(&[]));
-    assert!(matches!(
-        j.watch(&[inbox()]),
-        Err(JmapError::Unsupported(_))
-    ));
-    assert!(asked(&j).is_empty());
+fn the_doorbell_holds_the_session_s_stream_and_rings_on_a_change() {
+    let mut r = discovered();
+    r.on(
+        "GET",
+        STREAM,
+        b"event: state\ndata: {\"@type\":\"StateChange\",\"changed\":{}}\n\n",
+    );
+    let j = jmap(r);
+    assert_eq!(j.watch(&[inbox()]), Ok(()));
+    let t = j.transport();
+    let at =
+        t.0.performed
+            .iter()
+            .position(|e| e.target == STREAM)
+            .unwrap();
+    // Held for L-40 rather than the transport's short timeout, and asked for as a stream.
+    assert_eq!(t.0.held[at], Some(sift_foundation::limits::L40_STREAM_HOLD));
+    assert_eq!(t.0.header_of(at, "accept"), Some("text/event-stream"));
+    assert!(t.0.header_of(at, "authorization").is_some());
+}
+
+#[test]
+fn a_stream_that_ends_without_a_change_or_is_refused_does_not_ring() {
+    // Ended with only a keep-alive: not a change, and transient — the poll carries on.
+    let mut r = discovered();
+    r.on("GET", STREAM, b"event: ping\ndata: {}\n\n");
+    let j = jmap(r);
+    let e = j.watch(&[inbox()]).unwrap_err();
+    assert_eq!(j.classify(&e), Failure::Transient);
+
+    // The hold ran out: the transport's unknown outcome.
+    let mut r = discovered();
+    r.fail_nth("GET", STREAM, 0, TransportError::Unknown(Stage::Answer));
+    let j = jmap(r);
+    let e = j.watch(&[inbox()]).unwrap_err();
+    assert_eq!(j.classify(&e), Failure::Unknown);
+
+    // A server that refuses the stream has settled it.
+    let mut r = discovered();
+    r.respond(
+        "GET",
+        STREAM,
+        Response {
+            status: 404,
+            headers: Vec::new(),
+            body: Vec::new(),
+        },
+    );
+    let j = jmap(r);
+    let e = j.watch(&[inbox()]).unwrap_err();
+    assert_eq!(j.classify(&e), Failure::Permanent);
+}
+
+#[test]
+fn a_session_with_no_stream_refuses_the_doorbell_rather_than_quietly_succeeding() {
+    let mut session: Value = serde_json::from_slice(SESSION).unwrap();
+    session.as_object_mut().unwrap().remove("eventSourceUrl");
+    let j = jmap(discovered_with(&serde_json::to_vec(&session).unwrap()));
+    let e = j.watch(&[inbox()]).unwrap_err();
+    assert!(matches!(e, JmapError::Unsupported(_)), "{e:?}");
+    assert_eq!(j.classify(&e), Failure::Permanent);
+    // Discovery only: nothing was asked of a stream the session does not name.
+    assert!(asked(&j).iter().all(|(_, path, _)| path != STREAM));
 }
 
 #[test]

@@ -1,6 +1,6 @@
 //! Every numeric bound Sift enforces at runtime, in one place.
 //!
-//! Owns L-1 through L-39. See `docs/limits.md`.
+//! Owns L-1 through L-40. See `docs/limits.md`.
 //!
 //! # Why this is a register rather than a scattered set of constants
 //!
@@ -340,6 +340,16 @@ pub const L38_PREFETCH_BODIES_PER_SYNC: u64 = 25;
 /// morning's or a weekend's mail is ready to read before the trip, and a backlog left unread
 /// for longer is fetched when somebody opens it. A hypothesis, like every number here.
 pub const L39_PREFETCH_RECENCY: Duration = Duration::from_secs(7 * 24 * 60 * 60);
+
+/// L-40 · Longest a provider's change stream is held waiting for a change before it ends.
+///
+/// The stream is asked for with no keep-alive, because a ping is a socket wake and NFR-11
+/// counts it; so the hold is the only thing that notices a connection a network silently
+/// dropped, and ending it is a wakeup of its own. Under L-27's thirty-minute reasoning, for the
+/// same reason: one uncoalesced wake per account per half hour, and a dead connection found
+/// within the hold. The poll at L-30 carries on beside the stream, so a stream lost early
+/// costs latency and never mail (#176). A hypothesis, like every number here.
+pub const L40_STREAM_HOLD: Duration = Duration::from_secs(29 * 60);
 
 /// L-34 · Age beyond which a line of the local diagnostic log is deleted — NFR-55.
 ///
@@ -684,6 +694,12 @@ pub const ALL: &[Limit] = &[
         id: "L-39",
         magnitude: Time(L39_PREFETCH_RECENCY),
         bounds: "age beyond which a message is no longer a candidate for opportunistic prefetch",
+        consequence: Deadline,
+    },
+    Limit {
+        id: "L-40",
+        magnitude: Time(L40_STREAM_HOLD),
+        bounds: "longest a change stream is held waiting for a change",
         consequence: Deadline,
     },
     Limit {

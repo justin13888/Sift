@@ -21,6 +21,7 @@ use sift_provider::transport::{Replay, Request, Response, Transport, TransportEr
 mod call;
 mod date;
 mod email;
+mod event;
 mod fixture;
 mod mailbox;
 mod search;
@@ -30,6 +31,7 @@ mod set;
 pub use call::*;
 pub use date::*;
 pub use email::*;
+pub use event::*;
 pub use fixture::*;
 pub use mailbox::*;
 pub use search::*;
