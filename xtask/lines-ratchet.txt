@@ -26,7 +26,6 @@
 1365 crates/providers/sift-gmail/src/wire.rs
 804 crates/providers/sift-graph/src/adapter.rs
 1282 crates/providers/sift-graph/src/wire.rs
-1830 crates/providers/sift-graph/tests/replay.rs
 853 crates/providers/sift-http/src/lib.rs
 895 crates/providers/sift-jmap/src/adapter.rs
 1488 crates/providers/sift-jmap/src/wire.rs
