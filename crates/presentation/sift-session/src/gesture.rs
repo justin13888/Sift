@@ -120,6 +120,9 @@ pub enum Unavailable {
     /// cannot do something that no provider can do here sends them looking for a setting that
     /// would not help.
     NotReachableYet(&'static str),
+    /// FR-17: an intent nothing can undo is not offered over several search results, whatever
+    /// the account declares. A capability answer would send the user looking for a setting.
+    ExcludedOverSearchHits,
 }
 
 impl Unavailable {
@@ -136,6 +139,9 @@ impl Unavailable {
                 "its scope is not satisfied — check the selection, the open message, or the window"
             }
             Self::NotReachableYet(why) => why,
+            Self::ExcludedOverSearchHits => {
+                "it cannot be undone, so it is not offered over several search results (FR-17)"
+            }
         }
     }
 }
@@ -147,6 +153,7 @@ impl Session {
         Context {
             selection_len: self.app().selection.len(),
             selection_is_thread: self.app().selection_is_thread(),
+            selection_from_search: self.app().selection_from_search,
             has_open_message: self.app().open_message.is_some(),
             open_sender_attested: self.app().open_sender_attested(),
             has_window: self.app().has_window,
@@ -166,11 +173,15 @@ impl Session {
     pub fn why_unavailable(&self, id: &str) -> Option<Unavailable> {
         let capabilities = self.app().selection_capabilities();
         let action = action::by_id(id)?;
-        if action.is_available(&self.action_context(&capabilities)) {
+        let context = self.action_context(&capabilities);
+        if action.is_available(&context) {
             return None;
         }
         if let sift_presentation::action::Reach::NotYet(why) = action.reach {
             return Some(Unavailable::NotReachableYet(why));
+        }
+        if action.excluded_over_search_hits(&context) {
+            return Some(Unavailable::ExcludedOverSearchHits);
         }
         Some(if action.mutates.is_some() && capabilities.is_none() {
             Unavailable::NoAccountBehindTheSelection
@@ -511,5 +522,32 @@ mod tests {
         assert_eq!(gesture.skipped[0].0, id);
         assert!(journaled(&mut session).is_empty());
         assert!(session.undoable().is_none());
+    }
+
+    #[test]
+    fn several_search_hits_are_not_destroyed_even_when_confirmed() {
+        // FR-17 (#311): one confirmation over a result set nobody read is the loss the rule
+        // exists to prevent, so the gesture is refused before anything is journaled.
+        let (mut session, first) = session();
+        let account = session.app_mut().account("mail").expect("open");
+        let second = account.ids.next();
+        sift_app::insert_message(account, second, "another hit", 200).expect("insert");
+        session.app_mut().selection = vec![first, second];
+        session.app_mut().selection_from_search = true;
+        let destroy = "message.permanently-delete";
+        assert!(!session.action_available(destroy));
+        assert_eq!(
+            session.why_unavailable(destroy),
+            Some(Unavailable::ExcludedOverSearchHits)
+        );
+        let refused = session
+            .invoke(destroy, None, true, 1_000)
+            .expect_err("refused");
+        assert!(refused.contains("FR-17"), "{refused}");
+        assert!(journaled(&mut session).is_empty());
+        // One hit is one message the user can see.
+        session.app_mut().selection = vec![first];
+        let gesture = session.invoke(destroy, None, true, 2_000).expect("one hit");
+        assert_eq!(gesture.enqueued, [first]);
     }
 }

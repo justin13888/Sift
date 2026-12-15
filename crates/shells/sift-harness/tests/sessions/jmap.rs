@@ -89,6 +89,58 @@ fn a_jmap_archive_is_flushed_applied_and_undone() {
 }
 
 #[test]
+fn a_jmap_delete_to_trash_hides_the_row_flushes_and_settles() {
+    // FR-13 and FR-14 (#311): the row leaves at once, and the flush moves it to the trash
+    // role mailbox — the corpus answers only that exact patch.
+    let mut cmds = jmap();
+    cmds.extend([
+        "select #1",
+        "do message.delete-to-trash",
+        "list mail",
+        "flush mail",
+        "queue mail",
+    ]);
+    let out = session(&cmds);
+    let hidden = out
+        .split_once("optimistic: yes")
+        .unwrap_or_else(|| panic!("{out}"))
+        .1;
+    assert!(!hidden.contains("Something new"), "{out}");
+    assert!(out.contains("1 issued: 1 applied, 0 refused"), "{out}");
+    assert!(out.contains("(queue empty)"), "{out}");
+}
+
+#[test]
+fn a_jmap_permanent_delete_is_confirmed_and_stays_listed_until_it_is_issued() {
+    // FR-14's one exception (#311): refused unconfirmed, never optimistic, and destroyed by
+    // the flush — the corpus answers only a destroy of that one message.
+    let mut cmds = jmap();
+    cmds.extend([
+        "select #1",
+        "do message.permanently-delete",
+        "do message.permanently-delete --confirmed",
+        "list mail",
+        "flush mail",
+        "queue mail",
+    ]);
+    let out = session(&cmds);
+    assert!(
+        out.contains("requires confirmation before it is issued"),
+        "{out}"
+    );
+    let (_, before_flush) = out
+        .split_once("optimistic: no")
+        .unwrap_or_else(|| panic!("{out}"));
+    let before_flush = before_flush.split(" issued: ").next().unwrap_or_default();
+    assert!(
+        before_flush.contains("Something new"),
+        "hidden before the server destroyed it:\n{out}"
+    );
+    assert!(out.contains("1 issued: 1 applied, 0 refused"), "{out}");
+    assert!(out.contains("(queue empty)"), "{out}");
+}
+
+#[test]
 fn the_variant_without_roles_is_selectable_and_lists_no_archive_or_junk_role() {
     let out = session(&[
         "account add-replayed mail jmap-without-roles",

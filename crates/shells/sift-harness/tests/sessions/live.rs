@@ -226,6 +226,31 @@ fn a_mutation_goes_out_over_the_wire_and_settles() {
 }
 
 #[test]
+fn a_delete_to_trash_hides_the_row_flushes_and_settles() {
+    // FR-13 and FR-14 (#311): the row leaves at once, and the flush posts the message's own
+    // trash endpoint — the only write this provider has for it.
+    let mut cmds = live();
+    cmds.extend([
+        "sync mail",
+        "account writes mail on",
+        "list mail",
+        "select #1",
+        "do message.delete-to-trash",
+        "list mail",
+        "flush mail",
+        "queue mail",
+    ]);
+    let out = session(&cmds);
+    let (before, after) = out
+        .split_once("optimistic: yes")
+        .unwrap_or_else(|| panic!("{out}"));
+    let listed = |text: &str| text.lines().filter(|l| l.starts_with("mail  ")).count();
+    assert_eq!(listed(after) + 1, listed(before), "{out}");
+    assert!(out.contains("1 issued: 1 applied, 0 refused"), "{out}");
+    assert!(out.contains("(queue empty)"), "{out}");
+}
+
+#[test]
 fn a_mutation_is_durably_enqueued_before_it_is_applied_optimistically() {
     // The failure model states it from both sides: an intent MUST be durably enqueued before
     // it is applied optimistically to local state, not after. The reverse would leave local

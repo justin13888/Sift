@@ -48,12 +48,17 @@ fn a_batch_is_one_set_and_each_intent_is_the_patch_it_should_be() {
 
 /// The recorded mailbox list with the `archive` and `junk` roles taken off.
 fn mailboxes_without_roles() -> Value {
+    mailboxes_without(&["archive", "junk"])
+}
+
+/// The recorded mailbox list with each of `roles` taken off the mailbox that carried it.
+fn mailboxes_without(roles: &[&str]) -> Value {
     let mut response = serde_json::from_slice::<Value>(MAILBOXES).unwrap()["response"].take();
     for mailbox in response["methodResponses"][0][1]["list"]
         .as_array_mut()
         .unwrap()
     {
-        if matches!(mailbox["role"].as_str(), Some("archive" | "junk")) {
+        if mailbox["role"].as_str().is_some_and(|r| roles.contains(&r)) {
             mailbox["role"] = Value::Null;
         }
     }
@@ -216,6 +221,29 @@ fn archive_with_no_archive_mailbox_is_refused_without_emptying_a_membership() {
     );
     let j = jmap(r);
     let outcomes = j.apply(&[mutation("eaaaaab", Operation::Archive)]).unwrap();
+    assert_eq!(outcomes, [MutationOutcome::Refused]);
+    let posts: Vec<_> = asked(&j)
+        .into_iter()
+        .filter(|(verb, _, _)| verb == "POST")
+        .map(|(_, _, body)| methods(&body))
+        .collect();
+    assert_eq!(posts, [vec!["Mailbox/get".to_owned()]]);
+}
+
+#[test]
+fn delete_to_trash_with_no_trash_mailbox_is_refused_without_a_request() {
+    // #311: trash replaces the whole membership, so with no trash role there is nowhere to put
+    // the message and nothing is sent — not an empty membership, and not a destruction.
+    let mut r = discovered();
+    constructed(
+        &mut r,
+        &[wire::mailboxes_call(ACCOUNT)],
+        mailboxes_without(&["trash"]),
+    );
+    let j = jmap(r);
+    let outcomes = j
+        .apply(&[mutation("eaaaaab", Operation::DeleteToTrash)])
+        .unwrap();
     assert_eq!(outcomes, [MutationOutcome::Refused]);
     let posts: Vec<_> = asked(&j)
         .into_iter()

@@ -153,12 +153,12 @@ Every intent is undone after it is checked. Do WRITE-1 before anything else in t
 | WRITE-3 | Turn the switch off again and triage a message | Nothing reaches the server, and the intent waits as *Pending* | D-110 | | |
 | TRI-1 | *Archive* (⌃⌘A), once on the JMAP account and once on the Gmail account | Leaves the list at once and reaches the server, and stays gone after the next poll. In each provider's web client the message is out of the inbox and still in some folder: Archive on JMAP, All Mail on Gmail. Undo puts it back in both places | FR-13, FR-15, NFR-7, #310 | | |
 | TRI-2 | *Move to Folder…* (⇧⌘M), and choose a folder from the list it offers | Same as TRI-1, into the chosen folder. The list offers only the message's own account's folders | FR-13, FR-15 | | |
-| TRI-3 | *Move to Trash* (⌫) | Same as TRI-1, into Trash | FR-13, FR-15 | | |
+| TRI-3 | *Move to Trash* (⌫), once on the JMAP account and once on the Gmail account | Same as TRI-1, into Trash: the trash mailbox on JMAP, Trash on Gmail. Undo puts it back in both places | FR-13, FR-15, #311 | | |
 | TRI-4 | *Flag* (⇧⌘L) | The flag shows at once and on the server, and undo clears it | FR-13, FR-15 | | |
 | TRI-5 | *Mark as Read* (⌃⌘R) and *Mark as Unread* (⇧⌘U) | Reflected at once and on the server, and undo reverses each | FR-13, FR-15 | | |
 | TRI-6 | *Add Tag…* (⌃⌘T) and *Remove Tag…* (⌃⇧⌘T) | A Gmail label or Outlook category is added or removed, and undo reverses each | FR-13, FR-15, FR-37 | | |
 | TRI-7 | *Move to Junk* (⇧⌘J) and *Not Junk* (⌥⇧⌘J) | The message moves to or from Junk on the server, and undo reverses each | FR-13, FR-15, FR-39 | | |
-| TRI-8 | *Delete Permanently…* (⇧⌘⌫), on a message you sent yourself for this purpose | On Microsoft: a confirmation, then the message is gone with no undo. On Gmail: the action is unavailable rather than approximated | FR-13, FR-15, NFR-7 | | |
+| TRI-8 | *Delete Permanently…* (⇧⌘⌫), on a message you sent yourself for this purpose, once on the JMAP account and once on the Gmail account | On the JMAP account (and on Microsoft): a confirmation, and the message stays in the list until the flush rather than leaving at once, and is then gone from the web client with no undo. On Gmail: the action is unavailable rather than approximated | FR-13, FR-14, FR-15, NFR-7, #311 | | |
 | TRI-9 | Select several messages and archive them together, then undo | All of them move and all of them come back | FR-17 | | |
 | TRI-10 | Archive a thread from a collapsed row, then undo | Every message in the thread moves and comes back | FR-38 | | |
 | TRI-11 | Once on the JMAP account and once on the Gmail account: open an unread message and wait past the dwell (L-21) with Sift's window focused. Then open another unread message and switch to another app before the dwell ends | The first message turns read in Sift and, after the next flush, in the provider's web client. The second stays unread in both | FR-13, D-52 | #329 (the first may show unread in Sift again between the flush and the next poll) | |
@@ -200,6 +200,7 @@ Every intent is undone after it is checked. Do WRITE-1 before anything else in t
 | SRCH-4 | Search for a word that is only in an old message Sift never downloaded | Results that came from the server are labelled that way, and the search says what it could not cover | FR-21 | #182 (a gesture made meanwhile waits) | |
 | SRCH-5 | *Search This Account*, then select a folder in the sidebar and *Search This Folder* | Results narrow to that scope | FR-20 | | |
 | SRCH-6 | Select all the results of a search, mark them read, then undo | All of them change and all of them come back | FR-17 | | |
+| SRCH-7 | On a search's results on the JMAP account, select several of them, then open the *Message* menu and the *Command Palette…* (⌘K). Then select just one result | With several selected, *Delete Permanently…* is offered in neither. With one selected it is offered, as in a folder | FR-17, #311 | #294 (the list passes only one selected row to Sift, so several hits read as one and the item is offered) | |
 
 ## Keyboard and accessibility
 
