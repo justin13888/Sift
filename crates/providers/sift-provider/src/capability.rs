@@ -401,8 +401,14 @@ pub struct Capabilities {
     pub id_stability: IdStability,
     /// Which FR-20 operators the provider's own search evaluates — FR-21.
     pub server_search: ServerSearch,
-    /// Q-9. All four adapters currently declare this `Unknown`.
-    pub max_batch_size: Magnitude,
+    /// Q-9, for reads: how many messages one envelope fetch may name.
+    pub max_fetch_batch_size: Magnitude,
+    /// Q-9, for writes: how many intents one FR-17 mutation batch may carry.
+    ///
+    /// A row of its own because providers publish the two limits separately and they
+    /// differ — a single row would have to be the minimum of both, and every bulk mutation
+    /// would pay for the tighter read limit.
+    pub max_mutation_batch_size: Magnitude,
     /// Requests per period, which lets D-87 pace *before* a throttle rather than reacting
     /// to one.
     pub request_budget: Magnitude,
@@ -414,16 +420,25 @@ pub struct Capabilities {
 }
 
 impl Capabilities {
-    /// The conservative batch size used when Q-9 leaves the row unknown.
+    /// The conservative batch size used when either batch row is unknown.
     ///
     /// Small enough that no provider is known to refuse it, which is the only property it
-    /// needs until Q-9 supplies a real value per adapter.
+    /// needs: an adapter whose limit is learned at run time declares the row unknown until
+    /// it has learned it.
     pub const CONSERVATIVE_BATCH: u32 = 20;
 
-    /// The batch size to plan an FR-17 bulk operation against.
+    /// How many messages to name in one envelope fetch.
     #[must_use]
-    pub fn batch_size(&self) -> u32 {
-        self.max_batch_size.plan_against(Self::CONSERVATIVE_BATCH)
+    pub fn fetch_batch_size(&self) -> u32 {
+        self.max_fetch_batch_size
+            .plan_against(Self::CONSERVATIVE_BATCH)
+    }
+
+    /// How many intents to issue in one FR-17 mutation batch.
+    #[must_use]
+    pub fn mutation_batch_size(&self) -> u32 {
+        self.max_mutation_batch_size
+            .plan_against(Self::CONSERVATIVE_BATCH)
     }
 
     /// Whether the tag affordance is offered at all — FR-37.

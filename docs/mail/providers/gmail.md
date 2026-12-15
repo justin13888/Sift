@@ -20,7 +20,8 @@ Capability notes for the Gmail adapter. The abstraction it implements is in
 | Push mechanism | **poll only** — see D-7 below |
 | ID stability | stable globally |
 | Server search | full query syntax, including operators Sift's own grammar does not expose |
-| Maximum batch size | **50 — published.** See below |
+| Maximum fetch batch size | **50 — published.** See below |
+| Maximum mutation batch size | **50 — conservative default.** The provider publishes a thousand; see below for why that is not yet the declared value |
 | Snippet source | provider-supplied |
 | Authentication verdict | with the envelope |
 
@@ -34,20 +35,26 @@ invalidation and MUST recover per NFR-18 in [sync engine](../sync-engine.md).
 
 Envelope fetches MUST request metadata only rather than full messages, and MUST use the batch endpoint.
 
-## Batch size, and the row the capability model does not have
+## Batch sizes
 
-[Q-9](../../open-questions.md) is answered for this provider, and answering it exposed
-something worth writing down.
+[Q-9](../../open-questions.md) is answered for this provider, and answering it is what split
+the capability model's one batch row into two.
 
 The provider publishes **two** limits. The batch endpoint's hard cap is a hundred calls per
 request, with its own guidance for this API being fifty to stay inside the rate limit; a
-maximum chosen to be throttled is not a maximum worth planning against, so **50** is declared.
-The label-change endpoint accepts a **thousand** identifiers in one call.
+maximum chosen to be throttled is not a maximum worth planning against, so the **fetch** row
+declares **50**, published. The label-change endpoint accepts a **thousand** identifiers in one
+call.
 
-[The capability model](../provider-model.md) has one row here, and it governs both envelope
-fetches and mutation batches. A single value must therefore be the minimum over the operations
-it covers, so mutations pay for the tighter of the two. That is a capability the model does not
-have rather than a compromise this adapter made.
+With one row the two had to share the smaller value. [The capability model](../provider-model.md)
+now has a fetch row and a mutation row, so the thousand has somewhere to go — but it is not yet
+the declared **mutation** value. This adapter applies each intent as its own request: one
+label-change call across many messages succeeds or fails as a whole, and the per-intent outcome
+[D-85](../mutations.md) records would be lost. A batch of a thousand would then be a thousand
+round trips in sequence on a lent adapter, for no fewer requests than a batch of fifty. So the
+mutation row declares **50**, sourced as a conservative default — the size every flush already
+issued — and it becomes the published thousand when the adapter coalesces label changes onto
+that call with a per-intent outcome preserved.
 
 The **request budget** stays unknown, and deliberately. The provider publishes it in quota
 units per second rather than in requests, and the units differ per method — a history page and

@@ -235,20 +235,30 @@ fn intersect(a: &Capabilities, b: &Capabilities) -> Capabilities {
         push: a.push,
         id_stability: a.id_stability,
         server_search: a.server_search.intersection(b.server_search),
-        // The smaller batch, because the larger would be refused by half the selection.
-        max_batch_size: match (a.max_batch_size, b.max_batch_size) {
-            (Magnitude::Known { value: x, source }, Magnitude::Known { value: y, .. }) => {
-                Magnitude::Known {
-                    value: x.min(y),
-                    source,
-                }
-            }
-            _ => Magnitude::Unknown,
-        },
+        max_fetch_batch_size: smaller_batch(a.max_fetch_batch_size, b.max_fetch_batch_size),
+        max_mutation_batch_size: smaller_batch(
+            a.max_mutation_batch_size,
+            b.max_mutation_batch_size,
+        ),
         request_budget: Magnitude::Unknown,
         snippet_source: a.snippet_source,
         authentication_verdict: a.authentication_verdict,
         unrecognised: Vec::new(),
+    }
+}
+
+/// The smaller batch, because the larger would be refused by half the selection. Unknown on
+/// either side is unknown, which plans conservatively.
+fn smaller_batch(a: Magnitude, b: Magnitude) -> Magnitude {
+    match (a, b) {
+        (Magnitude::Known { value: x, .. }, Magnitude::Known { value: y, .. }) => {
+            if x <= y {
+                a
+            } else {
+                b
+            }
+        }
+        _ => Magnitude::Unknown,
     }
 }
 
@@ -278,7 +288,8 @@ pub(crate) fn shape_named(shape: &str) -> Result<Capabilities, String> {
         push: PushMechanism::EventStream,
         id_stability: IdStability::StableGlobally,
         server_search: ServerSearch::ALL,
-        max_batch_size: Magnitude::Unknown,
+        max_fetch_batch_size: Magnitude::Unknown,
+        max_mutation_batch_size: Magnitude::Unknown,
         request_budget: Magnitude::Unknown,
         snippet_source: SnippetSource::ProviderSupplied,
         authentication_verdict: AuthenticationVerdict::PerMessage,
@@ -359,5 +370,39 @@ pub(crate) fn may_be_one_mailbox(mine: Option<&str>, theirs: Option<&str>) -> bo
     match (mine, theirs) {
         (Some(a), Some(b)) => a.eq_ignore_ascii_case(b),
         _ => true,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sift_provider::capability::MagnitudeSource;
+
+    #[test]
+    fn a_selection_batches_to_the_smaller_of_each_row_and_keeps_its_source() {
+        let published = Magnitude::Known {
+            value: 1000,
+            source: MagnitudeSource::Published,
+        };
+        let conservative = Magnitude::Known {
+            value: 20,
+            source: MagnitudeSource::ConservativeDefault,
+        };
+        assert_eq!(smaller_batch(published, conservative), conservative);
+        assert_eq!(smaller_batch(conservative, published), conservative);
+        assert_eq!(
+            smaller_batch(published, Magnitude::Unknown),
+            Magnitude::Unknown
+        );
+
+        let mut a = shape_named("rich").unwrap();
+        let mut b = a.clone();
+        a.max_fetch_batch_size = conservative;
+        a.max_mutation_batch_size = published;
+        b.max_fetch_batch_size = published;
+        b.max_mutation_batch_size = published;
+        let both = intersect(&a, &b);
+        assert_eq!(both.fetch_batch_size(), 20);
+        assert_eq!(both.mutation_batch_size(), 1000);
     }
 }

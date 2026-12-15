@@ -23,7 +23,8 @@ rather than being derived from an awkward case and generalized upward.
 | Push mechanism | **event stream**, held beside the poll — see below (D-123) |
 | ID stability | stable globally |
 | Server search | filter conditions in the query, negotiated per server |
-| Maximum batch size | **read from the session** — the smaller of the per-call get and set limits the server states; unknown, and planned conservatively per [Q-9](../../open-questions.md), only until the session has been read |
+| Maximum fetch batch size | **read from the session** — the per-call get limit the server states, published; unknown, and planned conservatively per [Q-9](../../open-questions.md), only until the session has been read |
+| Maximum mutation batch size | **read from the session** — the per-call set limit the server states, published, because a mutation batch is one set call; unknown until the session has been read, as above |
 | Snippet source | provider-supplied |
 | Authentication verdict | with the envelope |
 

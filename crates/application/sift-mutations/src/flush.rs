@@ -196,7 +196,7 @@ pub fn issue(
     resolve: &impl Resolve,
     mark_issued: &mut impl FnMut(&[u128]) -> Result<(), String>,
 ) -> Result<Issued, FlushFailure> {
-    let limit = capabilities.batch_size();
+    let limit = capabilities.mutation_batch_size();
     let candidates: Vec<(u128, LocalId, Intent)> = queue
         .next_batch(limit)
         .iter()
@@ -372,8 +372,8 @@ mod tests {
     use super::*;
     use sift_provider::capability::{
         ArchiveSemantics, AuthenticationVerdict, Capabilities, DeltaMechanism, IdStability,
-        JunkReporting, LocationCardinality, Magnitude, PushMechanism, SnippetSource, TagSupport,
-        ThreadOperations, TrashSemantics,
+        JunkReporting, LocationCardinality, Magnitude, MagnitudeSource, PushMechanism,
+        SnippetSource, TagSupport, ThreadOperations, TrashSemantics,
     };
     use std::cell::RefCell;
 
@@ -409,7 +409,8 @@ mod tests {
             push: PushMechanism::PollOnly,
             id_stability: IdStability::StableGlobally,
             server_search: sift_provider::capability::ServerSearch::ALL,
-            max_batch_size: Magnitude::Unknown,
+            max_fetch_batch_size: Magnitude::Unknown,
+            max_mutation_batch_size: Magnitude::Unknown,
             request_budget: Magnitude::Unknown,
             snippet_source: SnippetSource::ProviderSupplied,
             authentication_verdict: AuthenticationVerdict::WithEnvelope,
@@ -566,6 +567,29 @@ mod tests {
         let left: Vec<(u128, State)> = queue.entries().iter().map(|q| (q.id, q.state)).collect();
         assert_eq!(left, vec![(2, State::Pending)]);
         assert_eq!(queue.next_batch(10)[0].id, 2, "the later intent is next");
+    }
+
+    #[test]
+    fn a_batch_is_sized_by_the_mutation_row_not_the_fetch_row() {
+        // The two rows differ, and neither is the conservative default, so a flush that
+        // planned against the fetch row, or the smaller of the two, would issue another count.
+        let known = |value| Magnitude::Known {
+            value,
+            source: MagnitudeSource::Published,
+        };
+        let mut capabilities = capabilities();
+        capabilities.max_fetch_batch_size = known(2);
+        capabilities.max_mutation_batch_size = known(3);
+        let mut queue = queue_with(&[
+            (1, message(1), Intent::Archive),
+            (2, message(2), Intent::Archive),
+            (3, message(3), Intent::Archive),
+            (4, message(4), Intent::Archive),
+            (5, message(5), Intent::Archive),
+        ]);
+        let mut mark = |_: &[u128]| Ok(());
+        let issued = issue(&capabilities, &mut queue, &Map, &mut mark).unwrap();
+        assert_eq!(issued.ids, vec![1, 2, 3]);
     }
 
     #[test]

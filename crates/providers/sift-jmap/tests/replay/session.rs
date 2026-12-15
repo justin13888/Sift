@@ -108,17 +108,32 @@ fn a_redirect_loop_is_bounded() {
 #[test]
 fn the_batch_size_is_fetched_from_the_session_rather_than_assumed() {
     let j = jmap(discovered());
-    assert_eq!(j.capabilities().max_batch_size, Magnitude::Unknown);
+    assert_eq!(j.capabilities().max_fetch_batch_size, Magnitude::Unknown);
+    assert_eq!(j.capabilities().max_mutation_batch_size, Magnitude::Unknown);
     j.session().unwrap();
-    assert_eq!(
-        j.capabilities().max_batch_size,
-        Magnitude::Known {
-            value: 500,
-            source: MagnitudeSource::Published
-        }
-    );
-    assert_eq!(j.capabilities().batch_size(), 500);
+    let published = Magnitude::Known {
+        value: 500,
+        source: MagnitudeSource::Published,
+    };
+    assert_eq!(j.capabilities().max_fetch_batch_size, published);
+    assert_eq!(j.capabilities().max_mutation_batch_size, published);
+    assert_eq!(j.capabilities().fetch_batch_size(), 500);
+    assert_eq!(j.capabilities().mutation_batch_size(), 500);
     assert_eq!(j.capabilities().push, PushMechanism::EventStream);
+}
+
+#[test]
+fn a_fetch_plans_against_the_get_limit_and_a_mutation_against_the_set_limit() {
+    // Q-9's two rows, each the limit of the call that carries it, rather than the smaller of
+    // the two for both.
+    let mut session: Value = serde_json::from_slice(SESSION).unwrap();
+    let core = &mut session["capabilities"]["urn:ietf:params:jmap:core"];
+    core["maxObjectsInGet"] = json!(256);
+    core["maxObjectsInSet"] = json!(128);
+    let j = jmap(discovered_with(&serde_json::to_vec(&session).unwrap()));
+    j.session().unwrap();
+    assert_eq!(j.capabilities().fetch_batch_size(), 256);
+    assert_eq!(j.capabilities().mutation_batch_size(), 128);
 }
 
 #[test]

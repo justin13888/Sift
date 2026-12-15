@@ -107,11 +107,13 @@ pub(super) fn account(app: &mut App, args: &[&str]) -> Output {
             let mut out = Vec::new();
             for (name, a) in app.accounts() {
                 out.push(format!(
-                    "{name}  id={}  tags={}  junk-report={}  batch={}  connections/3-folders={}",
+                    "{name}  id={}  tags={}  junk-report={}  fetch-batch={}  mutation-batch={}  \
+                     connections/3-folders={}",
                     a.id,
                     a.capabilities.offers_tags(),
                     a.capabilities.offers_junk_report(),
-                    a.capabilities.batch_size(),
+                    a.capabilities.fetch_batch_size(),
+                    a.capabilities.mutation_batch_size(),
                     a.capabilities.connections_for(3),
                 ));
             }

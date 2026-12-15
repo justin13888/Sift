@@ -153,14 +153,18 @@ impl<T: Transport> Jmap<T> {
     /// The declared table, refined by what the session advertises.
     ///
     /// JMAP is the one provider whose limits are **fetched rather than assumed**: the session
-    /// states how many objects one call may get or set, and Q-9's batch size is the smaller of
-    /// the two rather than the conservative default every other adapter plans against.
+    /// states how many objects one call may get and how many it may set, and Q-9's two batch
+    /// rows are those two numbers: a fetch is one get, and a mutation batch is one set.
     fn refine(&self, session: &Session) -> Capabilities {
         let mut table = self.declared.clone();
-        // The server states it, in the protocol's own terms, for this account — which is the
-        // claim `Published` makes, rather than a number somebody chose.
-        table.max_batch_size = Magnitude::Known {
-            value: session.max_objects_in_get.min(session.max_objects_in_set),
+        // The server states them, in the protocol's own terms, for this account — which is
+        // the claim `Published` makes, rather than a number somebody chose.
+        table.max_fetch_batch_size = Magnitude::Known {
+            value: session.max_objects_in_get,
+            source: MagnitudeSource::Published,
+        };
+        table.max_mutation_batch_size = Magnitude::Known {
+            value: session.max_objects_in_set,
             source: MagnitudeSource::Published,
         };
         table

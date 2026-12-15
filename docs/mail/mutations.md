@@ -501,7 +501,7 @@ adjudicate a message that another client already archived is a failure of the de
 ## FR-17 — Bulk operations
 
 Bulk operations MUST work over both selections and search results, batched to the provider's declared
-maximum batch size — or, where that is unknown, to the conservative default the
+maximum mutation batch size — or, where that is unknown, to the conservative default the
 [magnitude-capability rule](provider-model.md) requires. Permanent delete is excluded from the
 search-result form, as stated above.
 

@@ -67,9 +67,12 @@ pub fn capabilities() -> Capabilities {
         id_stability: IdStability::StableGlobally,
         // The query's filter conditions cover every FR-20 operator, including a mailbox.
         server_search: sift_provider::capability::ServerSearch::ALL,
-        // Q-9. Declared unknown until the session is read; the adapter then plans against
-        // the limit the server states, which is what "fetched rather than assumed" means.
-        max_batch_size: Magnitude::Unknown,
+        // Q-9. Both declared unknown until the session is read; the adapter then plans
+        // against the limits the server states — the per-call get limit for fetches, the
+        // per-call set limit for mutations — which is what "fetched rather than assumed"
+        // means.
+        max_fetch_batch_size: Magnitude::Unknown,
+        max_mutation_batch_size: Magnitude::Unknown,
         request_budget: Magnitude::Unknown,
         snippet_source: SnippetSource::ProviderSupplied,
         authentication_verdict: AuthenticationVerdict::WithEnvelope,
@@ -124,11 +127,11 @@ mod tests {
     #[test]
     fn q9_is_declared_unknown_rather_than_left_absent() {
         // Absent would mean unsupported, and the planner would refuse to batch at all.
-        assert_eq!(capabilities().max_batch_size, Magnitude::Unknown);
-        assert_eq!(
-            capabilities().batch_size(),
-            Capabilities::CONSERVATIVE_BATCH
-        );
+        let c = capabilities();
+        assert_eq!(c.max_fetch_batch_size, Magnitude::Unknown);
+        assert_eq!(c.max_mutation_batch_size, Magnitude::Unknown);
+        assert_eq!(c.fetch_batch_size(), Capabilities::CONSERVATIVE_BATCH);
+        assert_eq!(c.mutation_batch_size(), Capabilities::CONSERVATIVE_BATCH);
     }
 
     #[test]

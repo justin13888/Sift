@@ -30,7 +30,8 @@ This is the only way the abstraction survives contact with a fifth provider.
 | Push mechanism | event stream; IDLE; NOTIFY; poll only | How sync learns that change exists |
 | ID stability | stable globally; stable per folder; unstable on move | Whether a remote identifier may be used as a join key |
 | Server search | per FR-20 operator: free text, phrase, sender, recipient, subject, attachment presence, unread state, location, dates — each evaluated or not | What can be delegated to the server — see [search](../storage/search.md). An account that cannot evaluate free text is not asked at all, because reaching unindexed body text is what FR-21 is for. An operator the account does not evaluate is **applied locally to what the server returns**, and the search says so; it is never sent and never dropped |
-| Maximum batch size | integer, or unknown | Batching limit for bulk operations. Magnitude-valued: unknown means "plan conservatively", never "unsupported" — see the growth rules below |
+| Maximum fetch batch size | integer, or unknown | How many messages one envelope fetch may name. Magnitude-valued: unknown means "plan conservatively", never "unsupported" — see the growth rules below |
+| Maximum mutation batch size | integer, or unknown | How many intents one batch of [FR-17](../requirements.md)'s bulk mutations may carry. Magnitude-valued, as above. A row of its own because providers publish the read and write limits separately and they differ: one row would have to be the smaller of the two, and every bulk mutation would pay for the tighter read limit |
 | Request budget | integer with a period, or unknown | The rate the provider will accept before throttling. Magnitude-valued, so unknown means "plan conservatively" — see D-87 below and the growth rules |
 | Snippet source | provider-supplied; client-derived; none | Where FR-6's list snippet comes from. Three providers return a preview with the envelope and one does not — see [sync engine](sync-engine.md) |
 | Authentication verdict | with the envelope; per message; none | Where FR-28's verdict on the sender comes from — see [sender origin](../rendering/sender-origin.md). Only *per message* is ever asked for one message's verdict — at first open, beside a prefetched body, or behind an open from the body cache. Elsewhere nothing asks: the verdict was stored at ingest, or there is none, and a cached open is final |
@@ -80,14 +81,21 @@ these.
 
 **A capability that carries a magnitude declares a conservative default, never "unsupported".** The first
 rule reads a missing capability as a refusal, which is right for every row that answers *can it*, and
-wrong for every row that answers *how much*. Maximum batch size is the row that exposes this: absent, it
+wrong for every row that answers *how much*. The batch sizes are the rows that expose this: absent, they
 cannot mean "no batching supported", because batching is not a feature an adapter opts into — it is a
 limit the server imposes whether or not anyone has looked it up. So a magnitude-valued capability MUST
 declare either a value with its source — published limit, measured, or conservative default — or the
 explicit **unknown** state, and the planner MUST treat unknown as the most conservative value it can
-operate at rather than as a refusal to plan. This is what lets [Q-9](../open-questions.md) sit open in
-four adapter tables without any of those tables being ill-typed, and it is the rule a future
-magnitude-valued capability — a rate limit, a maximum request size — inherits without further argument.
+operate at rather than as a refusal to plan. This is what let [Q-9](../open-questions.md) sit open in
+four adapter tables without any of those tables being ill-typed, what lets an adapter whose limit is
+learned at run time declare it unknown until then, and it is the rule a future magnitude-valued
+capability — a rate limit, a maximum request size — inherits without further argument.
+
+**A declared value is the one the adapter's own requests can carry, not the largest the provider
+accepts anywhere.** Where the provider publishes a larger limit for a call the adapter does not make in
+batch, declaring it would plan batches no request uses that limit for, and would hold a lent adapter for
+that many round trips. Such a row declares a conservative default, and the provider document records
+the published figure and what would let the adapter declare it.
 
 **A probed capability is a cached observation, and a failed probe is not an observation.** The first rule
 above reads absence as refusal, which is correct for a capability nobody declared — and wrong for one
@@ -181,14 +189,15 @@ make the burn least visible during the period the client is behaving worst.
 
 **The declared budget is a magnitude, and inherits the rule that already exists.** The capability row
 above is magnitude-valued, so **unknown** means plan conservatively rather than "unlimited" — the rule
-this document already states for maximum batch size, applied to the second row it anticipated when it
+this document already states for the batch sizes, applied to the second row it anticipated when it
 said *"a rate limit, a maximum request size"* would inherit it *"without further argument"*. A declared
 budget lets the scheduler pace work before a throttle rather than after it; an unknown one means pacing
 against a conservative default and learning from the throttles that arrive.
 
-**What it costs:** one more magnitude row per adapter that nobody has values for, joining
-[Q-9](../open-questions.md) in that state, and a pacing mechanism in the scheduler that has nothing to do
-with wakeups and lives there anyway because that is where deadlines are.
+**What it costs:** one more magnitude row per adapter that nobody has values for — the state
+[Q-9](../open-questions.md) left the batch sizes in until it was answered — and a pacing mechanism in
+the scheduler that has nothing to do with wakeups and lives there anyway because that is where
+deadlines are.
 
 **Contestable because:** pacing against a declared budget is optimization for a client whose steady-state
 request rate is deliberately tiny — fifteen watched folders, coalesced — so the throttle that matters is

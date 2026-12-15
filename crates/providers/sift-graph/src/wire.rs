@@ -44,11 +44,14 @@ pub const ROOT: &str = "/v1.0";
 
 /// The published cap on requests inside one batch.
 ///
-/// The capability table still declares the batch size *unknown* (Q-9 is open for this
-/// provider), and an unknown magnitude plans against the conservative default — which is
-/// this same number. The adapter chunks to it regardless, so that a caller planning against
-/// a larger figure cannot build a batch the provider refuses whole.
-pub const BATCH_LIMIT: usize = 20;
+/// Both of the capability table's batch rows declare it, with its published source, because
+/// an envelope fetch and a mutation batch each travel as one batch. The adapter chunks to it
+/// regardless, so that a caller planning against a larger figure cannot build a batch the
+/// provider refuses whole.
+pub const BATCH_CAP: u32 = 20;
+
+/// [`BATCH_CAP`], as the length a slice is chunked to.
+pub const BATCH_LIMIT: usize = BATCH_CAP as usize;
 
 /// The fields an envelope fetch asks for, and the whole of it.
 ///

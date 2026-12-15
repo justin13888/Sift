@@ -70,6 +70,47 @@ fn only_messages_this_account_does_not_hold_are_asked_about() {
 }
 
 #[test]
+fn envelopes_are_fetched_in_chunks_of_the_fetch_row_not_the_mutation_row() {
+    // The two rows differ, and neither is the conservative default, so a sync that planned
+    // against the mutation row, or the smaller of the two, would split the fetch otherwise.
+    use sift_provider::capability::{Magnitude, MagnitudeSource};
+    let known = |value| Magnitude::Known {
+        value,
+        source: MagnitudeSource::Published,
+    };
+    let s = Scratch::new("driver-fetch-row");
+    let mut account = s.open();
+    let names = ["m1", "m2", "m3", "m4", "m5", "m6", "m7"];
+    let mut adapter = Scripted::new(vec![inbox()]).answering(
+        vec![page(
+            names
+                .iter()
+                .map(|n| present(n, Provenance::Discovered))
+                .collect(),
+            "c1",
+            false,
+        )],
+        names.iter().map(|n| envelope(n, n, 100)).collect(),
+    );
+    adapter.capabilities.max_fetch_batch_size = known(3);
+    adapter.capabilities.max_mutation_batch_size = known(2);
+    run::discover_folders(&adapter, &account).unwrap();
+    let folder = ingest::folder_local_id(&account.store, &RemoteFolderId("INBOX".into())).unwrap();
+
+    let report = run::sync_folder(
+        &adapter,
+        &mut account,
+        folder,
+        &RemoteFolderId("INBOX".into()),
+        &ids(),
+        1,
+    )
+    .unwrap();
+    assert_eq!(report.inserted, 7);
+    assert_eq!(*adapter.fetch_sizes.borrow(), vec![3, 3, 1]);
+}
+
+#[test]
 fn a_flag_change_is_asked_about_even_though_the_message_is_already_held() {
     let s = Scratch::new("driver-flags");
     let mut account = s.open();
