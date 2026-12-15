@@ -8,7 +8,7 @@ pub(super) fn account(app: &mut App, args: &[&str]) -> Output {
             app.add_account(name, shape)?;
             Ok(vec![format!("added `{name}` ({shape})")])
         }
-        ["add-replayed", name] => {
+        ["add-replayed", name] | ["add-replayed", name, _] => {
             // D-65. Not a convenience: a cursor outside the retained window, a throttle and
             // a batch answered out of order cannot be arranged against a real account on
             // demand, and a shell drivable only against one would leave every one of them
@@ -17,9 +17,23 @@ pub(super) fn account(app: &mut App, args: &[&str]) -> Output {
             // run reconnects it by. Adding it through `add_provider_account` put it in the
             // container under the kind that means "reach this over the network with a
             // credential", and a restored corpus account has neither and needs neither.
-            let adapter = sift_app::authorize::replayed();
+            // The corpus is a kind the register names, or one of its variants; with none, the
+            // first kind registered, which is what this command did before it took one. The
+            // corpus is not recorded with the account: a relaunch reconnects every replayed
+            // account to the first kind's, and this process never relaunches.
+            let corpus = match args {
+                [_, _, corpus] => Some(*corpus),
+                _ => None,
+            };
+            let adapter = match corpus {
+                Some(corpus) => sift_app::authorize::replayed_from(corpus)?,
+                None => sift_app::authorize::replayed(),
+            };
             let id = app.add_account_of_kind(name, adapter, sift_app::REPLAYED_KIND)?;
-            Ok(vec![format!("added `{name}` (replayed)  id={id}")])
+            Ok(vec![match corpus {
+                Some(corpus) => format!("added `{name}` (replayed {corpus})  id={id}"),
+                None => format!("added `{name}` (replayed)  id={id}"),
+            }])
         }
         ["authorize", name, client_id] | ["authorize", name, client_id, _] => {
             // The kind is the register's opaque string; with none given, the first one

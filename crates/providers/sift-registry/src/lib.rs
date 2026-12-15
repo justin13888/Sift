@@ -300,19 +300,57 @@ fn connect_jmap(server: &str, username: &str, password: &str) -> Connected {
     )))
 }
 
-/// An adapter over the session discovery alone: it declares what a live JMAP account would,
-/// answers FR-1's check before an account is added, and nothing after it. JMAP's recorded
-/// mail exchanges live with its adapter's own tests, which assert on the request each answer
-/// is keyed to; nothing a shell is handed replays them.
+/// Unrecorded, for the reason [`replay_gmail`] gives, and keyed on each request's body so a
+/// recorded answer reaches only the request it was recorded for.
 fn replay_jmap() -> Box<dyn ErasedAdapter> {
+    jmap_over(corpus::jmap())
+}
+
+/// [`replay_jmap`] over the mailbox list with no `archive` and no `junk` role.
+fn replay_jmap_without_roles() -> Box<dyn ErasedAdapter> {
+    jmap_over(corpus::jmap_without_roles())
+}
+
+fn jmap_over(replay: sift_provider::transport::Replay) -> Box<dyn ErasedAdapter> {
     let origin = sift_jmap::Origin::parse("https://mail.example.test")
         .unwrap_or_else(|_| unreachable!("a fixed, valid origin"));
     Box::new(sift_jmap::Jmap::new(
-        corpus::jmap().unrecorded(),
+        sift_jmap::wire::Keyed(replay.unrecorded()),
         origin,
         "someone@example.test",
         "a-fixture-password",
     ))
+}
+
+/// What builds an adapter over a recorded corpus.
+type Replayer = fn() -> Box<dyn ErasedAdapter>;
+
+/// Recorded corpora that are not a kind's own: an account of a registered kind in a shape no
+/// single recording has, which a shell selects by this name in place of a kind's.
+///
+/// Each declares what its kind's live adapter would, because it *is* that adapter: only the
+/// exchanges differ.
+static VARIANTS: &[(&str, Replayer)] = &[("jmap-without-roles", replay_jmap_without_roles)];
+
+/// Every name [`replayed`] resolves: each kind's own corpus, then the variants.
+pub fn corpora() -> impl Iterator<Item = &'static str> {
+    KINDS
+        .iter()
+        .map(|d| d.kind.as_str())
+        .chain(VARIANTS.iter().map(|(name, _)| *name))
+}
+
+/// An adapter over the recorded corpus `name` names — a kind's own, or a variant — D-65.
+///
+/// Returns `None` for a name this build has no corpus for.
+#[must_use]
+pub fn replayed(name: &str) -> Option<Box<dyn ErasedAdapter>> {
+    by_id(name).map(Descriptor::replayed).or_else(|| {
+        VARIANTS
+            .iter()
+            .find(|(variant, _)| *variant == name)
+            .map(|(_, build)| build())
+    })
 }
 
 /// Resolve a persisted kind.
@@ -506,6 +544,64 @@ mod tests {
             Some("graph")
         );
         assert!(by_persisted("a-provider-from-the-future").is_none());
+    }
+
+    #[test]
+    fn every_corpus_name_resolves_and_a_variant_declares_its_kind() {
+        for name in corpora() {
+            assert!(replayed(name).is_some(), "{name}");
+        }
+        assert!(replayed("a-corpus-from-the-future").is_none());
+        let variant = replayed("jmap-without-roles").expect("a variant");
+        assert_eq!(variant.capabilities(), &sift_jmap::capabilities());
+    }
+
+    #[test]
+    fn a_replayed_jmap_account_walks_its_inbox_and_writes() {
+        use sift_provider::adapter::{
+            MutationOutcome, Operation, RemoteMessageId, SpecialUse, WireMutation,
+        };
+        let adapter = replayed("jmap").expect("jmap");
+        let folders = adapter.enumerate_folders().expect("folders");
+        let role = |use_: SpecialUse| folders.iter().find(|f| f.special_use == Some(use_));
+        for use_ in [
+            SpecialUse::Inbox,
+            SpecialUse::Archive,
+            SpecialUse::Trash,
+            SpecialUse::Spam,
+        ] {
+            assert!(role(use_).is_some(), "{use_:?}");
+        }
+        let inbox = role(SpecialUse::Inbox).expect("an inbox").id.clone();
+        let walk = adapter.delta(&inbox, None).expect("the walk");
+        assert_eq!(walk.changes.len(), 3);
+        let delta = adapter.delta(&inbox, Some(&walk.next)).expect("the delta");
+        assert!(!delta.changes.is_empty());
+        let quiet = adapter.delta(&inbox, Some(&delta.next)).expect("quiet");
+        assert!(quiet.changes.is_empty());
+        let archive = WireMutation {
+            message: RemoteMessageId("uaaaaaf".into()),
+            intent_id: 1,
+            operation: Operation::Archive,
+        };
+        assert_eq!(
+            adapter.apply(&[archive]).expect("a set"),
+            [MutationOutcome::Applied]
+        );
+    }
+
+    #[test]
+    fn the_jmap_variant_has_no_archive_and_no_junk_role() {
+        use sift_provider::adapter::SpecialUse;
+        let adapter = replayed("jmap-without-roles").expect("the variant");
+        let folders = adapter.enumerate_folders().expect("folders");
+        let uses: Vec<_> = folders.iter().filter_map(|f| f.special_use).collect();
+        assert!(uses.contains(&SpecialUse::Inbox), "{uses:?}");
+        assert!(uses.contains(&SpecialUse::Trash), "{uses:?}");
+        assert!(!uses.contains(&SpecialUse::Archive), "{uses:?}");
+        assert!(!uses.contains(&SpecialUse::Spam), "{uses:?}");
+        // The folders themselves are still there, by name.
+        assert_eq!(folders.len(), 7);
     }
 
     #[test]

@@ -100,7 +100,8 @@ fn dispatch(session: &mut Session, verb: &str, rest: &[&str]) -> Output {
 fn help() -> Vec<String> {
     [
         "account add <name> <rich|minimal|unstable-ids>   add an account of a capability shape",
-        "account add-replayed <name>                      an account backed by D-65's fixture corpus",
+        "account add-replayed <name> [corpus]             an account backed by D-65's fixture corpus:",
+        "                                                 a kind (default the first), or a variant",
         "account writes <name> <on|off>                   authorize writes to a mailbox, or withdraw it",
         "account authorize <name> <client-id> [kind]      begin a real authorization; prints the address",
         "account callback <name> <url>                    finish one, from what the scheme handed back",

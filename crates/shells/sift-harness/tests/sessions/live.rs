@@ -20,8 +20,24 @@ fn an_account_can_be_added_synced_and_read_without_a_person_touching_a_pointer()
     let mut cmds = live();
     cmds.extend(["folders mail", "sync mail", "list mail"]);
     let out = session(&cmds);
-    assert!(out.contains("4 discovered"), "{out}");
+    // The inbox, its one tab, sent, trash and spam.
+    assert!(out.contains("5 discovered"), "{out}");
     assert!(out.contains("A receipt"), "{out}");
+}
+
+#[test]
+fn an_inbox_tab_is_a_place_listed_before_the_inbox() {
+    // The provider lists a category label before `INBOX`, and the newsletter carries one
+    // beside `INBOX` (#298). The walk still lands it in the inbox, and the tab is a folder of
+    // its own rather than a tag.
+    let mut cmds = live();
+    cmds.extend(["folders mail", "sync mail", "list mail"]);
+    let out = session(&cmds);
+    let tab = out.find("CATEGORY_UPDATES").expect("the tab is a folder");
+    let inbox = out.find("use=Inbox").expect("an inbox");
+    assert!(tab < inbox, "{out}");
+    assert!(out.contains("3 inserted"), "{out}");
+    assert!(out.contains("A newsletter"), "{out}");
 }
 
 #[test]

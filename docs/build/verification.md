@@ -259,7 +259,10 @@ degradation on limited IMAP servers"* assertable against servers nobody has, and
 better-resourced projects — into a growing corpus rather than a hope. Fixtures are captured from real
 servers and **MUST be scrubbed of addresses, subjects and content before they are committed**, which is
 [NFR-22](../security/privacy.md)'s rule reaching the test tree; a fixture set that carries correspondence
-metadata is a privacy defect that outlives every release.
+metadata is a privacy defect that outlives every release. A shell adds an account over **any** kind's
+recorded corpus rather than only the first kind's, and over named variants that present a shape no single
+recording has (an account with no archive or junk role mailbox, for example), so each adapter's
+triage is driven end to end and not only through that adapter's own replay suite.
 
 **The command-driven shell harness** is [FR-24](../architecture/ui-shell.md)'s own claim taken
 seriously. That requirement says full keyboard operability *"is also what makes the app testable without

@@ -10,28 +10,9 @@
 
 use sift_provider::transport::{Replay, Response};
 
-/// The JMAP corpus: session discovery and nothing after it.
-///
-/// The well-known address redirects to the recorded session resource on the same origin, as
-/// the server the fixtures were recorded from does. It is what FR-1's add flow asks before an
-/// account is saved, so a replayed server can be added; every later exchange fails loudly as
-/// unrecorded, which is what a replay is for.
-#[must_use]
-pub fn jmap() -> Replay {
-    const SESSION: &[u8] = include_bytes!("../../sift-jmap/fixtures/session.json");
-    let mut r = Replay::new();
-    r.respond(
-        "GET",
-        sift_jmap::wire::WELL_KNOWN,
-        Response {
-            status: 307,
-            headers: vec![("location".into(), "/jmap/session".into())],
-            body: Vec::new(),
-        },
-    );
-    r.on("GET", "/jmap/session", SESSION);
-    r
-}
+mod jmap;
+
+pub use self::jmap::{jmap, jmap_without_roles};
 
 /// The Gmail corpus.
 #[must_use]
@@ -49,7 +30,11 @@ pub fn gmail() -> Replay {
     r.on(
         "GET",
         &wire::labels_target(),
+        // A category label listed **before** the inbox, as the provider lists them: an inbox
+        // tab is a place of its own, and real inbox mail almost always carries one beside
+        // `INBOX`, so a message here is in more than one location.
         br#"{"labels":[
+            {"id":"CATEGORY_UPDATES","name":"CATEGORY_UPDATES","type":"system"},
             {"id":"INBOX","name":"Inbox","type":"system"},
             {"id":"SENT","name":"Sent","type":"system"},
             {"id":"TRASH","name":"Trash","type":"system"},
@@ -341,6 +326,9 @@ fn batch(envelopes: &[(&str, &str, &str, u64, bool)]) -> Response {
         // An archived message carries no location label at all.
         let labels = if *id == "m5" {
             ""
+        } else if *id == "m3" {
+            // The newsletter is in its inbox tab as well as the inbox.
+            r#""CATEGORY_UPDATES","INBOX""#
         } else if *read {
             r#""INBOX""#
         } else {
