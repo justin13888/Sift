@@ -32,7 +32,7 @@ const ARRIVAL: &str = "uaaaaaf";
 /// discovery, the mailbox list, the inbox's walk and its envelopes, a delta with one arrival
 /// and two changes, and then quiet. The writes it answers are `Email/set`s on [`ARRIVAL`],
 /// constructed beside the recordings: archived by role, put back in the inbox, which is what
-/// undoing the archive asks for, and marked read and unread.
+/// undoing the archive asks for, marked read and unread, moved to the trash, and destroyed.
 #[must_use]
 pub fn jmap() -> Replay {
     let mut r = discovery();
@@ -47,6 +47,10 @@ pub fn jmap() -> Replay {
     // FR-13's read state in both directions, which a dwell and the manual actions send (#309).
     set(&mut r, json!({ "keywords/$seen": true }), "sbl");
     set(&mut r, json!({ "keywords/$seen": null }), "sbm");
+    // FR-13's two deletions (#311): to the trash role mailbox, and the destruction that
+    // permanent delete is.
+    set(&mut r, json!({ "mailboxIds": { "b": true } }), "sbn");
+    destroy(&mut r, "sbo");
     r
 }
 
@@ -129,6 +133,24 @@ fn set(r: &mut Replay, patch: Value, state: &str) {
         "response": { "methodResponses": [["Email/set", {
             "accountId": ACCOUNT, "oldState": "sba", "newState": state,
             "updated": { ARRIVAL: null },
+        }, "u"]], "sessionState": "12a06551" },
+    });
+    recorded(r, &bytes(&fixture));
+}
+
+/// An `Email/set` destroying [`ARRIVAL`], answered as destroyed, moving the state to `state`.
+fn destroy(r: &mut Replay, state: &str) {
+    let request: Value = serde_json::from_slice(&wire::request_body(&[wire::set_call(
+        ACCOUNT,
+        &serde_json::Map::new(),
+        &[ARRIVAL],
+    )]))
+    .unwrap_or_default();
+    let fixture = json!({
+        "request": request,
+        "response": { "methodResponses": [["Email/set", {
+            "accountId": ACCOUNT, "oldState": "sba", "newState": state,
+            "destroyed": [ARRIVAL],
         }, "u"]], "sessionState": "12a06551" },
     });
     recorded(r, &bytes(&fixture));
