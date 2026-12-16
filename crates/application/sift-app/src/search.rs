@@ -100,6 +100,43 @@ pub struct Hit {
     pub features: Features,
 }
 
+/// A place in D-79's merged order: one local result, by what orders it (#293).
+///
+/// The order is total — weight, then received time, then local identity — and the same in
+/// every account, so a place in it is a place in each account's own statement too, and the
+/// next page is a range after it rather than an offset that a message arriving between pages
+/// would shift into a duplicate or a gap.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Position {
+    /// The field credit the statement orders on: subject 4, sender 2, body 1, summed. Zero
+    /// for a query with no relevance signal, which is ordered by received time alone.
+    pub weight: u8,
+    pub received_millis: u64,
+    pub message: LocalId,
+}
+
+impl Position {
+    /// Where `hit` stands. Only a local hit has a place in the local order.
+    fn of(hit: &Hit) -> Self {
+        let f = hit.features;
+        Self {
+            weight: 4 * u8::from(f.matched_subject)
+                + 2 * u8::from(f.matched_sender)
+                + u8::from(f.matched_body),
+            received_millis: f.received_millis,
+            message: hit.row.id,
+        }
+    }
+}
+
+/// Where the next page of a search starts — [`Report::next`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Cursor {
+    /// The last local result already shown. `None` where none was — a page filled entirely
+    /// by the server half's results — so the local results start from the top.
+    pub after: Option<Position>,
+}
+
 /// What a search found, and what it understood.
 #[derive(Debug, Clone)]
 pub struct Report {
@@ -114,6 +151,14 @@ pub struct Report {
     /// they have no attachments has been misled by a filter that was never evaluated. A search
     /// that admits its scope is better than one that quietly covers less than assumed.
     pub caveats: Vec<String>,
+    /// Whether more local matches exist past [`Report::hits`], and where the next page starts
+    /// if so (#293). `None` means these are all of them.
+    ///
+    /// A search cut at its limit and one that found exactly that many otherwise look the same,
+    /// and "200 messages" read as complete is what makes the oldest matches unreachable and a
+    /// later act on all of them an act on the first page only. [`App::search_after`] continues
+    /// from it.
+    pub next: Option<Cursor>,
     /// How many accounts could search server-side for this query and have not been asked.
     ///
     /// Non-zero from [`App::search`] exactly when [`App::search_with_server`] has something to
@@ -167,10 +212,44 @@ impl App {
         folder: Option<i64>,
         limit: u32,
     ) -> Result<Report, String> {
+        self.local_search(input, account, folder, None, limit)
+    }
+
+    /// The next page of a search — #293. The same query and scope as the search whose
+    /// [`Report::next`] this is, and the local results that come after it in D-79's order.
+    ///
+    /// Local only: the server half is a first-page matter, capped at L-32 per account and
+    /// already merged into the page it answered, so a continuation reports no delegable
+    /// account. The interpretation and caveats are the query's, as on the first page.
+    ///
+    /// # Errors
+    /// As [`App::search_in`].
+    pub fn search_after(
+        &mut self,
+        input: &str,
+        account: Option<&str>,
+        folder: Option<i64>,
+        after: Cursor,
+        limit: u32,
+    ) -> Result<Report, String> {
+        let mut report = self.local_search(input, account, folder, after.after, limit)?;
+        report.delegable_accounts = 0;
+        Ok(report)
+    }
+
+    /// The local half, from the top or continuing after a place.
+    fn local_search(
+        &mut self,
+        input: &str,
+        account: Option<&str>,
+        folder: Option<i64>,
+        after: Option<Position>,
+        limit: u32,
+    ) -> Result<Report, String> {
         let query = Query::parse(input);
         let names = self.scope(account)?;
         self.check_folder(account, folder)?;
-        let (owner, candidates) = self.local_candidates(&names, &query, folder, limit)?;
+        let (owner, candidates) = self.local_candidates(&names, &query, folder, after, limit)?;
 
         // Nothing leaves the process here. What the server half *would* do is planned, so the
         // shell knows whether to ask for it, and an account the tier or a pause holds back says
@@ -260,13 +339,16 @@ impl App {
         }
     }
 
-    /// Each account's leading local matches in D-79's order — enough of them that the merged
-    /// order's first `limit` visible rows are all among them — before anything is cut.
+    /// Each account's leading local matches in D-79's order, after `after` where it is given —
+    /// enough of them that the merged order's first `limit` visible rows are all among them,
+    /// and one more, so whether any lies past the limit is known (#293) — before anything is
+    /// cut.
     fn local_candidates<'n>(
         &self,
         names: &'n [String],
         query: &Query,
         folder: Option<i64>,
+        after: Option<Position>,
         limit: u32,
     ) -> Result<(HashMap<u128, &'n str>, Vec<Result_>), String> {
         let mut owner: HashMap<u128, &str> = HashMap::new();
@@ -276,7 +358,8 @@ impl App {
                 .accounts
                 .get(name)
                 .ok_or_else(|| format!("no account `{name}`"))?;
-            for (id, features) in matching(account, query, limit, None, folder)? {
+            let cut = limit.saturating_add(1);
+            for (id, features) in matching(account, query, cut, None, folder, after)? {
                 owner.insert(id.as_u128(), name);
                 candidates.push(Result_ {
                     message: id.as_u128(),
@@ -291,6 +374,11 @@ impl App {
 
     /// D-79's order across accounts and sources, and only then the limit — applied to what the
     /// user will actually see, so a row the overlay hides does not use up a place.
+    ///
+    /// Past the limit the walk goes on only to learn whether one more local row is visible
+    /// (#293): each account's candidates run one past its share of the limit, so the first
+    /// visible row past it is among them if it exists, and a page that found exactly `limit`
+    /// is not reported as cut.
     fn assemble(
         &self,
         query: &Query,
@@ -299,9 +387,13 @@ impl App {
         limit: u32,
     ) -> Result<Report, String> {
         let mut hits = Vec::new();
+        let mut more = false;
         for result in merge::merge(query, candidates) {
-            if hits.len() >= limit as usize {
-                break;
+            let full = hits.len() >= limit as usize;
+            // Only a local row can be continued to; the server half's are capped by L-32 and
+            // merged into the page they answered.
+            if full && !matches!(result.source, merge::Source::Local) {
+                continue;
             }
             let Some(account) = owner
                 .get(&result.message)
@@ -313,21 +405,34 @@ impl App {
             else {
                 continue;
             };
-            if seen_as_asked(query, &row) {
-                hits.push(Hit {
-                    row,
-                    source: match result.source {
-                        merge::Source::Local => Source::Local,
-                        merge::Source::Server => Source::Server,
-                    },
-                    features: result.features,
-                });
+            if !seen_as_asked(query, &row) {
+                continue;
             }
+            if full {
+                more = true;
+                break;
+            }
+            hits.push(Hit {
+                row,
+                source: match result.source {
+                    merge::Source::Local => Source::Local,
+                    merge::Source::Server => Source::Server,
+                },
+                features: result.features,
+            });
         }
+        let next = more.then(|| Cursor {
+            after: hits
+                .iter()
+                .rev()
+                .find(|h| h.source == Source::Local)
+                .map(Position::of),
+        });
         Ok(Report {
             hits,
             interpretation: query.terms.iter().map(describe).collect(),
             caveats: Vec::new(),
+            next,
             delegable_accounts: 0,
             failed_accounts: 0,
             rebuilding_accounts: 0,

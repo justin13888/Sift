@@ -21,12 +21,18 @@ use super::*;
 /// `only` restricts the statement to the messages a provider found, which is how the terms it
 /// could not evaluate are applied to what it returned (FR-21): the same predicates, over those
 /// rows and no others.
+///
+/// `after` starts the statement past a place in D-79's order (#293): only rows that come
+/// after it are returned, so the next page of a search costs what its first did rather than
+/// re-reading every page before it. The order is total and the same in every account, so one
+/// place is a place in each of them.
 pub(super) fn matching(
     account: &OpenAccount,
     query: &Query,
     limit: u32,
     only: Option<&[LocalId]>,
     folder: Option<i64>,
+    after: Option<Position>,
 ) -> Result<Vec<(LocalId, Features)>, String> {
     let literal = |id: &LocalId| {
         let hex: String = id.to_bytes().iter().map(|b| format!("{b:02X}")).collect();
@@ -155,6 +161,14 @@ pub(super) fn matching(
     // A phrase every returned message matched is a phrase match for each of them.
     let phrase = relevance && scopes.iter().any(|(_, phrase)| *phrase);
 
+    // `after` is a comparison on the order's own key, so it is a range rather than an offset:
+    // with no text term that key is D-55's, and the received-time index serves it.
+    if let (true, Some(place)) = (scopes.is_empty(), after) {
+        clauses.push("(m.received_at_millis, m.id) < (?, ?)".to_owned());
+        values.push(millis_value(place.received_millis));
+        values.push(place.message.to_bytes().to_vec().into());
+    }
+
     let filter = |sql: &mut String, first: &str| {
         for (n, clause) in clauses.iter().enumerate() {
             sql.push_str(if n == 0 { first } else { " AND " });
@@ -164,6 +178,7 @@ pub(super) fn matching(
     // D-79's order within this account, and D-55's where the query carries no relevance
     // signal. The weights are `Features::score`'s field weights, doubled to stay integers;
     // everything else in that score is the same for every row this statement returns.
+    let mut after_values: Vec<rusqlite::types::Value> = Vec::new();
     let sql = if scopes.is_empty() {
         let mut sql = "SELECT m.id, m.received_at_millis, 0, 0, 0 FROM message m".to_owned();
         filter(&mut sql, " WHERE ");
@@ -176,22 +191,33 @@ pub(super) fn matching(
             .collect::<Vec<_>>()
             .join(" AND ");
         values.insert(0, expression.into());
+        // The field credit is computed in the inner statement and compared in the outer one,
+        // so `after` reads the same weights the order does rather than restating them.
         let mut sql = format!(
-            "SELECT m.id, m.received_at_millis, {subject} AS s, {sender} AS f, {body} AS b
-             FROM message_text t
-             JOIN message_text_key k ON k.docid = t.rowid
-             JOIN message m ON m.id = k.message_id
-             WHERE message_text MATCH ?"
+            "SELECT id, r, s, f, b FROM (
+                 SELECT m.id AS id, m.received_at_millis AS r,
+                        {subject} AS s, {sender} AS f, {body} AS b
+                 FROM message_text t
+                 JOIN message_text_key k ON k.docid = t.rowid
+                 JOIN message m ON m.id = k.message_id
+                 WHERE message_text MATCH ?"
         );
         filter(&mut sql, " AND ");
-        sql.push_str(
-            " ORDER BY 4 * s + 2 * f + b DESC, m.received_at_millis DESC, m.id DESC LIMIT ?",
-        );
+        sql.push(')');
+        if let Some(place) = after {
+            sql.push_str(" WHERE (4 * s + 2 * f + b, r, id) < (?, ?, ?)");
+            after_values.push(i64::from(place.weight).into());
+            after_values.push(millis_value(place.received_millis));
+            after_values.push(place.message.to_bytes().to_vec().into());
+        }
+        sql.push_str(" ORDER BY 4 * s + 2 * f + b DESC, r DESC, id DESC LIMIT ?");
         sql
     };
     // Positional parameters bind in the order they are written: the credit tests in the
-    // projection, then the match and the predicates, then the cut.
+    // projection, then the match and the predicates, then the place to start after, then the
+    // cut.
     credit_values.append(&mut values);
+    credit_values.append(&mut after_values);
     credit_values.push(cut.into());
 
     let terms = u32::try_from(scopes.len()).unwrap_or(u32::MAX);
