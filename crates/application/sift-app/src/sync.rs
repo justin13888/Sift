@@ -292,6 +292,9 @@ impl App {
             let _ = prefetch::after_sync(hold.lock, id, adapter.as_ref());
             // D-129, on the same lent adapter: messages in no location, asked about again.
             let _ = crate::search::reconcile::after_sync(hold.lock, id, adapter.as_ref());
+            // #288, likewise: attachment presence owed to mail held from before ingest
+            // recorded it.
+            let _ = crate::search::presence::after_sync(hold.lock, id, adapter.as_ref());
         }
         let reached = match &outcome {
             Ok(Ok(_)) => Reached::Answered {

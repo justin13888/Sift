@@ -43,10 +43,11 @@ pub(super) fn caveats(query: &Query, coverage: Coverage) -> Vec<String> {
     {
         out.push(
             "`has:attachment` was judged only for messages you have opened on an account whose \
-             sync does not record attachments. Its envelope does not say whether a message \
-             carries one — the structure is fetched only when a message is opened, which is \
-             what keeps a forty-megabyte part free until asked for — so unopened mail there \
-             was treated as carrying none."
+             sync does not record attachments, or has not yet recorded them for the mail it \
+             held before it began. Where an envelope does not say whether a message carries \
+             one, the structure is fetched only when a message is opened, which is what keeps \
+             a forty-megabyte part free until asked for — so unopened mail there was treated \
+             as carrying none."
                 .to_owned(),
         );
     }

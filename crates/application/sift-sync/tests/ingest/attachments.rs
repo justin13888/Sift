@@ -77,3 +77,62 @@ fn an_envelope_that_says_records_presence_and_one_that_does_not_keeps_it() {
     ingest::ingest_found(&mut account.store, &[with(Some(true), "m4")], &ids()).unwrap();
     assert!(presence(&account, "m4"));
 }
+
+#[test]
+fn presence_owed_to_held_mail_is_paid_a_page_at_a_time_and_then_cleared() {
+    let s = Scratch::new("attachments-owed");
+    let mut account = s.open();
+
+    // An empty store owes nothing: whatever it ingests from now on is recorded as it arrives.
+    assert!(!ingest::owe_attachment_presence(&account.store).unwrap());
+    assert_eq!(
+        ingest::attachment_presence_page(&account.store, 2).unwrap(),
+        None
+    );
+
+    // Three messages held at the default, one of them a held departure with no identifier.
+    ingest::ingest_found(
+        &mut account.store,
+        &[with(None, "m1"), with(None, "m2"), with(None, "m3")],
+        &ids(),
+    )
+    .unwrap();
+    account
+        .store
+        .execute(
+            "UPDATE message SET remote_id = NULL WHERE remote_id = 'm2'",
+            [],
+        )
+        .unwrap();
+    assert!(ingest::owe_attachment_presence(&account.store).unwrap());
+
+    // The first page covers two rows and asks only for the one with an identifier to ask by.
+    let first = ingest::attachment_presence_page(&account.store, 2)
+        .unwrap()
+        .expect("owed");
+    assert!(!first.last);
+    assert_eq!(first.ask.len(), 1);
+    let asked = first.ask[0].0.clone();
+    ingest::settle_attachment_presence(&mut account.store, &first, &[with(Some(true), &asked)])
+        .unwrap();
+    assert!(presence(&account, &asked));
+    assert!(ingest::attachment_presence_owed(&account.store).unwrap());
+    // Owing again keeps the place rather than starting over.
+    assert!(ingest::owe_attachment_presence(&account.store).unwrap());
+
+    // The second picks up after it, and settling the last page clears the debt — including
+    // for a message the provider did not answer for, which keeps the default.
+    let second = ingest::attachment_presence_page(&account.store, 2)
+        .unwrap()
+        .expect("owed");
+    assert!(second.last);
+    assert_eq!(second.ask.len(), 1);
+    assert_ne!(second.ask[0].0, asked);
+    ingest::settle_attachment_presence(&mut account.store, &second, &[]).unwrap();
+    assert!(!presence(&account, &second.ask[0].0));
+    assert!(!ingest::attachment_presence_owed(&account.store).unwrap());
+    assert_eq!(
+        ingest::attachment_presence_page(&account.store, 2).unwrap(),
+        None
+    );
+}

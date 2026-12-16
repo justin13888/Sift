@@ -340,11 +340,25 @@ impl OpenAccount {
         let Some(adapter) = self.adapter.as_ref() else {
             return;
         };
-        let declared = adapter.capabilities();
-        if *declared == self.capabilities {
+        if *adapter.capabilities() == self.capabilities {
             return;
         }
-        self.capabilities = declared.clone();
+        let mut declared = adapter.capabilities().clone();
+        // #288: ingest records attachment presence from now on, but not for what it already
+        // holds, and sync never asks for a held envelope again — so it is owed, and until it
+        // is paid `has:attachment` does not treat this account as covered. Where the debt
+        // cannot be written, the row is not adopted either, so this run does not claim a
+        // coverage nothing will pay for and the next reconnect sees the change again.
+        if declared.records_attachments_at_ingest()
+            && !self.capabilities.records_attachments_at_ingest()
+            && sift_sync::ingest::owe_attachment_presence(&self.store.store).is_err()
+        {
+            declared.attachment_presence = self.capabilities.attachment_presence;
+        }
+        if declared == self.capabilities {
+            return;
+        }
+        self.capabilities = declared;
         let _ = self.store.store.execute(
             "UPDATE account SET capabilities = ?1",
             rusqlite::params![self.capabilities.encode().into_bytes()],

@@ -64,6 +64,7 @@ use crate::rows::MessageRow;
 use crate::{App, Locked, OpenAccount, UNREACHABLE};
 
 mod matching;
+pub(crate) mod presence;
 pub(crate) mod reconcile;
 mod report;
 mod server;
@@ -207,12 +208,18 @@ impl App {
         })
     }
 
-    /// Whether `name`'s ingest records every message's attachment presence — a declared
-    /// capability, so `has:attachment` is answered locally for mail nobody has opened.
+    /// Whether `name` holds every message's attachment presence, so `has:attachment` is
+    /// answered locally for mail nobody has opened: its ingest records it — a declared
+    /// capability — and owes none to mail held from before it did (#288). A store that cannot
+    /// say is not covered.
     fn records_attachments(&self, name: &str) -> bool {
-        self.accounts
-            .get(name)
-            .is_some_and(|a| a.capabilities.records_attachments_at_ingest())
+        self.accounts.get(name).is_some_and(|a| {
+            a.capabilities.records_attachments_at_ingest()
+                && matches!(
+                    sift_sync::ingest::attachment_presence_owed(&a.store.store),
+                    Ok(false)
+                )
+        })
     }
 
     /// A folder scope names one folder of the one account in scope, or there is none.

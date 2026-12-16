@@ -80,6 +80,58 @@ fn presence_from_the_envelope_answers_offline_with_no_caveat() {
 }
 
 #[test]
+fn mail_held_before_ingest_recorded_presence_keeps_the_caveat_until_it_is_asked_again() {
+    // The account as a build before #288 left it: synced, every message at the column's
+    // default, and the declaration it stored saying presence comes only with the body.
+    let mut app = synced(Some("jmap"));
+    {
+        let account = app.account(NAME).expect("open");
+        account
+            .store
+            .store
+            .execute("UPDATE message SET has_attachments = 0", [])
+            .expect("the old build's rows");
+        account.capabilities.attachment_presence =
+            sift_provider::capability::AttachmentPresence::WithBody;
+    }
+    let before = app.search("has:attachment", None, 20).expect("searched");
+    assert!(before.hits.is_empty());
+    assert!(
+        mentions_attachments(&before.caveats),
+        "{:?}",
+        before.caveats
+    );
+
+    // This sync's adapter declares presence with the envelope, and the account adopts that as
+    // it ends. Nothing it held was asked again, so the debt is what the search answers from.
+    app.sync(NAME, 10).expect("sync");
+    assert!(
+        app.account(NAME)
+            .expect("open")
+            .capabilities
+            .records_attachments_at_ingest()
+    );
+    let adopted = app.search("has:attachment", None, 20).expect("searched");
+    assert!(adopted.hits.is_empty());
+    assert!(
+        mentions_attachments(&adopted.caveats),
+        "an account that owes presence claimed to cover its mail: {:?}",
+        adopted.caveats
+    );
+
+    // The next sync pays it, and the receipt is found with no caveat.
+    app.sync(NAME, 10).expect("sync");
+    let paid = app.search("has:attachment", None, 20).expect("searched");
+    let found: Vec<String> = paid
+        .hits
+        .iter()
+        .map(|h| subject_of(&mut app, h.row.id))
+        .collect();
+    assert_eq!(found, ["A receipt"]);
+    assert!(!mentions_attachments(&paid.caveats), "{:?}", paid.caveats);
+}
+
+#[test]
 fn opening_a_body_records_presence_where_the_envelope_cannot() {
     let mut app = synced(None);
 
