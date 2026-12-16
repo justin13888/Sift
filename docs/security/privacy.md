@@ -175,7 +175,14 @@ before the first build that calls it ships, and its row would return to the egre
 ## Queries are not retained
 
 **Search queries MUST NOT be stored by default**, and neither policy scope in
-[data model](../storage/data-model.md) carries a row for them.
+[data model](../storage/data-model.md) carries a row for a query the user typed.
+
+**The one exception is a search the user saves** under [FR-44](../storage/search.md). Its query is kept
+because the person named it and asked for it to be kept — an explicit act, never inferred from use — and
+only the saved query, its name and its scope are kept: no record of when it ran, what it found, or what
+was typed before it. It is installation policy in the sealed registry, encrypted at rest like the rest of
+that scope, never a credential-store item, never a line of the diagnostic log, and never transmitted; a
+search scoped to an account is erased with that account. Removing the smart folder removes the query.
 
 A history of what someone searched their own mail for is correspondence metadata by this document's own
 definition — the clause that names domains explicitly is drawn narrower than the queries would be, since a

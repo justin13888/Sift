@@ -1,6 +1,6 @@
 # Search
 
-**Owns:** D-5, D-79, D-80, D-81, FR-19, FR-20, FR-21, NFR-5.
+**Owns:** D-5, D-79, D-80, D-81, D-130, FR-19, FR-20, FR-21, FR-44, NFR-5.
 
 ## D-5 — Local full-text search via the embedded database's FTS extension
 
@@ -230,6 +230,71 @@ within a single account, so this trades peak quality for cross-account coherence
 the relevance corpus shows the merged ranking is materially worse than the per-account one, the honest
 retreat is not to normalize scores but to reconsider [D-6](data-model.md)'s per-account databases — which
 is the revisit D-6 already names, arriving from the search side.
+
+## FR-44 — Saved searches
+
+A search MUST be keepable under a name the user gives it, and shown in the sidebar as a **smart folder**
+that lists, beside its name, how many messages it matches. A smart folder can be renamed, its query and
+scope edited, moved within the smart folders' order, and removed; removing one changes nothing in any
+mailbox.
+
+**What is retained** is exactly what the user chose to keep: the query text as written, the name, and the
+scope — every account, one account, or one folder of one account, the same scopes FR-19 gives a typed
+search. An account is named by its identity, never its label, so a rename does not retarget the search;
+and a search scoped to an account is part of that account's policy, erased with it under
+[FR-4](../mail/accounts.md). Nothing else about a search is kept: not its results, not when it was run, not
+what was typed before it was saved.
+
+**Retaining it is the user's explicit act, and the one exception** to
+[privacy](../security/privacy.md)'s rule that queries are not retained. The exception is drawn by the act
+rather than by the query: a query the user typed and did not save is forgotten as it always was, and no
+history of queries is derived from the saved ones. The saved query is installation policy, held in the
+sealed registry beside the other installation-scoped decisions in
+[data model](data-model.md) — encrypted at rest like them, never a credential-store item, never written to
+the diagnostic log, and never sent anywhere.
+
+**Selecting a smart folder runs its query** with FR-20's grammar, FR-21's provenance and D-79's order, and
+the same scope — the search the user would have got by typing it, in the field where they can see and
+change it. The grammar is applied when the search runs rather than when it was saved, so a later build
+that reads an operator more fully reads a kept query more fully too. **Its server half runs only on
+selection**: FR-21's delegation is something a person asked for by opening the folder, and is never run
+for a count or in the background.
+
+## D-130 — A smart folder runs on selection, and its count rides a refresh that already happens
+
+**Chosen:** a smart folder runs its query when it is selected, and only then reaches a server. Its count is
+the **local** search alone, read to at most L-43 in [limits](../limits.md), and computed on the refresh
+that already redraws the folders' unread counts — which a wheel fire under
+[D-25](../runtime/scheduling.md) or a gesture causes. No count is kept between refreshes, so there is no
+cache to budget; and with no window open nothing draws a sidebar, so nothing counts.
+**Rejected:** a timer per saved search; re-evaluating every saved search on each sync whether or not
+anything shows it; keeping counts or result sets in memory between refreshes; storing the search on the
+provider as a server-side saved search or filter.
+
+**Why no timer of its own.** Every periodic task goes through the one coalesced scheduler, and a smart
+folder's count changes only when the mail under it does — which is a sync the wheel already fires, or a
+gesture the user made. A count refreshed on its own schedule would be a per-search loop by another name,
+and would add wakeups at idle in exact proportion to how organised a person is.
+
+**Why not the provider's saved searches.** Not every provider has them, and none of them speaks FR-20's
+grammar. Planning against them would put provider names above the
+adapter layer, give the same smart folder different results by account, and send the user's kept query to
+a server — a disclosure the local rule exists to avoid.
+
+**Why the count is bounded and local.** A count is drawn for every smart folder at once, on a refresh a
+person did not ask for. A server round trip per smart folder per refresh is a network cost nobody chose,
+under any [policy tier](../runtime/network-conditions.md); an unbounded local count is a refresh whose cost
+grows with the mailbox. Past L-43 the count says *more* rather than a number.
+
+**What it costs:** the count covers only what the local index can answer, so a smart folder whose matches
+are mostly in bodies nobody has opened (D-81 above)
+shows fewer than selecting it finds; and every refresh with a sidebar drawn re-runs one bounded local
+search per smart folder.
+
+**Contestable because:** a person with many smart folders over a large mailbox pays that refresh cost on
+every sync with a window open. If the reference environment shows the refresh visible, the retreat is a
+count kept between refreshes as a declared cache under [memory pressure](../runtime/memory-pressure.md),
+invalidated by the changes that already trigger the refresh — not a timer.
 
 ## NFR-5 — Latency
 
