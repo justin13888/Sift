@@ -249,7 +249,8 @@ overall. It follows the reference environment's protocol: five launches, each re
 with each launch's first search and each first keystroke after the L2 shed reported apart as the two
 cold paths D-42 names. It fails when the overall p95, or either cold path's, exceeds 100 ms, naming the
 class that breached. A run at a hundredth of the size is a per-change gate; the full size is a
-continuous-tier one. A figure it reports from any machine but the reference rig is that machine's, and
+continuous-tier one, which under [D-63](../build/verification.md) reports a series rather than a
+verdict until it runs on the reference rig. A figure it reports from any machine but the reference rig is that machine's, and
 says so; it neither confirms NFR-5 nor moves its number. Relevance is not measured here — that is the
 [relevance corpus](../product/relevance-corpus.md)'s.
 
