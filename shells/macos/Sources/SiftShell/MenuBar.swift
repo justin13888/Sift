@@ -100,7 +100,8 @@ final class MenuBar: NSObject, NSMenuDelegate {
             wanted.append(contentsOf: placement.before[entry.id] ?? [])
             guard available(entry.id) else { continue }
             let item = NSMenuItem(
-                title: entry.title, action: #selector(fire(_:)), keyEquivalent: entry.key)
+                title: ActionRegister.title(entry.id, app: app) ?? entry.title,
+                action: #selector(fire(_:)), keyEquivalent: entry.key)
             item.keyEquivalentModifierMask = entry.modifiers
             item.target = self
             item.representedObject = entry.id
