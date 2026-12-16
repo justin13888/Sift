@@ -287,3 +287,54 @@ fn one_seed_writes_the_same_mail_twice() {
         assert_eq!(content(&a.0, &keys_a, x.id), content(&b.0, &keys_b, y.id));
     }
 }
+
+/// #296: the corpus written into an application's own accounts, with no credential store at
+/// all, is one that application searches — envelopes from ingest, and bodies from its own
+/// first-fetch indexing — and its files are sealed.
+#[test]
+fn the_corpus_written_into_an_app_is_sealed_and_searchable_with_no_credential_store() {
+    let scratch = Scratch::new("app");
+    let mut app = sift_app::App::new();
+    let run = sift_corpus::Scratch {
+        options: small(),
+        opened_percent: 20,
+    };
+    let out = sift_corpus::into_app(&mut app, &scratch.0, &run, &mut |_| {}).expect("into_app");
+
+    assert_eq!(out.report.messages(), 500);
+    assert_eq!(app.account_names().len(), 5);
+    // A fifth of 500, give or take what a seeded draw gives.
+    assert!(
+        (50..=150).contains(&out.opened),
+        "{} bodies opened",
+        out.opened
+    );
+
+    for written in &out.report.accounts {
+        let store = AccountPaths::under(&scratch.0, written.id).store;
+        let head = std::fs::read(&store).expect("store file");
+        assert!(
+            !head.starts_with(b"SQLite format 3"),
+            "{} is not sealed",
+            store.display()
+        );
+    }
+
+    let envelope = app.search("quarterly", None, 200).expect("search");
+    assert!(!envelope.hits.is_empty(), "no envelope matched");
+    // A word only a body carries answers only from the bodies that were indexed.
+    let body = app.search("ledger", None, 200).expect("search");
+    assert!(!body.hits.is_empty(), "no indexed body matched");
+
+    // A fresh application opens what the first one wrote, and finds the same mail in it.
+    drop(app);
+    let mut relaunched = sift_app::App::new();
+    sift_corpus::attach(&mut relaunched, &scratch.0, &run).expect("attach");
+    let again = relaunched.search("ledger", None, 200).expect("search");
+    assert_eq!(again.hits.len(), body.hits.len());
+    drop(relaunched);
+
+    // A directory holding no corpus is refused rather than searched as an empty one.
+    let empty = Scratch::new("empty");
+    assert!(sift_corpus::attach(&mut sift_app::App::new(), &empty.0, &run).is_err());
+}

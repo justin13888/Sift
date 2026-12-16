@@ -150,6 +150,7 @@ sift-mutations  = { path = "crates/application/sift-mutations" }
 sift-governor   = { path = "crates/application/sift-governor" }
 sift-lifecycle  = { path = "crates/application/sift-lifecycle" }
 sift-app        = { path = "crates/application/sift-app" }
+sift-corpus     = { path = "crates/application/sift-corpus" }
 sift-presentation = { path = "crates/presentation/sift-presentation" }
 sift-session    = { path = "crates/presentation/sift-session" }
 sift-abi        = { path = "crates/abi/sift-abi" }

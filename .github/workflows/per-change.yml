@@ -7,7 +7,8 @@
 # runners, natively per architecture, which is a scaffold and not the dedicated machines
 # D-63 costs. Continuous gates — the NFR-45 soak above all — run indefinitely on the
 # reference rig, report a series rather than a verdict, and block a phase; they wait on
-# that hardware.
+# that hardware, except NFR-5's full-size benchmark, which continuous.yml runs on a hosted
+# scaffold meanwhile.
 #
 # The "macos intel" leg below cross-builds on an Apple-silicon runner, so its tests run
 # translated. That is enough to catch a target that does not compile or link; the native
@@ -147,3 +148,16 @@ jobs:
       - uses: actions/checkout@v4
       - uses: jdx/mise-action@v2
       - run: mise run check-floor
+
+  # NFR-5's benchmark at a hundredth of the scale corpus (#296): small enough to run on every
+  # change, large enough that a search path gone quadratic, or an index nobody reads, fails it
+  # here rather than in the continuous tier's full-size run (continuous.yml). The figure is this
+  # runner's, which the run prints first; the bound is NFR-5's own, unadjusted.
+  search-latency:
+    name: NFR-5 search latency (smoke)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: jdx/mise-action@v2
+      - uses: Swatinem/rust-cache@v2
+      - run: mise run bench-search -- --divide 100

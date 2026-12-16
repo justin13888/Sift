@@ -235,6 +235,43 @@ impl Writer {
     }
 }
 
+/// The extracted text of one opened message's body — what D-81 indexes at first fetch.
+///
+/// Drawn from the subject vocabulary and from [`BODY_ONLY`], words no envelope carries, so a
+/// search for one of those answers from bodies alone. A [`NON_LATIN_PERCENT`] share of bodies
+/// carry a line in a script the index trigrams, as subjects do.
+pub(crate) fn body_text(rng: &mut Rng) -> String {
+    let words = 60 + rng.below(240);
+    let mut s = String::new();
+    for i in 0..words {
+        if i > 0 {
+            s.push(if i % 14 == 0 { '\n' } else { ' ' });
+        }
+        s.push_str(if rng.chance(4) {
+            rng.pick(BODY_ONLY)
+        } else {
+            rng.pick(WORDS)
+        });
+    }
+    if rng.chance(NON_LATIN_PERCENT) {
+        s.push('\n');
+        s.push_str(rng.pick(NON_LATIN));
+    }
+    s
+}
+
+/// Words that appear in bodies and never in an envelope.
+pub(crate) const BODY_ONLY: &[&str] = &[
+    "spreadsheet",
+    "warehouse",
+    "ledger",
+    "calendar",
+    "printer",
+    "appendix",
+    "paragraph",
+    "signature",
+];
+
 const FIRST: &[&str] = &[
     "Ada", "Bea", "Cyrus", "Dana", "Emil", "Farah", "Gus", "Hana", "Ivo", "Jun", "Kira", "Lars",
     "Mina", "Nils", "Olga", "Pita", "Quinn", "Rosa", "Sven", "Tomas", "Uma", "Vera", "Wes", "Xian",
@@ -450,6 +487,24 @@ mod tests {
             })
             .count();
         assert!(trigrammed > 0, "no subject exercised D-81's trigram path");
+    }
+
+    #[test]
+    fn body_only_words_never_reach_an_envelope() {
+        assert!(BODY_ONLY.iter().all(|w| !WORDS.contains(w)));
+        let mut w = Writer::new(5, 0, "me@corpus.test", 1_700_000_000_000);
+        for _ in 0..2_000 {
+            let e = w.envelope(&folder(), false);
+            let text = format!("{:?} {:?}", e.subject, e.snippet);
+            assert!(BODY_ONLY.iter().all(|b| !text.contains(b)), "{text}");
+        }
+        let mut rng = Rng::new(5);
+        assert!(
+            (0..50)
+                .map(|_| body_text(&mut rng))
+                .any(|b| BODY_ONLY.iter().any(|w| b.contains(w))),
+            "no body carried a body-only word"
+        );
     }
 
     #[test]

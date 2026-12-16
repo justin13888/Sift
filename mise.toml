@@ -306,6 +306,19 @@ cargo build -q --release -p sift-soak --bins
 "${CARGO_TARGET_DIR:-target}/release/sift-soak" overhead "$@"
 '''
 
+[tasks.bench-search]
+description = "NFR-5 — keystroke search latency over the scale corpus; fails over 100 ms p95. Args: [--divide N] [--launches N] [--seed N] [--opened PERCENT]"
+# The scale corpus is built into the benchmark's own scratch directory, sealed under keys drawn
+# from the seed — no credential store, no network, no container of anybody's — then typed
+# queries are replayed against `App::search` a keystroke at a time. Release, because NFR-5 is a
+# property of release. `--divide 100` is the per-change smoke CI runs; the full size is the
+# continuous tier's. The figure is the machine's it ran on, which the run prints first.
+run = '''
+dir="${CARGO_TARGET_DIR:-target}/bench-search"
+rm -rf "$dir"
+cargo run -q --release -p sift-soak --bin sift-bench-search -- --dir "$dir" "$@"
+'''
+
 # ── Fuzzing (NFR-40 method 4, D-120) ─────────────────────────────────────────
 #
 # `fuzz` is a script in mise-tasks/: the reproducible per-change leg CI runs, a fixed number of

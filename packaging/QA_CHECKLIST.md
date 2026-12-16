@@ -241,6 +241,7 @@ It is not a threshold this run passes or fails.
 | PERF-5 | Idle network over ten minutes | Activity Monitor → Network, Sift's *Sent Bytes* and *Rcvd Bytes* at the start and at the end | NFR-15 | | |
 | PERF-6 | Memory after simulated pressure | With a message open, `sudo memory_pressure -S -l critical`, then PERF-3's reading, and whether a WebKit content process for Sift remains | NFR-13, NFR-46 | #98 | |
 | PERF-7 | Growth over the run | PERF-2 repeated at the end of the run, and the difference | NFR-12 | | |
+| PERF-8 | Search keystroke latency over the scale corpus, on the release candidate's revision | `mise run bench-search` from a checkout of that revision, on this Mac with Sift quit. Record the *overall*, *cold launch* and *after L2* p95 and the machine line it prints | NFR-5 | | |
 
 ## Diagnostics
 

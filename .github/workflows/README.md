@@ -6,7 +6,19 @@ D-63 tiers gates by the machine they need, and only the cheapest tier blocks a c
 |---|---|---|---|
 | Per-change | ordinary hosted runners | a merge | [`per-change.yml`](per-change.yml) |
 | Per-integration | dedicated macOS and Linux machines, on a fixed cadence | a release | [`per-integration.yml`](per-integration.yml) — a hosted scaffold, weekly; the dedicated machines are not yet owned |
-| Continuous | the reference rig, indefinitely, reporting a series rather than a verdict | a phase | not yet — needs the dedicated hosts and #3 |
+| Continuous | the reference rig, indefinitely, reporting a series rather than a verdict | a phase | [`continuous.yml`](continuous.yml) — NFR-5's full-size benchmark only, weekly on a hosted runner; the soak needs the dedicated hosts and #3 |
+
+## NFR-5's benchmark
+
+`mise run bench-search` builds the scale corpus in a scratch directory of its own — sealed, with
+no credential store and no network — and replays typed queries against the application's search
+a keystroke at a time, over five fresh launches, failing when a p95 exceeds 100 ms (#296).
+Per-change runs it at a hundredth of the size (`search-latency`); [`continuous.yml`](continuous.yml)
+runs it at full size and writes the figures to the run summary. The smoke blocks a merge; the
+full size reports a series and no verdict (D-63's continuous scaffold), so a breach there is a
+warning in the summary and only the benchmark failing to build or complete fails the run. Both figures are the runner's,
+printed with the machine they came from: NFR-5 is stated on the reference environment, and a
+hosted runner is not it.
 
 ## The per-integration scaffold
 

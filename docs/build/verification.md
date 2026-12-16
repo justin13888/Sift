@@ -56,6 +56,21 @@ naming. What the scaffold does **not** supply is stated so its pass is not read 
 The dedicated hosts remain this decision's cost; the scaffold defers paying it and does not discharge
 it.
 
+**The continuous tier has a hosted scaffold too, for a gate that needs none of what the rig
+supplies.** A continuous gate that needs no real session, no dedicated host, no network, no credential
+store and no more time than a hosted job may run — today only [NFR-5](../storage/search.md)'s
+full-size search-latency benchmark — runs on a hosted runner on a fixed cadence rather than waiting on
+the rig. It keeps the tier's contract rather than the per-integration scaffold's: it **reports a series
+rather than a verdict**, and the run history is the series. A breach of the bound is written into the
+run's record as a figure; it does not fail the run and blocks nothing, because a hosted image is not
+the [reference environment](../product/reference-environment.md) and a verdict taken on one would
+either block a phase on a machine nobody chose or be quietly ignored. Only the instrument failing —
+the benchmark not building, or not completing — fails the run, since that is the series going absent.
+Each run records the host it ran on, the same as the per-integration scaffold, and its figures are
+never promoted to a reference baseline. The bound is never adjusted to the runner. When the rig exists
+the gate moves to it and blocks a phase there; the per-change tier's reduced-size run of the same
+benchmark is an ordinary per-change gate and blocks a merge.
+
 **Three per-change gates need a real macOS session rather than a runner image**, and are called out
 because each fails silently on the wrong host rather than erroring:
 

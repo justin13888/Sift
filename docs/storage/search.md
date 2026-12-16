@@ -236,6 +236,24 @@ is the revisit D-6 already names, arriving from the search side.
 Keystroke to results under 100 ms at p95 over 500,000 messages, measured on the
 [reference environment](../product/reference-environment.md) with a dedicated benchmark harness.
 
+**The harness.** It builds the scale corpus itself, deterministically from a seed: five accounts, one
+50,000-message inbox, the envelope population a first sync produces, and a stated share — a tenth, a
+hypothesis — of messages whose bodies have been opened and so indexed under D-81, with a share of
+subjects and bodies in scripts the index trigrams. Account files are sealed under keys drawn from the
+seed, so [D-42](encryption.md)'s page decryption sits under every read, and nothing touches the
+credential store or the network, so the harness runs unattended. It then types queries one character at a
+time against the application's own search over every account (FR-19), in classes — single words,
+several words, phrases, operator-only, operators mixed with words, one narrowed to the largest folder
+(FR-20), CJK text, and words only an opened body carries — and reports p50, p95 and p99 per class and
+overall. It follows the reference environment's protocol: five launches, each replaying the whole set,
+with each launch's first search and each first keystroke after the L2 shed reported apart as the two
+cold paths D-42 names. It fails when the overall p95, or either cold path's, exceeds 100 ms, naming the
+class that breached. A run at a hundredth of the size is a per-change gate; the full size is a
+continuous-tier one, which under [D-63](../build/verification.md) reports a series rather than a
+verdict until it runs on the reference rig. A figure it reports from any machine but the reference rig is that machine's, and
+says so; it neither confirms NFR-5 nor moves its number. Relevance is not measured here — that is the
+[relevance corpus](../product/relevance-corpus.md)'s.
+
 The index's memory use is a declared, budgeted cache like any other — see
 [memory pressure](../runtime/memory-pressure.md). Its pages share each account's database page cache,
 whose budget is L-42 in [limits](../limits.md). Its use of **disk** is bounded by NFR-52 in

@@ -25,10 +25,8 @@ use crate::App;
 mod fetch;
 mod link;
 
-pub(crate) use fetch::{
-    BodyTarget, Fetched, fetch_body, fetch_source, fetches_on_demand, index_body,
-};
-pub use fetch::{Remote, ResourceStream, fetch_resource};
+pub(crate) use fetch::{BodyTarget, Fetched, fetch_body, fetch_source, fetches_on_demand};
+pub use fetch::{Remote, ResourceStream, fetch_resource, index_body};
 use fetch::{declares_verdict_read, source_too_large, stored_origin};
 use link::{describe, unsubscribe_among};
 

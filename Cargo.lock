@@ -2038,7 +2038,9 @@ version = "0.1.0"
 dependencies = [
  "sift-alloc",
  "sift-app",
+ "sift-corpus",
  "sift-foundation",
+ "sift-governor",
  "sift-observe",
  "sift-session",
  "sift-subsystem",

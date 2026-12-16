@@ -1,0 +1,59 @@
+# D-63, tier 3 of 3: continuous gates — the hosted scaffold of the one that can run today.
+#
+# "Continuous gates run indefinitely on the reference rig, report a series rather than a
+# verdict, and block a phase." The rig is not chosen (#69) and the dedicated hosts are not
+# owned (#81), so the soak still waits on them. NFR-5's full-size benchmark does not have to:
+# it needs no session, no network and no credential store, and builds its own corpus. D-63
+# (docs/build/verification.md) sanctions this hosted scaffold of the tier and keeps the tier's
+# contract: a series, not a verdict.
+#
+# **This is not the reference rig.** The figure is a hosted runner's, which each run prints
+# first and writes to its summary; the run history is the series. A breach of the 100 ms bound
+# is recorded in the summary and as a warning and does not fail the run: it is evidence about
+# this image, not a measurement of NFR-5, and the bound is never adjusted to the runner. Only
+# the instrument failing (not building, or not completing) fails the run.
+# The smoke size of the same benchmark is per-change.yml's `search-latency` job, which blocks.
+
+name: continuous
+
+on:
+  schedule:
+    # Weekly, an hour after per-integration so the two do not queue together.
+    - cron: "17 7 * * 1"
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  RUSTFLAGS: -D warnings
+
+jobs:
+  search-latency:
+    name: NFR-5 search latency (500,000 messages)
+    runs-on: macos-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: jdx/mise-action@v2
+      - uses: Swatinem/rust-cache@v2
+      - name: "#296 — keystroke replay over the scale corpus"
+        shell: bash
+        # The figures go to the summary whatever they are. A completed run that breached the
+        # bound printed its `NFR-5: FAIL` line and is a point in the series, recorded as a
+        # warning; any other non-zero exit is the instrument failing, and fails the run.
+        run: |
+          set +e
+          mise run bench-search 2>&1 | tee bench.txt
+          status=${PIPESTATUS[0]}
+          { echo '```text'; cat bench.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          if [ "$status" -ne 0 ] && grep -q '^NFR-5: FAIL' bench.txt; then
+            echo "::warning title=NFR-5 bound breached on a hosted runner::$(grep '^NFR-5: FAIL' bench.txt)"
+            exit 0
+          fi
+          exit "$status"

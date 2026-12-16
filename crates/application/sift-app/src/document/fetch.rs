@@ -404,9 +404,13 @@ pub(super) fn stored_origin(
 /// FR-20's `has:attachment` answers for an opened message on every account — including one
 /// whose envelope does not say (#288).
 ///
+/// Public for one caller outside this crate: the scale corpus, which stands for the share of a
+/// mailbox that has been opened by writing its bodies through this same function, so NFR-5's
+/// benchmark searches an index this crate wrote rather than one a generator imitated (#296).
+///
 /// # Errors
 /// The store refused.
-pub(crate) fn index_body(
+pub fn index_body(
     account: &crate::OpenAccount,
     id: LocalId,
     text: &str,
