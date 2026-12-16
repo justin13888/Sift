@@ -43,7 +43,7 @@ fn a_filter_that_was_never_evaluated_says_so_rather_than_returning_nothing_quiet
     let out = session(&cmds);
     assert!(out.contains("0 result(s)"), "{out}");
     assert!(
-        out.contains("`has:attachment` matched nothing"),
+        out.contains("`has:attachment` was judged only for messages you have opened"),
         "an unevaluated filter returned nothing without saying so: {out}"
     );
 }
