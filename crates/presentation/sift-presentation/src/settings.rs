@@ -1,11 +1,11 @@
 //! D-101 — the settings surface, enumerated with the defaults it ships.
 //!
-//! # Organized by scope, which is a storage-shaped organization shown to users
+//! # Scope is stored here; the topic is the shells'
 //!
-//! D-101 organizes by **installation versus account** rather than by topic, because that is
-//! the split storage already uses and two organizations would drift. The decision records its
-//! own weakness: **scope is a storage concept shown to users, who do not know what an
-//! installation is.**
+//! Each setting carries its **installation versus account** scope, because that is the split
+//! storage uses and the one that decides what FR-4's removal erases. D-101 shows the settings
+//! under topic tabs and keeps the scope inside each; which tab a setting sits in is D-101's
+//! *Tab* column, which each shell applies, as it supplies each setting's words (D-56).
 //!
 //! # Every default here is a decision that ships
 //!

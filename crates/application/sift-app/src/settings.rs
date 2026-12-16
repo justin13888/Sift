@@ -52,7 +52,7 @@ impl Value {
     }
 }
 
-/// Which lifetime a setting has, which is the only organising principle D-101 accepts.
+/// Which lifetime a setting has, which D-101 keeps visible inside every settings tab.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Scope {
     /// Survives the removal of every account.
