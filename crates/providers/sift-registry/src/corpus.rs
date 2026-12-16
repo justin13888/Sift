@@ -10,8 +10,10 @@
 
 use sift_provider::transport::{Replay, Response};
 
+mod bulk;
 mod jmap;
 
+pub use self::bulk::{BULK, JMAP_SET_LIMIT, JmapBulk, THROTTLE_MILLIS, gmail_bulk};
 pub use self::jmap::{jmap, jmap_refusing, jmap_without_roles};
 
 /// The Gmail corpus.
