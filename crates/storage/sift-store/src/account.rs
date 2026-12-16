@@ -4,6 +4,7 @@ use crate::schema::{self, JOURNAL_SCHEMA_V1, Migration, STORE_SCHEMA_V1, SchemaE
 use rusqlite::Connection;
 use sift_crypto::derive;
 use sift_foundation::identity::AccountId;
+use sift_foundation::limits::L42_ACCOUNT_PAGE_CACHE;
 use std::path::{Path, PathBuf};
 
 #[derive(Debug)]
@@ -76,6 +77,44 @@ impl AccountPaths {
     }
 }
 
+/// The page cache the store connection may hold — three quarters of L-42.
+///
+/// The store holds every envelope and the full-text index (D-5), so a keystroke's pages are
+/// its pages; the journal holds only the queue, and a quarter is more than it touches.
+pub const STORE_PAGE_CACHE: u64 = L42_ACCOUNT_PAGE_CACHE / 4 * 3;
+/// The page cache the journal connection may hold — the rest of L-42.
+pub const JOURNAL_PAGE_CACHE: u64 = L42_ACCOUNT_PAGE_CACHE - STORE_PAGE_CACHE;
+
+/// What one account's page cache holds now, across both connections.
+///
+/// Read from the engine rather than counted here: the engine fills and evicts the cache on its
+/// own, and a count kept beside it would be a second opinion that drifts.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct PageCache {
+    /// Heap the two connections' page caches hold, in bytes.
+    pub live_bytes: u64,
+    /// Page reads the cache answered.
+    pub hits: u64,
+    /// Page reads that went to the file.
+    pub misses: u64,
+}
+
+/// One connection's page-cache statistic, by its `SQLITE_DBSTATUS_*` operation.
+fn db_status(conn: &Connection, op: core::ffi::c_int) -> u64 {
+    let (mut current, mut highwater) = (0, 0);
+    // SAFETY: the handle is this live connection's own, `op` is a status operation the engine
+    // defines, and the two out-pointers are locals that outlive the call. A reset flag of zero
+    // leaves the counters as they are.
+    let rc = unsafe {
+        rusqlite::ffi::sqlite3_db_status(conn.handle(), op, &raw mut current, &raw mut highwater, 0)
+    };
+    if rc == rusqlite::ffi::SQLITE_OK {
+        u64::try_from(current).unwrap_or(0)
+    } else {
+        0
+    }
+}
+
 /// An open account.
 ///
 /// Holds both halves, because neither is usable without the other: the base state is in the
@@ -95,8 +134,8 @@ impl Account {
     pub fn open(paths: &AccountPaths, id: AccountId) -> Result<Self, OpenError> {
         let store = Connection::open(&paths.store)?;
         let journal = Connection::open(&paths.journal)?;
-        Self::configure(&store)?;
-        Self::configure(&journal)?;
+        Self::configure(&store, STORE_PAGE_CACHE)?;
+        Self::configure(&journal, JOURNAL_PAGE_CACHE)?;
 
         Self::finish(store, journal, id)
     }
@@ -302,8 +341,8 @@ impl Account {
                     conn.pragma_update_and_check(None, "locking_mode", "EXCLUSIVE", |r| r.get(0))?;
             }
         }
-        Self::configure(&store)?;
-        Self::configure(&journal)?;
+        Self::configure(&store, STORE_PAGE_CACHE)?;
+        Self::configure(&journal, JOURNAL_PAGE_CACHE)?;
         if vfs_name.is_some() {
             for conn in [&store, &journal] {
                 crate::vfs::assert_pragmas(conn).map_err(OpenError::Sealing)?;
@@ -312,8 +351,15 @@ impl Account {
         Self::finish(store, journal, id)
     }
 
-    /// The pragmas NFR-16 depends on.
-    fn configure(conn: &Connection) -> Result<(), rusqlite::Error> {
+    /// The pragmas NFR-16 depends on, and the page cache L-42 bounds.
+    fn configure(conn: &Connection, cache: u64) -> Result<(), rusqlite::Error> {
+        // A negative `cache_size` is a size in KiB rather than in pages, so the bound holds
+        // whatever page size the file was created with — the sealed layer's or the engine's.
+        conn.pragma_update(
+            None,
+            "cache_size",
+            -i64::try_from(cache / 1024).unwrap_or(0),
+        )?;
         // "The store runs in write-ahead-logging mode with a durable commit." Both halves:
         // D-76 covers the write-ahead log under the same page layer, and the journal holds
         // intents naming the user's mail.
@@ -324,6 +370,36 @@ impl Account {
         conn.pragma_update(None, "synchronous", "FULL")?;
         conn.pragma_update(None, "foreign_keys", true)?;
         Ok(())
+    }
+
+    /// What both connections' page caches hold — NFR-5's declared cache, the index's pages
+    /// included.
+    #[must_use]
+    pub fn page_cache(&self) -> PageCache {
+        use rusqlite::ffi::{
+            SQLITE_DBSTATUS_CACHE_HIT, SQLITE_DBSTATUS_CACHE_MISS, SQLITE_DBSTATUS_CACHE_USED,
+        };
+        [&self.store, &self.journal]
+            .into_iter()
+            .fold(PageCache::default(), |sum, conn| PageCache {
+                live_bytes: sum.live_bytes + db_status(conn, SQLITE_DBSTATUS_CACHE_USED),
+                hits: sum.hits + db_status(conn, SQLITE_DBSTATUS_CACHE_HIT),
+                misses: sum.misses + db_status(conn, SQLITE_DBSTATUS_CACHE_MISS),
+            })
+    }
+
+    /// Give back every page neither connection is using — memory pressure's *release database
+    /// memory*.
+    ///
+    /// Every unpinned page goes, so between statements this is the cache's floor; the cache
+    /// refills from the file on the next read, which is the cold path NFR-5 is measured
+    /// against after a shed. The bound is not lowered: what refills is still held to L-42.
+    ///
+    /// # Errors
+    /// The engine refused, which leaves the cache as it was.
+    pub fn release_page_cache(&self) -> Result<(), rusqlite::Error> {
+        self.store.release_memory()?;
+        self.journal.release_memory()
     }
 
     /// Apply an intent, in the order D-74 makes normative.

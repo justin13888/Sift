@@ -5,11 +5,11 @@ use std::collections::BTreeSet;
 
 #[test]
 fn the_register_holds_every_identifier_the_document_owns_exactly_once() {
-    // docs/limits.md says it owns L-1 through L-41. A gap here means a bound that
+    // docs/limits.md says it owns L-1 through L-42. A gap here means a bound that
     // exists in the specification and is enforced by nothing, or the reverse.
     let ids: BTreeSet<&str> = ALL.iter().map(|l| l.id).collect();
     assert_eq!(ids.len(), ALL.len(), "an identifier appears twice");
-    for n in 1..=41 {
+    for n in 1..=42 {
         let id = format!("L-{n}");
         assert!(
             ids.contains(id.as_str()),
@@ -18,7 +18,7 @@ fn the_register_holds_every_identifier_the_document_owns_exactly_once() {
     }
     assert_eq!(
         ALL.len(),
-        41,
+        42,
         "an identifier is here and not in docs/limits.md"
     );
 }
@@ -126,4 +126,66 @@ fn the_backfill_page_is_smaller_than_the_envelope_budget_can_hold() {
     // budget could hold would make D-53's first sync unable to complete a single page.
     let per_message_estimate = 2 * KIB;
     assert!(L26_BACKFILL_PAGE * per_message_estimate < L20_ENVELOPE_INDEX_BUDGET);
+}
+
+mod agrees_with_the_specification {
+    //! `docs/limits.md` and this register are two statements of the same twenty-nine
+    //! numbers, and the project's working rule is that changing a decision means changing
+    //! two places — "leaving the two disagreeing is a defect". This is that defect made
+    //! into a test failure.
+    //!
+    //! Compiled in with `include_str!` rather than read at runtime, so the check runs
+    //! wherever the tests run and fails loudly if the document is moved or renamed.
+
+    use crate::limits::*;
+    use std::collections::BTreeSet;
+
+    const DOC: &str = include_str!("../../../../../docs/limits.md");
+
+    /// Identifiers as the document's tables write them: `| **L-7** | ...`.
+    fn ids_in_doc() -> BTreeSet<String> {
+        DOC.lines()
+            .filter_map(|line| {
+                let rest = line.strip_prefix("| **L-")?;
+                let n = rest.split("**").next()?;
+                n.parse::<u32>().ok().map(|n| format!("L-{n}"))
+            })
+            .collect()
+    }
+
+    #[test]
+    fn every_limit_in_the_document_is_enforced_here() {
+        let doc = ids_in_doc();
+        assert!(
+            !doc.is_empty(),
+            "no identifiers parsed — has the table format changed?"
+        );
+        let register: BTreeSet<String> = ALL.iter().map(|l| l.id.to_owned()).collect();
+
+        let missing: Vec<_> = doc.difference(&register).collect();
+        assert!(
+            missing.is_empty(),
+            "in docs/limits.md and enforced by nothing: {missing:?}\n\
+             A new limit arrives in the register, not beside the code that enforces it."
+        );
+
+        let extra: Vec<_> = register.difference(&doc).collect();
+        assert!(
+            extra.is_empty(),
+            "enforced here and absent from docs/limits.md: {extra:?}\n\
+             A bound the document does not carry is invisible to the two other consumers \
+             that must assert it."
+        );
+    }
+
+    #[test]
+    fn the_document_still_states_the_rejection_rule() {
+        // The rule this whole module is shaped by. If it is ever softened in the document,
+        // the Consequence assignments here stop being justified and must be revisited
+        // rather than quietly left as they are.
+        assert!(
+            DOC.contains("Exceeding a limit rejects; it does not truncate"),
+            "docs/limits.md no longer states the rejection rule this register encodes"
+        );
+    }
 }

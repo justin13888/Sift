@@ -563,5 +563,6 @@ fn a_keystroke_reads_no_more_rows_than_it_can_show() {
     }
 }
 
+mod memory;
 mod reconcile;
 mod server;

@@ -222,7 +222,7 @@ impl Load {
             elapsed,
             footprint_bytes: sift_observe::footprint(),
             attributed: sift_alloc::snapshot(),
-            declared_cache_bytes: declared_cache_bytes(),
+            declared_cache_bytes: declared_cache_bytes(self.session.app()),
             wakeups: self.wakeups.total(),
             rounds: self.rounds,
         }
@@ -235,18 +235,17 @@ impl Load {
     }
 }
 
-/// The sum of every declared cache's live bytes.
+/// The sum of every declared cache's live bytes — what `App::declared_caches` declares.
 ///
-/// **Zero today, and that is a gap rather than a measurement.** memory-pressure.md requires
-/// every cache to report itself, and no *in-memory* cache in the assembled application yet
-/// produces a [`sift_observe::cache::Report`] — so the residual this run records is the whole
-/// footprint. NFR-14's body cache does report, through `App::body_cache_report`, but it holds
-/// its entries on disk, and a disk figure summed here would shrink a memory residual by bytes
-/// that were never in memory. When an in-memory cache reports, it is summed here, and the
-/// residual starts meaning what the specification says it means.
+/// **In-memory caches only.** NFR-14's body cache reports too, through
+/// `App::body_cache_report`, but it holds its entries on disk, and a disk figure summed here
+/// would shrink a memory residual by bytes that were never in memory. Today the one declared
+/// cache is the account databases' page cache (L-42); every other in-memory cache that comes
+/// to report itself is summed here through the same registry, and the residual comes closer
+/// to meaning what the specification says it means.
 #[must_use]
-pub const fn declared_cache_bytes() -> u64 {
-    0
+pub fn declared_cache_bytes(app: &sift_app::App) -> u64 {
+    app.declared_caches().total_declared()
 }
 
 /// How a soak is run.

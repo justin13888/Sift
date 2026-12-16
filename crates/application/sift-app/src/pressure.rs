@@ -4,6 +4,69 @@
 use crate::{AccessRefusal, App, settings};
 use sift_foundation::condition::AccountCondition;
 use sift_foundation::identity::LocalId;
+use sift_foundation::limits::L42_ACCOUNT_PAGE_CACHE;
+use sift_observe::cache::{Registry, Report};
+use sift_store::account::PageCache;
+use sift_subsystem::Subsystem;
+
+/// The name the account databases' page cache reports under.
+const DATABASE_CACHE: &str = "page-cache";
+
+/// NFR-5's declared cache: every open account's database page cache, the index's included.
+impl App {
+    /// The page cache every open account's databases hold, as a declared cache reports.
+    ///
+    /// `capacity_bytes` is L-42 for each open account, `entries` is the number of accounts,
+    /// and the live size and the hit and miss counts are the engine's own. `evictions` counts
+    /// the governor's releases, each of which gives back every page nothing is using.
+    #[must_use]
+    pub fn database_cache_report(&self) -> Report {
+        let sum = self.accounts.values().map(|a| a.store.page_cache()).fold(
+            PageCache::default(),
+            |sum, c| PageCache {
+                live_bytes: sum.live_bytes + c.live_bytes,
+                hits: sum.hits + c.hits,
+                misses: sum.misses + c.misses,
+            },
+        );
+        let accounts = self.accounts.len() as u64;
+        Report {
+            name: DATABASE_CACHE,
+            owner: Subsystem::Store,
+            live_bytes: sum.live_bytes,
+            entries: accounts,
+            capacity_bytes: accounts * L42_ACCOUNT_PAGE_CACHE,
+            hits: sum.hits,
+            misses: sum.misses,
+            evictions: self.database_cache_releases,
+        }
+    }
+
+    /// Every cache this layer holds **in memory**, declared — what FR-34's residual subtracts.
+    ///
+    /// NFR-14's body cache is not here: its entries are on disk, and a disk figure summed into
+    /// a memory residual would hide bytes that were never in memory. With no account open the
+    /// database cache does not exist and is not declared, rather than declared with no budget.
+    #[must_use]
+    pub fn declared_caches(&self) -> Registry {
+        let mut registry = Registry::new();
+        if !self.accounts.is_empty() {
+            registry.declare(self.database_cache_report());
+        }
+        registry
+    }
+
+    /// Memory pressure's *release database memory*, on every open account.
+    ///
+    /// An account whose engine refuses keeps its cache and the others still release: a shed
+    /// is issued and never awaited, and one account cannot hold the rest back.
+    fn release_database_memory(&mut self) {
+        for account in self.accounts.values() {
+            let _ = account.store.release_page_cache();
+        }
+        self.database_cache_releases += 1;
+    }
+}
 
 impl App {
     /// FR-8 — the user accepted this message's withheld content for this session.
@@ -70,9 +133,17 @@ impl App {
         // shell has no way to state. FR-33 requires the reason be given; a dead view that
         // says nothing is worse than a cache that was not released.
         //
-        // L2's own targets — the body view, parsed-MIME, database memory, the search index —
-        // are not held by this layer yet, so L2 transitions and releases nothing. That is
-        // stated rather than hidden: the tier is real and the release is outstanding.
+        // L2's *release database memory* and *shrink the search index cache* are one release:
+        // the index's pages are in each account's page cache (L-42), so giving that back gives
+        // back both. Keyed on the governor's own list, so only a climb releases — a step down
+        // sheds nothing — and L3 arriving after L2 releases again, which is the cache's floor.
+        //
+        // L2's other targets — the body view and parsed-MIME — are not held by this layer yet.
+        // That is stated rather than hidden: the tier is real and those releases are
+        // outstanding.
+        if transition.sheds.contains(&Subsystem::Store) {
+            self.release_database_memory();
+        }
         if transition.to == sift_governor::Tier::L3 {
             self.resources.shed();
         }

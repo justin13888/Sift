@@ -1,6 +1,6 @@
 //! Every numeric bound Sift enforces at runtime, in one place.
 //!
-//! Owns L-1 through L-41. See `docs/limits.md`.
+//! Owns L-1 through L-42. See `docs/limits.md`.
 //!
 //! # Why this is a register rather than a scattered set of constants
 //!
@@ -226,6 +226,13 @@ pub const L33_DIAGNOSTIC_LOG_BYTES: u64 = 4 * MIB;
 /// figure as L-1, the most text Sift hands any single view; the structure, the plain-text
 /// view and each attachment stay reachable for a message past it.
 pub const L36_RAW_SOURCE_BYTES: u64 = 8 * MIB;
+
+/// L-42 · Bytes of page cache one account's databases hold in memory — NFR-5's declared cache.
+///
+/// Store and journal together, the full-text index's pages included. Near what the engine
+/// would hold by default, so search keeps the cache it was measured with; stated, so five
+/// accounts cost five times a known figure and memory pressure has something to release.
+pub const L42_ACCOUNT_PAGE_CACHE: u64 = 4 * MIB;
 
 // ---------------------------------------------------------------------------
 // Time limits. Bounds on behaviour, not performance targets: a target belongs to its
@@ -684,6 +691,12 @@ pub const ALL: &[Limit] = &[
         consequence: Refuse,
     },
     Limit {
+        id: "L-42",
+        magnitude: Bytes(L42_ACCOUNT_PAGE_CACHE),
+        bounds: "bytes of page cache one account's databases hold in memory",
+        consequence: Capacity,
+    },
+    Limit {
         id: "L-37",
         magnitude: Count(L37_UNREACHABLE_AFTER),
         bounds: "consecutive transport failures before an account is server unreachable",
@@ -729,66 +742,3 @@ pub fn get(id: &str) -> Option<&'static Limit> {
 
 #[cfg(test)]
 mod tests;
-
-#[cfg(test)]
-mod agrees_with_the_specification {
-    //! `docs/limits.md` and this register are two statements of the same twenty-nine
-    //! numbers, and the project's working rule is that changing a decision means changing
-    //! two places — "leaving the two disagreeing is a defect". This is that defect made
-    //! into a test failure.
-    //!
-    //! Compiled in with `include_str!` rather than read at runtime, so the check runs
-    //! wherever the tests run and fails loudly if the document is moved or renamed.
-
-    use super::*;
-    use std::collections::BTreeSet;
-
-    const DOC: &str = include_str!("../../../../docs/limits.md");
-
-    /// Identifiers as the document's tables write them: `| **L-7** | ...`.
-    fn ids_in_doc() -> BTreeSet<String> {
-        DOC.lines()
-            .filter_map(|line| {
-                let rest = line.strip_prefix("| **L-")?;
-                let n = rest.split("**").next()?;
-                n.parse::<u32>().ok().map(|n| format!("L-{n}"))
-            })
-            .collect()
-    }
-
-    #[test]
-    fn every_limit_in_the_document_is_enforced_here() {
-        let doc = ids_in_doc();
-        assert!(
-            !doc.is_empty(),
-            "no identifiers parsed — has the table format changed?"
-        );
-        let register: BTreeSet<String> = ALL.iter().map(|l| l.id.to_owned()).collect();
-
-        let missing: Vec<_> = doc.difference(&register).collect();
-        assert!(
-            missing.is_empty(),
-            "in docs/limits.md and enforced by nothing: {missing:?}\n\
-             A new limit arrives in the register, not beside the code that enforces it."
-        );
-
-        let extra: Vec<_> = register.difference(&doc).collect();
-        assert!(
-            extra.is_empty(),
-            "enforced here and absent from docs/limits.md: {extra:?}\n\
-             A bound the document does not carry is invisible to the two other consumers \
-             that must assert it."
-        );
-    }
-
-    #[test]
-    fn the_document_still_states_the_rejection_rule() {
-        // The rule this whole module is shaped by. If it is ever softened in the document,
-        // the Consequence assignments here stop being justified and must be revisited
-        // rather than quietly left as they are.
-        assert!(
-            DOC.contains("Exceeding a limit rejects; it does not truncate"),
-            "docs/limits.md no longer states the rejection rule this register encodes"
-        );
-    }
-}
