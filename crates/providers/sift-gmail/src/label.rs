@@ -51,12 +51,18 @@ impl Label {
     }
 
     /// The folder this label is, where it is one.
+    ///
+    /// Only a system label is ever a location (a user label is a tag, D-12), so every folder
+    /// here is one of the provider's own: standard, and at the top, since system labels do not
+    /// nest (#285).
     #[must_use]
     pub fn as_folder(&self) -> Option<RemoteFolder> {
         matches!(self.axis(), Axis::Location).then(|| RemoteFolder {
             id: RemoteFolderId(self.id.clone()),
             display_name: self.name.clone(),
             special_use: special_use(&self.id),
+            parent: None,
+            system: self.system,
         })
     }
 }
@@ -156,6 +162,16 @@ mod tests {
         for id in ["CATEGORY_PROMOTIONS", "CATEGORY_SOCIAL", "INBOX"] {
             assert_eq!(system(id).axis(), Axis::Location, "{id}");
         }
+    }
+
+    #[test]
+    fn a_category_tab_is_a_standard_folder_at_the_top_with_no_special_use() {
+        // #285: the tabs are the provider's own places, listed ahead of anything the user made,
+        // and FR-5 names no semantic for them.
+        let tab = system("CATEGORY_SOCIAL").as_folder().expect("a location");
+        assert!(tab.system);
+        assert_eq!(tab.parent, None);
+        assert_eq!(tab.special_use, None);
     }
 
     #[test]

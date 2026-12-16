@@ -214,6 +214,8 @@ final class MainWindowController: NSObject, NSWindowDelegate {
             guard let self else { return }
             // A row the list selected on its own is shown and never marked read (D-52).
             self.reader.show(row, app: self.app, chosen: !self.list.selectingOnItsOwn)
+            // Moving on is when the message left behind has had its dwell (#285).
+            self.sidebar.countsMayHaveChanged(app: self.app)
             // The reader's keyboard target is the body, or nothing with no message open.
             self.wireKeyViewLoop()
             // D-99's selection has to cross, or every message-scoped action stays hidden and
@@ -554,7 +556,8 @@ final class MainWindowController: NSObject, NSWindowDelegate {
         }
         // A status item not in the toolbar is in no window, and the loop steps over it.
         searchField.nextKeyView = searchStatus.keyView
-        searchStatus.keyView.nextKeyView = sidebarView
+        // The sidebar is entered at its filter field (#285), which leads on into its rows.
+        searchStatus.keyView.nextKeyView = sidebar.filterTarget
         window.initialFirstResponder = listView
     }
 
@@ -655,6 +658,8 @@ final class MainWindowController: NSObject, NSWindowDelegate {
     func refreshChrome() {
         annunciator.show(app: app)
         undoBar.refresh(app: app)
+        // A gesture was invoked or undone: a mark, a move, or an undo changes unread counts.
+        sidebar.countsMayHaveChanged(app: app)
     }
 
     /// The account list changed — one was added, or its condition did.

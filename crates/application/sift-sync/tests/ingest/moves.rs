@@ -37,6 +37,8 @@ fn folder(id: &str, special_use: SpecialUse) -> RemoteFolder {
         id: RemoteFolderId(id.into()),
         display_name: id.into(),
         special_use: Some(special_use),
+        parent: None,
+        system: true,
     }
 }
 

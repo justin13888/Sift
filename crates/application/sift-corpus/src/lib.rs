@@ -502,6 +502,8 @@ fn fill(
             id: RemoteFolderId(f.remote_id.clone()),
             display_name: f.display_name.clone(),
             special_use: f.special_use,
+            parent: None,
+            system: f.special_use.is_some(),
         })
         .collect();
     sift_sync::ingest::reconcile_folders(&account.store, &remote)?;

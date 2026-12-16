@@ -57,12 +57,19 @@ pub fn special_use_of(id: &str, resolved: &[(SpecialUse, String)]) -> Option<Spe
 }
 
 /// The folder as the capability model sees it.
+///
+/// The parent is the provider's own: a top-level folder's parent is the mailbox root, which no
+/// enumeration lists, so it reads as the top above the adapter. A folder is a standard one where
+/// a well-known name resolved to it (#285).
 #[must_use]
 pub fn as_remote(folder: &Folder, resolved: &[(SpecialUse, String)]) -> RemoteFolder {
+    let special_use = special_use_of(&folder.id, resolved);
     RemoteFolder {
         id: RemoteFolderId(folder.id.clone()),
         display_name: folder.display_name.clone(),
-        special_use: special_use_of(&folder.id, resolved),
+        special_use,
+        parent: folder.parent.clone().map(RemoteFolderId),
+        system: special_use.is_some(),
     }
 }
 

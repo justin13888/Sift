@@ -397,11 +397,15 @@ extension ApplicationShell {
         alert.messageText = "Move to a folder"
         alert.informativeText = "The selected message is moved to the folder you choose."
         let picker = NSPopUpButton(frame: NSRect(x: 0, y: 0, width: 260, height: 26))
+        // The tree as the sidebar draws it (#285), each folder indented beneath its parent.
+        // Added as items rather than by title, which would fold two folders of the same name
+        // under different parents into one.
         for folder in folders {
-            picker.addItem(withTitle: folder.name)
-            picker.lastItem?.image = NSImage(
-                systemSymbolName: folder.symbol, accessibilityDescription: nil)
-            picker.lastItem?.representedObject = NSNumber(value: folder.id)
+            let item = NSMenuItem(title: folder.name, action: nil, keyEquivalent: "")
+            item.image = NSImage(systemSymbolName: folder.symbol, accessibilityDescription: nil)
+            item.indentationLevel = min(folder.depth, 15)
+            item.representedObject = NSNumber(value: folder.id)
+            picker.menu?.addItem(item)
         }
         alert.accessoryView = picker
         alert.addButton(withTitle: "Move")

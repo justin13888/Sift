@@ -8,9 +8,19 @@ pub struct Mailbox {
     pub id: String,
     pub name: String,
     pub role: Option<String>,
+    /// The mailbox this one is nested beneath — RFC 8621's `parentId` — or `None` at the top.
+    pub parent: Option<String>,
 }
 
 impl Mailbox {
+    /// Whether the server names a role for this mailbox at all — one FR-5 has a special use
+    /// for, or one it does not (`all`, `flagged`, `important`, `subscribed`, …). Either way the
+    /// mailbox is one of the server's own standard ones, and a sidebar lists it first (#285).
+    #[must_use]
+    pub fn is_system(&self) -> bool {
+        self.role.as_deref().is_some_and(|r| !r.is_empty())
+    }
+
     /// FR-5's special use, through the mailbox's own role — **never** its name.
     #[must_use]
     pub fn special_use(&self) -> Option<SpecialUse> {
@@ -60,6 +70,7 @@ pub fn parse_mailboxes(arguments: &Value) -> Vec<Mailbox> {
                         id: text(m, "id")?,
                         name: text(m, "name").unwrap_or_default(),
                         role: text(m, "role"),
+                        parent: text(m, "parentId"),
                     })
                 })
                 .collect()

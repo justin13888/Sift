@@ -40,14 +40,17 @@ pub fn reconcile_folders(
             .as_str()
             .to_owned();
         let special = folder.special_use.map(special_use_name);
+        // A folder FR-5 has a special use for is a standard one whatever the adapter said.
+        let system = i64::from(folder.system || folder.special_use.is_some());
         match known
             .iter()
             .find(|(_, remote_id, _)| *remote_id == folder.id.0)
         {
             Some((id, _, retired)) => {
                 store.execute(
-                    "UPDATE folder SET display_name = ?2, special_use = ?3, retired = 0 WHERE id = ?1",
-                    params![id, display, special],
+                    "UPDATE folder SET display_name = ?2, special_use = ?3, system = ?4, retired = 0
+                     WHERE id = ?1",
+                    params![id, display, special, system],
                 )?;
                 if *retired {
                     report.discovered.push(folder.id.0.clone());
@@ -57,8 +60,8 @@ pub fn reconcile_folders(
             }
             None => {
                 store.execute(
-                    "INSERT INTO folder (remote_id, special_use, display_name, watched)
-                     VALUES (?1, ?2, ?3, ?4)",
+                    "INSERT INTO folder (remote_id, special_use, display_name, watched, system)
+                     VALUES (?1, ?2, ?3, ?4, ?5)",
                     params![
                         folder.id.0,
                         special,
@@ -66,7 +69,8 @@ pub fn reconcile_folders(
                         // FR-43: a newly discovered folder is *discovered*, not adopted. The
                         // inbox is the one exception, because an account whose inbox is not
                         // watched is an account that shows nothing.
-                        i64::from(folder.special_use == Some(SpecialUse::Inbox))
+                        i64::from(folder.special_use == Some(SpecialUse::Inbox)),
+                        system
                     ],
                 )?;
                 report.discovered.push(folder.id.0.clone());
@@ -79,6 +83,23 @@ pub fn reconcile_folders(
             store.execute("UPDATE folder SET retired = 1 WHERE id = ?1", params![id])?;
             report.retired.push(remote_id.clone());
         }
+    }
+
+    // The tree, once every folder of this enumeration has a local identity to be named by
+    // (#285). A parent is recorded only where it is a folder the provider still enumerates and
+    // not the folder itself; anything else — a hidden root, a retired folder, a provider naming
+    // a folder its own parent — leaves the folder at the top. A longer cycle is not refused
+    // here, because the store holds what the provider said; the one read that walks the tree
+    // breaks it.
+    for folder in remote {
+        store.execute(
+            "UPDATE folder SET parent_id = (
+                 SELECT p.id FROM folder p
+                 WHERE p.remote_id = ?2 AND p.remote_id <> ?1 AND p.retired = 0
+             )
+             WHERE remote_id = ?1",
+            params![folder.id.0, folder.parent.as_ref().map(|p| p.0.as_str())],
+        )?;
     }
     Ok(report)
 }

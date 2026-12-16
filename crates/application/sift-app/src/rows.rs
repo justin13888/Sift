@@ -394,7 +394,7 @@ fn read_as<P: rusqlite::Params>(
 ///
 /// The **last** such intent wins, because that is the order they will reach the server in and
 /// the overlay's whole job is to show what the user will end up with.
-fn overlay_read_state(pending: &[sift_mutations::intent::Intent]) -> Option<bool> {
+pub(crate) fn overlay_read_state(pending: &[sift_mutations::intent::Intent]) -> Option<bool> {
     use sift_mutations::intent::Intent;
     pending.iter().rev().find_map(|i| match i {
         Intent::MarkRead => Some(false),

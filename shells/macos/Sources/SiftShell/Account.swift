@@ -239,15 +239,28 @@ struct Folder: Equatable {
     /// Whether Sift holds this folder's mail. Only these are drawn in the sidebar; any folder
     /// may be a destination.
     let watched: Bool
+    /// The folder it is nested beneath, always listed before it, or zero at the top (#285).
+    let parent: Int64
+    /// How deep it sits in the tree: zero at the top.
+    let depth: Int
+    /// Whether the provider declares it one of its own standard folders.
+    let system: Bool
+    /// How many of the messages Sift holds in it are unread.
+    let unread: Int
 
     init(_ raw: SiftFolder) {
         id = raw.id
         name = SiftText.string(raw.name)
         role = SiftText.string(raw.role)
         watched = raw.watched != 0
+        parent = raw.parent
+        depth = Int(raw.depth)
+        system = raw.system != 0
+        unread = Int(raw.unread)
     }
 
-    /// Every folder of one account that the provider still enumerates, roles first.
+    /// Every folder of one account that the provider still enumerates, as a tree walked depth
+    /// first: standard folders first at each level, then the user's by name.
     static func all(app: OpaquePointer?, account: SiftId) -> [Folder] {
         guard let app else { return [] }
         var rows = SiftRows_SiftFolder()

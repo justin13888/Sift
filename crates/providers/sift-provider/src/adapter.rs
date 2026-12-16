@@ -320,11 +320,23 @@ impl SpecialUse {
     ];
 }
 
+/// One folder as the provider enumerates it.
+///
+/// Everything here is the provider's own declaration, read through its own mechanism, and
+/// nothing above the adapter learns which provider declared it (#285).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RemoteFolder {
     pub id: RemoteFolderId,
     pub display_name: String,
     pub special_use: Option<SpecialUse>,
+    /// The folder this one sits beneath, by the provider's own identifier, where the provider
+    /// nests folders and this one is not at the top. A parent the enumeration does not also
+    /// list — a hidden root — is read as the top.
+    pub parent: Option<RemoteFolderId>,
+    /// Whether the provider declares this folder one of its own standard mailboxes — a role it
+    /// names, or a system label — whether or not FR-5 has a [`SpecialUse`] for it. A sidebar
+    /// lists these ahead of the folders the user made. **Never inferred from a display name.**
+    pub system: bool,
 }
 
 /// One page of change, with the cursor that follows it.

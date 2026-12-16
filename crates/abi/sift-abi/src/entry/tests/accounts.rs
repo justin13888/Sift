@@ -156,6 +156,14 @@ fn an_accounts_folders_cross_the_boundary_and_scope_what_takes_one() {
                 )
                 .expect("folder");
         }
+        // #285: nested beneath Projects, so the tree crosses too.
+        store
+            .execute(
+                "INSERT INTO folder (id, remote_id, display_name, parent_id)
+                     VALUES (4, 'Sub', 'Sub', 2)",
+                [],
+            )
+            .expect("nested");
     }
 
     let mut rows = SiftRows::<SiftFolder<'static>>::empty();
@@ -163,7 +171,7 @@ fn an_accounts_folders_cross_the_boundary_and_scope_what_takes_one() {
         unsafe { sift_folders(app, id, &raw mut rows) },
         SiftStatus::Ok
     );
-    let listed: Vec<(i64, String, String, u8)> = unsafe { rows.as_slice() }
+    let listed: Vec<(i64, String, String, u8, u32, i64)> = unsafe { rows.as_slice() }
         .iter()
         .map(|f| {
             (
@@ -171,18 +179,20 @@ fn an_accounts_folders_cross_the_boundary_and_scope_what_takes_one() {
                 unsafe { f.name.as_str() }.unwrap_or_default().to_owned(),
                 unsafe { f.role.as_str() }.unwrap_or_default().to_owned(),
                 f.watched,
+                f.depth,
+                f.parent,
             )
         })
         .collect();
     assert_eq!(
         listed,
         [
-            (1, "Inbox".to_owned(), "Inbox".to_owned(), 1),
-            (2, "Projects".to_owned(), String::new(), 0),
+            (1, "Inbox".to_owned(), "Inbox".to_owned(), 1, 0, 0),
+            (2, "Projects".to_owned(), String::new(), 0, 0, 0),
+            (4, "Sub".to_owned(), String::new(), 0, 1, 2),
         ],
-        "the retired folder is listed, or a role or the watched flag did not cross"
+        "the retired folder is listed, or a role, the watched flag or the tree did not cross"
     );
-
     // An account nobody added has no folders to list.
     let mut none = SiftRows::<SiftFolder<'static>>::empty();
     assert_ne!(

@@ -162,7 +162,8 @@ fn undoing_an_archive_of_a_message_in_an_inbox_tab_moves_it_back_to_the_inbox() 
     ]);
     assert!(out.contains("  2    Inbox    "), "{out}");
     assert!(
-        out.contains("  1    -        \u{2068}CATEGORY_UPDATES"),
+        // A category tab is one of the provider's own folders, with no FR-5 role (#285).
+        out.contains("  1    std      \u{2068}CATEGORY_UPDATES"),
         "{out}"
     );
     // The tab's own listing, between the walk and the account becoming writable.

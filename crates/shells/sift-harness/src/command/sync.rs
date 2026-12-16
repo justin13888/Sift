@@ -110,14 +110,27 @@ pub(super) fn folder_list(app: &mut App, args: &[&str]) -> Output {
     if folders.is_empty() {
         return Ok(vec!["(no folders)".to_owned()]);
     }
+    // The tree as a shell draws it (#285): each name indented by its depth, a standard folder
+    // with no role marked `std` in the role column, and the unread count after the name.
     Ok(folders
         .iter()
         .map(|f| {
+            let role = match (&f.role, f.system) {
+                (Some(role), _) => role.as_str(),
+                (None, true) => "std",
+                (None, false) => "-",
+            };
             format!(
-                "  {:<4} {:<8} {}{}",
+                "  {:<4} {:<8} {}{}{}{}",
                 f.id,
-                f.role.as_deref().unwrap_or("-"),
+                role,
+                "  ".repeat(usize::try_from(f.depth).unwrap_or(0)),
                 f.name,
+                if f.unread > 0 {
+                    format!("  [{} unread]", f.unread)
+                } else {
+                    String::new()
+                },
                 if f.watched { "  (watched)" } else { "" }
             )
         })

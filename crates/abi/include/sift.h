@@ -998,6 +998,24 @@ typedef struct {
    * may go to any folder; a list is worth drawing only for a watched one.
    */
   uint8_t watched;
+  /**
+   * Whether the provider declares it one of its own standard folders, whether or not it has
+   * a `role` (#285): a mail category tab, or a server role FR-5 has no word for.
+   */
+  uint8_t system;
+  /**
+   * How deep it sits in the tree: zero at the top (#285).
+   */
+  uint32_t depth;
+  /**
+   * The `id` of the folder it sits beneath, always one listed before it, or zero at the top.
+   */
+  int64_t parent;
+  /**
+   * How many of the messages Sift holds in it are unread, counting a message marked read
+   * as read from the moment it is marked.
+   */
+  uint32_t unread;
 } SiftFolder;
 
 /**
@@ -2073,10 +2091,13 @@ SiftStatus sift_accounts(SiftApp *app, SiftRows_SiftAccount *out);
 /**
  * Every folder of one account that the provider still enumerates — #196.
  *
- * Folders with a role come first, in a fixed order, then the rest by name; a retired folder
- * (D-83) is not listed, because it is not somewhere a message can go. The rows are borrowed
- * like every other row array here, and the text behind them lives in the layer until the next
- * call replaces it. An account this installation does not hold is an error.
+ * The rows are the tree walked depth first (#285): each folder is followed by everything
+ * beneath it, and carries its `depth` and `parent`. Within a level, folders with a role come
+ * first in a fixed order, then the provider's other standard folders, then the rest by name
+ * regardless of case. A retired folder (D-83) is not listed, because it is not somewhere a
+ * message can go. The rows are borrowed like every other row array here, and the text behind
+ * them lives in the layer until the next call replaces it. An account this installation does
+ * not hold is an error.
  *
  * # Safety
  * `app` and `out` must be valid.

@@ -505,8 +505,10 @@ impl<T: Transport> Adapter for Jmap<T> {
             .into_iter()
             .map(|m| RemoteFolder {
                 special_use: m.special_use(),
+                system: m.is_system(),
                 id: RemoteFolderId(m.id),
                 display_name: m.name,
+                parent: m.parent.map(RemoteFolderId),
             })
             .collect())
     }

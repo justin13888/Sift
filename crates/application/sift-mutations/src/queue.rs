@@ -124,6 +124,12 @@ impl Overlay {
     pub fn is_empty(&self) -> bool {
         self.per_message.is_empty()
     }
+
+    /// Every message the overlay covers, each with its intents in issue order — for a reader
+    /// that totals over messages rather than asking about one, such as a folder's unread count.
+    pub fn iter(&self) -> impl Iterator<Item = (LocalId, &[Intent])> {
+        self.per_message.iter().map(|(m, i)| (*m, i.as_slice()))
+    }
 }
 
 /// One intent as the journal holds it, on the way back into the queue.
