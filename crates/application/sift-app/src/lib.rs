@@ -30,6 +30,7 @@ mod prefetch;
 mod released;
 pub mod relevance;
 pub mod rows;
+pub mod saved;
 pub mod search;
 pub mod settings;
 pub mod signin;

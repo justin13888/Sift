@@ -1,6 +1,6 @@
 //! Every numeric bound Sift enforces at runtime, in one place.
 //!
-//! Owns L-1 through L-42. See `docs/limits.md`.
+//! Owns L-1 through L-43. See `docs/limits.md`.
 //!
 //! # Why this is a register rather than a scattered set of constants
 //!
@@ -233,6 +233,13 @@ pub const L36_RAW_SOURCE_BYTES: u64 = 8 * MIB;
 /// would hold by default, so search keeps the cache it was measured with; stated, so five
 /// accounts cost five times a known figure and memory pressure has something to release.
 pub const L42_ACCOUNT_PAGE_CACHE: u64 = 4 * MIB;
+
+/// L-43 · Matches a smart folder's count reads before it says there are more — FR-44.
+///
+/// A count is a local search the sidebar runs for every saved search on the refresh that
+/// already redraws the folders' unread counts, so this bounds what that refresh costs however
+/// large a match set grows. Past it the count says *more than this* rather than a number.
+pub const L43_SAVED_SEARCH_COUNT: u64 = 99;
 
 // ---------------------------------------------------------------------------
 // Time limits. Bounds on behaviour, not performance targets: a target belongs to its
@@ -694,6 +701,12 @@ pub const ALL: &[Limit] = &[
         id: "L-42",
         magnitude: Bytes(L42_ACCOUNT_PAGE_CACHE),
         bounds: "bytes of page cache one account's databases hold in memory",
+        consequence: Capacity,
+    },
+    Limit {
+        id: "L-43",
+        magnitude: Count(L43_SAVED_SEARCH_COUNT),
+        bounds: "matches a smart folder's count reads before it says there are more",
         consequence: Capacity,
     },
     Limit {
