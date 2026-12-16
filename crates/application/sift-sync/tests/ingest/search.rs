@@ -117,7 +117,7 @@ fn a_hit_in_no_folder_the_provider_stops_answering_for_is_removed_with_its_index
     // The provider answers for m2 — now in the archive — and no longer for m1.
     kept.folders = vec![RemoteFolderId("ARCH".into())];
     let removed =
-        ingest::reconcile_locationless(&mut account.store, &listed, &[kept], &ids).unwrap();
+        ingest::reconcile_locationless(&mut account.store, &listed, &[kept], &[], &ids).unwrap();
     assert_eq!(removed, 1);
     let count = |sql: &str| -> i64 { account.store.query_row(sql, [], |r| r.get(0)).unwrap() };
     assert_eq!(
@@ -155,11 +155,61 @@ fn a_reconcile_spares_a_row_a_delta_gave_a_location_meanwhile() {
     let listed = ingest::locationless(&account.store).unwrap();
     ingest::ingest_found(&mut account.store, &[envelope("m1", "found", 100)], &ids).unwrap();
 
-    let removed = ingest::reconcile_locationless(&mut account.store, &listed, &[], &ids).unwrap();
+    let removed =
+        ingest::reconcile_locationless(&mut account.store, &listed, &[], &[], &ids).unwrap();
     assert_eq!(removed, 0);
     let held: i64 = account
         .store
         .query_row("SELECT count(*) FROM message", [], |r| r.get(0))
         .unwrap();
     assert_eq!(held, 1);
+}
+
+#[test]
+fn a_reconcile_spares_a_row_the_caller_names_as_spared() {
+    // D-102's spared set — a queued intent's target, a message open in a reader — outlives the
+    // provider's silence: deleting it would leave the intent nothing to resolve at any flush.
+    let s = Scratch::new("locationless-spared");
+    let mut account = s.open();
+    ingest::reconcile_folders(&account.store, &[inbox()]).unwrap();
+    let ids = ids();
+    let mut queued = envelope("m1", "queued", 100);
+    queued.folders = vec![];
+    let mut idle = envelope("m2", "idle", 200);
+    idle.folders = vec![];
+    let found = ingest::ingest_found(&mut account.store, &[queued, idle], &ids).unwrap();
+    let listed = ingest::locationless(&account.store).unwrap();
+
+    let removed =
+        ingest::reconcile_locationless(&mut account.store, &listed, &[], &[found[0].1], &ids)
+            .unwrap();
+    assert_eq!(
+        removed, 1,
+        "the unspared row was kept, or the spared one went"
+    );
+    let remaining: String = account
+        .store
+        .query_row("SELECT remote_id FROM message", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(remaining, "m1");
+}
+
+#[test]
+fn a_retired_folders_message_keeps_its_location_and_is_not_listed() {
+    // D-83 leaves a retired folder's messages to NFR-52's budget, not to a special path; D-129
+    // lists only rows with no location at all, so retirement puts nothing on its list.
+    let s = Scratch::new("locationless-retired");
+    let mut account = s.open();
+    ingest::reconcile_folders(&account.store, &[inbox(), archive()]).unwrap();
+    let ids = ids();
+    let mut archived = envelope("m1", "archived", 100);
+    archived.folders = vec![RemoteFolderId("ARCH".into())];
+    ingest::ingest_found(&mut account.store, &[archived], &ids).unwrap();
+
+    let report = ingest::reconcile_folders(&account.store, &[inbox()]).unwrap();
+    assert_eq!(report.retired, vec!["ARCH".to_owned()]);
+    assert!(
+        ingest::locationless(&account.store).unwrap().is_empty(),
+        "a retired folder's message was listed for the re-check"
+    );
 }

@@ -247,19 +247,25 @@ a message that never arrived.
 ## D-129 — A message in no location is re-checked by identifier, not aged out
 
 Per-folder sync has a blind spot, and it is not small. A message held in **no location** is named by no
-folder's delta, so nothing a delta does can remove it. Two paths write such a row: FR-21's server-side
-search stores a hit whose envelope names no folder the account enumerates — every archived Gmail message
-is one, because archiving is the absence of a location label — and [D-83](../mail/sync-engine.md)
-retirement leaves a retired folder's messages in no location on a one-location provider. Without
-something else, a message found this way and later deleted on the server stays in the store, and in local
-search, for good.
+folder's delta, so nothing a delta does can remove it. FR-21's server-side search writes such a row: it
+stores a hit whose envelope names no folder the account enumerates — every archived Gmail message is one,
+because archiving is the absence of a location label. Without something else, a message found this way
+and later deleted on the server stays in the store, and in local search, for good.
+
+A retired folder's messages are not this pass's. [D-83](../mail/sync-engine.md) treats them as no longer
+present in that folder, but their location still names the retired folder, so they are not rows in no
+location; D-83 leaves them to NFR-52's budget "in the ordinary way rather than by a special path", and
+this pass does not become that special path.
 
 **Chosen: re-check by identifier.** Every row with a remote identifier and no location is asked of the
 provider again through the ordinary envelope fetch, in batches of the account's declared fetch-batch size.
 What the provider answers for is refreshed as a search refreshes it, so one that now names a folder the
 account knows lands there; what it does not answer for is deleted, its full-text entries with it, so local
 search stops returning it in the same transaction. A row that a delta gave a location between the listing
-and the answer is the delta's and is spared. A held departure under D-44's move window has no remote
+and the answer is the delta's and is spared. So is a row in [D-102](cache-and-blobs.md)'s spared set — one
+a queued intent names, or one open in a reader — read when the answer is settled: deleting the target of
+a queued intent would leave that intent nothing to resolve at any flush, and the provider's silence is
+not strong enough evidence to do that on. A held departure under D-44's move window has no remote
 identifier and is not this pass's.
 
 **When it runs.** After a sync of the account whose walk succeeded, while the sync still holds the
@@ -279,8 +285,9 @@ with every other envelope; this pass bounds how long a deleted one outlives the 
 account holds rows in no location — which for an account that searches its archive is permanently. And
 the provider's answer is read as presence: an adapter that skips an item for any reason, including a
 per-item throttle inside a batch, makes this pass delete a row the server still holds. That loses nothing
-on the server and nothing the person decided — the row is a cached search hit, and the next search that
-matches it brings it back — but it is a deletion on evidence weaker than a delta's.
+on the server, and nothing the person decided, because a row a queued intent names is spared — the row is
+a cached search hit, and the next search that matches it brings it back — but it is a deletion on
+evidence weaker than a delta's.
 
 ## The shared blob index owns refcounts
 

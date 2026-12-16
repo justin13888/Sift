@@ -12,12 +12,14 @@
 //! prefetch — so it rides the poll D-25's wheel already fires and arms nothing of its own.
 //! Only where [`L41_LOCATIONLESS_RECHECK`] has passed since this account's last pass in this
 //! process, the network tier permits server-side search (FR-21's own gate), and the account
-//! is not paused. A batch the provider fails ends the pass with nothing deleted for it.
+//! is not paused. A batch the provider fails ends the pass with nothing deleted for it. A
+//! message a queued intent names, or a reader holds open, is spared as D-102's eviction
+//! spares it.
 //!
 //! Every round trip is made with the application let go of, and every store step under it,
 //! finding the account by identity (D-122).
 
-use sift_foundation::identity::AccountId;
+use sift_foundation::identity::{AccountId, LocalId};
 use sift_foundation::limits::L41_LOCATIONLESS_RECHECK;
 use sift_provider::adapter::RemoteMessageId;
 use sift_provider::erased::ErasedAdapter;
@@ -39,11 +41,23 @@ pub(crate) fn after_sync<L: Locked + ?Sized>(
         };
         let settled = lock
             .with(|app| {
+                let open = app.open_message;
                 app.by_id(id).map(|account| {
+                    // D-102's spared set, read at the settle rather than at the listing: an
+                    // intent queued during the round trip is as binding as one queued before.
+                    let spared: Vec<LocalId> = account
+                        .queue
+                        .entries()
+                        .iter()
+                        .filter(|q| q.state != sift_mutations::intent::State::Settled)
+                        .map(|q| q.message)
+                        .chain(open)
+                        .collect();
                     sift_sync::ingest::reconcile_locationless(
                         &mut account.store.store,
                         chunk,
                         &answered,
+                        &spared,
                         &account.ids,
                     )
                 })

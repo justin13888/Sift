@@ -33,11 +33,12 @@ pub fn ingest_found(
 /// Every message held in no location, by remote identifier, in identity order — D-129's
 /// re-check reads this.
 ///
-/// Two kinds of row are here: a server-search hit in no folder this account enumerates —
-/// every archived Gmail message is one, because it carries no location label and so no delta
-/// ever names it — and a message of a folder D-83 retired. Nothing else removes either. A
-/// departure [`MoveWindow`] holds has no remote identifier and is [`settle_moves`]'s, so it is
-/// not listed.
+/// The row here is a server-search hit in no folder this account enumerates — every archived
+/// Gmail message is one, because it carries no location label and so no delta ever names it,
+/// and nothing else removes it. A message of a folder D-83 retired is not here: it keeps its
+/// location in the retired folder, and D-83 leaves it to NFR-52's budget rather than to a
+/// special path. A departure [`MoveWindow`] holds has no remote identifier and is
+/// [`settle_moves`]'s, so it is not listed either.
 ///
 /// # Errors
 /// See [`IngestError`].
@@ -61,7 +62,10 @@ pub fn locationless(store: &Connection) -> Result<Vec<RemoteMessageId>, IngestEr
 /// folder this account knows lands there. What it did not answer is deleted — and its
 /// full-text entries with it, by the store's own delete trigger, so local search stops finding
 /// it too. A row that gained a location since it was listed, because a delta reached it in the
-/// meantime, is the delta's and is not deleted. One transaction. Returns how many were deleted.
+/// meantime, is the delta's and is not deleted. Neither is one in `spared` — D-102's set, a
+/// message a queued intent names or a reader holds open — because the provider's silence is
+/// weaker evidence than a delta's, and deleting a row an intent targets would leave that intent
+/// unresolvable at every flush. One transaction. Returns how many were deleted.
 ///
 /// # Errors
 /// See [`IngestError`].
@@ -69,6 +73,7 @@ pub fn reconcile_locationless(
     store: &mut Connection,
     asked: &[RemoteMessageId],
     answered: &[Envelope],
+    spared: &[LocalId],
     ids: &LocalIdGenerator,
 ) -> Result<usize, IngestError> {
     let tx = store.transaction()?;
@@ -78,11 +83,22 @@ pub fn reconcile_locationless(
         if answered.iter().any(|e| e.id == *remote) {
             continue;
         }
-        removed += tx.execute(
-            "DELETE FROM message WHERE remote_id = ?1
-               AND NOT EXISTS (SELECT 1 FROM message_location l WHERE l.message_id = message.id)",
-            params![remote.0],
-        )?;
+        let unplaced: Option<Vec<u8>> = tx
+            .query_row(
+                "SELECT id FROM message m WHERE m.remote_id = ?1
+                   AND NOT EXISTS (SELECT 1 FROM message_location l WHERE l.message_id = m.id)",
+                params![remote.0],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let Some(key) = unplaced else { continue };
+        if spared
+            .iter()
+            .any(|s| s.to_bytes().as_slice() == key.as_slice())
+        {
+            continue;
+        }
+        removed += tx.execute("DELETE FROM message WHERE id = ?1", params![key])?;
     }
     tx.commit()?;
     Ok(removed)
