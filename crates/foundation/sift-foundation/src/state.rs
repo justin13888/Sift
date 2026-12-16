@@ -295,6 +295,21 @@ impl State {
         Self::new(StateId::NoMailHandlerConfigured, Vec::new())
     }
 
+    /// D-38. Sift's own action did not take effect: the provider refused `intent` on `count`
+    /// messages of `account`, and settling the refusal put each row back where the server has
+    /// it. The intent crosses as its stable identifier; the shell supplies every word.
+    #[must_use]
+    pub fn reconciliation_notice(account: AccountId, intent: &'static str, count: u64) -> Self {
+        Self::new(
+            StateId::ReconciliationNotice,
+            vec![
+                Parameter::Account(account),
+                Parameter::Identified(intent),
+                Parameter::Count(count),
+            ],
+        )
+    }
+
     /// D-49, carrying the condition rather than restating the set.
     #[must_use]
     pub fn account_condition(account: AccountId, condition: AccountCondition) -> Self {
@@ -366,6 +381,22 @@ mod tests {
             AccountCondition::NeedsAuthentication,
         );
         assert!(matches!(s.parameters()[1], Parameter::Condition(_)));
+    }
+
+    #[test]
+    fn a_refused_write_names_the_account_the_intent_and_the_count() {
+        // D-38: "a non-blocking notice naming what did not take effect" — by identifier and
+        // number, never as a sentence the layer wrote.
+        let s = State::reconciliation_notice(AccountId::from_u128(4), "archive", 2);
+        assert_eq!(s.id(), StateId::ReconciliationNotice);
+        assert_eq!(
+            s.parameters(),
+            &[
+                Parameter::Account(AccountId::from_u128(4)),
+                Parameter::Identified("archive"),
+                Parameter::Count(2),
+            ]
+        );
     }
 
     #[test]

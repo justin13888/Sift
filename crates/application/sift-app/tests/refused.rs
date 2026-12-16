@@ -167,6 +167,83 @@ fn a_grant_that_does_not_cover_mail_needs_a_sign_in() {
     assert_eq!(condition(&mut app), AccountCondition::Healthy);
 }
 
+/// D-38 (#316): a write the provider refused, sent by the **wheel's** flush — how almost every
+/// intent leaves — raises the reconciliation notice naming the intent and the count, puts the
+/// row back, and leaves the account's condition as it was. A refusal of one write says nothing
+/// about the account.
+#[test]
+fn a_write_the_wheels_flush_had_refused_raises_the_reconciliation_notice() {
+    use sift_foundation::state::State;
+    use sift_mutations::intent::Intent;
+
+    let mut app = App::new();
+    let adapter = sift_app::authorize::replayed_from("jmap-without-roles").expect("a variant");
+    let id = app
+        .add_account_of_kind("mail", adapter, "jmap")
+        .expect("added");
+    app.sync("mail", 1).expect("the walk");
+    app.sync("mail", 1).expect("the delta");
+    app.set_writes_enabled("mail", true).expect("authorized");
+    let listed = |app: &mut App| -> Vec<_> {
+        sift_app::list_messages(app.account("mail").expect("open"))
+            .expect("list")
+            .into_iter()
+            .map(|(id, _)| id)
+            .collect()
+    };
+    let message = *listed(&mut app).first().expect("a message");
+    // Archive on an account with no archive mailbox is refused by the adapter (#310).
+    app.account("mail")
+        .expect("open")
+        .queue
+        .enqueue(1, message, Intent::Archive, 0);
+    let before = condition(&mut app);
+
+    let mut report = sift_app::TickReport::default();
+    app.perform(&sift_app::Due::Flush(id), &mut report);
+
+    assert_eq!(
+        report.notices,
+        vec![State::reconciliation_notice(id, "archive", 1)],
+        "{report:?}"
+    );
+    assert!(listed(&mut app).contains(&message), "the row is not back");
+    assert!(app.account("mail").expect("open").queue.is_empty());
+    assert_eq!(condition(&mut app), before);
+}
+
+/// The panel's flush carries the same notice, and a flush that applied everything carries none.
+#[test]
+fn a_flush_carries_a_notice_only_for_what_was_refused() {
+    use sift_mutations::intent::Intent;
+
+    let mut app = App::new();
+    let adapter = sift_app::authorize::replayed_from("jmap-without-roles").expect("a variant");
+    let id = app
+        .add_account_of_kind("mail", adapter, "jmap")
+        .expect("added");
+    app.sync("mail", 1).expect("the walk");
+    app.set_writes_enabled("mail", true).expect("authorized");
+    let flushed = app.flush("mail").expect("an empty flush");
+    assert!(flushed.notices.is_empty(), "{flushed:?}");
+
+    let listed = sift_app::list_messages(app.account("mail").expect("open")).expect("list");
+    let queue = &mut app.account("mail").expect("open").queue;
+    for (n, (message, _)) in listed.iter().take(2).enumerate() {
+        queue.enqueue(n as u128 + 1, *message, Intent::ReportJunk, 0);
+    }
+    let flushed = app.flush("mail").expect("flushed");
+    assert_eq!(flushed.report.refused, 2, "{flushed:?}");
+    assert_eq!(
+        flushed.notices,
+        vec![sift_foundation::state::State::reconciliation_notice(
+            id,
+            "report-junk",
+            2
+        )]
+    );
+}
+
 #[test]
 fn a_refusal_that_is_not_of_the_account_changes_nothing() {
     for failing in [

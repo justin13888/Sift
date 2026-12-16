@@ -79,7 +79,7 @@ navigation and never source. They are listed as one row so that the register is 
 | State | Parameters | Raised by |
 |---|---|---|
 | Account condition | the condition, plus whatever that condition carries | [D-49](../runtime/failure-model.md), which owns the set |
-| Reconciliation notice | the intent, the message or thread it applied to, what the server holds now | [D-38](../mail/mutations.md) |
+| Reconciliation notice | the account, the intent, and how many messages it did not take effect on. What the server holds now is the row itself, which settling the refusal returns to the list | [D-38](../mail/mutations.md) |
 | Degradation explanation | the account, the capability lost, whether it was probed or declared | NFR-29 in [provider model](../mail/provider-model.md) |
 | Not cached | the message | [FR-12](../storage/cache-and-blobs.md) — distinct from the next row, which is the whole point of FR-12 |
 | Not available | the message, the reason it cannot be fetched now | [FR-12](../storage/cache-and-blobs.md) |
