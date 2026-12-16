@@ -23,19 +23,22 @@
 //!
 //! # What it does not do
 //!
-//! Bodies are not written. D-81 indexes body text at first fetch, and a corpus of never-read
-//! mail is what a fresh first sync produces; the envelope is the unit L-20's budget and NFR-5's
-//! population are both stated in. Content is deterministic from the seed; **local identities are
-//! not**, because D-78 makes them Sift's own and time-ordered at ingest, and a generator that
-//! chose them would be testing a store the product cannot produce.
+//! [`generate`] writes no bodies. D-81 indexes body text at first fetch, and a corpus of
+//! never-read mail is what a fresh first sync produces; the envelope is the unit L-20's budget
+//! and NFR-5's population are both stated in. [`into_app`], NFR-5's benchmark corpus, opens a
+//! stated share of it, because a search is typed against a mailbox somebody has been reading.
+//! Content is deterministic from the seed; **local identities are not**, because D-78 makes
+//! them Sift's own and time-ordered at ingest, and a generator that chose them would be testing
+//! a store the product cannot produce.
 
 mod content;
 pub mod shape;
 
 use rusqlite::params;
+use sift_app::App;
 use sift_app::container::{self, Container};
 use sift_credentials::store::CredentialStore;
-use sift_foundation::identity::{AccountId, LocalIdGenerator};
+use sift_foundation::identity::{AccountId, AccountOrdinal, LocalId, LocalIdGenerator};
 use sift_foundation::limits::L26_BACKFILL_PAGE;
 use sift_index::ingest::Document;
 use sift_provider::adapter::{
@@ -245,6 +248,132 @@ pub fn generate<S: CredentialStore>(
     Ok(report)
 }
 
+/// What a run into an application's own accounts is asked to produce: the corpus, and how much
+/// of it has been opened.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Scratch {
+    pub options: Options,
+    /// The share of messages, in a hundred, whose body text is indexed — D-81 indexes a body
+    /// only once it has been opened, so a mailbox's body index covers what its owner has read,
+    /// never all of it.
+    pub opened_percent: u64,
+}
+
+impl Scratch {
+    /// A tenth of the mailbox opened: a guess at what a person has read of ten years of mail,
+    /// stated so two runs search the same index. A hypothesis like every other figure here.
+    pub const DEFAULT_OPENED_PERCENT: u64 = 10;
+}
+
+/// What [`into_app`] wrote: the corpus report, and how many bodies it indexed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ScratchReport {
+    pub report: Report,
+    pub opened: u64,
+}
+
+/// Write the corpus into `app`'s own accounts, **without the credential store** — for a
+/// benchmark that runs unattended, where a keychain prompt or a person's container would be
+/// out of place (#296).
+///
+/// Each planned account is added to `app` by shape, as a scratch application adds one, and its
+/// store is then replaced by one **sealed** under a key drawn from the seed and written under
+/// `dir`, so every page the search reads is decrypted as it is in the product (D-42). The
+/// messages go through sync's own ingest, exactly as [`generate`] writes them, and a
+/// `opened_percent` share of them have their body text written through the application's own
+/// first-fetch indexing, [`sift_app::document::index_body`].
+///
+/// `app` must hold no account of a planned name, and `dir` is the caller's: nothing here
+/// removes it.
+///
+/// # Errors
+/// The shape cannot be planned, an account could not be added, or the store refused.
+pub fn into_app(
+    app: &mut App,
+    dir: &Path,
+    scratch: &Scratch,
+    progress: &mut dyn FnMut(Progress),
+) -> Result<ScratchReport, CorpusError> {
+    let options = &scratch.options;
+    let plan = options.shape.plan()?;
+    std::fs::create_dir_all(dir).map_err(|e| CorpusError::Container(e.to_string()))?;
+    let mut out = ScratchReport {
+        report: Report {
+            accounts: Vec::with_capacity(plan.len()),
+            index_token_bytes: 0,
+        },
+        opened: 0,
+    };
+    for account in &plan {
+        app.add_account(&account.display_name, KIND)
+            .map_err(CorpusError::Container)?;
+        let open = app
+            .account(&account.display_name)
+            .map_err(CorpusError::Container)?;
+        let paths = AccountPaths::under(dir, open.id);
+        let key = scratch_key(options.seed, account.index);
+        let mut sealed = Account::open_sealed(&paths, open.id, &key)
+            .map_err(|e| CorpusError::Container(e.to_string()))?;
+        // The ordinal the application gave this account, read off an identity its own
+        // generator issues, so the corpus's identities are the ones the application would mint.
+        let ordinal = open.ids.next().ordinal();
+        account_row(&sealed, ordinal, &account.display_name)?;
+        out.report.index_token_bytes += fill(&mut sealed, &open.ids, options, account, progress)?;
+        open.store = sealed;
+        out.opened += open_bodies(open, options.seed, account.index, scratch.opened_percent)?;
+        out.report
+            .accounts
+            .push(account_report(&paths, open.id, account));
+    }
+    Ok(out)
+}
+
+/// The key a scratch account is sealed under: from the seed, so a run is reproducible, and
+/// never a secret, because nothing it protects is.
+fn scratch_key(seed: u64, account: usize) -> [u8; 32] {
+    let mut rng = content::Rng::new(seed ^ 0x5EA1_ED00 ^ account as u64);
+    let mut key = [0u8; 32];
+    for chunk in key.chunks_mut(8) {
+        chunk.copy_from_slice(&rng.next_u64().to_le_bytes());
+    }
+    key
+}
+
+/// Index the body text of an `opened_percent` share of `open`'s messages, as their first fetch
+/// would, in one transaction. Which messages, and what their bodies say, follow from the seed.
+fn open_bodies(
+    open: &sift_app::OpenAccount,
+    seed: u64,
+    account: usize,
+    opened_percent: u64,
+) -> Result<u64, CorpusError> {
+    let mut rng = content::Rng::new(seed ^ 0x00B0_D1E5 ^ (account as u64).rotate_left(32));
+    let ids: Vec<Vec<u8>> = {
+        let mut stmt = open
+            .store
+            .store
+            .prepare("SELECT id FROM message ORDER BY id")?;
+        stmt.query_map([], |r| r.get(0))?
+            .collect::<Result<_, _>>()?
+    };
+    let tx = open.store.store.unchecked_transaction()?;
+    let mut opened = 0;
+    for id in ids {
+        if !rng.chance(opened_percent) {
+            continue;
+        }
+        let Ok(bytes) = <[u8; 16]>::try_from(id.as_slice()) else {
+            continue;
+        };
+        let text = content::body_text(&mut rng);
+        sift_app::document::index_body(open, LocalId::from_bytes(bytes), &text, &[], false)
+            .map_err(CorpusError::Container)?;
+        opened += 1;
+    }
+    tx.commit()?;
+    Ok(opened)
+}
+
 /// Erase every account a failed run registered, through the same FR-4 erasure removing an
 /// account uses: credential items, both sealed files, the registry row.
 ///
@@ -285,19 +414,54 @@ fn write_account<S: CredentialStore>(
     let paths = AccountPaths::under(root, registered.id);
     let mut account = Account::open_sealed(&paths, registered.id, &owner)
         .map_err(|e| CorpusError::Container(e.to_string()))?;
+    account_row(&account, registered.ordinal, &plan.display_name)?;
+    let ids = LocalIdGenerator::new(registered.ordinal);
+    let tokens = fill(&mut account, &ids, options, plan, progress)?;
+    drop(account);
+    Ok((account_report(&paths, registered.id, plan), tokens))
+}
 
-    // The account row adding an account by shape writes, so a launch restores the same
-    // capability set from it.
+/// The account row adding an account by shape writes, so a launch restores the same capability
+/// set from it.
+fn account_row(
+    account: &Account,
+    ordinal: AccountOrdinal,
+    display_name: &str,
+) -> Result<(), CorpusError> {
     account.store.execute(
         "INSERT INTO account (id, ordinal, display_name, capabilities) VALUES (?1, ?2, ?3, ?4)",
         params![
-            registered.id.as_u128().to_be_bytes().to_vec(),
-            i64::from(registered.ordinal.get()),
-            plan.display_name,
+            account.id.as_u128().to_be_bytes().to_vec(),
+            i64::from(ordinal.get()),
+            display_name,
             KIND.as_bytes().to_vec()
         ],
     )?;
+    Ok(())
+}
 
+fn account_report(paths: &AccountPaths, id: AccountId, plan: &AccountPlan) -> AccountReport {
+    let size = |p: &Path| std::fs::metadata(p).map_or(0, |m| m.len());
+    AccountReport {
+        id,
+        display_name: plan.display_name.clone(),
+        messages: plan.messages(),
+        inbox: plan.inbox(),
+        folders: plan.folders.len(),
+        store_bytes: size(&paths.store),
+        journal_bytes: size(&paths.journal),
+    }
+}
+
+/// Discover `plan`'s folders into `account` and ingest every one of its messages, a page at a
+/// time, through sync's own path. Returns the bytes of envelope index tokens written.
+fn fill(
+    account: &mut Account,
+    ids: &LocalIdGenerator,
+    options: &Options,
+    plan: &AccountPlan,
+    progress: &mut dyn FnMut(Progress),
+) -> Result<u64, CorpusError> {
     let remote: Vec<RemoteFolder> = plan
         .folders
         .iter()
@@ -309,7 +473,6 @@ fn write_account<S: CredentialStore>(
         .collect();
     sift_sync::ingest::reconcile_folders(&account.store, &remote)?;
 
-    let ids = LocalIdGenerator::new(registered.ordinal);
     let mut writer = content::Writer::new(
         options.seed,
         plan.index,
@@ -353,7 +516,7 @@ fn write_account<S: CredentialStore>(
                 next: Cursor(page_number.to_be_bytes().to_vec()),
                 more: remaining > 0,
             };
-            sift_sync::ingest::apply_page(&mut account.store, local, &page, &envelopes, &ids)?;
+            sift_sync::ingest::apply_page(&mut account.store, local, &page, &envelopes, ids)?;
             written += this_page;
             progress(Progress {
                 account: plan.index,
@@ -367,20 +530,7 @@ fn write_account<S: CredentialStore>(
         }
     }
 
-    drop(account);
-    let size = |p: &Path| std::fs::metadata(p).map_or(0, |m| m.len());
-    Ok((
-        AccountReport {
-            id: registered.id,
-            display_name: plan.display_name.clone(),
-            messages: total,
-            inbox: plan.inbox(),
-            folders: plan.folders.len(),
-            store_bytes: size(&paths.store),
-            journal_bytes: size(&paths.journal),
-        },
-        tokens,
-    ))
+    Ok(tokens)
 }
 
 /// The token text D-81 would index for this envelope at ingest.
