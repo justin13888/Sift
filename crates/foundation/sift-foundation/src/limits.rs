@@ -1,6 +1,6 @@
 //! Every numeric bound Sift enforces at runtime, in one place.
 //!
-//! Owns L-1 through L-41. See `docs/limits.md`.
+//! Owns L-1 through L-42. See `docs/limits.md`.
 //!
 //! # Why this is a register rather than a scattered set of constants
 //!
@@ -226,6 +226,13 @@ pub const L33_DIAGNOSTIC_LOG_BYTES: u64 = 4 * MIB;
 /// figure as L-1, the most text Sift hands any single view; the structure, the plain-text
 /// view and each attachment stay reachable for a message past it.
 pub const L36_RAW_SOURCE_BYTES: u64 = 8 * MIB;
+
+/// L-42 · Bytes of page cache one account's databases hold in memory — NFR-5's declared cache.
+///
+/// Store and journal together, the full-text index's pages included. Near what the engine
+/// would hold by default, so search keeps the cache it was measured with; stated, so five
+/// accounts cost five times a known figure and memory pressure has something to release.
+pub const L42_ACCOUNT_PAGE_CACHE: u64 = 4 * MIB;
 
 // ---------------------------------------------------------------------------
 // Time limits. Bounds on behaviour, not performance targets: a target belongs to its
@@ -682,6 +689,12 @@ pub const ALL: &[Limit] = &[
         magnitude: Bytes(L36_RAW_SOURCE_BYTES),
         bounds: "bytes of a message's raw source fetched for the raw view",
         consequence: Refuse,
+    },
+    Limit {
+        id: "L-42",
+        magnitude: Bytes(L42_ACCOUNT_PAGE_CACHE),
+        bounds: "bytes of page cache one account's databases hold in memory",
+        consequence: Capacity,
     },
     Limit {
         id: "L-37",

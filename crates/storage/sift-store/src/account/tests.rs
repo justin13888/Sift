@@ -550,3 +550,56 @@ fn a_fresh_account_and_a_migrated_one_have_the_same_schema() {
     assert_eq!(objects(&f.store), objects(&m.store));
     assert_eq!(objects(&f.journal), objects(&m.journal));
 }
+
+#[test]
+fn each_connection_holds_its_share_of_one_stated_page_cache_budget() {
+    // #291: the engine's default, multiplied by every account and connection, was the bound.
+    let s = Scratch::new("cache-size");
+    let a = Account::open(&s.paths(), AccountId::from_u128(1)).expect("open");
+    let kib = |conn: &Connection| -> i64 {
+        conn.query_row("PRAGMA cache_size", [], |r| r.get(0))
+            .expect("pragma")
+    };
+    // Negative: a size in KiB, which holds whatever page size the file was created with.
+    assert_eq!(
+        kib(&a.store),
+        -i64::try_from(STORE_PAGE_CACHE / 1024).unwrap()
+    );
+    assert_eq!(
+        kib(&a.journal),
+        -i64::try_from(JOURNAL_PAGE_CACHE / 1024).unwrap()
+    );
+    assert_eq!(
+        STORE_PAGE_CACHE + JOURNAL_PAGE_CACHE,
+        L42_ACCOUNT_PAGE_CACHE
+    );
+}
+
+#[test]
+fn releasing_the_page_cache_gives_back_what_a_read_warmed() {
+    // Memory pressure's *release database memory*: the report is the engine's own figure,
+    // so it falls when the engine lets the pages go.
+    let s = Scratch::new("cache-release");
+    let a = Account::open(&s.paths(), AccountId::from_u128(1)).expect("open");
+    a.store
+        .execute_batch(
+            "CREATE TABLE warm (body BLOB);
+             WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 512)
+             INSERT INTO warm SELECT zeroblob(1024) FROM n;",
+        )
+        .expect("fill");
+    let _: i64 = a
+        .store
+        .query_row("SELECT sum(length(body)) FROM warm", [], |r| r.get(0))
+        .expect("read");
+
+    let warmed = a.page_cache();
+    assert!(warmed.live_bytes > 0, "a read warmed nothing: {warmed:?}");
+    assert!(warmed.hits + warmed.misses > 0, "the counters are not read");
+    a.release_page_cache().expect("release");
+    let released = a.page_cache();
+    assert!(
+        released.live_bytes < warmed.live_bytes,
+        "{released:?} after release, {warmed:?} before"
+    );
+}
