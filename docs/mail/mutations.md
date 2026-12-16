@@ -424,6 +424,15 @@ a batch MUST NOT contain two intents for the same message. That is the rule abov
 as a constraint on the batcher rather than left for it to discover — which is what that section asks for
 when it says batching must be built around the ordering rule rather than meet it by accident.
 
+**A wheel fire's flush drains the queue in back-to-back batches.** Each batch is sized by the
+account's declared mutation batch size, and the next goes out as soon as the last is answered, inside
+the fire already being taken — so a bulk gesture reaches the server in about as many requests as it has
+batches, rather than one batch per wheel interval. The drain is not a loop of its own: nothing waits
+between batches, every batch takes the same durable Issued marker first, and the drain stops at the
+first batch that sends nothing, fails, or has an intent sent back as transient. A throttle stops it too,
+and the stated delay is a floor under the account's next batch that the first fire at or after it honours
+([D-87](provider-model.md)).
+
 **An undo-group identifier makes FR-17's promise expressible.** *"A bulk operation is one undoable
 unit"* is unimplementable if five hundred intents carry nothing linking them; the group identifier is
 assigned at the gesture and is what a compensation acts over.

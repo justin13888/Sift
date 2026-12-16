@@ -95,6 +95,7 @@ impl App {
                     access_refused: None,
                     last_synced: None,
                     writes_enabled: row.writes_enabled,
+                    flush_not_before: None,
                     address: row.address.clone(),
                     server: row.server.clone(),
                     fresh_password: None,
@@ -660,6 +661,7 @@ impl App {
                 // and it is the default at construction rather than at a call site that
                 // could be forgotten.
                 writes_enabled: false,
+                flush_not_before: None,
                 address: None,
                 server: None,
                 fresh_password: None,

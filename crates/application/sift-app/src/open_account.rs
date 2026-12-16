@@ -297,6 +297,10 @@ pub struct OpenAccount {
     /// account's one condition slot with a posture the user chose would hide a real fault
     /// behind it.
     pub writes_enabled: bool,
+    /// D-87's floor under this account's next mutation batch: the instant a throttle's stated
+    /// delay runs out. No flush issues before it; the first wheel fire at or after it does.
+    /// Not persisted — a launch is later than any delay worth honouring across it.
+    pub(crate) flush_not_before: Option<sift_scheduler::clock::Monotonic>,
     /// The address the provider said this mailbox answers to when it was signed in to — D-89.
     ///
     /// **Corroboration, never identity** (D-44): it raises the "appears to be already

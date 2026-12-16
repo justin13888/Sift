@@ -84,8 +84,9 @@ fn a_wheel_flush_that_applies_everything_announces_nothing() {
 #[test]
 fn on_jmap_the_wheel_holds_a_watched_queue_and_drains_it_once_writes_are_on() {
     // D-110 on the wheel: three gestures on a watched account are three `Pending` intents and
-    // *Attention*; allowing writes lets the wheel drain them, one per fire because intents on
-    // one message go out in order; withdrawing it holds the next.
+    // *Attention*; allowing writes lets one fire drain them as three batches back to back (#317),
+    // one intent each because intents on one message go out in order; withdrawing it holds the
+    // next.
     let out = session(&[
         "account add-replayed mail jmap",
         "window open",
@@ -123,9 +124,11 @@ fn on_jmap_the_wheel_holds_a_watched_queue_and_drains_it_once_writes_are_on() {
         drained
             .matches("wheel: 1 flushed, 0 failed, 0 notice(s)")
             .count(),
-        3,
+        1,
         "{out}"
     );
+    assert!(drained.contains("batches: 1 1 1"), "{out}");
+    assert_eq!(drained.matches("wheel: 0 flushed").count(), 2, "{out}");
     assert!(drained.contains("(queue empty)"), "{out}");
     assert!(drained.contains("`mail` condition: healthy"), "{out}");
     assert!(withdrawn.contains("wheel: 0 flushed"), "{out}");

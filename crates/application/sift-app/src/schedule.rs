@@ -161,6 +161,10 @@ pub struct TickReport {
     /// opposed to `synced`, which says only that the wheel reached the account.
     pub inserted: usize,
     pub flushed: Vec<String>,
+    /// How many intents each mutation batch this fire's flushes issued carried, in the order
+    /// they went out — the batches one fire drains back to back (#317). A batch that issued
+    /// nothing is not one.
+    pub batches: Vec<usize>,
     /// Accounts the wheel reached and did not poll, because the user paused them.
     pub paused: Vec<String>,
     pub failures: Vec<(String, String)>,
