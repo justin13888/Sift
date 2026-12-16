@@ -215,11 +215,9 @@ extension ApplicationShell {
             handOff(id)
             return
         case "message.add-tag", "message.remove-tag":
-            // **The parameter comes from the gesture, not the register.** These two carry a
-            // tag, the boundary takes one, and this shell had nothing to put in it — so both
-            // items were offered and both failed when pressed. A tag is a string a person
-            // types, which is what makes this a sheet rather than a picker: unlike a folder,
-            // there is no set to choose from across this boundary.
+            // **The parameter comes from the gesture, not the register.** Remove chooses from
+            // the tags the selection carries, so a typo cannot settle as a removal of nothing;
+            // Add offers the account's tags and still takes a new name (#312).
             promptForTag(id)
             return
         case "message.permanently-delete":
@@ -306,7 +304,15 @@ extension ApplicationShell {
         return String(sender[sender.index(after: open)..<close])
     }
 
-    /// Ask for the tag `message.add-tag` and `message.remove-tag` carry.
+    /// Ask for the tag `message.add-tag` and `message.remove-tag` carry (#312).
+    ///
+    /// **Remove is a picker over the selection's own tags.** A typed name the selection does not
+    /// carry is a removal with nothing to do, which settles as success and changes nothing —
+    /// so there is no field to type one into. A selection with no tags has nothing to remove,
+    /// and says so with a beep rather than an empty sheet.
+    ///
+    /// **Add is a combo box**: the account's existing tags to choose from, and still a field,
+    /// because creating a tag by naming it is part of FR-37.
     private func promptForTag(_ id: String) {
         guard let app, let host = windows.first?.hostWindow else {
             NSSound.beep()
@@ -316,16 +322,43 @@ extension ApplicationShell {
         let alert = NSAlert()
         alert.messageText = adding ? "Add a tag" : "Remove a tag"
         alert.informativeText = adding
-            ? "The tag is applied to every message in the selection."
+            ? "The tag is applied to every message in the selection. Choose one or type a new one."
             : "The tag is removed from every message in the selection that has it."
-        let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 240, height: 24))
-        field.placeholderString = "Tag"
-        alert.accessoryView = field
+        let chosen: () -> String?
+        let control: NSView
+        if adding {
+            let offered = windows.first?.selectedRow.map { Tag.all(app: app, account: $0.account) }
+                ?? []
+            let box = NSComboBox(frame: NSRect(x: 0, y: 0, width: 240, height: 26))
+            box.placeholderString = "Tag"
+            box.completes = true
+            box.addItems(withObjectValues: offered.map(\.name))
+            control = box
+            // A listed name stands for its value; anything else is a new tag, as typed.
+            chosen = {
+                let typed = box.stringValue
+                if let tag = offered.first(where: { $0.name == typed }) { return tag.value }
+                return typed.trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+        } else {
+            let carried = Tag.inSelection(app: app)
+            guard !carried.isEmpty else {
+                NSSound.beep()
+                return
+            }
+            let picker = NSPopUpButton(frame: NSRect(x: 0, y: 0, width: 240, height: 26))
+            for tag in carried {
+                picker.addItem(withTitle: tag.name)
+                picker.lastItem?.representedObject = tag.value
+            }
+            control = picker
+            chosen = { picker.selectedItem?.representedObject as? String }
+        }
+        alert.accessoryView = control
         alert.addButton(withTitle: adding ? "Add" : "Remove")
         alert.addButton(withTitle: "Cancel")
         alert.beginSheetModal(for: host) { [weak self] response in
-            guard response == .alertFirstButtonReturn, let self else { return }
-            let tag = field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard response == .alertFirstButtonReturn, let self, let tag = chosen() else { return }
             // An empty tag is not a tag. Refused here rather than sent, because the layer
             // would refuse it and the refusal would arrive as a beep with no cause.
             guard !tag.isEmpty else { return }
@@ -339,8 +372,8 @@ extension ApplicationShell {
             if status != Ok { NSSound.beep() }
             for window in self.windows { window.refreshChrome() }
         }
-        // The sheet is up; the field is where the person is going next.
-        DispatchQueue.main.async { host.makeFirstResponder(field) }
+        // The sheet is up; its control is where the person is going next.
+        DispatchQueue.main.async { host.makeFirstResponder(control) }
     }
 
     /// Ask for the folder `message.move-to-folder` carries.

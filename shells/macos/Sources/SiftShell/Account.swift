@@ -190,6 +190,41 @@ struct AccountStatus: Equatable {
     }
 }
 
+/// One tag a tag sheet offers, copied out of the layer's borrowed record (#312).
+///
+/// Two strings, because they do different jobs: `name` is drawn, and is isolated under NFR-54
+/// like every name a sender or another client chose; `value` is what the gesture is handed,
+/// and is never drawn.
+struct Tag: Equatable {
+    let name: String
+    let value: String
+
+    init(_ raw: SiftTag) {
+        name = SiftText.string(raw.name)
+        value = SiftText.string(raw.value)
+    }
+
+    /// Every tag a message in the selection carries, through the overlay — what *Remove Tag…*
+    /// offers.
+    static func inSelection(app: OpaquePointer?) -> [Tag] {
+        guard let app else { return [] }
+        var rows = SiftRows_SiftTag()
+        guard sift_selection_tags(UnsafeMutablePointer(app), &rows) == Ok, let ptr = rows.ptr
+        else { return [] }
+        return (0..<rows.len).map { Tag(ptr[$0]) }
+    }
+
+    /// Every tag one account's messages carry — what *Add Tag…* offers before a new name.
+    static func all(app: OpaquePointer?, account: SiftId) -> [Tag] {
+        guard let app else { return [] }
+        var rows = SiftRows_SiftTag()
+        guard sift_account_tags(UnsafeMutablePointer(app), account, &rows) == Ok,
+            let ptr = rows.ptr
+        else { return [] }
+        return (0..<rows.len).map { Tag(ptr[$0]) }
+    }
+}
+
 /// One folder of one account, copied out of the layer's borrowed record (#196).
 ///
 /// The identity is D-83's local one, so it means something only beside the account it was
