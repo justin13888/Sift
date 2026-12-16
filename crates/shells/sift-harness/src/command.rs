@@ -22,7 +22,7 @@ use list::{list, observe, open, parse_id, poll, resolve, row, select, thread, wi
 use read::{attachments, blocked, body, close, links, resource, save};
 use search::{relevance, search};
 use sync::{folder_list, folders, memory, now_millis, sync, watch};
-use triage::{actions, flush, invoke, queue, restart, undo};
+use triage::{actions, flush, invoke, queue, restart, tags, undo};
 
 type Output = Result<Vec<String>, String>;
 
@@ -41,7 +41,7 @@ pub fn run(session: &mut Session, line: &str) -> Output {
         }
         "observe" | "poll" => Subsystem::Presentation,
         "do" | "queue" | "flush" | "restart" => Subsystem::Mutations,
-        "actions" | "select" | "open" => Subsystem::Presentation,
+        "actions" | "select" | "open" | "tags" => Subsystem::Presentation,
         "sync" => Subsystem::Sync,
         "body" | "resource" | "close" | "blocked" | "links" => Subsystem::Sanitize,
         "net" => Subsystem::Network,
@@ -62,6 +62,7 @@ fn dispatch(session: &mut Session, verb: &str, rest: &[&str]) -> Output {
         "do" => return invoke(session, &rest),
         "undo" => return undo(session),
         "actions" => return actions(session),
+        "tags" => return tags(session, &rest),
         _ => {}
     }
     let app = session.app_mut();
@@ -124,7 +125,7 @@ fn help() -> Vec<String> {
         "close <token|#>                                  revoke a document — D-90's navigation",
         "net [account]                                    bytes on the wire (FR-36)",
         "ingest <account> <subject>...                    ingest a message (delivered)",
-        "list [account]                                   the message list, read THROUGH the overlay",
+        "list [account [--folder <id>]]                   the message list, read THROUGH the overlay",
         "observe <account|*> [limit]                      register a D-18 observation; prints its handle",
         "poll                                             deliver what changed since the last poll",
         "row <account>                                    FR-6's fields, as a shell receives them",
@@ -135,6 +136,7 @@ fn help() -> Vec<String> {
         "window <open|close>                              a window exists, or does not",
         "actions                                          the palette: a filtered view of the register",
         "undo                                             FR-15: reverse the last gesture, by compensation",
+        "tags [account]                                   FR-37: the selection's tags, or an account's",
         "do <action-id> [arg]                             invoke an action by identifier (D-98)",
         "queue [account]                                  the durable queue, by state",
         "flush <account> [--leave-in-flight]              issue one batch; optionally stop there",

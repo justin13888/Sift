@@ -32,7 +32,8 @@ const ARRIVAL: &str = "uaaaaaf";
 /// discovery, the mailbox list, the inbox's walk and its envelopes, a delta with one arrival
 /// and two changes, and then quiet. The writes it answers are `Email/set`s on [`ARRIVAL`],
 /// constructed beside the recordings: archived by role, put back in the inbox, which is what
-/// undoing the archive asks for, marked read and unread, moved to the trash, and destroyed.
+/// undoing the archive asks for, marked read and unread, moved to the trash, destroyed, and
+/// moved to `Projects`.
 #[must_use]
 pub fn jmap() -> Replay {
     let mut r = discovery();
@@ -51,6 +52,9 @@ pub fn jmap() -> Replay {
     // permanent delete is.
     set(&mut r, json!({ "mailboxIds": { "b": true } }), "sbn");
     destroy(&mut r, "sbo");
+    // FR-13's move to a folder with no role (#312). Its undo is the move back to the inbox
+    // above.
+    set(&mut r, json!({ "mailboxIds": { "i": true } }), "sbp");
     r
 }
 
