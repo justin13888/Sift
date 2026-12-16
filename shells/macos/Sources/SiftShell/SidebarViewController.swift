@@ -28,6 +28,8 @@ final class SidebarViewController: NSViewController {
     private var restoring = false
     /// The pending coalesced count refresh, if one is scheduled.
     private var countsPending = false
+    /// The application the rows were last read from — what an account popover's remedy acts on.
+    private var app: OpaquePointer?
 
     /// Told which account, and which of its folders, to show — D-4's zero identity is every
     /// account merged, and folder zero is the whole account.
@@ -48,6 +50,9 @@ final class SidebarViewController: NSViewController {
         /// What the account row says about the account at a glance (#250) — `nil` on the rows
         /// that are not accounts.
         var status: AccountStatus?
+        /// The account's record, which its dot and popover are drawn from (#283) — `nil` on the
+        /// rows that are not accounts.
+        var record: Account?
         /// A folder's unread messages (#285); zero draws nothing.
         var unread: Int
         /// A folder drawn only because a watched one sits beneath it: Sift holds none of its
@@ -57,8 +62,8 @@ final class SidebarViewController: NSViewController {
 
         init(
             title: String, symbol: String, account: SiftId, folder: Int64,
-            condition: SiftCondition?, status: AccountStatus? = nil, unread: Int = 0,
-            structural: Bool = false
+            condition: SiftCondition?, status: AccountStatus? = nil, record: Account? = nil,
+            unread: Int = 0, structural: Bool = false
         ) {
             self.title = title
             self.symbol = symbol
@@ -66,6 +71,7 @@ final class SidebarViewController: NSViewController {
             self.folder = folder
             self.condition = condition
             self.status = status
+            self.record = record
             self.unread = unread
             self.structural = structural
         }
@@ -83,7 +89,8 @@ final class SidebarViewController: NSViewController {
             guard !kept.isEmpty else { return nil }
             let copy = Node(
                 title: title, symbol: symbol, account: account, folder: folder,
-                condition: condition, status: status, unread: unread, structural: structural)
+                condition: condition, status: status, record: record, unread: unread,
+                structural: structural)
             copy.children = kept
             return copy
         }
@@ -158,6 +165,7 @@ final class SidebarViewController: NSViewController {
     /// like an empty folder; it is still a destination for *Move to Folder…*.
     func reload(app: OpaquePointer?) {
         let previous = selected()
+        self.app = app
         // D-4's unified inbox is above the accounts rather than inside one: putting it under
         // an account would be filing it under one of the things it exists to combine.
         roots = [
@@ -167,7 +175,8 @@ final class SidebarViewController: NSViewController {
         for account in Account.all(app: app) {
             let node = Node(
                 title: account.name, symbol: "person.crop.circle", account: account.id, folder: 0,
-                condition: account.condition, status: AccountStatus.of(account, now: now))
+                condition: account.condition, status: AccountStatus.of(account, now: now),
+                record: account)
             node.children = Self.tree(of: Folder.all(app: app, account: account.id), in: account.id)
             roots.append(node)
         }
@@ -259,11 +268,18 @@ final class SidebarViewController: NSViewController {
             reload(app: app)
             return
         }
+        self.app = app
         let now = Date()
         for (node, account) in zip(nodes, accounts) {
             let status = AccountStatus.of(account, now: now)
-            if node.status != status {
-                announceStatus(of: node.title, from: node.status, to: status)
+            let standing = AccountDiagnosis.of(account).standing
+            let redraw =
+                node.status != status || node.record.map { AccountDiagnosis.of($0).standing } != standing
+            node.record = account
+            // An open popover explains the account as it is now, never a condition that cleared.
+            AccountStatusPopover.shown?.update(account)
+            if redraw {
+                if node.status != status { announceStatus(of: node.title, from: node.status, to: status) }
                 node.status = status
                 reloadRow(of: node)
             }
@@ -306,6 +322,7 @@ final class SidebarViewController: NSViewController {
         else { return }
         if let copy = outline.item(atRow: drawn) as? Node, copy !== node {
             copy.status = node.status
+            copy.record = node.record
             copy.unread = node.unread
         }
         outline.reloadData(forRowIndexes: [drawn], columnIndexes: [0])
@@ -415,12 +432,35 @@ extension SidebarViewController: NSMenuDelegate {
         guard let node = node(at: outline.clickedRow), !node.isFolder, !node.isUnified else {
             return
         }
+        // #283: the popover the row's dot opens, reachable without a pointer on the dot.
+        let status = NSMenuItem(
+            title: "Account Status\u{2026}", action: #selector(statusClicked(_:)), keyEquivalent: "")
+        status.target = self
+        status.representedObject = node
+        menu.addItem(status)
+        menu.addItem(.separator())
         let item = NSMenuItem(
             title: "Remove \u{201C}\(node.title)\u{201D}…",
             action: #selector(removeClicked(_:)), keyEquivalent: "")
         item.target = self
         item.representedObject = node
         menu.addItem(item)
+    }
+
+    @objc private func statusClicked(_ sender: NSMenuItem) {
+        guard let node = sender.representedObject as? Node else { return }
+        showStatus(of: node)
+    }
+
+    /// Open the account's status popover (#283) beside its row's dot, or the row where the dot is
+    /// not drawn.
+    private func showStatus(of node: Node) {
+        guard let record = node.record,
+            let row = row(where: { $0.account.same(as: node.account) && !$0.isFolder })
+        else { return }
+        let cell = outline.view(atColumn: 0, row: row, makeIfNecessary: false) as? SidebarCell
+        let anchor: NSView = cell?.statusAnchor ?? cell ?? outline
+        AccountStatusPopover.show(for: record, app: app, relativeTo: anchor)
     }
 
     /// Asked, never done here: the confirmation that says what is lost is the application
@@ -488,11 +528,19 @@ extension SidebarViewController: NSOutlineViewDataSource, NSOutlineViewDelegate 
         // last, so nothing is said by colour alone. VoiceOver reads the row as one sentence.
         cell.show(status: node.status)
         cell.show(unread: node.unread)
+        // #283's dot: the account's standing in colour, opening the cause and one remedy.
+        let diagnosis = node.record.map { AccountDiagnosis.of($0) }
+        cell.show(dot: diagnosis, account: node.title)
+        cell.onDot = { [weak self, weak node] in
+            guard let self, let node else { return }
+            self.showStatus(of: node)
+        }
         var spoken = node.title
         if node.unread > 0 { spoken += ", \(node.unread) unread" }
         if let status = node.status {
             spoken += ", \(status.text)"
-            cell.toolTip = status.text
+            // Hovering says the cause too; the popover adds when it last synced and the remedy.
+            cell.toolTip = diagnosis.map { "\(status.text)\n\($0.cause)" } ?? status.text
         } else {
             cell.toolTip = nil
         }
@@ -509,6 +557,28 @@ private final class SidebarCell: NSTableCellView {
     private let statusText = NSTextField(labelWithString: "")
     private let statusLine: NSStackView
     private let unreadText = NSTextField(labelWithString: "")
+    /// #283's coloured dot at the trailing edge of an account's row, which opens its popover.
+    private let dot = NSButton()
+    /// What clicking the dot does — the sidebar opens the account's popover.
+    var onDot: (() -> Void)?
+
+    /// Where an account's popover points.
+    var statusAnchor: NSView? { dot.isHidden ? nil : dot }
+
+    /// Show the account's dot in its standing's colour, or nothing on a row that is not an
+    /// account. Labelled in words, so the colour is never the only thing that says it.
+    func show(dot diagnosis: AccountDiagnosis?, account: String) {
+        guard let diagnosis else {
+            dot.isHidden = true
+            return
+        }
+        dot.isHidden = false
+        dot.contentTintColor = diagnosis.standing.colour
+        dot.setAccessibilityLabel("Status of \(account): \(diagnosis.headline)")
+        dot.toolTip = diagnosis.headline
+    }
+
+    @objc private func dotClicked() { onDot?() }
 
     /// Show an account's status beneath its title, or nothing on a row that is not an account.
     func show(status: AccountStatus?) {
@@ -546,6 +616,16 @@ private final class SidebarCell: NSTableCellView {
         unreadText.setContentCompressionResistancePriority(.required, for: .horizontal)
         unreadText.setContentHuggingPriority(.required, for: .horizontal)
         unreadText.translatesAutoresizingMaskIntoConstraints = false
+        dot.isBordered = false
+        dot.bezelStyle = .regularSquare
+        dot.imagePosition = .imageOnly
+        dot.image = NSImage(systemSymbolName: "circle.fill", accessibilityDescription: nil)
+        dot.symbolConfiguration = NSImage.SymbolConfiguration(pointSize: 8, weight: .regular)
+        dot.setButtonType(.momentaryChange)
+        dot.isHidden = true
+        dot.setContentCompressionResistancePriority(.required, for: .horizontal)
+        dot.setContentHuggingPriority(.required, for: .horizontal)
+        dot.translatesAutoresizingMaskIntoConstraints = false
         // The row speaks for itself as one sentence; its parts are not read twice.
         statusIcon.setAccessibilityElement(false)
         statusText.setAccessibilityElement(false)
@@ -567,6 +647,9 @@ private final class SidebarCell: NSTableCellView {
         self.identifier = identifier
         addSubview(stack)
         addSubview(unreadText)
+        addSubview(dot)
+        dot.target = self
+        dot.action = #selector(dotClicked)
         textField = text
         imageView = image
         NSLayoutConstraint.activate([
@@ -577,6 +660,11 @@ private final class SidebarCell: NSTableCellView {
             stack.trailingAnchor.constraint(lessThanOrEqualTo: unreadText.leadingAnchor, constant: -4),
             unreadText.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -6),
             unreadText.centerYAnchor.constraint(equalTo: centerYAnchor),
+            stack.trailingAnchor.constraint(lessThanOrEqualTo: dot.leadingAnchor, constant: -4),
+            dot.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -6),
+            dot.centerYAnchor.constraint(equalTo: centerYAnchor),
+            dot.widthAnchor.constraint(equalToConstant: 16),
+            dot.heightAnchor.constraint(equalToConstant: 16),
         ])
     }
 

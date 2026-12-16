@@ -133,8 +133,10 @@ struct AccountStatus: Equatable {
                 text: "Working, with less than usual", symbol: "exclamationmark.triangle",
                 tint: .systemOrange)
         case Annunciator.attention:
+            // #283: never *needs attention* without what needs it.
             return AccountStatus(
-                text: "Needs attention", symbol: "exclamationmark.circle", tint: .systemOrange)
+                text: "Needs attention \u{2014} a change couldn\u{2019}t be applied",
+                symbol: "exclamationmark.circle", tint: .systemOrange)
         default:
             return AccountStatus(
                 text: syncedText(account.lastSynced, now: now), symbol: "checkmark.circle",
@@ -186,6 +188,168 @@ struct AccountStatus: Equatable {
             formatter.dateStyle = .none
             formatter.timeStyle = .short
             return "Online \u{2014} synced at \(formatter.string(from: last))"
+        }
+    }
+}
+
+/// #283: the colour of an account's sidebar dot — five standings, never the only way it is said.
+/// The status line beside it carries the words, and the dot's own accessibility label is them.
+enum AccountStanding: Equatable {
+    case healthy, syncing, warning, error, paused
+
+    var colour: NSColor {
+        switch self {
+        case .healthy: return .systemGreen
+        case .syncing: return .systemBlue
+        case .warning: return .systemOrange
+        case .error: return .systemRed
+        case .paused: return .systemGray
+        }
+    }
+}
+
+/// #283: the one thing the account's popover offers to do about where it stands.
+///
+/// Each is a path the shell already has, so none needs a new entry point: *Try Again* and *Sync
+/// Now* ask for a sync (`sift_sync_account`), *Sign In Again* is FR-2's prompt, *Resume
+/// Syncing* clears this account's pause, *Open Settings* is `app.open-settings`, and *Show Log*
+/// reveals NFR-55's diagnostic log.
+enum AccountRemedy: Equatable {
+    case tryAgain, syncNow, signInAgain, resume, openSettings, showLog
+
+    var title: String {
+        switch self {
+        case .tryAgain: return "Try Again"
+        case .syncNow: return "Sync Now"
+        case .signInAgain: return "Sign In Again\u{2026}"
+        case .resume: return "Resume Syncing"
+        case .openSettings: return "Open Settings\u{2026}"
+        case .showLog: return "Show Log"
+        }
+    }
+}
+
+/// #283: what the account's popover says — a headline, the cause in plain words, and one remedy.
+///
+/// **Every D-49 condition has its own cause and remedy**, and offline, which is the network's
+/// rather than a condition, has one too. The precedence is `AccountStatus.of`'s, so the popover
+/// never explains something other than what the status line beside the dot says.
+struct AccountDiagnosis: Equatable {
+    let standing: AccountStanding
+    let headline: String
+    let cause: String
+    let remedy: AccountRemedy
+
+    static func of(_ account: Account) -> AccountDiagnosis {
+        switch account.condition {
+        case Annunciator.needsAuthentication:
+            return AccountDiagnosis(
+                standing: .error, headline: "Sift needs you to sign in again",
+                cause: "The server no longer accepts Sift\u{2019}s sign-in for this account: it "
+                    + "expired or was revoked, the password changed, a permission Sift needs to "
+                    + "read mail was left unticked, or the saved sign-in is missing from your "
+                    + "keychain. Everything already downloaded is kept.",
+                remedy: .signInAgain)
+        case Annunciator.storageUnavailable:
+            return AccountDiagnosis(
+                standing: .error, headline: "Sift can\u{2019}t save changes",
+                cause: "Sift can\u{2019}t read or write this account\u{2019}s data: the disk may "
+                    + "be full, or your keychain is locked or refused Sift. It has stopped "
+                    + "accepting changes rather than show you ones it can\u{2019}t save. Free some "
+                    + "space or unlock your keychain, then try again.",
+                remedy: .tryAgain)
+        case Annunciator.pausedByUser:
+            return AccountDiagnosis(
+                standing: .paused, headline: "Syncing is paused",
+                cause: "You paused syncing. Nothing is fetched or sent until you resume it, and "
+                    + "it won\u{2019}t resume on its own.",
+                remedy: .resume)
+        case Annunciator.pausedByDataCap:
+            return AccountDiagnosis(
+                standing: .warning, headline: "Paused \u{2014} data limit reached",
+                cause: "Sift has used the data limit you set for this period. Syncing resumes "
+                    + "on its own when the period rolls over, or when you raise the limit in "
+                    + "Settings.",
+                remedy: .openSettings)
+        default:
+            break
+        }
+        if account.networkOffline {
+            return AccountDiagnosis(
+                standing: .paused, headline: "Offline",
+                cause: "This Mac has no network connection, so no account can sync. Sift picks "
+                    + "up again on its own when the connection returns.",
+                remedy: .showLog)
+        }
+        switch account.condition {
+        case Annunciator.serverUnreachable:
+            return AccountDiagnosis(
+                standing: .warning, headline: "No answer from the server",
+                cause: "The network is up, but this account\u{2019}s server isn\u{2019}t answering: "
+                    + AccountStatus.unreachableReason(account.unreachable)
+                    // The name-resolution reason already says so.
+                    + (account.unreachable == UInt32(SIFT_UNREACHABLE_NAME_UNRESOLVED)
+                        ? "" : " If it\u{2019}s only reachable on a VPN, is the VPN on?"),
+                remedy: .tryAgain)
+        case Annunciator.accessRefused:
+            return AccountDiagnosis(
+                standing: .warning, headline: "The server refused access",
+                cause: "The server answered, but refused Sift: "
+                    + AccountStatus.refusedReason(account.refused)
+                    + " Nothing in Sift can change that. Turn the API on for the application "
+                    + "Sift signs in as, or ask whoever manages the account, then try again.",
+                remedy: .tryAgain)
+        default:
+            break
+        }
+        if account.syncing {
+            return AccountDiagnosis(
+                standing: .syncing, headline: "Syncing",
+                cause: "Sift is talking to this account\u{2019}s server now.", remedy: .showLog)
+        }
+        switch account.condition {
+        case Annunciator.recovering:
+            return AccountDiagnosis(
+                standing: .syncing, headline: "Catching up",
+                cause: "Sift is downloading this account\u{2019}s mail for the first time, or "
+                    + "rebuilding what it knows after the server reset its record of changes. "
+                    + "Nothing is needed from you.",
+                remedy: .showLog)
+        case Annunciator.degraded:
+            return AccountDiagnosis(
+                standing: .warning, headline: "Working, with less than usual",
+                cause: "The server stopped offering something Sift relies on or can\u{2019}t "
+                    + "resynchronise efficiently, or this build of Sift can\u{2019}t reach the "
+                    + "account at all. Some mail may arrive late. The log says which.",
+                remedy: .showLog)
+        case Annunciator.attention:
+            return AccountDiagnosis(
+                standing: .warning, headline: "Needs attention",
+                cause: "A change you made couldn\u{2019}t be applied to the server, and Sift "
+                    + "couldn\u{2019}t tell whether it took effect. It is held, not lost. The "
+                    + "log says which change.",
+                remedy: .showLog)
+        default:
+            return AccountDiagnosis(
+                standing: .healthy, headline: "Working normally",
+                cause: "This account is syncing as it should.", remedy: .syncNow)
+        }
+    }
+
+    /// When the account last synced, for the popover: by the minute, like the status line.
+    static func lastSyncedText(_ last: Date?, now: Date = Date()) -> String {
+        guard let last else { return "Not synced since Sift started" }
+        let minutes = Int(now.timeIntervalSince(last) / 60)
+        switch minutes {
+        case ..<1: return "Last synced just now"
+        case 1: return "Last synced 1 min ago"
+        case 2..<60: return "Last synced \(minutes) min ago"
+        default:
+            let formatter = DateFormatter()
+            formatter.dateStyle = .short
+            formatter.timeStyle = .short
+            formatter.doesRelativeDateFormatting = true
+            return "Last synced \(formatter.string(from: last))"
         }
     }
 }
