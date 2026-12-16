@@ -83,22 +83,24 @@ pub fn reconcile_locationless(
         if answered.iter().any(|e| e.id == *remote) {
             continue;
         }
-        let unplaced: Option<Vec<u8>> = tx
-            .query_row(
+        // Every unplaced row the identifier names, not the first: the index on it is not
+        // unique, and sparing one must not shield another.
+        let unplaced: Vec<Vec<u8>> = tx
+            .prepare(
                 "SELECT id FROM message m WHERE m.remote_id = ?1
                    AND NOT EXISTS (SELECT 1 FROM message_location l WHERE l.message_id = m.id)",
-                params![remote.0],
-                |r| r.get(0),
-            )
-            .optional()?;
-        let Some(key) = unplaced else { continue };
-        if spared
-            .iter()
-            .any(|s| s.to_bytes().as_slice() == key.as_slice())
-        {
-            continue;
+            )?
+            .query_map(params![remote.0], |r| r.get(0))?
+            .collect::<Result<_, _>>()?;
+        for key in unplaced {
+            if spared
+                .iter()
+                .any(|s| s.to_bytes().as_slice() == key.as_slice())
+            {
+                continue;
+            }
+            removed += tx.execute("DELETE FROM message WHERE id = ?1", params![key])?;
         }
-        removed += tx.execute("DELETE FROM message WHERE id = ?1", params![key])?;
     }
     tx.commit()?;
     Ok(removed)
