@@ -181,6 +181,14 @@ pub(super) fn select(app: &mut App, args: &[&str]) -> Output {
             app.selection.len()
         )]);
     }
+    // Select All over search results (#294): every hit of the query, past what `search` shows.
+    if let ["--every-hit", query @ ..] = args {
+        if query.is_empty() {
+            return Err("select --every-hit <query>".to_owned());
+        }
+        let count = app.select_every_hit(&query.join(" "), None, None, &[])?;
+        return Ok(vec![format!("{count} selected, every hit of a search")]);
+    }
     // Identities are minted per run, so a scripted session cannot name them in advance.
     // `#n` selects the nth row of the current list instead, which is what a person driving
     // this by hand means anyway — and what makes a QA session reproducible.

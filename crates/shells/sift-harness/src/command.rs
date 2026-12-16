@@ -134,6 +134,7 @@ fn help() -> Vec<String> {
         "thread <id|#n>                                   D-54: the message's thread, oldest first",
         "select <id>...                                   set the selection (D-99, keyed on identity)",
         "select --hits <query>                            select every hit `search` shows (FR-17)",
+        "select --every-hit <query>                       Select All: every hit, past any page (#294)",
         "open <id|#n>                                     open a message in the reader",
         "window <open|close>                              a window exists, or does not",
         "actions                                          the palette: a filtered view of the register",
