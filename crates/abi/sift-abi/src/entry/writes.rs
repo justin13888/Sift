@@ -163,7 +163,10 @@ pub(super) fn flush_now(layer: &Layer, name: &str) {
     let mut held = crate::layer::Held::refusing_lent(layer, name);
     let flushed = sift_app::App::flush_held(&mut held, name);
     let answer = match flushed {
-        Ok(flushed) => {
+        Ok(mut flushed) => {
+            // D-38 — announced on the hop like the wheel's, so a refusal the panel's flush met
+            // reaches the shell the same way whichever flush sent it.
+            super::worker::hold_notices(layer, core::mem::take(&mut flushed.notices));
             let report = &flushed.report;
             let count = |n: usize| u32::try_from(n).unwrap_or(u32::MAX);
             crate::layer::FlushAnswer::Flushed(SiftFlush {

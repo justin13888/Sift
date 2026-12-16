@@ -4,6 +4,7 @@ mod documents;
 mod lending;
 mod lifecycle;
 mod network;
+mod notices;
 mod on_the_hop;
 mod reader;
 mod search;
@@ -25,6 +26,7 @@ extern "C" fn noop_account(_: *mut c_void, _: SiftId) {}
 extern "C" fn noop_notification(_: *mut c_void, _: SiftId, _: SiftId) {}
 extern "C" fn noop_condition(_: *mut c_void, _: SiftId, _: u32) {}
 extern "C" fn noop_url(_: *mut c_void, _: SiftStr<'_>) {}
+extern "C" fn noop_notice(_: *mut c_void, _: SiftId, _: SiftStr<'_>, _: u32) {}
 extern "C" fn noop_new_mail(
     _: *mut c_void,
     _: SiftId,
@@ -51,6 +53,7 @@ fn callbacks() -> SiftHostCallbacks {
         authorization_callback: noop_url,
         new_mail: noop_new_mail,
         account_returned: noop_account,
+        reconciliation_notice: noop_notice,
     }
 }
 

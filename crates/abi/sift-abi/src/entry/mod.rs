@@ -220,6 +220,7 @@ pub unsafe extern "C" fn sift_initialize(
                 conditions: std::sync::Mutex::new(std::collections::BTreeMap::new()),
                 statuses: std::sync::Mutex::new(std::collections::BTreeMap::new()),
                 new_mail: std::sync::Mutex::new(std::collections::BTreeMap::new()),
+                notices: std::sync::Mutex::new(std::collections::BTreeMap::new()),
                 looked_up: std::sync::Mutex::new(None),
                 thread: std::sync::Mutex::new(crate::layer::ThreadRows::default()),
                 search: std::sync::Mutex::new(crate::layer::SearchResult::default()),

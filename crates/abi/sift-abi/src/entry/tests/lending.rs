@@ -615,6 +615,8 @@ pub(super) struct Gated {
     gates: &'static [&'static str],
     entered: std::sync::mpsc::Sender<&'static str>,
     release: std::sync::Mutex<std::sync::mpsc::Receiver<()>>,
+    /// Answer every write as refused, in the provider's own terms — D-38's case (#316).
+    refusing: bool,
 }
 
 impl Gated {
@@ -638,8 +640,26 @@ impl Gated {
             gates,
             entered,
             release: std::sync::Mutex::new(releasing),
+            refusing: false,
         }));
         (entering, release)
+    }
+
+    /// Make `account`'s provider refuse every write it is sent, and answer everything else as
+    /// its own adapter does.
+    pub(super) fn refuse_writes(layer: &Layer, account: &str) {
+        let (entered, _) = std::sync::mpsc::channel();
+        let (_, releasing) = std::sync::mpsc::channel();
+        let mut session = layer.session.lock().expect("session");
+        let open = session.app_mut().account(account).expect("open");
+        let inner = open.adapter.take().expect("an adapter");
+        open.adapter = Some(Box::new(Self {
+            inner,
+            gates: &[],
+            entered,
+            release: std::sync::Mutex::new(releasing),
+            refusing: true,
+        }));
     }
 
     fn hold(&self, what: &'static str) {
@@ -713,6 +733,12 @@ impl sift_provider::erased::ErasedAdapter for Gated {
     ) -> Result<Vec<sift_provider::adapter::MutationOutcome>, sift_provider::erased::ProviderError>
     {
         self.hold("apply");
+        if self.refusing {
+            return Ok(vec![
+                sift_provider::adapter::MutationOutcome::Refused;
+                batch.len()
+            ]);
+        }
         self.inner.apply(batch)
     }
     fn watch(

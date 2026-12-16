@@ -142,6 +142,9 @@ fn fire(layer: &std::sync::Arc<Layer>) {
     // can recompute: "delivered and unread at that moment" is a fact about this fire. Held for
     // the hop below, which is where D-48 lets a host callback be called.
     hold_new_mail(layer, report.new_mail);
+    // D-38's notices are kept for the same reason: a refusal has settled, and nothing
+    // afterwards says it happened.
+    hold_notices(layer, report.notices);
     // #176: the change streams this fire may hold, after its work — so an account's first
     // stream follows its first sync, and a stream that rang is held again only from a fire.
     open_streams(layer);
@@ -385,6 +388,56 @@ fn announce_new_mail(layer: &Layer) {
     }
 }
 
+/// Keep a flush's reconciliation notices until the next main-loop hop announces them — D-38.
+///
+/// Merged per account and intent, so what is held is bounded by the accounts times the closed
+/// intent set however long the main loop is away, and two flushes before one hop are one
+/// notice with their counts added.
+pub(super) fn hold_notices(layer: &Layer, notices: Vec<sift_foundation::state::State>) {
+    use sift_foundation::state::{Parameter, StateId};
+    if notices.is_empty() {
+        return;
+    }
+    let Ok(mut held) = layer.notices.lock() else {
+        return;
+    };
+    for notice in notices {
+        if notice.id() != StateId::ReconciliationNotice {
+            continue;
+        }
+        if let [
+            Parameter::Account(account),
+            Parameter::Identified(intent),
+            Parameter::Count(count),
+        ] = notice.parameters()
+        {
+            let kept = held.entry((account.as_u128(), *intent)).or_default();
+            *kept = kept.saturating_add(*count);
+        }
+    }
+}
+
+/// Tell the shell what the provider refused since it was last told — D-38, the ninth callback.
+///
+/// Taken whole and the lock released before any call, for the reason [`announce_conditions`]
+/// gives.
+fn announce_notices(layer: &Layer) {
+    let held = {
+        let Ok(mut held) = layer.notices.lock() else {
+            return;
+        };
+        core::mem::take(&mut *held)
+    };
+    for ((account, intent), count) in held {
+        (layer.host.reconciliation_notice)(
+            layer.host.context,
+            SiftId::from_u128(account),
+            SiftStr::new(intent),
+            u32::try_from(count).unwrap_or(u32::MAX),
+        );
+    }
+}
+
 /// Tell the shell which accounts a refused call may now be asked again for — D-122.
 ///
 /// Run on the main-loop hop a job posts once it has given its adapters back, so an account
@@ -425,6 +478,7 @@ pub(super) fn announce_returned(layer: &Layer) {
 pub(super) fn deliver(layer: &Layer) {
     announce_conditions(layer);
     announce_new_mail(layer);
+    announce_notices(layer);
     announce_returned(layer);
     let Ok(mut session) = layer.session.lock() else {
         return;
