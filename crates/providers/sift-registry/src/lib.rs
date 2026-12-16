@@ -314,6 +314,19 @@ fn replay_gmail_tagged() -> Box<dyn ErasedAdapter> {
     ))
 }
 
+/// [`replay_gmail`] answering every label change with 404 (#316).
+fn replay_gmail_refusing() -> Box<dyn ErasedAdapter> {
+    Box::new(sift_gmail::Gmail::new(
+        corpus::gmail_refusing().unrecorded(),
+        "a-fixture-token",
+    ))
+}
+
+/// [`replay_jmap`] whose server refuses the archive as `forbidden` (#316).
+fn replay_jmap_refusing() -> Box<dyn ErasedAdapter> {
+    jmap_over(corpus::jmap_refusing())
+}
+
 /// [`replay_jmap`] over the mailbox list with no `archive` and no `junk` role.
 fn replay_jmap_without_roles() -> Box<dyn ErasedAdapter> {
     jmap_over(corpus::jmap_without_roles())
@@ -341,6 +354,8 @@ type Replayer = fn() -> Box<dyn ErasedAdapter>;
 static VARIANTS: &[(&str, Replayer)] = &[
     ("jmap-without-roles", replay_jmap_without_roles),
     ("gmail-tagged", replay_gmail_tagged),
+    ("gmail-refusing", replay_gmail_refusing),
+    ("jmap-refusing", replay_jmap_refusing),
 ];
 
 /// Every name [`replayed`] resolves: each kind's own corpus, then the variants.

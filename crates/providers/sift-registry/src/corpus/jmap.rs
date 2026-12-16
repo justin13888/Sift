@@ -94,6 +94,36 @@ pub fn jmap_without_roles() -> Replay {
     r
 }
 
+/// The same account and mail as [`jmap`], whose server refuses the archive: its `Email/set`
+/// answers `notUpdated` with `forbidden` for [`ARRIVAL`] — D-38's case, a write Sift made that
+/// the provider said no to in its own terms (#316).
+#[must_use]
+pub fn jmap_refusing() -> Replay {
+    let mut r = discovery();
+    recorded(&mut r, MAILBOXES);
+    mail(&mut r);
+    let mut update = serde_json::Map::new();
+    update.insert(
+        ARRIVAL.to_owned(),
+        json!({ "mailboxIds/a": null, "mailboxIds/h": true }),
+    );
+    let request: Value = serde_json::from_slice(&wire::request_body(&[wire::set_call(
+        ACCOUNT,
+        &update,
+        &[],
+    )]))
+    .unwrap_or_default();
+    let fixture = json!({
+        "request": request,
+        "response": { "methodResponses": [["Email/set", {
+            "accountId": ACCOUNT, "oldState": "sba", "newState": "sba",
+            "notUpdated": { ARRIVAL: { "type": "forbidden" } },
+        }, "u"]], "sessionState": "12a06551" },
+    });
+    recorded(&mut r, &bytes(&fixture));
+    r
+}
+
 /// Session discovery: the well-known address redirects to the recorded session resource on the
 /// same origin, as the server the fixtures were recorded from does. It is what FR-1's add flow
 /// asks before an account is saved.

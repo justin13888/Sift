@@ -222,6 +222,46 @@ pub(super) fn flush(app: &mut App, args: &[&str]) -> Output {
     Ok(out)
 }
 
+/// The wheel's flush of one account (D-25) — the flush that sends almost every intent, with
+/// nobody asking — and what it reports: whether it issued anything, a failure, and D-38's
+/// reconciliation notices, which the boundary hands a shell through its ninth host callback.
+pub(super) fn wheel(app: &mut App, args: &[&str]) -> Output {
+    use sift_foundation::state::Parameter;
+    let [name] = args else {
+        return Err("wheel <account>".to_owned());
+    };
+    let id = app.account(name)?.id;
+    let mut report = sift_app::TickReport::default();
+    app.perform(&sift_app::Due::Flush(id), &mut report);
+    let mut out = vec![format!(
+        "wheel: {} flushed, {} failed, {} notice(s)",
+        report.flushed.len(),
+        report.failures.len(),
+        report.notices.len()
+    )];
+    out.extend(
+        report
+            .failures
+            .iter()
+            .map(|(n, why)| format!("failed: {n}: {why}")),
+    );
+    for notice in &report.notices {
+        let said: Vec<String> = notice
+            .parameters()
+            .iter()
+            .map(|p| match p {
+                Parameter::Account(account) if *account == id => (*name).to_owned(),
+                Parameter::Identified(what) => (*what).to_owned(),
+                Parameter::Count(n) => n.to_string(),
+                other => format!("{other:?}"),
+            })
+            .collect();
+        out.push(format!("notice: {} {}", notice.id(), said.join(" ")));
+    }
+    out.push(format!("{} still queued", app.account(name)?.queue.len()));
+    Ok(out)
+}
+
 pub(super) fn restart(app: &mut App, args: &[&str]) -> Output {
     let [name] = args else {
         return Err("restart <account>".to_owned());
