@@ -50,6 +50,7 @@ show one message a user asked for by name is the wrong response to that gesture.
 |---|---|---|
 | Account and folder sidebar, message list, reader | main window | FR-6; the thread reader is [D-54](../rendering/webview-isolation.md)'s native rows over one body view |
 | Search, with FR-20 operators and FR-21 source labels | main window | Replaces the list's contents rather than opening anything |
+| Smart folders — FR-44's saved searches, with their counts | the sidebar, above the accounts | Selecting one runs its query in the search field, as typing it would; renamed, edited, reordered and removed from the row, and saved from the search in front of the user |
 | Attachment list, save, and warned open | within the reader | FR-10; the save destination is the platform's own chooser, and NFR-53's final path is shown |
 | Blocked-content chrome, and the count and reason | reader chrome, never in the document | [Resource broker](resource-broker.md) requires every affordance be native, because a control inside the document is one a sender can counterfeit |
 | Link confirmation, and FR-42's unsubscribe destination | a sheet on the window that raised it | [Link handling](../rendering/link-handling.md) |
@@ -146,7 +147,8 @@ message, allow remote content for this sender, find in message, reply, reply all
 **Navigation** — next and previous folder, next and previous account, go to unified inbox, focus list,
 focus reader, focus sidebar, focus search.
 
-**Search** — begin search, clear search, narrow to this account, narrow to this folder.
+**Search** — begin search, clear search, narrow to this account, narrow to this folder, save this search,
+edit the selected saved search, remove the selected saved search.
 
 **Application** — new main window, close window, quit, pause sync, resume sync, add account, remove
 account, open settings, open the per-message debug view, open the runtime panel, and the palette itself.

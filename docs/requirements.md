@@ -62,6 +62,7 @@ two homes and one of them would go stale.
 | FR-41 | Reply, reply-all and forward hand off to the platform's mail handler; Sift never constructs or transmits a message | [product/scope](product/scope.md) |
 | FR-42 | Unsubscribe destination shown and opened in the system browser; never requested by Sift | [rendering/link-handling](rendering/link-handling.md) |
 | FR-43 | Watched folder set per account, user-selectable and persisted | [runtime/scheduling](runtime/scheduling.md) |
+| FR-44 | Saved searches as smart folders with match counts, renamable, editable, reorderable and removable; the query is retained only by the user's explicit act and only locally | [storage/search](storage/search.md) |
 
 ## Performance
 

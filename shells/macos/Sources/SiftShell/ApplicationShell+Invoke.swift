@@ -200,6 +200,16 @@ extension ApplicationShell {
         case "search.narrow-to-folder":
             windows.first?.narrowSearchToFolder()
             return
+        case "search.save":
+            // FR-44. Kept by the installation, not a mailbox: no intent, a sheet for the name.
+            saveSearch()
+            return
+        case "search.edit-saved":
+            editSavedSearch()
+            return
+        case "search.remove-saved":
+            removeSavedSearch()
+            return
         case "message.move-to-folder":
             // The destination is the gesture's parameter, chosen from the folders the layer
             // lists for the message's own account (#196). A folder is one of a set, which is

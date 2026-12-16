@@ -29,11 +29,13 @@ use sift_foundation::identity::{AccountId, AccountOrdinal};
 use std::path::{Path, PathBuf};
 
 mod keys;
+mod saved;
 
 use keys::installation_secret;
 pub use keys::{
     AccountKeys, account_keys, account_secret, begin_account_key_rotation, new_identity,
 };
+pub use saved::Saved;
 
 /// The identity the installation's own secrets are filed under.
 ///
@@ -197,6 +199,7 @@ impl Container {
         .map_err(|e| format!("the registry schema: {e}"))?;
         add_address_column(&conn)?;
         add_server_columns(&conn)?;
+        saved::create_table(&conn)?;
         Ok(conn)
     }
 
@@ -580,10 +583,10 @@ impl Container {
     /// # Errors
     /// The registry refused.
     pub fn forget_row(&mut self, id: AccountId) -> Result<(), String> {
-        // **One transaction, which is what the schema comment above claims.** The settings
-        // reference the row, so they go first — and both go or neither does, or a failure
-        // between them leaves an account whose per-account decisions have been erased and
-        // which is otherwise intact.
+        // **One transaction, which is what the schema comment above claims.** The settings and
+        // the saved searches scoped to it (FR-44) reference the row, so they go first — and all
+        // go or none does, or a failure between them leaves an account whose per-account
+        // decisions have been erased and which is otherwise intact.
         let removal = self.registry.transaction().map_err(|e| e.to_string())?;
         removal
             .execute(
@@ -591,6 +594,7 @@ impl Container {
                 [id.as_u128().to_be_bytes().to_vec()],
             )
             .map_err(|e| e.to_string())?;
+        saved::forget_account(&removal, id)?;
         removal
             .execute(
                 "DELETE FROM account WHERE id = ?1",

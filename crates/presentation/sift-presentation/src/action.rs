@@ -236,6 +236,12 @@ pub const ACTIONS: &[Action] = &[
     // A scope rather than a query term, like the account: the search entry points take the
     // folder a window is looking at (#196).
     act("search.narrow-to-folder", Scope::Window),
+    // FR-44's smart folders. Saving keeps the search in front of the window under a name the
+    // shell asks for; editing and removing act on the smart folder its sidebar has selected.
+    // None is an intent: they change what this installation keeps, never a mailbox.
+    act("search.save", Scope::Window),
+    act("search.edit-saved", Scope::Window),
+    act("search.remove-saved", Scope::Window),
     // Application.
     act("app.new-window", Scope::Application),
     act("app.close-window", Scope::Window),

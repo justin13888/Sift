@@ -213,7 +213,7 @@ beside the shared blob index.
 | Scope | Holds | Erased by |
 |---|---|---|
 | Account policy | per-sender allowlist, per-sender dark-mode choice, per-account and per-folder notification rules, the watched folder set under [FR-43](../runtime/scheduling.md), and the backfill's resume position | [FR-4](../mail/accounts.md) account removal, as part of the database |
-| Installation policy | filter-list subscriptions and custom rules, per-network overrides keyed by network identity, cache and data budgets, the FR-36 accounting window, its running counters and the installation-scoped traffic D-96's rule charges there, quiet-mode and notification defaults, dark-mode default, the debug-view preference, and the view state [D-72](../architecture/lifecycle.md) makes durable | uninstallation only |
+| Installation policy | filter-list subscriptions and custom rules, per-network overrides keyed by network identity, cache and data budgets, the FR-36 accounting window, its running counters and the installation-scoped traffic D-96's rule charges there, quiet-mode and notification defaults, dark-mode default, the debug-view preference, and the view state [D-72](../architecture/lifecycle.md) makes durable, and the saved searches [FR-44](search.md) keeps at the user's request | uninstallation only — except a saved search scoped to one account, which FR-4 erases with that account |
 
 **The per-sender allowlist is security state, not a preference, and MUST be treated as such.** It is the
 record of which senders may cause the [resource broker](../architecture/resource-broker.md) to make a

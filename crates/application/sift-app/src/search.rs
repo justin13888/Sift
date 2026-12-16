@@ -341,7 +341,7 @@ impl App {
     }
 
     /// The local half, from the top or continuing after a place.
-    fn local_search(
+    pub(crate) fn local_search(
         &mut self,
         input: &str,
         account: Option<&str>,
@@ -426,7 +426,11 @@ impl App {
     }
 
     /// A folder scope names one folder of the one account in scope, or there is none.
-    fn check_folder(&self, account: Option<&str>, folder: Option<i64>) -> Result<(), String> {
+    pub(crate) fn check_folder(
+        &self,
+        account: Option<&str>,
+        folder: Option<i64>,
+    ) -> Result<(), String> {
         let Some(folder) = folder else {
             return Ok(());
         };

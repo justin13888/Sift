@@ -9,9 +9,9 @@ import CSift
 /// state — the rows a list has are the layer's window, borrowed.
 final class MainWindowController: NSObject, NSWindowDelegate {
     private var window: NSWindow?
-    private let app: OpaquePointer
+    let app: OpaquePointer
     private let split = NSSplitViewController()
-    private let sidebar = SidebarViewController()
+    let sidebar = SidebarViewController()
     private let list = MessageListViewController()
     private let reader = ReaderViewController()
     /// Where a gesture from the undo toast goes. The toast does not invoke directly, because
@@ -20,9 +20,9 @@ final class MainWindowController: NSObject, NSWindowDelegate {
     private let annunciator = AnnunciatorView(frame: .zero)
     /// What the list is anchored on. D-4's zero identity is every account merged, and it is
     /// where a window starts.
-    private var account: SiftId = .zero
+    private(set) var account: SiftId = .zero
     /// One of that account's folders, or zero for the whole account (#196).
-    private var folder: Int64 = 0
+    private(set) var folder: Int64 = 0
     /// The account this window is showing, or D-4's zero identity for every account merged —
     /// what `app.remove-account` offers first, because it is the one the person is looking at.
     var shownAccount: SiftId { account }
@@ -34,7 +34,7 @@ final class MainWindowController: NSObject, NSWindowDelegate {
     /// to the mail they had yesterday. Until the scheduler is behind this, the gestures that
     /// mean *show me this mailbox* are what fetch it.
     private var synced: Set<String> = []
-    private let searchField = NSSearchField()
+    let searchField = NSSearchField()
     /// FR-19's search status, beside the search field in the toolbar — see `SearchStatusBar`.
     private let searchStatus = SearchStatusBar(frame: .zero)
     /// FR-20's completion and the query's reading as it is typed.
@@ -247,9 +247,11 @@ final class MainWindowController: NSObject, NSWindowDelegate {
         // D-4's unified inbox is the zero anchor: every account, merged on one comparator.
         list.observe(app: app, account: .zero)
         sidebar.onSelect = { [weak self] account, folder in
-            guard let self, !(account.same(as: self.account) && folder == self.folder) else {
-                return
-            }
+            // Leaving a smart folder for the place the list already shows is still a move: the
+            // smart folder's results are what is on screen.
+            guard let self,
+                self.savedShown != nil || !(account.same(as: self.account) && folder == self.folder)
+            else { return }
             let sameAccount = account.same(as: self.account)
             self.account = account
             self.folder = folder
@@ -261,6 +263,7 @@ final class MainWindowController: NSObject, NSWindowDelegate {
             // account, and this one has had its walk.
             if !sameAccount { self.fetchOnce(matching: account) }
         }
+        sidebar.onSelectSaved = { [weak self] search in self?.show(saved: search) }
         sidebar.reload(app: app)
         annunciator.show(app: app)
         undoBar.onUndo = { [weak self] in self?.onInvoke?("undo.last-gesture") }
@@ -305,11 +308,15 @@ final class MainWindowController: NSObject, NSWindowDelegate {
     var hostWindow: NSWindow? { window }
 
     /// What the next search is scoped to — `search.narrow-to-account` and
-    /// `search.narrow-to-folder`.
-    private enum Narrowing { case none, account, folder }
-    private var narrowed = Narrowing.none
+    /// `search.narrow-to-folder`. FR-44's smart folder is a scope of its own, which it carries
+    /// rather than taking the window's, with the query it held when this window last ran it.
+    enum Narrowing {
+        case none, account, folder
+        case saved(id: Int64, name: String, query: String, account: SiftId, folder: Int64)
+    }
+    var narrowed = Narrowing.none
 
-    @objc private func runSearch() {
+    @objc func runSearch() {
         let query = searchField.stringValue
         if query.trimmingCharacters(in: .whitespaces).isEmpty {
             list.clearSearch()
@@ -318,6 +325,8 @@ final class MainWindowController: NSObject, NSWindowDelegate {
             case .none: list.search(query, app: app)
             case .account: list.search(query, app: app, account: account)
             case .folder: list.search(query, app: app, account: account, folder: folder)
+            case .saved(_, _, _, let account, let folder):
+                list.search(query, app: app, account: account, folder: folder)
             }
         }
     }
@@ -421,6 +430,7 @@ final class MainWindowController: NSObject, NSWindowDelegate {
             case .none: "all accounts"
             case .account: "this account"
             case .folder: "this folder"
+            case .saved(_, let name, _, _, _): "the smart folder \u{201C}\(name)\u{201D}"
             }
         // A count with more past it is drawn as `200+` and said in words (#293): "200 messages"
         // read as all of them is what made the oldest matches look absent. The headline is

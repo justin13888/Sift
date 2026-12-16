@@ -34,6 +34,11 @@ final class SidebarViewController: NSViewController {
     /// Told which account, and which of its folders, to show — D-4's zero identity is every
     /// account merged, and folder zero is the whole account.
     var onSelect: ((SiftId, Int64) -> Void)?
+    /// Told which smart folder (FR-44) was chosen, so the window runs its query.
+    var onSelectSaved: ((SavedSearch) -> Void)?
+
+    /// What a row is the place of: an account, one of its folders, or a smart folder.
+    private typealias Place = (account: SiftId, folder: Int64, saved: Int64)
 
     /// One sidebar row. A class, because the outline keys its rows by identity.
     private final class Node {
@@ -58,12 +63,18 @@ final class SidebarViewController: NSViewController {
         /// A folder drawn only because a watched one sits beneath it: Sift holds none of its
         /// mail, so it is there for the shape of the tree and is not somewhere to go.
         let structural: Bool
+        /// FR-44: the smart folder's identity, `-1` on the heading the smart folders sit under,
+        /// and zero on every other row.
+        let saved: Int64
+        /// The smart folder as last listed, with its count — `nil` on every other row.
+        var search: SavedSearch?
         var children: [Node] = []
 
         init(
             title: String, symbol: String, account: SiftId, folder: Int64,
             condition: SiftCondition?, status: AccountStatus? = nil, record: Account? = nil,
-            unread: Int = 0, structural: Bool = false
+            unread: Int = 0, structural: Bool = false, saved: Int64 = 0,
+            search: SavedSearch? = nil
         ) {
             self.title = title
             self.symbol = symbol
@@ -74,12 +85,22 @@ final class SidebarViewController: NSViewController {
             self.record = record
             self.unread = unread
             self.structural = structural
+            self.saved = saved
+            self.search = search
         }
 
         var isFolder: Bool { folder != 0 }
-        var isUnified: Bool { !isFolder && account.same(as: .zero) }
+        var isUnified: Bool { !isFolder && saved == 0 && account.same(as: .zero) }
+        var isAccount: Bool { !isFolder && saved == 0 && !account.same(as: .zero) }
+        var place: Place { (account, folder, saved) }
         /// What collapse state is remembered by: the account, and the folder within it.
-        var key: String { isFolder ? "\(account.key)/\(folder)" : account.key }
+        var key: String {
+            saved != 0 ? "saved/\(saved)" : isFolder ? "\(account.key)/\(folder)" : account.key
+        }
+
+        func at(_ other: Place) -> Bool {
+            account.same(as: other.account) && folder == other.folder && saved == other.saved
+        }
 
         /// This row with only the descendants `query` keeps, or `nil` where none match. A row
         /// whose own title matches keeps everything beneath it.
@@ -90,7 +111,7 @@ final class SidebarViewController: NSViewController {
             let copy = Node(
                 title: title, symbol: symbol, account: account, folder: folder,
                 condition: condition, status: status, record: record, unread: unread,
-                structural: structural)
+                structural: structural, saved: saved, search: search)
             copy.children = kept
             return copy
         }
@@ -171,6 +192,20 @@ final class SidebarViewController: NSViewController {
         roots = [
             Node(title: "All Inboxes", symbol: "tray.2", account: .zero, folder: 0, condition: nil)
         ]
+        // FR-44's smart folders, beside the unified inbox for the reason it is above the
+        // accounts: most of them span every account.
+        let searches = SavedSearch.all(app: app)
+        if !searches.isEmpty {
+            let heading = Node(
+                title: "Smart Folders", symbol: "folder.badge.gearshape", account: .zero,
+                folder: 0, condition: nil, structural: true, saved: -1)
+            heading.children = searches.map {
+                Node(
+                    title: $0.name, symbol: "magnifyingglass", account: .zero, folder: 0,
+                    condition: nil, saved: $0.id, search: $0)
+            }
+            roots.append(heading)
+        }
         let now = Date()
         for account in Account.all(app: app) {
             let node = Node(
@@ -209,7 +244,7 @@ final class SidebarViewController: NSViewController {
 
     /// Draw `roots` through the filter, expand what is not collapsed, and select `previous`
     /// again where it is still drawn.
-    private func redraw(holding previous: (account: SiftId, folder: Int64)) {
+    private func redraw(holding previous: Place) {
         let query = filterField.stringValue.trimmingCharacters(in: .whitespaces)
         shown = query.isEmpty ? roots : roots.compactMap { $0.pruned(to: query) }
         restoring = true
@@ -229,11 +264,13 @@ final class SidebarViewController: NSViewController {
         // showing must not silently retarget the list to something else. A folder that is no
         // longer drawn falls back to its account rather than to the unified inbox — except
         // under a filter, which hides rows without anyone choosing another, so there the
-        // selection is only cleared and the list is left where it is.
+        // selection is only cleared and the list is left where it is. A smart folder that was
+        // removed falls back to the unified inbox, which is where the smart folders sit.
         let target =
-            row(where: { $0.account.same(as: previous.account) && $0.folder == previous.folder })
+            row(where: { $0.at(previous) })
             ?? (query.isEmpty
-                ? row(where: { $0.account.same(as: previous.account) && !$0.isFolder }) : nil)
+                ? row(where: { $0.account.same(as: previous.account) && !$0.isFolder && $0.saved == 0 })
+                : nil)
             ?? (query.isEmpty ? 0 : nil)
         if let target {
             restoring = false
@@ -249,7 +286,7 @@ final class SidebarViewController: NSViewController {
 
     /// What the list is showing, as the sidebar last told it — held apart from the outline's
     /// selection, which a filter can hide.
-    private var current: (account: SiftId, folder: Int64) = (.zero, 0)
+    private var current: Place = (.zero, 0, 0)
 
     /// Redraw each account's status line in place (#250) — the account's condition, or what is
     /// said beside it, changed.
@@ -261,7 +298,7 @@ final class SidebarViewController: NSViewController {
     /// brings new mail.
     func refreshStatus(app: OpaquePointer?) {
         let accounts = Account.all(app: app)
-        let nodes = roots.filter { !$0.isUnified }
+        let nodes = roots.filter(\.isAccount)
         guard nodes.count == accounts.count,
             zip(nodes, accounts).allSatisfy({ $0.0.account.same(as: $0.1.id) })
         else {
@@ -287,8 +324,10 @@ final class SidebarViewController: NSViewController {
         refreshCounts(app: app)
     }
 
-    /// Redraw each folder's unread count in place (#285), coalesced: the list redelivers on
-    /// every change it shows, and one redraw a second is all a count needs.
+    /// Redraw each folder's unread count and each smart folder's count in place (#285, FR-44),
+    /// coalesced: the list redelivers on every change it shows, and one redraw a second is all
+    /// a count needs. This is the only place a smart folder is counted (D-130): a gesture or a
+    /// wheel fire's sync asks, and nothing asks on a timer of its own.
     func countsMayHaveChanged(app: OpaquePointer?) {
         guard !countsPending else { return }
         countsPending = true
@@ -299,7 +338,18 @@ final class SidebarViewController: NSViewController {
     }
 
     private func refreshCounts(app: OpaquePointer?) {
-        for account in roots where !account.isUnified {
+        let searches = SavedSearch.all(app: app)
+        let drawn: [Node] = roots.first(where: { $0.saved == -1 })?.children ?? []
+        guard searches.map(\.id) == drawn.map(\.saved) else {
+            // A smart folder was added, removed or moved in another window: a reload's job.
+            reload(app: app)
+            return
+        }
+        for (node, search) in zip(drawn, searches) where node.search?.countText != search.countText {
+            node.search = search
+            reloadRow(of: node)
+        }
+        for account in roots where account.isAccount {
             let counts = Dictionary(
                 Folder.all(app: app, account: account.account).map { ($0.id, $0.unread) },
                 uniquingKeysWith: { first, _ in first })
@@ -318,12 +368,12 @@ final class SidebarViewController: NSViewController {
 
     /// Redraw one row, and its pruned copy where a filter drew a copy instead.
     private func reloadRow(of node: Node) {
-        guard let drawn = row(where: { $0.account.same(as: node.account) && $0.folder == node.folder })
-        else { return }
+        guard let drawn = row(where: { $0.at(node.place) }) else { return }
         if let copy = outline.item(atRow: drawn) as? Node, copy !== node {
             copy.status = node.status
             copy.record = node.record
             copy.unread = node.unread
+            copy.search = node.search
         }
         outline.reloadData(forRowIndexes: [drawn], columnIndexes: [0])
     }
@@ -348,6 +398,10 @@ final class SidebarViewController: NSViewController {
     /// Where Tab enters the sidebar: its filter field, which Tab leaves for the rows.
     var filterTarget: NSView { filterField }
 
+    /// The smart folder the sidebar has selected, which `search.edit-saved` and
+    /// `search.remove-saved` act on (FR-44).
+    var selectedSearch: SavedSearch? { node(at: outline.selectedRow)?.search }
+
     /// The node drawn at `row`, if there is one.
     private func node(at row: Int) -> Node? {
         row >= 0 ? outline.item(atRow: row) as? Node : nil
@@ -366,7 +420,9 @@ final class SidebarViewController: NSViewController {
     func step(by delta: Int) {
         // The account rows only: a folder is not an account, and stepping into one would be
         // `navigate.next-folder`'s job done under another name.
-        let accounts = (0..<outline.numberOfRows).filter { node(at: $0)?.isFolder == false }
+        let accounts = (0..<outline.numberOfRows).filter {
+            node(at: $0).map { $0.isUnified || $0.isAccount } ?? false
+        }
         guard accounts.count > 1 else { return }
         let current = outline.selectedRow < 0 ? 0 : outline.selectedRow
         // From a folder row, "here" is the account it belongs to.
@@ -404,15 +460,14 @@ final class SidebarViewController: NSViewController {
         guard let row = row(where: { $0.isUnified }) else {
             // Filtered away: the filter is cleared, since the unified inbox is always a place.
             filterField.stringValue = ""
-            redraw(holding: (.zero, 0))
+            redraw(holding: (.zero, 0, 0))
             return
         }
         outline.selectRowIndexes([row], byExtendingSelection: false)
     }
 
-    private func selected() -> (account: SiftId, folder: Int64) {
-        guard let node = node(at: outline.selectedRow) else { return current }
-        return (node.account, node.folder)
+    private func selected() -> Place {
+        node(at: outline.selectedRow)?.place ?? current
     }
 
     /// Remember what a person collapsed or opened, but not what the sidebar did itself.
@@ -428,10 +483,13 @@ final class SidebarViewController: NSViewController {
 extension SidebarViewController: NSMenuDelegate {
     func menuNeedsUpdate(_ menu: NSMenu) {
         menu.removeAllItems()
-        // An account row only: a folder is not something Sift can remove.
-        guard let node = node(at: outline.clickedRow), !node.isFolder, !node.isUnified else {
+        guard let node = node(at: outline.clickedRow) else { return }
+        if let search = node.search {
+            savedSearchMenu(menu, for: search)
             return
         }
+        // An account row only: a folder is not something Sift can remove.
+        guard node.isAccount else { return }
         // #283: the popover the row's dot opens, reachable without a pointer on the dot.
         let status = NSMenuItem(
             title: "Account Status\u{2026}", action: #selector(statusClicked(_:)), keyEquivalent: "")
@@ -447,6 +505,45 @@ extension SidebarViewController: NSMenuDelegate {
         menu.addItem(item)
     }
 
+    /// FR-44's smart folder's own commands: edit, move within the smart folders, and remove.
+    /// The same edit and remove the Edit menu and the palette reach for the selected one.
+    private func savedSearchMenu(_ menu: NSMenu, for search: SavedSearch) {
+        let order: [Int64] = roots.first(where: { $0.saved == -1 })?.children.map(\.saved) ?? []
+        let place = order.firstIndex(of: search.id) ?? 0
+        let items: [(String, Selector, Int?)] = [
+            ("Edit Smart Folder\u{2026}", #selector(editSavedClicked(_:)), nil),
+            ("Move Up", #selector(moveSavedClicked(_:)), place > 0 ? place - 1 : nil),
+            ("Move Down", #selector(moveSavedClicked(_:)), place + 1 < order.count ? place + 1 : nil),
+            ("Remove \u{201C}\(search.name)\u{201D}\u{2026}", #selector(removeSavedClicked(_:)), nil),
+        ]
+        for (index, (title, action, to)) in items.enumerated() {
+            // A move with nowhere to go is absent rather than disabled, as an action is.
+            if action == #selector(moveSavedClicked(_:)), to == nil { continue }
+            if index == items.count - 1 { menu.addItem(.separator()) }
+            let item = NSMenuItem(title: title, action: action, keyEquivalent: "")
+            item.target = self
+            item.representedObject = search
+            item.tag = to ?? 0
+            menu.addItem(item)
+        }
+    }
+
+    @objc private func editSavedClicked(_ sender: NSMenuItem) {
+        guard let search = sender.representedObject as? SavedSearch else { return }
+        ApplicationShell.shared.editSavedSearch(search)
+    }
+
+    @objc private func removeSavedClicked(_ sender: NSMenuItem) {
+        guard let search = sender.representedObject as? SavedSearch else { return }
+        ApplicationShell.shared.removeSavedSearch(search)
+    }
+
+    @objc private func moveSavedClicked(_ sender: NSMenuItem) {
+        guard let search = sender.representedObject as? SavedSearch else { return }
+        if !search.move(app: app, to: sender.tag) { NSSound.beep() }
+        ApplicationShell.shared.savedSearchesChanged()
+    }
+
     @objc private func statusClicked(_ sender: NSMenuItem) {
         guard let node = sender.representedObject as? Node else { return }
         showStatus(of: node)
@@ -456,7 +553,7 @@ extension SidebarViewController: NSMenuDelegate {
     /// not drawn.
     private func showStatus(of node: Node) {
         guard let record = node.record,
-            let row = row(where: { $0.account.same(as: node.account) && !$0.isFolder })
+            let row = row(where: { $0.isAccount && $0.account.same(as: node.account) })
         else { return }
         let cell = outline.view(atColumn: 0, row: row, makeIfNecessary: false) as? SidebarCell
         let anchor: NSView = cell?.statusAnchor ?? cell ?? outline
@@ -467,9 +564,7 @@ extension SidebarViewController: NSMenuDelegate {
     /// shell's, and it is the same one the menu bar, Settings and the re-authentication alert
     /// reach, so four ways in are not four wordings of the most destructive thing Sift offers.
     @objc private func removeClicked(_ sender: NSMenuItem) {
-        guard let node = sender.representedObject as? Node, !node.isFolder, !node.isUnified else {
-            return
-        }
+        guard let node = sender.representedObject as? Node, node.isAccount else { return }
         ApplicationShell.shared.confirmRemoval(of: node.account)
     }
 }
@@ -502,8 +597,12 @@ extension SidebarViewController: NSOutlineViewDataSource, NSOutlineViewDelegate 
     func outlineViewSelectionDidChange(_ notification: Notification) {
         // No row selected is a filter hiding the one that was, never a choice of somewhere else.
         guard !restoring, let node = node(at: outline.selectedRow) else { return }
-        current = (node.account, node.folder)
-        onSelect?(node.account, node.folder)
+        current = node.place
+        if let search = node.search {
+            onSelectSaved?(search)
+        } else {
+            onSelect?(node.account, node.folder)
+        }
     }
 
     func outlineView(
@@ -527,7 +626,11 @@ extension SidebarViewController: NSOutlineViewDataSource, NSOutlineViewDelegate 
         // #250 — the account's status at a glance: words, a symbol beside them, and the tint
         // last, so nothing is said by colour alone. VoiceOver reads the row as one sentence.
         cell.show(status: node.status)
-        cell.show(unread: node.unread)
+        if let search = node.search {
+            cell.show(count: search.countText)
+        } else {
+            cell.show(unread: node.unread)
+        }
         // #283's dot: the account's standing in colour, opening the cause and one remedy.
         let diagnosis = node.record.map { AccountDiagnosis.of($0) }
         cell.show(dot: diagnosis, account: node.title)
@@ -537,7 +640,12 @@ extension SidebarViewController: NSOutlineViewDataSource, NSOutlineViewDelegate 
         }
         var spoken = node.title
         if node.unread > 0 { spoken += ", \(node.unread) unread" }
-        if let status = node.status {
+        if let search = node.search {
+            // A smart folder says what it is and what it searches, so a row read aloud is not
+            // mistaken for a folder the provider holds.
+            spoken += ", smart folder, \(search.spokenCount)"
+            cell.toolTip = search.query
+        } else if let status = node.status {
             spoken += ", \(status.text)"
             // Hovering says the cause too; the popover adds when it last synced and the remedy.
             cell.toolTip = diagnosis.map { "\(status.text)\n\($0.cause)" } ?? status.text
@@ -547,127 +655,4 @@ extension SidebarViewController: NSOutlineViewDataSource, NSOutlineViewDelegate 
         cell.setAccessibilityLabel(spoken)
         return cell
     }
-}
-
-/// One sidebar row: a symbol and a title — on an account's row its status beneath the title
-/// (#250), and on a folder's its unread count at the trailing edge (#285).
-private final class SidebarCell: NSTableCellView {
-    private let stack: NSStackView
-    private let statusIcon = NSImageView()
-    private let statusText = NSTextField(labelWithString: "")
-    private let statusLine: NSStackView
-    private let unreadText = NSTextField(labelWithString: "")
-    /// #283's coloured dot at the trailing edge of an account's row, which opens its popover.
-    private let dot = NSButton()
-    /// What clicking the dot does — the sidebar opens the account's popover.
-    var onDot: (() -> Void)?
-
-    /// Where an account's popover points.
-    var statusAnchor: NSView? { dot.isHidden ? nil : dot }
-
-    /// Show the account's dot in its standing's colour, or nothing on a row that is not an
-    /// account. Labelled in words, so the colour is never the only thing that says it.
-    func show(dot diagnosis: AccountDiagnosis?, account: String) {
-        guard let diagnosis else {
-            dot.isHidden = true
-            return
-        }
-        dot.isHidden = false
-        dot.contentTintColor = diagnosis.standing.colour
-        dot.setAccessibilityLabel("Status of \(account): \(diagnosis.headline)")
-        dot.toolTip = diagnosis.headline
-    }
-
-    @objc private func dotClicked() { onDot?() }
-
-    /// Show an account's status beneath its title, or nothing on a row that is not an account.
-    func show(status: AccountStatus?) {
-        guard let status else {
-            statusLine.isHidden = true
-            return
-        }
-        statusLine.isHidden = false
-        statusText.stringValue = status.text
-        statusIcon.image = NSImage(systemSymbolName: status.symbol, accessibilityDescription: nil)
-        statusIcon.contentTintColor = status.tint
-    }
-
-    /// Show a folder's unread count, or nothing where there is none.
-    func show(unread: Int) {
-        unreadText.isHidden = unread == 0
-        unreadText.stringValue = unread.formatted()
-    }
-
-    init(identifier: NSUserInterfaceItemIdentifier) {
-        let image = NSImageView()
-        let text = NSTextField(labelWithString: "")
-        text.font = .preferredFont(forTextStyle: .body)
-        text.lineBreakMode = .byTruncatingTail
-        text.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        statusText.font = .preferredFont(forTextStyle: .caption1)
-        statusText.textColor = .secondaryLabelColor
-        statusText.lineBreakMode = .byTruncatingTail
-        statusIcon.symbolConfiguration = NSImage.SymbolConfiguration(textStyle: .caption1)
-        unreadText.font = .monospacedDigitSystemFont(
-            ofSize: NSFont.preferredFont(forTextStyle: .callout).pointSize, weight: .regular)
-        unreadText.textColor = .secondaryLabelColor
-        unreadText.alignment = .right
-        unreadText.isHidden = true
-        unreadText.setContentCompressionResistancePriority(.required, for: .horizontal)
-        unreadText.setContentHuggingPriority(.required, for: .horizontal)
-        unreadText.translatesAutoresizingMaskIntoConstraints = false
-        dot.isBordered = false
-        dot.bezelStyle = .regularSquare
-        dot.imagePosition = .imageOnly
-        dot.image = NSImage(systemSymbolName: "circle.fill", accessibilityDescription: nil)
-        dot.symbolConfiguration = NSImage.SymbolConfiguration(pointSize: 8, weight: .regular)
-        dot.setButtonType(.momentaryChange)
-        dot.isHidden = true
-        dot.setContentCompressionResistancePriority(.required, for: .horizontal)
-        dot.setContentHuggingPriority(.required, for: .horizontal)
-        dot.translatesAutoresizingMaskIntoConstraints = false
-        // The row speaks for itself as one sentence; its parts are not read twice.
-        statusIcon.setAccessibilityElement(false)
-        statusText.setAccessibilityElement(false)
-        unreadText.setAccessibilityElement(false)
-        statusLine = NSStackView(views: [statusIcon, statusText])
-        statusLine.orientation = .horizontal
-        statusLine.spacing = 3
-        statusLine.isHidden = true
-        let lines = NSStackView(views: [text, statusLine])
-        lines.orientation = .vertical
-        lines.alignment = .leading
-        lines.spacing = 1
-        stack = NSStackView(views: [image, lines])
-        stack.orientation = .horizontal
-        stack.alignment = .centerY
-        stack.spacing = 6
-        stack.translatesAutoresizingMaskIntoConstraints = false
-        super.init(frame: .zero)
-        self.identifier = identifier
-        addSubview(stack)
-        addSubview(unreadText)
-        addSubview(dot)
-        dot.target = self
-        dot.action = #selector(dotClicked)
-        textField = text
-        imageView = image
-        NSLayoutConstraint.activate([
-            stack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 4),
-            stack.centerYAnchor.constraint(equalTo: centerYAnchor),
-            stack.topAnchor.constraint(greaterThanOrEqualTo: topAnchor, constant: 3),
-            stack.bottomAnchor.constraint(lessThanOrEqualTo: bottomAnchor, constant: -3),
-            stack.trailingAnchor.constraint(lessThanOrEqualTo: unreadText.leadingAnchor, constant: -4),
-            unreadText.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -6),
-            unreadText.centerYAnchor.constraint(equalTo: centerYAnchor),
-            stack.trailingAnchor.constraint(lessThanOrEqualTo: dot.leadingAnchor, constant: -4),
-            dot.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -6),
-            dot.centerYAnchor.constraint(equalTo: centerYAnchor),
-            dot.widthAnchor.constraint(equalToConstant: 16),
-            dot.heightAnchor.constraint(equalToConstant: 16),
-        ])
-    }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) { fatalError("not used") }
 }
