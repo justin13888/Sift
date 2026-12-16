@@ -19,7 +19,8 @@ impl App {
     /// - sends nothing — the queue is empty of anything sendable, writes are withheld, the
     ///   account is paused, or a stated delay has not run out (D-87);
     /// - fails, a throttle included: the batch's own stated delay becomes the floor the next
-    ///   fire honours, and everything not yet issued stays `Pending`;
+    ///   fire honours, the throttled batch returns to `Pending`, and everything not yet
+    ///   issued stays there;
     /// - had an intent the provider answered as transient, which another batch now would only
     ///   send again.
     ///

@@ -430,7 +430,8 @@ the fire already being taken — so a bulk gesture reaches the server in about a
 batches, rather than one batch per wheel interval. The drain is not a loop of its own: nothing waits
 between batches, every batch takes the same durable Issued marker first, and the drain stops at the
 first batch that sends nothing, fails, or has an intent sent back as transient. A throttle stops it too,
-and the stated delay is a floor under the account's next batch that the first fire at or after it honours
+and returns the throttled batch to Pending, because the server answered and applied none of it; the
+stated delay is a floor under the account's next batch that the first fire at or after it honours
 ([D-87](provider-model.md)).
 
 **An undo-group identifier makes FR-17's promise expressible.** *"A bulk operation is one undoable

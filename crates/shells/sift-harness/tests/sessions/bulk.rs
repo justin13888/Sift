@@ -103,8 +103,9 @@ fn a_bulk_move_drains_in_one_fire() {
 
 #[test]
 fn a_throttle_partway_leaves_the_rest_pending_and_the_next_fire_honours_its_delay() {
-    // D-87: the second batch is throttled for an hour. The first settled, nothing after the
-    // second was issued, and a fire inside the hour sends nothing.
+    // D-87: the second batch is throttled for an hour. The first settled, the throttled fifty
+    // are pending again beside the twenty never issued, and a fire inside the hour sends
+    // nothing.
     for corpus in CORPORA {
         let out = bulk(
             &format!("{corpus}-throttled"),
@@ -117,7 +118,7 @@ fn a_throttle_partway_leaves_the_rest_pending_and_the_next_fire_honours_its_dela
         assert!(!first.contains("batches:"), "{corpus}\n{out}");
         assert_eq!(
             after.matches("archive  Pending").count(),
-            20,
+            70,
             "{corpus}\n{out}"
         );
         assert!(!after.contains("batches:"), "{corpus}\n{out}");

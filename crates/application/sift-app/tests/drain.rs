@@ -1,7 +1,8 @@
 //! FR-17's bulk triage drained in one wheel fire (#317): a hundred and twenty archives on a
 //! replayed Gmail and a replayed JMAP account go out as back-to-back batches of the declared
-//! mutation size, and a throttle partway through stops the drain, leaves what was not issued
-//! `Pending`, and holds the next batch until the stated delay has run out (D-87).
+//! mutation size, and a throttle partway through stops the drain, leaves the throttled batch
+//! and what was not issued `Pending`, and holds the next batch until the stated delay has run
+//! out (D-87).
 
 use core::time::Duration;
 use sift_app::{App, Due, TickReport};
@@ -109,14 +110,17 @@ fn a_throttle_partway_stops_the_drain_and_the_stated_delay_holds_the_next_batch(
     for corpus in ["gmail-bulk-throttled", "jmap-bulk-throttled"] {
         let (mut app, hand) = archived(corpus);
         let report = fire(&mut app);
-        // The first batch settled; the second was throttled and went no further.
+        // The first batch settled; the second was throttled and went no further. The
+        // throttled fifty are pending again beside the twenty never issued: the server
+        // answered and applied none of them, and nothing would ever send an `Issued` one.
         assert_eq!(report.batches, [50, 50], "{corpus}");
         assert!(
             report.failures.is_empty(),
             "{corpus}: {:?}",
             report.failures
         );
-        assert_eq!(count(&mut app, State::Pending), 20, "{corpus}");
+        assert_eq!(count(&mut app, State::Pending), 70, "{corpus}");
+        assert_eq!(count(&mut app, State::Issued), 0, "{corpus}");
 
         // A fire inside the delay sends nothing.
         hand.advance(Duration::from_secs(60));
@@ -124,11 +128,15 @@ fn a_throttle_partway_stops_the_drain_and_the_stated_delay_holds_the_next_batch(
         let held = app.flush(NAME).expect("a held flush");
         assert_eq!(held.report.issued, 0, "{corpus}");
         assert!(held.report.retry_after_millis.is_some(), "{corpus}");
-        assert_eq!(count(&mut app, State::Pending), 20, "{corpus}");
+        assert_eq!(count(&mut app, State::Pending), 70, "{corpus}");
 
-        // The first fire at or after it sends the rest.
+        // The first fire at or after it sends the rest, throttled fifty included, and the
+        // queue ends empty: every one of the hundred and twenty reached the server.
         hand.advance(Duration::from_secs(3_600));
-        assert_eq!(fire(&mut app).batches, [20], "{corpus}");
-        assert_eq!(count(&mut app, State::Pending), 0, "{corpus}");
+        assert_eq!(fire(&mut app).batches, [50, 20], "{corpus}");
+        assert!(
+            app.account(NAME).expect("open").queue.is_empty(),
+            "{corpus}: something was left queued"
+        );
     }
 }
