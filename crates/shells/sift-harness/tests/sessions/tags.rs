@@ -82,8 +82,9 @@ fn a_gmail_move_to_a_second_folder_is_undone_back_into_the_inbox() {
     ]);
     let out = session(&cmds);
     assert!(out.contains("  2    Inbox    "), "{out}");
+    // A category tab is one of the provider's own folders, with no FR-5 role (#285).
     assert!(
-        out.contains("  1    -        \u{2068}CATEGORY_UPDATES"),
+        out.contains("  1    std      \u{2068}CATEGORY_UPDATES"),
         "{out}"
     );
     assert_moved_and_back(&out, "A receipt");
