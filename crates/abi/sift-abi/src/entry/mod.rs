@@ -425,6 +425,7 @@ pub unsafe extern "C" fn sift_undoable(app: *mut SiftApp, out: *mut SiftUndoable
                     0
                 },
                 intent: SiftStr::new(record.intent),
+                junk_reporting: SiftJunkReporting::of(record.junk_reporting),
             })
         })
     }
@@ -444,6 +445,9 @@ pub struct SiftUndoable<'a> {
     /// What was done, for the affordance's own words. A `'static` name from the register,
     /// so unlike every other borrowed string here it outlives any document.
     pub intent: SiftStr<'a>,
+    /// D-40's value over the selection the gesture acted on, so a junk report is worded as a
+    /// report or as a move by what its accounts declared then, not by the selection now (#313).
+    pub junk_reporting: SiftJunkReporting,
 }
 
 // The rest of the boundary, one concern to a module (D-128), declared in the order its items
@@ -476,6 +480,8 @@ mod actions;
 pub use actions::*;
 mod tags;
 pub use tags::*;
+mod junk;
+pub use junk::*;
 
 #[cfg(test)]
 mod tests;

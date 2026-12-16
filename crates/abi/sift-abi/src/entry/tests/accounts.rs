@@ -500,6 +500,64 @@ fn a_watched_account_issues_nothing_and_says_how_much_it_is_holding() {
     assert_eq!(unsafe { sift_shutdown(app) }, SiftStatus::Ok);
 }
 
+fn no_undoable() -> SiftUndoable<'static> {
+    SiftUndoable {
+        messages: 0,
+        timed: 0,
+        remaining_millis: 0,
+        intent: SiftStr::new(""),
+        junk_reporting: SiftJunkReporting(u32::MAX),
+    }
+}
+
+#[test]
+fn the_junk_reporting_capability_crosses_for_the_selection_and_the_undo_record() {
+    // D-40 (#313): a shell words the junk affordance from the declared capability, so the
+    // value has to cross — for the selection the menu is drawn over, and for the gesture the
+    // undo bar describes after the selection has moved on.
+    let app = start(run_inline, ignored_root());
+    let mut junk = SiftJunkReporting(u32::MAX);
+    assert_eq!(
+        unsafe { sift_selection_junk_reporting(app, &raw mut junk) },
+        SiftStatus::Ok
+    );
+    assert_eq!(junk, SiftJunkReporting::NONE, "nothing is selected");
+
+    let message = hostile_message(app);
+    assert_eq!(
+        unsafe { sift_select(app, &raw const message, 1) },
+        SiftStatus::Ok
+    );
+    assert_eq!(
+        unsafe { sift_selection_junk_reporting(app, &raw mut junk) },
+        SiftStatus::Ok
+    );
+    assert_eq!(
+        junk,
+        SiftJunkReporting::NATIVE_REPORT,
+        "the replayed account files a native report"
+    );
+
+    assert_eq!(do_action(app, "message.report-junk"), SiftStatus::Ok);
+    assert_eq!(
+        unsafe { sift_select(app, core::ptr::null(), 0) },
+        SiftStatus::Ok
+    );
+    let mut undoable = no_undoable();
+    assert_eq!(
+        unsafe { sift_undoable(app, &raw mut undoable) },
+        SiftStatus::Ok
+    );
+    assert_eq!(unsafe { undoable.intent.as_str() }, Some("report-junk"));
+    assert_eq!(
+        undoable.junk_reporting,
+        SiftJunkReporting::NATIVE_REPORT,
+        "the record keeps what the gesture's accounts declared, not the empty selection now"
+    );
+
+    assert_eq!(unsafe { sift_shutdown(app) }, SiftStatus::Ok);
+}
+
 #[test]
 fn undo_reverses_the_gesture_the_register_could_only_report() {
     let app = start(run_inline, ignored_root());
@@ -510,12 +568,7 @@ fn undo_reverses_the_gesture_the_register_could_only_report() {
     );
     assert_eq!(do_action(app, "message.archive"), SiftStatus::Ok);
 
-    let mut undoable = SiftUndoable {
-        messages: 0,
-        timed: 0,
-        remaining_millis: 0,
-        intent: SiftStr::new(""),
-    };
+    let mut undoable = no_undoable();
     assert_eq!(
         unsafe { sift_undoable(app, &raw mut undoable) },
         SiftStatus::Ok

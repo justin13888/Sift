@@ -24,6 +24,10 @@ dbg_macro = "deny"
 # D-93 tiers cross the boundary as an ordinal, so the enumeration is needed here.
 sift-governor.workspace = true
 sift-foundation.workspace = true
+# D-40's junk-reporting capability crosses the boundary as an ordinal, as the tiers do, so
+# the enumeration is needed here too (#313). Also the adapter contract a test's server double
+# implements.
+sift-provider.workspace = true
 sift-presentation.workspace = true
 # D-18's registry and the assembled application beneath it. The ABI is still a leaf: the
 # edges point down, and nothing in the core depends on this crate.
@@ -44,9 +48,6 @@ sift-runtime.workspace = true
 # The origin and the authority a test grant is decided under — a stream's revocation is
 # tested at the boundary without a network or a rendered message behind it.
 sift-block.workspace = true
-# The adapter contract, for a server double whose every exchange fails as a test chooses — the
-# add flow's answers are tested at the boundary without a network (#248).
-sift-provider.workspace = true
 
 [lib]
 crate-type = ["staticlib", "rlib"]
