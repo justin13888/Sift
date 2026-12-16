@@ -19,7 +19,7 @@ pub use self::jmap::{jmap, jmap_refusing, jmap_without_roles};
 /// The Gmail corpus.
 #[must_use]
 pub fn gmail() -> Replay {
-    gmail_over(false, false)
+    gmail_over(false, false, false)
 }
 
 /// The Gmail corpus with `A receipt` (`m1`) carrying the user label `Receipts` (#312).
@@ -29,7 +29,7 @@ pub fn gmail() -> Replay {
 /// and syncs again sees the provider report it gone.
 #[must_use]
 pub fn gmail_tagged() -> Replay {
-    gmail_over(true, false)
+    gmail_over(true, false, false)
 }
 
 /// The Gmail corpus, whose server refuses every label change with 404 — a message deleted in
@@ -37,10 +37,18 @@ pub fn gmail_tagged() -> Replay {
 /// said no to in its own terms (#316).
 #[must_use]
 pub fn gmail_refusing() -> Replay {
-    gmail_over(false, true)
+    gmail_over(false, true, false)
 }
 
-fn gmail_over(tagged: bool, refusing: bool) -> Replay {
+/// The Gmail corpus after the archived `Last year's statement` (`m5`) was deleted in the web
+/// client: its envelope is answered 404 in every batch. A store that held it from a search
+/// re-checks it here and lets it go (D-129, #130).
+#[must_use]
+pub fn gmail_vanished() -> Replay {
+    gmail_over(false, false, true)
+}
+
+fn gmail_over(tagged: bool, refusing: bool, vanished: bool) -> Replay {
     use sift_gmail::wire;
     use sift_provider::adapter::{RemoteFolderId, RemoteMessageId};
 
@@ -151,10 +159,14 @@ fn gmail_over(tagged: bool, refusing: bool) -> Replay {
     // would insert messages the delta never listed, with a provenance nothing assigned them.
     if tagged {
         for _ in 0..2 {
-            r.respond("POST", &wire::batch_target(), batch(envelopes, true));
+            r.respond("POST", &wire::batch_target(), batch(envelopes, true, false));
         }
     }
-    r.respond("POST", &wire::batch_target(), batch(envelopes, false));
+    r.respond(
+        "POST",
+        &wire::batch_target(),
+        batch(envelopes, false, vanished),
+    );
     // The hostile attachment's bytes: a PE header under a name that renders as a document and
     // a type that declares one. All three of FR-10's sources disagree, which is the case the
     // requirement calls suspicious in its own right.
@@ -356,7 +368,7 @@ fn hostile() -> String {
     )
 }
 
-fn batch(envelopes: &[(&str, &str, &str, u64, bool)], tagged: bool) -> Response {
+fn batch(envelopes: &[(&str, &str, &str, u64, bool)], tagged: bool, vanished: bool) -> Response {
     let mut body = String::new();
     // Deliberately answered back to front.
     for (position, (id, thread, subject, received, read)) in envelopes.iter().enumerate().rev() {
@@ -387,6 +399,13 @@ fn batch(envelopes: &[(&str, &str, &str, u64, bool)], tagged: bool) -> Response 
         );
         body.push_str("--answer\r\nContent-Type: application/http\r\n");
         body.push_str(&format!("Content-ID: <response-item-{position}>\r\n\r\n"));
+        if vanished && *id == "m5" {
+            // Deleted on the server: the provider's own answer for an identifier it no longer has.
+            body.push_str("HTTP/1.1 404 Not Found\r\nContent-Type: application/json\r\n\r\n");
+            body.push_str(r#"{"error":{"code":404,"message":"Requested entity was not found."}}"#);
+            body.push_str("\r\n\r\n");
+            continue;
+        }
         body.push_str("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n");
         body.push_str(&payload);
         body.push_str("\r\n\r\n");

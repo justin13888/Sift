@@ -244,6 +244,44 @@ Advancing a cursor and applying the change it describes MUST commit in one trans
 advances past changes that were not applied is silent data loss, and it is invisible until a user notices
 a message that never arrived.
 
+## D-129 — A message in no location is re-checked by identifier, not aged out
+
+Per-folder sync has a blind spot, and it is not small. A message held in **no location** is named by no
+folder's delta, so nothing a delta does can remove it. Two paths write such a row: FR-21's server-side
+search stores a hit whose envelope names no folder the account enumerates — every archived Gmail message
+is one, because archiving is the absence of a location label — and [D-83](../mail/sync-engine.md)
+retirement leaves a retired folder's messages in no location on a one-location provider. Without
+something else, a message found this way and later deleted on the server stays in the store, and in local
+search, for good.
+
+**Chosen: re-check by identifier.** Every row with a remote identifier and no location is asked of the
+provider again through the ordinary envelope fetch, in batches of the account's declared fetch-batch size.
+What the provider answers for is refreshed as a search refreshes it, so one that now names a folder the
+account knows lands there; what it does not answer for is deleted, its full-text entries with it, so local
+search stops returning it in the same transaction. A row that a delta gave a location between the listing
+and the answer is the delta's and is spared. A held departure under D-44's move window has no remote
+identifier and is not this pass's.
+
+**When it runs.** After a sync of the account whose walk succeeded, while the sync still holds the
+adapter, and only where at least L-41 has passed since the account's last re-check in this process — so
+the first sync after launch runs it and the next a day later. It is skipped while the network tier
+forbids server-side search (FR-21's own gate) or the account is paused. A batch the provider fails stops
+the pass with nothing deleted for it; the next pass is L-41 away. There is no timer of its own: the pass
+rides the poll the coalesced scheduler already fires, as D-25 requires. The last re-check's time is held
+in memory, not stored.
+
+**Rejected: evicting after a stated age.** An age says nothing about whether the server still has the
+message, so it deletes a hit the person may open again tomorrow and keeps a deleted one for the whole age.
+It would also need an age kept per row that no other rule reads. NFR-52's eviction still bounds these rows
+with every other envelope; this pass bounds how long a deleted one outlives the server's copy.
+
+**What it costs, said plainly.** One envelope request per batch per account per L-41, for as long as the
+account holds rows in no location — which for an account that searches its archive is permanently. And
+the provider's answer is read as presence: an adapter that skips an item for any reason, including a
+per-item throttle inside a batch, makes this pass delete a row the server still holds. That loses nothing
+on the server and nothing the person decided — the row is a cached search hit, and the next search that
+matches it brings it back — but it is a deletion on evidence weaker than a delta's.
+
 ## The shared blob index owns refcounts
 
 The blob store is shared across accounts and content-addressed, so a reference count is a property of the

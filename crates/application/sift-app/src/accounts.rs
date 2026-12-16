@@ -96,6 +96,7 @@ impl App {
                     last_synced: None,
                     writes_enabled: row.writes_enabled,
                     flush_not_before: None,
+                    rechecked: None,
                     address: row.address.clone(),
                     server: row.server.clone(),
                     fresh_password: None,
@@ -662,6 +663,7 @@ impl App {
                 // could be forgotten.
                 writes_enabled: false,
                 flush_not_before: None,
+                rechecked: None,
                 address: None,
                 server: None,
                 fresh_password: None,

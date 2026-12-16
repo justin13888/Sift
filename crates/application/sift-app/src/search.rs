@@ -64,6 +64,7 @@ use crate::rows::MessageRow;
 use crate::{App, Locked, OpenAccount, UNREACHABLE};
 
 mod matching;
+pub(crate) mod reconcile;
 mod report;
 mod server;
 
