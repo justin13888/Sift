@@ -344,6 +344,19 @@ fn attachment_presence_is_asked_of_the_server_and_its_hits_are_the_servers() {
 }
 
 #[test]
+fn presence_is_known_from_ingest_or_from_a_server_that_evaluated_it() {
+    use crate::search::presence_known;
+    // Recorded at ingest: known whatever the server did.
+    assert!(presence_known(true, None));
+    assert!(presence_known(true, Some(false)));
+    assert!(presence_known(true, Some(true)));
+    // Not recorded: known only where a server answered and evaluated it.
+    assert!(!presence_known(false, None));
+    assert!(!presence_known(false, Some(false)));
+    assert!(presence_known(false, Some(true)));
+}
+
+#[test]
 fn a_body_term_that_was_not_sent_keeps_the_body_caveat() {
     // An operator this build does not know is applied locally, never sent. The server
     // searched bodies for `quokka`, but nobody searched unopened bodies for the other term,

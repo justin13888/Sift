@@ -120,7 +120,7 @@ impl App {
                 Plan::Ask { terms, local_only } => (terms, local_only),
                 Plan::Skip(note) => {
                     coverage.bodies = false;
-                    coverage.attachments &= at_ingest;
+                    coverage.attachments &= presence_known(at_ingest, None);
                     notes.extend(note);
                     continue;
                 }
@@ -136,13 +136,13 @@ impl App {
                 Ok(found) => found,
                 Err(note) => {
                     coverage.bodies = false;
-                    coverage.attachments &= at_ingest;
+                    coverage.attachments &= presence_known(at_ingest, None);
                     failed += 1;
                     notes.push(note);
                     continue;
                 }
             };
-            coverage.attachments &= at_ingest || evaluates_attachments;
+            coverage.attachments &= presence_known(at_ingest, Some(evaluates_attachments));
             // A term that reaches bodies and was not sent — an operator this build does not
             // know, or a phrase this server cannot quote — was matched only against what the
             // local index holds, so for it the unopened bodies were searched by nobody.

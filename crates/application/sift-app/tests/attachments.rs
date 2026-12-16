@@ -80,6 +80,54 @@ fn presence_from_the_envelope_answers_offline_with_no_caveat() {
 }
 
 #[test]
+fn a_skipped_server_withdraws_no_presence_the_account_recorded_at_ingest() {
+    // The server half is held back offline, but this account answered `has:attachment` from
+    // its own store, so the report may not say presence went unjudged.
+    let mut app = synced(Some("jmap"));
+    app.set_network_tier(sift_net::tier::Tier::OfflineNoPath);
+    let report = app
+        .search_with_server("has:attachment", None, 20)
+        .expect("searched");
+    assert_eq!(report.hits.len(), 1);
+    assert!(
+        report
+            .caveats
+            .iter()
+            .any(|c| c.contains("no network connection")),
+        "{:?}",
+        report.caveats
+    );
+    assert!(
+        !mentions_attachments(&report.caveats),
+        "{:?}",
+        report.caveats
+    );
+}
+
+#[test]
+fn a_failed_server_withdraws_no_presence_the_account_recorded_at_ingest() {
+    // The corpus answers no search, so the server half fails — and costs the body caveat, but
+    // not attachment coverage the account's own ingest already gave.
+    let mut app = synced(Some("jmap"));
+    let report = app
+        .search_with_server("has:attachment", None, 20)
+        .expect("searched");
+    assert_eq!(report.failed_accounts, 1);
+    assert_eq!(report.hits.len(), 1);
+    assert!(
+        report
+            .hits
+            .iter()
+            .all(|h| h.source == sift_app::search::Source::Local)
+    );
+    assert!(
+        !mentions_attachments(&report.caveats),
+        "{:?}",
+        report.caveats
+    );
+}
+
+#[test]
 fn mail_held_before_ingest_recorded_presence_keeps_the_caveat_until_it_is_asked_again() {
     // The account as a build before #288 left it: synced, every message at the column's
     // default, and the declaration it stored saying presence comes only with the body.

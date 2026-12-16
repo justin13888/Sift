@@ -70,7 +70,7 @@ mod report;
 mod server;
 
 use matching::{matching, seen_as_asked};
-use report::{Coverage, caveats, describe};
+use report::{Coverage, caveats, describe, presence_known};
 use server::Plan;
 
 /// A server search's loan of one account: whose, its adapter, and the hits it is owed.

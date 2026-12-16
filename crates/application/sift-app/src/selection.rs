@@ -414,4 +414,16 @@ mod tests {
         assert_eq!(both.fetch_batch_size(), 20);
         assert_eq!(both.mutation_batch_size(), 1000);
     }
+
+    #[test]
+    fn a_selection_records_attachments_at_ingest_only_where_every_account_does() {
+        // #288 under D-99: one account that learns presence only from a body makes the whole
+        // selection's presence unknown, whichever side it is on.
+        let envelope = shape_named("rich").unwrap();
+        let body = shape_named("minimal").unwrap();
+        assert!(intersect(&envelope, &envelope).records_attachments_at_ingest());
+        assert!(!intersect(&envelope, &body).records_attachments_at_ingest());
+        assert!(!intersect(&body, &envelope).records_attachments_at_ingest());
+        assert!(!intersect(&body, &body).records_attachments_at_ingest());
+    }
 }

@@ -12,6 +12,18 @@ pub(super) struct Coverage {
     pub(super) attachments: bool,
 }
 
+/// Whether one account's attachment presence is known once its server half is done (#288).
+///
+/// `at_ingest` is whether the account holds presence for every message itself. `server` is
+/// `None` where its server was not asked or did not answer, and otherwise whether the request
+/// it answered evaluated `has:attachment` — which a query that does not use the operator has
+/// nothing to evaluate, so it is `true` there. A server that was skipped or failed withdraws
+/// nothing the account's own ingest already holds, and one that answered covers an account that
+/// does not.
+pub(super) const fn presence_known(at_ingest: bool, server: Option<bool>) -> bool {
+    at_ingest || matches!(server, Some(true))
+}
+
 /// What this build cannot answer about a particular query.
 ///
 /// Keyed on the terms actually used rather than listed unconditionally: a caveat printed under
