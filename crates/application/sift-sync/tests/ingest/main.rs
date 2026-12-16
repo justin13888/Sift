@@ -19,6 +19,7 @@ use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 use std::rc::Rc;
 
+mod attachments;
 mod driver;
 mod folders;
 mod hold;

@@ -243,7 +243,8 @@ pub(super) fn upsert(
                     internet_message_id = ?2, fallback_digest = ?3, digest_rule_version = ?4,
                     thread_id = ?5, received_at_millis = ?6, origination_millis = ?7,
                     sender = ?8, recipients = ?9, subject = ?10, snippet = ?11,
-                    flags = ?12, size_bytes = ?13
+                    flags = ?12, size_bytes = ?13,
+                    has_attachments = coalesce(?14, has_attachments)
                  WHERE id = ?1",
                 params![
                     local.to_bytes().to_vec(),
@@ -261,6 +262,9 @@ pub(super) fn upsert(
                     snippet,
                     flags::word(envelope.read, envelope.flagged),
                     i64::try_from(envelope.size_estimate).unwrap_or(i64::MAX),
+                    // FR-20's `has:attachment`. An envelope that did not say leaves what an
+                    // open recorded, as one that did not ask leaves FR-28's verdict.
+                    envelope.attachments,
                 ],
             )?;
         } else {
@@ -268,8 +272,8 @@ pub(super) fn upsert(
                 "INSERT INTO message (
                     id, remote_id, internet_message_id, fallback_digest, digest_rule_version,
                     thread_id, received_at_millis, origination_millis, sender, recipients,
-                    subject, snippet, flags, size_bytes, provenance)
-                 VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15)",
+                    subject, snippet, flags, size_bytes, provenance, has_attachments)
+                 VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16)",
                 params![
                     local.to_bytes().to_vec(),
                     remote.0,
@@ -288,6 +292,7 @@ pub(super) fn upsert(
                     flags::word(envelope.read, envelope.flagged),
                     i64::try_from(envelope.size_estimate).unwrap_or(i64::MAX),
                     provenance_name(provenance),
+                    envelope.attachments.unwrap_or(false),
                 ],
             )?;
         }
