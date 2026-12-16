@@ -28,8 +28,8 @@
 //! account back from a job (#233), after it, and the ninth, a write the provider refused
 //! (#316). D-67 records its own weakness here — nine entries is enough that one general event
 //! channel with an identified payload would be a smaller surface than nine signatures — and
-//! the reason to keep them separate is that a general channel makes the table impossible to enumerate,
-//! which is what "closed" was for.
+//! the reason to keep them separate is that a general channel makes the table impossible to
+//! enumerate, which is what "closed" was for.
 //!
 //! # Delivery
 //!

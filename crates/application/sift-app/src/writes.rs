@@ -543,7 +543,7 @@ pub struct Flushed {
 /// D-38 — what one flush's refusals say, as the state register's reconciliation notice.
 ///
 /// One per intent rather than one per message, so a bulk archive the provider refused is one
-/// notice naming the count, in the intent set's closed order.
+/// notice naming the count, ordered by the intent's identifier.
 fn reconciliation_notices(
     account: AccountId,
     report: &sift_mutations::flush::FlushReport,

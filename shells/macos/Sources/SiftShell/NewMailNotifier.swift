@@ -162,8 +162,9 @@ struct ReconciliationNotice {
     var sentence: String {
         let messages = count == 1 ? "1 message" : "\(count) messages"
         let place = account.map { " in “\($0)”" } ?? ""
-        return "The provider refused to \(Self.verb(intent)) \(messages)\(place). "
-            + "They are back where the server has them."
+        let back = count == 1
+            ? "It is back where the server has it." : "They are back where the server has them."
+        return "The provider refused to \(Self.verb(intent)) \(messages)\(place). \(back)"
     }
 
     /// The intent as a verb. An identifier this shell does not know still says that a change
