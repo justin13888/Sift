@@ -217,6 +217,10 @@ pub(crate) struct Layer {
     /// one table for both calls, replaced by each.
     pub(crate) tag_rows: Mutex<Vec<crate::entry::SiftTag<'static>>>,
     pub(crate) tag_names: Mutex<Vec<sift_session::Tag>>,
+    /// The saved searches as last listed (FR-44), and each one's name and query, paired for
+    /// the reason the account list's are — replaced by each call.
+    pub(crate) saved_rows: Mutex<Vec<crate::entry::SiftSavedSearch<'static>>>,
+    pub(crate) saved_text: Mutex<Vec<(String, String)>>,
     /// FR-20's vocabulary as last listed, and the joined value words its records borrow.
     pub(crate) query_operators: Mutex<(Vec<crate::entry::SiftQueryOperator<'static>>, Vec<String>)>,
     /// How the last query checked was read, token by token. Its text is the grammar's own

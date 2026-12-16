@@ -1994,6 +1994,66 @@ typedef struct {
 } SiftRows_SiftTag;
 
 /**
+ * One saved search, as a shell draws it as a smart folder — FR-44.
+ */
+typedef struct {
+  /**
+   * Its identity: never zero, and never issued twice.
+   */
+  int64_t id;
+  /**
+   * What the user called it.
+   */
+  SiftStr name;
+  /**
+   * The query as the user wrote it — what a shell puts in its search field and hands
+   * [`sift_search`] when the smart folder is selected.
+   */
+  SiftStr query;
+  /**
+   * The account it is narrowed to, as [`sift_accounts`] lists it, or zero for every account
+   * — [`sift_search`]'s `account`.
+   */
+  SiftId account;
+  /**
+   * The folder of that account it is narrowed to, as [`sift_folders`] lists it, or zero for
+   * all of them — [`sift_search`]'s `folder`.
+   */
+  int64_t folder;
+  /**
+   * How many messages it matches locally, at most L-43.
+   */
+  uint32_t matches;
+  /**
+   * One where more match than `matches` says — L-43 reached, so a shell draws a floor.
+   */
+  uint8_t more;
+  /**
+   * One where it could not be counted: its account or folder is gone, or the store refused.
+   * `matches` and `more` are zero, and a shell draws no count rather than a zero.
+   */
+  uint8_t uncounted;
+} SiftSavedSearch;
+
+/**
+ * A contiguous, borrowed array of fixed-layout records.
+ *
+ * The alternative — an opaque row handle with a per-field accessor — was excluded
+ * arithmetically rather than on taste. FR-6's list row carries about ten fields, and
+ * NFR-6 requires 60 fps with **zero dropped frames over a 10,000-row fling**. That is a
+ * hundred thousand boundary crossings per fling, against one delivery.
+ *
+ * # Safety
+ *
+ * Borrowed for the duration of the delivery. Each record's text fields are [`SiftStr`]
+ * pointing into layer-owned storage with the same lifetime.
+ */
+typedef struct {
+  const SiftSavedSearch *ptr;
+  size_t len;
+} SiftRows_SiftSavedSearch;
+
+/**
  * Initialize the layer.
  *
  * The shell supplies its host callbacks **once**, here — D-67's set is process-scoped and
@@ -3441,5 +3501,76 @@ SiftStatus sift_account_tags(SiftApp *app, SiftId account, SiftRows_SiftTag *out
  * `app` and `out` must be valid.
  */
 SiftStatus sift_selection_junk_reporting(SiftApp *app, SiftJunkReporting *out);
+
+/**
+ * FR-44 — every saved search, in the user's order, each with its count (D-130).
+ *
+ * **The count is computed here, by this call**, as the local search alone read to L-43; the
+ * server is never asked, nothing is kept between calls, and nothing is armed. A shell asks on
+ * the refresh that already redraws its folders' unread counts — after a wheel fire, or a
+ * gesture — so a smart folder costs no wakeup of its own.
+ *
+ * The rows are borrowed like every other row array here, and the text behind them lives in
+ * the layer until the next call replaces it.
+ *
+ * # Safety
+ * `app` and `out` must be valid.
+ */
+SiftStatus sift_saved_searches(SiftApp *app, SiftRows_SiftSavedSearch *out);
+
+/**
+ * FR-44 — keep a search as a smart folder, last in the order, and write its identity.
+ *
+ * The scope is [`sift_search`]'s: `account` zero is every account, and `folder` zero is every
+ * folder of it. A blank name or query, an account the installation does not hold, a folder
+ * without an account or not of it, and a store that refused are each an error, and nothing
+ * is kept.
+ *
+ * # Safety
+ * `app` and `out_id` must be valid; both strings must point to their lengths in UTF-8.
+ */
+SiftStatus sift_save_search(SiftApp *app,
+                            const uint8_t *name,
+                            size_t name_len,
+                            const uint8_t *query,
+                            size_t query_len,
+                            SiftId account,
+                            int64_t folder,
+                            int64_t *out_id);
+
+/**
+ * FR-44 — rename a saved search, change its query, or change its scope. It keeps its place.
+ *
+ * Refused as [`sift_save_search`] refuses, and where there is no such search.
+ *
+ * # Safety
+ * As [`sift_save_search`], with no out-parameter.
+ */
+SiftStatus sift_edit_saved_search(SiftApp *app,
+                                  int64_t id,
+                                  const uint8_t *name,
+                                  size_t name_len,
+                                  const uint8_t *query,
+                                  size_t query_len,
+                                  SiftId account,
+                                  int64_t folder);
+
+/**
+ * FR-44 — forget a saved search. Nothing in any mailbox changes, and one already gone is not
+ * an error.
+ *
+ * # Safety
+ * `app` must be valid.
+ */
+SiftStatus sift_remove_saved_search(SiftApp *app, int64_t id);
+
+/**
+ * FR-44 — move a saved search to place `to` in the order, counted from zero, the others
+ * closing up around it. A place past the end is the end.
+ *
+ * # Safety
+ * `app` must be valid.
+ */
+SiftStatus sift_move_saved_search(SiftApp *app, int64_t id, uint32_t to);
 
 #endif  /* SIFT_ABI_H */

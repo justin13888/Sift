@@ -104,8 +104,8 @@ impl Container {
     /// Record a new saved search, last in the order, and return its identity.
     ///
     /// # Errors
-    /// The registry refused — a folder without an account among them. Whether the account and
-    /// folder exist is the caller's to check: the registry does not enforce its references.
+    /// The registry refused — a folder without an account, or an account it does not list.
+    /// Whether the folder exists is the caller's to check: it is in the account's own store.
     pub fn save_search(
         &mut self,
         name: &str,
