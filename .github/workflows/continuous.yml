@@ -1,0 +1,49 @@
+# D-63, tier 3 of 3: continuous gates — the hosted scaffold of the one that can run today.
+#
+# "Continuous gates run indefinitely on the reference rig, report a series rather than a
+# verdict, and block a phase." The rig is not chosen (#69) and the dedicated hosts are not
+# owned (#81), so the soak still waits on them. NFR-5's full-size benchmark does not have to:
+# it needs no session, no network and no credential store, and builds its own corpus.
+#
+# **This is not the reference rig.** The figure is a hosted runner's, which each run prints
+# first and writes to its summary; the run history is the series. A breach here is evidence
+# about this image, not a measurement of NFR-5, and the bound is never adjusted to the runner.
+# The smoke size of the same benchmark is per-change.yml's `search-latency` job.
+
+name: continuous
+
+on:
+  schedule:
+    # Weekly, an hour after per-integration so the two do not queue together.
+    - cron: "17 7 * * 1"
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  RUSTFLAGS: -D warnings
+
+jobs:
+  search-latency:
+    name: NFR-5 search latency (500,000 messages)
+    runs-on: macos-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: jdx/mise-action@v2
+      - uses: Swatinem/rust-cache@v2
+      - name: "#296 — keystroke replay over the scale corpus"
+        shell: bash
+        # The figures go to the summary whatever the verdict, and the verdict is the step's.
+        run: |
+          set +e
+          mise run bench-search 2>&1 | tee bench.txt
+          status=${PIPESTATUS[0]}
+          { echo '```text'; cat bench.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          exit "$status"
