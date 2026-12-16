@@ -1162,6 +1162,33 @@ typedef struct {
 } SiftRows_u32;
 
 /**
+ * Where the next page of a search starts — #293. A shell hands it back to
+ * [`sift_search_more`] as it was handed out, and reads nothing in it.
+ *
+ * A place in D-79's merged order rather than a count of rows already shown, so mail that
+ * arrives or is archived between pages shifts neither a repeat nor a gap into the next one.
+ */
+typedef struct {
+  /**
+   * Non-zero where the next page starts after the result below; zero where it starts from
+   * the top, because the page held no local result to start after.
+   */
+  uint8_t placed;
+  /**
+   * The field credit that result was ordered on.
+   */
+  uint8_t weight;
+  /**
+   * That result's received time, in milliseconds since the epoch.
+   */
+  uint64_t received_millis;
+  /**
+   * That result's identity.
+   */
+  SiftId message;
+} SiftSearchCursor;
+
+/**
  * What a search found, and what it understood.
  */
 typedef struct {
@@ -1196,6 +1223,17 @@ typedef struct {
    * which, and why, and this says that asking again is worth offering.
    */
   uint32_t failed_accounts;
+  /**
+   * Non-zero where more local matches exist past these rows (#293). A shell shows the count
+   * as incomplete — "200 messages" read as all of them is the mistake — and asks
+   * [`sift_search_more`] for the next page when the list reaches its end.
+   */
+  uint8_t more;
+  /**
+   * Where the next page starts, for [`sift_search_more`]. Meaningful only where `more` is
+   * non-zero.
+   */
+  SiftSearchCursor next;
 } SiftSearch;
 
 /**
@@ -2404,6 +2442,31 @@ SiftStatus sift_search(SiftApp *app,
                        int64_t folder,
                        uint32_t limit,
                        SiftSearch *out);
+
+/**
+ * The next page of a search — #293.
+ *
+ * Takes what [`sift_search`] took, and the `next` of the result whose page this follows,
+ * whichever half answered it. Returns the local results that come after it in the same D-79
+ * order, with their own `more` and `next`, so a shell that reaches the end of its list asks
+ * for the next page with the cursor it was last handed — and stops where `more` is zero.
+ *
+ * **It supersedes nothing.** A server half still out is not cancelled, and its answer, when it
+ * arrives, is the first page again: a shell asks for the next page once the server half has
+ * answered or was never asked, and appends what this returns. The rows replace the previous
+ * search's in the layer's keeping, as every search's do, so a shell copies them out first.
+ *
+ * # Safety
+ * As [`sift_search`].
+ */
+SiftStatus sift_search_more(SiftApp *app,
+                            const uint8_t *query,
+                            size_t query_len,
+                            SiftId account,
+                            int64_t folder,
+                            SiftSearchCursor after,
+                            uint32_t limit,
+                            SiftSearch *out);
 
 /**
  * FR-21 — the server half of a search, run on the layer's worker (#49, D-19).

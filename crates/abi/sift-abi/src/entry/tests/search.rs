@@ -14,6 +14,8 @@ fn a_search_carries_how_it_was_read_and_what_it_could_not_answer() {
         delegable_accounts: 0,
         sources: SiftRows::empty(),
         failed_accounts: 0,
+        more: 0,
+        next: SiftSearchCursor::of(None),
     };
     assert_eq!(
         unsafe {
@@ -58,6 +60,8 @@ fn an_operator_this_build_does_not_know_is_read_as_text_and_reported_as_such() {
         delegable_accounts: 0,
         sources: SiftRows::empty(),
         failed_accounts: 0,
+        more: 0,
+        next: SiftSearchCursor::of(None),
     };
     let _ = unsafe {
         sift_search(
@@ -90,6 +94,8 @@ fn a_search_says_how_many_providers_its_server_half_would_ask() {
         delegable_accounts: 0,
         sources: SiftRows::empty(),
         failed_accounts: 0,
+        more: 0,
+        next: SiftSearchCursor::of(None),
     };
     let _ = unsafe {
         sift_search(
@@ -430,6 +436,8 @@ fn a_local_search_after_the_server_half_drops_its_answer() {
         delegable_accounts: 0,
         sources: SiftRows::empty(),
         failed_accounts: 0,
+        more: 0,
+        next: SiftSearchCursor::of(None),
     };
     assert_eq!(
         unsafe {
@@ -471,5 +479,101 @@ fn a_server_half_for_an_account_that_is_gone_answers_failed_and_empty() {
     assert_eq!(answer.status, SiftStatus::Failed);
     assert_eq!(answer.rows, 0, "a failed answer carried rows");
     assert!(answer.sources.is_empty(), "a failed answer carried sources");
+    let _ = unsafe { sift_shutdown(app) };
+}
+
+/// #293 across the boundary: a page cut at its limit says so, and `sift_search_more` walks the
+/// rest of the same order with the cursor it is handed, to an answer that says it is complete.
+#[test]
+fn a_cut_search_says_more_exist_and_the_next_pages_finish_it() {
+    let app = start(run_inline, ignored_root());
+    let _ = hostile_message(app);
+    let query = "before:2999-01-01";
+    let search = |limit: u32| {
+        let mut found = SiftSearch {
+            rows: SiftRows::empty(),
+            interpretation: SiftStr::null(),
+            caveats: SiftStr::null(),
+            delegable_accounts: 0,
+            sources: SiftRows::empty(),
+            failed_accounts: 0,
+            more: 0,
+            next: SiftSearchCursor::of(None),
+        };
+        let status = unsafe {
+            sift_search(
+                app,
+                query.as_ptr(),
+                query.len(),
+                SiftId::from_u128(0),
+                0,
+                limit,
+                &raw mut found,
+            )
+        };
+        assert_eq!(status, SiftStatus::Ok);
+        found
+    };
+    let ids = |found: &SiftSearch<'_>| -> Vec<SiftId> {
+        // SAFETY: the rows are the layer's until the next search.
+        unsafe { found.rows.as_slice() }
+            .iter()
+            .map(|r| r.id)
+            .collect()
+    };
+
+    let whole = search(50);
+    assert_eq!(whole.more, 0, "every match fits, and the answer said more");
+    let whole = ids(&whole);
+    assert!(
+        whole.len() > 1,
+        "the corpus has too few messages to page: {whole:?}"
+    );
+
+    let first = search(1);
+    assert_eq!(
+        first.more,
+        1,
+        "one of {} said it was all of them",
+        whole.len()
+    );
+    let mut paged = ids(&first);
+    let mut next = first.next;
+    loop {
+        let mut found = SiftSearch {
+            rows: SiftRows::empty(),
+            interpretation: SiftStr::null(),
+            caveats: SiftStr::null(),
+            delegable_accounts: 0,
+            sources: SiftRows::empty(),
+            failed_accounts: 0,
+            more: 0,
+            next: SiftSearchCursor::of(None),
+        };
+        let status = unsafe {
+            sift_search_more(
+                app,
+                query.as_ptr(),
+                query.len(),
+                SiftId::from_u128(0),
+                0,
+                next,
+                1,
+                &raw mut found,
+            )
+        };
+        assert_eq!(status, SiftStatus::Ok);
+        assert_eq!(
+            found.delegable_accounts, 0,
+            "a next page offered the server half"
+        );
+        paged.extend(ids(&found));
+        if found.more == 0 {
+            break;
+        }
+        next = found.next;
+        assert!(paged.len() <= whole.len(), "paging did not end");
+    }
+    assert_eq!(paged, whole);
     let _ = unsafe { sift_shutdown(app) };
 }
