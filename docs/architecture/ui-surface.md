@@ -235,13 +235,15 @@ no platform's conventions omit it, so its absence is visible in a way a missing 
 reviewer reading the menu cannot tell from it which is which; and the platform commands are untested by
 the harness, so a shell that drops one is caught by a user rather than a test.
 
-## D-101 — Settings are enumerated with their defaults, and the scope split is the storage split
+## D-101 — Settings are enumerated with their defaults, and shown by topic with the scope inside each
 
-**Chosen:** the settings surface is enumerated here, every setting has a stated default, and it is
-organized by the **scope** [data model](../storage/data-model.md) already stores it at — installation or
-account — rather than by topic.
-**Rejected:** organizing by topic; leaving defaults to each shell; a settings surface that accretes per
-feature.
+**Chosen:** the settings surface is enumerated here, and every setting has a stated default. The window
+shows them under **topic tabs** — General, Accounts, Reading, Privacy and Network — and inside each tab
+keeps the **scope** [data model](../storage/data-model.md) already stores a setting at: the installation's
+settings first, then one group per account, headed by the account's name. The *Tab* column below assigns
+every setting, so both shells place it the same way.
+**Rejected:** one scrolling list grouped by scope alone, which is what this decision chose until #282;
+leaving the grouping or the defaults to each shell; a settings surface that accretes per feature.
 
 **Why enumerate at all.** Roughly a dozen settings are named in passing across this set — *"the budget is
 user-configurable"*, *"the dwell is configurable, including off"*, *"list subscriptions and custom rules
@@ -250,38 +252,52 @@ surface is written twice, in Swift and in GTK, so a settings model that accretes
 shaped differently in each, which is *"a capability that exists for one shell and not the other"* by
 another route.
 
-**Why organize by scope.** It is the split that already exists in storage and the split that decides
-behaviour: an account setting disappears with [FR-4](../mail/accounts.md)'s removal and an installation
-setting does not. Organizing by topic would put the cache budget beside the per-sender allowlist, which
-look related and have opposite lifetimes — and the allowlist is the one that matters, because
-[data model](../storage/data-model.md) says it *"is security state, not a preference, and MUST be treated
-as such"*.
+**Why topic first.** People look for a setting by what it does, and scope is a storage concept: a user does
+not know what an installation is, and a window that leads with it reads as a specification rather than a
+settings page. Topic tabs are also what every Mac application's settings window is, so the window is
+navigable the way the platform's own are.
+
+**Why scope survives inside each tab.** It is the split that decides behaviour: an account setting
+disappears with [FR-4](../mail/accounts.md)'s removal and an installation setting does not. So no tab
+mixes the two in one group — an account's settings sit under that account's name, with a line saying
+they go with the account when it is removed — and the cache budget (General) is never beside the
+per-sender allowlist (Privacy, under each account), which look related and have opposite lifetimes. The
+allowlist is the one that matters, because [data model](../storage/data-model.md) says it *"is security
+state, not a preference, and MUST be treated as such"*.
+
+**The window speaks in words, not identifiers.** The *Owner* column is for this specification. A shell shows
+no requirement or decision identifier and no stable key; each label says what the setting does, and every
+control carries that label for a screen reader.
 
 ### Installation settings
 
-| Setting | Default | Owner |
-|---|---|---|
-| Cache budget for bodies, attachments and blobs | 90 days or 2 GB, whichever binds first | [NFR-14](../storage/cache-and-blobs.md) |
-| Envelope and index budget | L-20 | [NFR-52](../storage/cache-and-blobs.md) |
-| Single-fetch ceiling before confirmation | L-13 | [NFR-39](../runtime/network-conditions.md) |
-| Filter-list subscriptions and custom rules | the standard public blocking and privacy lists, plus the bundled email list, all enabled | [FR-27](../rendering/content-blocking.md) |
-| Dark transform | **off** | [FR-31](../rendering/dark-mode.md), which makes it opt-in by name |
-| Mark-read dwell | L-21, and it may be set to off | [D-52](../mail/mutations.md) |
-| Data cap, and the accounting window | no cap; a 30-day rolling window | [FR-36](../runtime/network-conditions.md) |
-| Per-network overrides | none; detection decides | [FR-35](../runtime/network-conditions.md) |
-| Quiet mode, and notification defaults for new accounts | quiet off; notify on new mail in the inbox only | [FR-23](ui-shell.md) |
-| Debug view and runtime panel | **off** | [FR-33, FR-34](../runtime/observability.md), preference-gated by their own decision |
+| Setting | Default | Tab | Owner |
+|---|---|---|---|
+| Cache budget for bodies, attachments and blobs | 90 days or 2 GB, whichever binds first | General | [NFR-14](../storage/cache-and-blobs.md) |
+| Envelope and index budget | L-20 | General | [NFR-52](../storage/cache-and-blobs.md) |
+| Single-fetch ceiling before confirmation | L-13 | Network | [NFR-39](../runtime/network-conditions.md) |
+| Filter-list subscriptions and custom rules | the standard public blocking and privacy lists, plus the bundled email list, all enabled | Privacy | [FR-27](../rendering/content-blocking.md) |
+| Dark transform | **off** | Reading | [FR-31](../rendering/dark-mode.md), which makes it opt-in by name |
+| Mark-read dwell | L-21, and it may be set to off | Reading | [D-52](../mail/mutations.md) |
+| Data cap, and the accounting window | no cap; a 30-day rolling window | Network | [FR-36](../runtime/network-conditions.md) |
+| Per-network overrides | none; detection decides | Network | [FR-35](../runtime/network-conditions.md) |
+| Quiet mode, and notification defaults for new accounts | quiet off; notify on new mail in the inbox only | General | [FR-23](ui-shell.md) |
+| Debug view and runtime panel | **off** | General | [FR-33, FR-34](../runtime/observability.md), preference-gated by their own decision |
 
 ### Account settings
 
-| Setting | Default | Owner |
-|---|---|---|
-| Watched folder set | the inbox and the account's special-use folders | [FR-43](../runtime/scheduling.md) |
-| Per-folder notification rules | inherited from the installation default at account creation | [FR-23](ui-shell.md) |
-| Paused | not paused, including for an account added while others are paused | [D-95](../runtime/network-conditions.md) |
-| Write authorisation | **off** — the account is watched and not written to | [D-110](../mail/mutations.md), and the control is beside the queue it releases rather than here |
-| Per-sender remote-content allowlist | empty | [FR-8](../rendering/pipeline.md) — **security state**, and presented as such rather than as a preference list |
-| Per-sender dark-mode choices | empty | [FR-31](../rendering/dark-mode.md) |
+| Setting | Default | Tab | Owner |
+|---|---|---|---|
+| Watched folder set | the inbox and the account's special-use folders | Accounts | [FR-43](../runtime/scheduling.md) |
+| Per-folder notification rules | inherited from the installation default at account creation | Accounts | [FR-23](ui-shell.md) |
+| Paused | not paused, including for an account added while others are paused | Accounts | [D-95](../runtime/network-conditions.md) |
+| Write authorisation | **off** — the account is watched and not written to | — | [D-110](../mail/mutations.md), and the control is beside the queue it releases rather than here |
+| Per-sender remote-content allowlist | empty | Privacy | [FR-8](../rendering/pipeline.md) — **security state**, and presented as such rather than as a preference list |
+| Per-sender dark-mode choices | empty | Reading | [FR-31](../rendering/dark-mode.md) |
+
+The Accounts tab also holds each account's [FR-4](../mail/accounts.md) removal, beside the settings it
+erases. A setting the layer reports that no row here assigns is a defect in this table; until it is
+fixed, a shell shows it under General rather than not at all.
 
 **The two per-sender lists are shown but are not edited like preferences.** They are records of decisions
 the user made in context — allowing a sender's images, keeping a sender's own dark styling — and the
@@ -295,10 +311,12 @@ that look least like decisions: dark transform off, debug off, no cap, allowlist
 **What it costs:** a surface that must grow deliberately, and two tables that go stale the first time
 somebody adds a preference without adding a row.
 
-**Contestable because:** organizing by scope is a storage-shaped organization presented to users, who do
-not know what an installation is. The defence is that the tables are the specification rather than the
-layout, and a shell is free to group them for humans — but a shell that *invents* a setting, or ships a
-different default, is the failure this exists to prevent.
+**Contestable because:** the tab assignment is a judgement the layer does not carry — each shell maps a key
+to its tab from the *Tab* column, so a new setting needs a row here and a line in both shells — and a
+topic tab can still hold settings with opposite lifetimes, separated only by the account headings inside
+it. The defence is that lifetime is still shown wherever it differs, and that a shell that *invents* a
+setting, ships a different default, or places a setting in another tab is the failure this exists to
+prevent.
 
 ## Related
 
