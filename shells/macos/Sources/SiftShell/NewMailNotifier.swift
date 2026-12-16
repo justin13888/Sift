@@ -101,30 +101,53 @@ final class NewMailNotifier: NSObject, UNUserNotificationCenterDelegate {
     /// callback. Silent, because it reports something that did not happen rather than something
     /// that arrived; by account and intent, so a second refusal of the same kind replaces the
     /// first rather than stacking.
+    ///
+    /// **Never asks for permission.** A refusal is not one of the moments above: a prompt that
+    /// arrives as a change fails reads as being about the failure. Where nobody has answered
+    /// yet, or the answer was no, the window's own notice and VoiceOver carry it — and with no
+    /// window open, the next window opened still shows the row where the server has it.
     func announceRefusal(_ notice: ReconciliationNotice, account: SiftId) {
+        guard let center else { return }
         let content = UNMutableNotificationContent()
         content.title = notice.title
         content.body = notice.sentence
         content.threadIdentifier = account.key
         content.userInfo = [Self.accountKey: account.key]
-        let identifier = "refused.\(account.key).\(notice.intent)"
+        let identifier = Self.refusedPrefix + "\(account.key).\(notice.intent)"
         let request = UNNotificationRequest(identifier: identifier, content: content, trigger: nil)
-        requestAuthorizationIfUndecided { [weak self] granted in
-            guard granted, let center = self?.center else { return }
-            center.add(request, withCompletionHandler: nil)
+        center.getNotificationSettings { settings in
+            switch settings.authorizationStatus {
+            case .authorized, .provisional:
+                center.add(request, withCompletionHandler: nil)
+            default:
+                return
+            }
         }
     }
+
+    private static let refusedPrefix = "refused."
 
     // MARK: - UNUserNotificationCenterDelegate
 
     /// Shown even while Sift is frontmost. The main window's list already shows the row, but
     /// the frontmost window may be Settings, a reader, or a different account's mail.
+    ///
+    /// A refused write is the exception: while a main window is on screen it already draws the
+    /// notice, so the notification goes to the list without a second banner over it (#316).
     func userNotificationCenter(
         _ center: UNUserNotificationCenter,
         willPresent notification: UNNotification,
         withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void
     ) {
-        completionHandler([.banner, .list, .sound])
+        guard notification.request.identifier.hasPrefix(Self.refusedPrefix) else {
+            completionHandler([.banner, .list, .sound])
+            return
+        }
+        // The windows are the main loop's; the centre may call from elsewhere.
+        DispatchQueue.main.async {
+            let drawn = ApplicationShell.shared.windows.contains { $0.isOnScreen }
+            completionHandler(drawn ? [.list] : [.banner, .list])
+        }
     }
 
     /// FR-23's activation — **opens that message**, on a process that may have just been
