@@ -119,6 +119,10 @@ enum ActionRegister {
                 Item("search.clear", "Clear Search"),
                 Item("search.narrow-to-account", "Search This Account"),
                 Item("search.narrow-to-folder", "Search This Folder"),
+                nil,
+                Item("search.save", "Save Search as Smart Folder\u{2026}", "s", optionCommand),
+                Item("search.edit-saved", "Edit Smart Folder\u{2026}"),
+                Item("search.remove-saved", "Remove Smart Folder\u{2026}"),
             ]),
         Menu(
             title: "Window",
