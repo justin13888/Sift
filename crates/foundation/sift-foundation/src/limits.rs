@@ -1,6 +1,6 @@
 //! Every numeric bound Sift enforces at runtime, in one place.
 //!
-//! Owns L-1 through L-40. See `docs/limits.md`.
+//! Owns L-1 through L-41. See `docs/limits.md`.
 //!
 //! # Why this is a register rather than a scattered set of constants
 //!
@@ -351,6 +351,11 @@ pub const L39_PREFETCH_RECENCY: Duration = Duration::from_secs(7 * 24 * 60 * 60)
 /// costs latency and never mail (#176). A hypothesis, like every number here.
 pub const L40_STREAM_HOLD: Duration = Duration::from_secs(29 * 60);
 
+/// L-41 · Least time between two of D-129's re-checks of one account's messages held in no
+/// location, made after a sync. A day, so a hit the server deleted leaves local search within
+/// one, for one envelope request per batch. A hypothesis, like every number here.
+pub const L41_LOCATIONLESS_RECHECK: Duration = Duration::from_secs(24 * 60 * 60);
+
 /// L-34 · Age beyond which a line of the local diagnostic log is deleted — NFR-55.
 ///
 /// A segment is closed once its first line is half this old and deleted once its last line
@@ -700,6 +705,12 @@ pub const ALL: &[Limit] = &[
         id: "L-40",
         magnitude: Time(L40_STREAM_HOLD),
         bounds: "longest a change stream is held waiting for a change",
+        consequence: Deadline,
+    },
+    Limit {
+        id: "L-41",
+        magnitude: Time(L41_LOCATIONLESS_RECHECK),
+        bounds: "least time between two re-checks of an account's messages in no location",
         consequence: Deadline,
     },
     Limit {

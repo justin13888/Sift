@@ -290,6 +290,8 @@ impl App {
         // tier, the governor and the cache allow it. After a walk that succeeded only.
         if matches!(&outcome, Ok(Ok(_))) {
             let _ = prefetch::after_sync(hold.lock, id, adapter.as_ref());
+            // D-129, on the same lent adapter: messages in no location, asked about again.
+            let _ = crate::search::reconcile::after_sync(hold.lock, id, adapter.as_ref());
         }
         let reached = match &outcome {
             Ok(Ok(_)) => Reached::Answered {

@@ -322,6 +322,14 @@ fn replay_gmail_refusing() -> Box<dyn ErasedAdapter> {
     ))
 }
 
+/// [`replay_gmail`] after the archived `m5` was deleted on the server (#130).
+fn replay_gmail_vanished() -> Box<dyn ErasedAdapter> {
+    Box::new(sift_gmail::Gmail::new(
+        corpus::gmail_vanished().unrecorded(),
+        "a-fixture-token",
+    ))
+}
+
 /// [`replay_jmap`] whose server refuses the archive as `forbidden` (#316).
 fn replay_jmap_refusing() -> Box<dyn ErasedAdapter> {
     jmap_over(corpus::jmap_refusing())
@@ -355,6 +363,7 @@ static VARIANTS: &[(&str, Replayer)] = &[
     ("jmap-without-roles", replay_jmap_without_roles),
     ("gmail-tagged", replay_gmail_tagged),
     ("gmail-refusing", replay_gmail_refusing),
+    ("archived-hit-deleted", replay_gmail_vanished),
     ("jmap-refusing", replay_jmap_refusing),
     ("gmail-bulk", || replay_gmail_bulk(false)),
     ("gmail-bulk-throttled", || replay_gmail_bulk(true)),

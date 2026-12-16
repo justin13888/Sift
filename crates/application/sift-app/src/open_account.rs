@@ -301,6 +301,9 @@ pub struct OpenAccount {
     /// delay runs out. No flush issues before it; the first wheel fire at or after it does.
     /// Not persisted — a launch is later than any delay worth honouring across it.
     pub(crate) flush_not_before: Option<sift_scheduler::clock::Monotonic>,
+    /// When D-129's re-check of this account's messages in no location last began. Not
+    /// persisted, so a launch's first sync runs it; the next waits L-41.
+    pub(crate) rechecked: Option<sift_scheduler::clock::Monotonic>,
     /// The address the provider said this mailbox answers to when it was signed in to — D-89.
     ///
     /// **Corroboration, never identity** (D-44): it raises the "appears to be already
