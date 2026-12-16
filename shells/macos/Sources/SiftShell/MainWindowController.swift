@@ -402,10 +402,23 @@ final class MainWindowController: NSObject, NSWindowDelegate {
             case .account: "this account"
             case .folder: "this folder"
             }
-        let count = outcome.count == 1 ? "1 message" : "\(outcome.count) messages"
-        let title = "\u{201C}\(outcome.query)\u{201D} in \(scope) \u{2014} \(count)"
+        // A count with more past it is drawn as `200+` and said in words (#293): "200 messages"
+        // read as all of them is what made the oldest matches look absent. The headline is
+        // what VoiceOver hears as the item's value, so it carries the words, not the `+`.
+        let count =
+            outcome.more
+            ? "\(outcome.count)+ messages"
+            : outcome.count == 1 ? "1 message" : "\(outcome.count) messages"
+        let spokenCount =
+            outcome.more ? "the first \(outcome.count) messages, and more match" : count
+        let title = "\u{201C}\(outcome.query)\u{201D} in \(scope) \u{2014} \(spokenCount)"
 
         var lines: [(String, SearchStatusBar.Tone)] = []
+        if outcome.more {
+            lines.append(
+                ("More messages match. Scroll to the end of the list to show the next ones.", .note)
+            )
+        }
         var retry = false
         var asking = false
         switch outcome.server {
