@@ -8,6 +8,7 @@ mod lending;
 mod network;
 mod push;
 mod refresh;
+mod reindex;
 
 use super::*;
 use sift_credentials::store::CredentialStore as _;

@@ -117,6 +117,21 @@ differently from the layer that produces display text, a user can search for exa
 looking at and not find it — the two forms are visually identical and compare unequal. This is one
 setting agreeing across two documents, and it fails invisibly if it does not.
 
+**The reading of text is versioned, and a change to it rebuilds the index from its own text.** The index
+keeps the tokens each entry produced when it was written and reads every query with the running build,
+so a change to segmentation, folding, the trigram scripts or the normalization form would leave every
+existing entry matched one way and every query read another — the silent degradation D-80 names. The
+tokenizer therefore carries a version, bumped with any change to its output and held to that output by
+test, and each account's store records the version its index was built with. An account whose record is
+behind the running build is rebuilt from the text the index stores, which is D-80's reason for storing
+it: on the scheduler's next fire for that account, off the shell's loop, with no resynchronization
+(NFR-18) and nothing derived dropped (D-32). Until the rebuild finishes, a search that asks that
+account's index for text says the index is being rebuilt rather than returning a quietly partial answer.
+The rebuild holds the account for as long as it takes, and that grows with the account's text, so the
+first change to the reading waits until either its cost has been measured against the
+[reference environment](../product/reference-environment.md) or the rebuild has been split into
+bounded steps that release the account between them.
+
 **The ranking function is stated where it is used, not here.** Within one account the index's own scoring
 orders results; across accounts D-79 above ranks on corpus-independent features, and that boundary is
 where the choice of scoring function stops mattering.

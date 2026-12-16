@@ -66,6 +66,22 @@ pub(super) fn caveats(query: &Query, coverage: Coverage) -> Vec<String> {
     out
 }
 
+/// What a search says while `accounts` of those in scope rebuild their index (D-80) — under
+/// any query that asks the index for text, which is the part the rebuild affects.
+pub(super) fn rebuilding(query: &Query, accounts: usize) -> Option<String> {
+    (accounts > 0 && query.terms.iter().any(|t| t.text_scope().is_some())).then(|| {
+        let which = if accounts == 1 {
+            "One account's search index is"
+        } else {
+            "Some accounts' search indexes are"
+        };
+        format!(
+            "{which} being rebuilt for this version of Sift, so text there may not be found \
+             until that finishes. Nothing needs to be downloaded again."
+        )
+    })
+}
+
 /// How a term was read, in words a person can check against what they typed.
 pub(super) fn describe(term: &Term) -> String {
     match term {

@@ -281,6 +281,13 @@ fn a_version_one_account_is_carried_forward_with_its_mail() {
     assert!(
         plan(&a.store, "SELECT id FROM message WHERE remote_id = ?1").contains("message_remote")
     );
+    // The index this open created was written by the running reading, so it owes no rebuild
+    // (#292): the `from < 3` stamp in `Account::finish`.
+    assert_eq!(
+        crate::text::built_with(&a.store).expect("version"),
+        crate::text::TOKENIZER_VERSION
+    );
+    assert!(!crate::text::stale(&a.store).expect("stale"));
 
     // And it is idempotent across a reopen: nothing runs twice.
     drop(a);
@@ -398,6 +405,12 @@ fn mail_already_held_is_indexed_by_the_migration_that_creates_the_index() {
     let a = Account::open(&p, AccountId::from_u128(1)).expect("migrate");
     assert_eq!(found(&a.store, "\"quarterly\""), vec!["old"]);
     assert_eq!(found(&a.store, "{recipients} : \"bob\""), vec!["old"]);
+    // Built by this open's migration, every entry by the running reading: not stale (#292).
+    assert_eq!(
+        crate::text::built_with(&a.store).expect("version"),
+        crate::text::TOKENIZER_VERSION
+    );
+    assert!(!crate::text::stale(&a.store).expect("stale"));
 }
 
 #[test]
@@ -602,4 +615,175 @@ fn releasing_the_page_cache_gives_back_what_a_read_warmed() {
         released.live_bytes < warmed.live_bytes,
         "{released:?} after release, {warmed:?} before"
     );
+}
+
+/// A reading of text from before folding: words split on anything not alphanumeric, lowercased,
+/// and diacritics kept — so `Café` is the token `café` and a query for `cafe` misses it.
+fn unfolded(text: &str) -> Vec<(sift_index::ingest::Token, std::ops::Range<usize>)> {
+    let mut out = Vec::new();
+    let mut start = None;
+    for (i, c) in text.char_indices().chain([(text.len(), ' ')]) {
+        match (c.is_alphanumeric(), start) {
+            (true, None) => start = Some(i),
+            (false, Some(from)) => {
+                out.push((
+                    sift_index::ingest::Token {
+                        text: text[from..i].to_lowercase(),
+                        trigram: false,
+                    },
+                    from..i,
+                ));
+                start = None;
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+static UNFOLDED: crate::text::Reader = crate::text::Reader(unfolded);
+
+#[test]
+fn a_fresh_account_records_the_running_reading() {
+    let s = Scratch::new("index-version-fresh");
+    let a = Account::open(&s.paths(), AccountId::from_u128(1)).expect("open");
+    assert_eq!(
+        crate::text::built_with(&a.store).expect("version"),
+        crate::text::TOKENIZER_VERSION
+    );
+    assert!(!crate::text::stale(&a.store).expect("stale"));
+}
+
+#[test]
+fn an_index_from_before_the_record_was_written_by_the_first_reading() {
+    // Every index before version 7 was written by version 1, whatever the running build reads.
+    let s = Scratch::new("index-version-v6");
+    let p = s.paths();
+    {
+        let store = Connection::open(&p.store).expect("store");
+        let journal = Connection::open(&p.journal).expect("journal");
+        crate::text::register(&store).expect("register");
+        schema::create(&store, STORE_SCHEMA_V1, 1).expect("v1 store");
+        schema::create(&journal, JOURNAL_SCHEMA_V1, 1).expect("v1 journal");
+        schema::migrate_to(&store, &journal, 1, 6).expect("v6");
+    }
+    let a = Account::open(&p, AccountId::from_u128(1)).expect("migrate");
+    assert_eq!(crate::text::built_with(&a.store).expect("version"), 1);
+}
+
+#[test]
+fn an_index_written_by_another_reading_is_rebuilt_from_its_own_text() {
+    // D-80: the index stores its text so that a change to how text is read can be reindexed,
+    // with no resynchronization (NFR-18) and nothing derived dropped (D-32).
+    let s = Scratch::new("index-rebuild");
+    let p = s.paths();
+    {
+        let store = Connection::open(&p.store).expect("store");
+        let journal = Connection::open(&p.journal).expect("journal");
+        crate::text::register_reader(&store, &UNFOLDED).expect("register");
+        schema::create(&store, STORE_SCHEMA_V1, 1).expect("v1 store");
+        schema::create(&journal, JOURNAL_SCHEMA_V1, 1).expect("v1 journal");
+        schema::migrate(&store, &journal, 1).expect("current");
+        insert(&store, 1, "one", "Café on Friday", "bob@example.test");
+        // Body text and attachment names arrive at first fetch, into the entry.
+        store
+            .execute(
+                "UPDATE message_text SET body = 'the crème brûlée', attachments = 'Menü.pdf'
+                 WHERE rowid = (SELECT docid FROM message_text_key WHERE message_id = ?1)",
+                [vec![1u8; 16]],
+            )
+            .expect("body");
+        // An older reading than the one running.
+        store
+            .execute("UPDATE text_index SET tokenizer_version = 0", [])
+            .expect("older");
+        assert_eq!(found(&store, "\"café\""), vec!["one"]);
+    }
+
+    let a = Account::open(&p, AccountId::from_u128(1)).expect("reopen");
+    assert!(crate::text::stale(&a.store).expect("stale"));
+    // The running reading folds the query; the entry was not folded when it was written.
+    assert!(found(&a.store, "\"cafe\"").is_empty(), "already folded");
+
+    crate::text::rebuild(&a.store).expect("rebuild");
+    assert!(!crate::text::stale(&a.store).expect("stale"));
+    assert_eq!(found(&a.store, "\"cafe\""), vec!["one"]);
+    assert_eq!(found(&a.store, "{body} : \"creme brulee\""), vec!["one"]);
+    assert_eq!(found(&a.store, "{attachments} : \"menu\""), vec!["one"]);
+    assert_eq!(found(&a.store, "{recipients} : \"bob\""), vec!["one"]);
+    let integrity: rusqlite::Result<usize> = a.store.execute(
+        "INSERT INTO message_text (message_text) VALUES ('integrity-check')",
+        [],
+    );
+    assert!(integrity.is_ok(), "{integrity:?}");
+}
+
+/// `words` pseudo-random words from a fixed syllable set, some with diacritics, from `seed`.
+fn prose(seed: &mut u64, words: usize) -> String {
+    const SYLLABLES: [&str; 16] = [
+        "ka", "ré", "mon", "tal", "si", "fo", "lün", "dra", "pe", "quo", "ves", "ña", "bri", "tor",
+        "el", "gu",
+    ];
+    let mut out = String::new();
+    for _ in 0..words {
+        *seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+        let mut bits = *seed >> 33;
+        for _ in 0..=(bits % 3) {
+            bits >>= 4;
+            out.push_str(SYLLABLES[(bits % 16) as usize]);
+        }
+        out.push(' ');
+    }
+    out
+}
+
+/// D-80's rebuild at the scale corpus's size of one account, timed: the cost a
+/// `TOKENIZER_VERSION` bump puts on every account's next fire, which holds the application's
+/// lock for its whole length. A measurement rather than a check — run it in release and say
+/// which machine produced the figure. `SIFT_REBUILD_MESSAGES` sets the count.
+#[test]
+#[ignore = "a measurement: cargo test --release -p sift-store -- --ignored rebuild_cost --nocapture"]
+fn rebuild_cost() {
+    let count: u128 = std::env::var("SIFT_REBUILD_MESSAGES")
+        .ok()
+        .and_then(|n| n.parse().ok())
+        .unwrap_or(100_000);
+    let s = Scratch::new("rebuild-cost");
+    let a = Account::open(&s.paths(), AccountId::from_u128(1)).expect("open");
+    let mut seed = 1;
+    let tx = a.store.unchecked_transaction().expect("begin");
+    {
+        let mut message = tx
+            .prepare(
+                "INSERT INTO message (id, fallback_digest, digest_rule_version, received_at_millis,
+                                      sender, recipients, subject, snippet, provenance)
+                 VALUES (?1, X'00', 1, 0, 'alice@example.test', 'bob@example.test', ?2, ?3,
+                         'Delivered')",
+            )
+            .expect("prepare");
+        let mut body = tx
+            .prepare(
+                "UPDATE message_text SET body = ?2
+                 WHERE rowid = (SELECT docid FROM message_text_key WHERE message_id = ?1)",
+            )
+            .expect("prepare");
+        for n in 0..count {
+            let id = n.to_be_bytes().to_vec();
+            let (subject, snippet) = (prose(&mut seed, 6), prose(&mut seed, 25));
+            message
+                .execute(rusqlite::params![id, subject, snippet])
+                .expect("message");
+            body.execute(rusqlite::params![id, prose(&mut seed, 300)])
+                .expect("body");
+        }
+    }
+    tx.commit().expect("commit");
+    a.store
+        .execute("UPDATE text_index SET tokenizer_version = 0", [])
+        .expect("older");
+
+    let started = std::time::Instant::now();
+    crate::text::rebuild(&a.store).expect("rebuild");
+    let took = started.elapsed();
+    println!("rebuild of {count} messages, every body indexed: {took:?}");
 }

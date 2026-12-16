@@ -503,7 +503,7 @@ impl App {
     /// the lock was already let go of between accounts, and is now let go of between round
     /// trips within one.
     pub fn perform_held<L: Locked + ?Sized>(lock: &mut L, due: &Due, report: &mut TickReport) {
-        let (Due::Sync(id) | Due::Flush(id)) = *due;
+        let (Due::Sync(id) | Due::Flush(id) | Due::Reindex(id)) = *due;
         let Some(Some((name, paused))) = lock.with(|app| {
             app.name_of(id).map(|name| {
                 let paused = app.is_paused(&name);
@@ -540,6 +540,14 @@ impl App {
                     report.synced.push(name);
                 }
                 Err(why) => report.failures.push((name, why)),
+            },
+            // Local store work, so a pause, which holds back the provider, does not hold it.
+            // One step, so the lock is held for the whole rebuild: `sift_store::text::rebuild`
+            // says why that is held to the first reading until it is measured or bounded.
+            Due::Reindex(_) => match lock.with(|app| app.reindex(id)).flatten() {
+                Some(Ok(())) => report.reindexed.push(name),
+                Some(Err(why)) => report.failures.push((name, why)),
+                None => {}
             },
             Due::Flush(_) if paused => {}
             // The queue drained, not one batch of it (#317).

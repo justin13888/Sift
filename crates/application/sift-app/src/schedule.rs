@@ -115,6 +115,18 @@ impl App {
         let mut due = due;
         let mut seen = std::collections::BTreeSet::new();
         due.retain(|d| seen.insert(*d));
+        // D-80's rebuild rides the fire that reached the account rather than arming one of its
+        // own, and goes ahead of the account's sync so search stops saying so sooner. Asked of
+        // the store on each fire rather than latched at open, so a rebuild that failed is
+        // owed again and one that finished is never repeated.
+        let reindex: Vec<Due> = due
+            .iter()
+            .filter_map(|d| match d {
+                Due::Sync(id) => self.index_stale(*id).then_some(Due::Reindex(*id)),
+                _ => None,
+            })
+            .collect();
+        due.splice(0..0, reindex);
         // **The wheel is the governor's clock.** The platform's pressure source is
         // edge-triggered, so once the machine is calm nothing signals again — and the
         // hysteresis releases one tier per call. Re-ticking here against the last level the
@@ -137,6 +149,22 @@ impl App {
         self.arm_periodic();
         due
     }
+
+    /// Whether `id`'s full-text index was built by a reading other than the running one, and
+    /// owes D-80's rebuild. A store that cannot say is not rebuilt on the strength of it.
+    pub(crate) fn index_stale(&self, id: AccountId) -> bool {
+        self.accounts
+            .values()
+            .find(|a| a.id == id)
+            .is_some_and(|a| matches!(sift_store::text::stale(&a.store.store), Ok(true)))
+    }
+
+    /// D-80's rebuild of `id`'s index from its own stored text. `None` where the account is no
+    /// longer open.
+    pub(crate) fn reindex(&mut self, id: AccountId) -> Option<Result<(), String>> {
+        let account = self.by_id(id)?;
+        Some(sift_store::text::rebuild(&account.store.store).map_err(|e| e.to_string()))
+    }
 }
 
 /// One account's work that a wheel fire found due — [`App::begin_fire`]'s output.
@@ -148,6 +176,9 @@ impl App {
 pub enum Due {
     Sync(AccountId),
     Flush(AccountId),
+    /// The account's full-text index was built by another reading of text, and is rebuilt
+    /// from its own stored text (D-80). Store work only: no provider is reached.
+    Reindex(AccountId),
 }
 
 /// What one wheel fire did.
@@ -161,6 +192,8 @@ pub struct TickReport {
     /// opposed to `synced`, which says only that the wheel reached the account.
     pub inserted: usize,
     pub flushed: Vec<String>,
+    /// Accounts whose full-text index this fire rebuilt under the running reading (D-80).
+    pub reindexed: Vec<String>,
     /// How many intents each mutation batch this fire's flushes issued carried, in the order
     /// they went out — the batches one fire drains back to back (#317). A batch that issued
     /// nothing is not one.
