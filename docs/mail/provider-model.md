@@ -343,6 +343,13 @@ persist the answer.
 A German Exchange server's localized deleted-items folder must not require a locale table. A locale table
 is a bug.
 
+The tree is the provider's own nesting, and its order is fixed rather than the provider's: at each level
+the special-use locations come first, in the order listed above; then any other location the provider
+declares one of its own standard ones through the same mechanism (a JMAP role with no special use, a Gmail
+category tab); then the user's folders by display name, ignoring case. A nesting the provider describes
+with a loop in it is drawn with the loop broken, never by losing a folder. Each adapter declares the
+nesting and the standard flag; nothing above it reads a provider's naming conventions to infer either.
+
 ## Related
 
 - [Accounts](accounts.md) — adding, configuring, and removing accounts
