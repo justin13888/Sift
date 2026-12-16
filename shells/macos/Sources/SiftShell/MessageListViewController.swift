@@ -215,6 +215,14 @@ final class MessageListViewController: NSViewController {
         DispatchQueue.main.async { [weak self] in self?.loadNextPage() }
     }
 
+    /// Ask for the next page when the last row is already on screen, for a path that changes
+    /// what may be asked without redrawing the rows.
+    private func requestNextPageIfAtEnd() {
+        guard !rows.isEmpty else { return }
+        let visible = table.rows(in: table.visibleRect)
+        if visible.length > 0, NSMaxRange(visible) >= rows.count { requestNextPage() }
+    }
+
     /// Append the next page in the same D-79 order. A row already drawn is not drawn twice.
     private func loadNextPage() {
         pageRequested = false
@@ -272,6 +280,9 @@ final class MessageListViewController: NSViewController {
             // The store refused. The local rows are still right; the report says the rest is
             // missing and offers to ask again.
             report(interpretation, "", .couldNotAsk)
+            // Nothing is redrawn on this path, so a last row already on screen — whose drawing
+            // asked while the server was out, and was turned away — would never ask again.
+            requestNextPageIfAtEnd()
             return
         }
         let previous = selection
