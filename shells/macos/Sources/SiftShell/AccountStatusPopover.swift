@@ -124,6 +124,10 @@ final class AccountStatusPopover: NSViewController {
             resume(account, app: app)
         case .openSettings:
             ApplicationShell.shared.invoke("app.open-settings")
+        case .showQueue:
+            // D-110 puts the queue and the control that releases it in FR-34's runtime surface;
+            // where that surface is turned off, opening it says where to turn it on.
+            ApplicationShell.shared.invoke("app.open-runtime-panel")
         case .showLog:
             Diagnostics.reveal()
         }

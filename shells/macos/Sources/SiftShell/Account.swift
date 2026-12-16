@@ -63,6 +63,12 @@ struct Account: Equatable {
         return (0..<rows.len).map { Account(ptr[$0]) }
     }
 
+    /// D-110: Sift is only watching this mailbox and triage is waiting in its queue — the second
+    /// of the two things D-49's *attention* stands for, and the layer's own test for it
+    /// (`sift-app`'s `condition_of`). Nothing failed: the changes are held until writes are
+    /// allowed, so it is said and remedied apart from a change the server would not take.
+    var holdsTriageWhileWatching: Bool { !writesEnabled && queued > 0 }
+
     static func == (a: Account, b: Account) -> Bool {
         a.name == b.name && a.writesEnabled == b.writesEnabled && a.held == b.held
             && a.condition == b.condition && a.unreachable == b.unreachable
@@ -132,8 +138,12 @@ struct AccountStatus: Equatable {
             return AccountStatus(
                 text: "Working, with less than usual", symbol: "exclamationmark.triangle",
                 tint: .systemOrange)
+        case Annunciator.attention where account.holdsTriageWhileWatching:
+            // #283: never *needs attention* without what needs it — and here nothing failed.
+            return AccountStatus(
+                text: "Needs attention \u{2014} changes held while Sift is only watching",
+                symbol: "exclamationmark.circle", tint: .systemOrange)
         case Annunciator.attention:
-            // #283: never *needs attention* without what needs it.
             return AccountStatus(
                 text: "Needs attention \u{2014} a change couldn\u{2019}t be applied",
                 symbol: "exclamationmark.circle", tint: .systemOrange)
@@ -194,6 +204,14 @@ struct AccountStatus: Equatable {
 
 /// #283: the colour of an account's sidebar dot — five standings, never the only way it is said.
 /// The status line beside it carries the words, and the dot's own accessibility label is them.
+///
+/// Which condition is which follows the status line's tint, so the dot and the words never
+/// disagree: *error* is what stops the account until the person acts (needs authentication,
+/// storage unavailable); *warning* is a fault or a stop the person is told to look at (paused
+/// by the data cap, server unreachable, access refused, degraded, attention); *paused* is a
+/// stop nothing is wrong with — the person's own pause, and offline, which is the network's and
+/// every account's rather than this one's fault (D-49); *syncing* is progress (a sync running,
+/// recovering); *healthy* is the rest.
 enum AccountStanding: Equatable {
     case healthy, syncing, warning, error, paused
 
@@ -212,10 +230,12 @@ enum AccountStanding: Equatable {
 ///
 /// Each is a path the shell already has, so none needs a new entry point: *Try Again* and *Sync
 /// Now* ask for a sync (`sift_sync_account`), *Sign In Again* is FR-2's prompt, *Resume
-/// Syncing* clears this account's pause, *Open Settings* is `app.open-settings`, and *Show Log*
-/// reveals NFR-55's diagnostic log.
+/// Syncing* clears this account's pause, *Open Settings* is `app.open-settings`, *Show Queued
+/// Changes* is `app.open-runtime-panel` — FR-34's surface, where the queue is listed and D-110
+/// puts the control that lets Sift change the mailbox — and *Show Log* reveals NFR-55's
+/// diagnostic log.
 enum AccountRemedy: Equatable {
-    case tryAgain, syncNow, signInAgain, resume, openSettings, showLog
+    case tryAgain, syncNow, signInAgain, resume, openSettings, showQueue, showLog
 
     var title: String {
         switch self {
@@ -224,6 +244,7 @@ enum AccountRemedy: Equatable {
         case .signInAgain: return "Sign In Again\u{2026}"
         case .resume: return "Resume Syncing"
         case .openSettings: return "Open Settings\u{2026}"
+        case .showQueue: return "Show Queued Changes\u{2026}"
         case .showLog: return "Show Log"
         }
     }
@@ -322,13 +343,20 @@ struct AccountDiagnosis: Equatable {
                     + "resynchronise efficiently, or this build of Sift can\u{2019}t reach the "
                     + "account at all. Some mail may arrive late. The log says which.",
                 remedy: .showLog)
+        case Annunciator.attention where account.holdsTriageWhileWatching:
+            return AccountDiagnosis(
+                standing: .warning, headline: "Changes are waiting",
+                cause: "Sift is only watching this mailbox, so the changes you make here are "
+                    + "kept in its queue and none is sent to the server. Look over what is "
+                    + "waiting, then allow Sift to change this mailbox to send them.",
+                remedy: .showQueue)
         case Annunciator.attention:
             return AccountDiagnosis(
                 standing: .warning, headline: "Needs attention",
                 cause: "A change you made couldn\u{2019}t be applied to the server, and Sift "
                     + "couldn\u{2019}t tell whether it took effect. It is held, not lost. The "
-                    + "log says which change.",
-                remedy: .showLog)
+                    + "queue says which change.",
+                remedy: .showQueue)
         default:
             return AccountDiagnosis(
                 standing: .healthy, headline: "Working normally",
