@@ -380,7 +380,11 @@ fn write_verdict(
     Ok(())
 }
 
-fn write_tags(tx: &Transaction<'_>, message: LocalId, tags: &[String]) -> Result<(), IngestError> {
+pub(super) fn write_tags(
+    tx: &Transaction<'_>,
+    message: LocalId,
+    tags: &[String],
+) -> Result<(), IngestError> {
     let key = message.to_bytes().to_vec();
     tx.execute(
         "DELETE FROM message_tag WHERE message_id = ?1",
