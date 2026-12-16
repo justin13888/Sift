@@ -114,6 +114,24 @@ otherwise when it last synced. It is told by words and a symbol, never by colour
 one sentence by the platform's screen reader. It changes only when a condition does or when a sync ends,
 so it is pushed with the condition rather than polled, and costs no wakeup of its own.
 
+**Every account's standing explains itself on demand.** Beside the words, each account carries a
+coloured mark for one of five standings — healthy, syncing, warning, error, paused — that repeats the
+words and never replaces them. Its colour follows the words' own emphasis: an error for what stops the
+account until the user acts, a warning for every other fault and for the cap's pause, which the user is
+told to look at, paused only for a stop nothing is wrong with — the user's own pause, and offline. Opening
+it, by pointer or from the keyboard, says the cause in the user's terms, when the account last synced, and
+offers the one action in Sift that serves the table's last column for that condition: sign in again;
+resume; open the settings that hold the cap; show the queue for *attention*, where the queued item is
+listed and, for an account Sift is only watching, where its changes are released; and try again for
+storage, an unreachable server and a refused one — for the last two, once the fix the cause names has
+been made outside Sift, rather than waiting for the next poll. Where the remedy is nothing, or lies
+outside Sift and the condition cannot say which of its causes applied — recovering, degraded, a sync
+under way, offline — the action is to show the log; a healthy account offers a sync now. Offline,
+though not a condition, is explained the same way. *Attention* says which of its two causes applies,
+since a change the server would not take and triage held on a watched account ask different things of
+the user. A condition is never shown without its cause — *needs attention* alone is the generic badge
+this page rejects. The explanation is drawn only while it is open, so it adds nothing to the idle cost.
+
 **What this document does not own.** The conditions below are the account-scoped set. Failures that
 belong to the process rather than to any account — a subsystem that never started — are
 [D-71](../architecture/lifecycle.md), which places them in a second scope for the reason D-49 places
