@@ -200,6 +200,8 @@ fn an_accounts_folders_cross_the_boundary_and_scope_what_takes_one() {
             delegable_accounts: 0,
             sources: SiftRows::empty(),
             failed_accounts: 0,
+            more: 0,
+            next: SiftSearchCursor::of(None),
         };
         unsafe {
             sift_search(

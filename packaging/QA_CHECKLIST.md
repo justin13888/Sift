@@ -203,6 +203,7 @@ Every intent is undone after it is checked. Do WRITE-1 before anything else in t
 | SRCH-5 | *Search This Account*, then select a folder in the sidebar and *Search This Folder* | Results narrow to that scope | FR-20 | | |
 | SRCH-6 | Select all the results of a search, mark them read, then undo | All of them change and all of them come back | FR-17 | | |
 | SRCH-7 | On a search's results on the JMAP account, select several of them, then open the *Message* menu and the *Command Palette…* (⌘K). Then select just one result | With several selected, *Delete Permanently…* is offered in neither. With one selected it is offered, as in a folder | FR-17, #311 | #294 (the list passes only one selected row to Sift, so several hits read as one and the item is offered) | |
+| SRCH-8 | Search for something more than 200 messages match, such as `before:` a date a year ago. Read the status item beside the search field, then scroll to the end of the results. Repeat with VoiceOver on (⌘F5), moving to the status item | The item reads *200+ messages*, and its detail says more match. Reaching the end of the list adds the next results below, with no message listed twice, and the count grows. VoiceOver reads the count as *the first 200 messages, and more match*. A search with fewer than 200 matches shows its exact count with no *+* | FR-19, D-79, #293 | | |
 
 ## Keyboard and accessibility
 

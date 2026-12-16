@@ -39,29 +39,8 @@ pub unsafe extern "C" fn sift_search(
     unsafe {
         guard_out(out, || {
             let query = borrowed(query, query_len)?;
-            let folder = folder_scope(account, folder)?;
             let layer = layer(app).ok_or(())?;
-            let report = {
-                let mut session = layer.session.lock().map_err(|_| ())?;
-                // The same anchor a message-list observation takes, and zero means the same
-                // thing: D-4's unified stream rather than an account nobody has. FR-20's
-                // narrowing is a scope rather than a query term — an operator would have to be
-                // parsed, spelled and translated, and the account is a fact the shell already
-                // holds.
-                let named = if account == SiftId::from_u128(0) {
-                    None
-                } else {
-                    session
-                        .app()
-                        .accounts()
-                        .find(|(_, a)| a.id.as_u128() == account.to_u128())
-                        .map(|(name, _)| name.clone())
-                };
-                session
-                    .app_mut()
-                    .search_in(query, named.as_deref(), folder, limit)
-                    .map_err(|_| ())?
-            };
+            let report = local_search(layer, query, account, folder, None, limit)?;
 
             // A fresher local half supersedes any server half still in flight: its answer was
             // to an older query, and delivering it would replace these rows with that one's.
@@ -69,14 +48,91 @@ pub unsafe extern "C" fn sift_search(
                 .search_generation
                 .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
 
-            let mut held = layer.search.lock().map_err(|_| ())?;
-            held.fill(report);
-            // SAFETY: the rows borrow from `held`, which the layer owns and replaces only on
-            // the next search — the call that also tells the shell to stop reading the
-            // previous one.
-            Ok(extend_search(held.view()))
+            hold(layer, report)
         })
     }
+}
+
+/// The next page of a search — #293.
+///
+/// Takes what [`sift_search`] took, and the `next` of the result whose page this follows,
+/// whichever half answered it. Returns the local results that come after it in the same D-79
+/// order, with their own `more` and `next`, so a shell that reaches the end of its list asks
+/// for the next page with the cursor it was last handed — and stops where `more` is zero.
+///
+/// **It supersedes nothing.** A server half still out is not cancelled, and its answer, when it
+/// arrives, is the first page again: a shell asks for the next page once the server half has
+/// answered or was never asked, and appends what this returns. The rows replace the previous
+/// search's in the layer's keeping, as every search's do, so a shell copies them out first.
+///
+/// # Safety
+/// As [`sift_search`].
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sift_search_more(
+    app: *mut SiftApp,
+    query: *const u8,
+    query_len: usize,
+    account: SiftId,
+    folder: i64,
+    after: SiftSearchCursor,
+    limit: u32,
+    out: *mut SiftSearch<'static>,
+) -> SiftStatus {
+    unsafe {
+        guard_out(out, || {
+            let query = borrowed(query, query_len)?;
+            let layer = layer(app).ok_or(())?;
+            let report = local_search(layer, query, account, folder, Some(after.cursor()), limit)?;
+            hold(layer, report)
+        })
+    }
+}
+
+/// The local half, from the top or after a cursor, with the session held for its store reads.
+fn local_search(
+    layer: &crate::layer::Layer,
+    query: &str,
+    account: SiftId,
+    folder: i64,
+    after: Option<sift_app::search::Cursor>,
+    limit: u32,
+) -> Result<sift_app::search::Report, ()> {
+    let folder = folder_scope(account, folder)?;
+    let mut session = layer.session.lock().map_err(|_| ())?;
+    // The same anchor a message-list observation takes, and zero means the same thing: D-4's
+    // unified stream rather than an account nobody has. FR-20's narrowing is a scope rather
+    // than a query term — an operator would have to be parsed, spelled and translated, and the
+    // account is a fact the shell already holds.
+    let named = if account == SiftId::from_u128(0) {
+        None
+    } else {
+        session
+            .app()
+            .accounts()
+            .find(|(_, a)| a.id.as_u128() == account.to_u128())
+            .map(|(name, _)| name.clone())
+    };
+    let app = session.app_mut();
+    match after {
+        None => app.search_in(query, named.as_deref(), folder, limit),
+        Some(after) => app.search_after(query, named.as_deref(), folder, after, limit),
+    }
+    .map_err(|_| ())
+}
+
+/// Keep `report` in the layer and hand out a view of it.
+///
+/// # Safety
+/// The view borrows from the layer's held search, which the layer replaces only on the next
+/// search — the call that also tells the shell to stop reading the previous one.
+unsafe fn hold(
+    layer: &crate::layer::Layer,
+    report: sift_app::search::Report,
+) -> Result<SiftSearch<'static>, ()> {
+    let mut held = layer.search.lock().map_err(|_| ())?;
+    held.fill(report);
+    // SAFETY: the caller's obligation.
+    Ok(unsafe { extend_search(held.view()) })
 }
 
 /// FR-21 — the server half of a search, run on the layer's worker (#49, D-19).
@@ -207,6 +263,7 @@ impl crate::layer::SearchResult {
         self.interpretation = report.interpretation.join("; ");
         self.caveats = report.caveats.join("\n");
         self.delegable = u32::try_from(report.delegable_accounts).unwrap_or(u32::MAX);
+        self.next = report.next;
         self.failed = u32::try_from(report.failed_accounts).unwrap_or(u32::MAX);
         self.sources = report
             .hits
@@ -237,6 +294,58 @@ impl crate::layer::SearchResult {
             delegable_accounts: self.delegable,
             sources: SiftRows::new(&self.sources),
             failed_accounts: self.failed,
+            more: u8::from(self.next.is_some()),
+            next: SiftSearchCursor::of(self.next),
+        }
+    }
+}
+
+/// Where the next page of a search starts — #293. A shell hands it back to
+/// [`sift_search_more`] as it was handed out, and reads nothing in it.
+///
+/// A place in D-79's merged order rather than a count of rows already shown, so mail that
+/// arrives or is archived between pages shifts neither a repeat nor a gap into the next one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(C)]
+pub struct SiftSearchCursor {
+    /// Non-zero where the next page starts after the result below; zero where it starts from
+    /// the top, because the page held no local result to start after.
+    pub placed: u8,
+    /// The field credit that result was ordered on.
+    pub weight: u8,
+    /// That result's received time, in milliseconds since the epoch.
+    pub received_millis: u64,
+    /// That result's identity.
+    pub message: SiftId,
+}
+
+impl SiftSearchCursor {
+    /// The cursor a report carries; all zero where it carries none.
+    pub(crate) fn of(next: Option<sift_app::search::Cursor>) -> Self {
+        match next.and_then(|n| n.after) {
+            Some(place) => Self {
+                placed: 1,
+                weight: place.weight,
+                received_millis: place.received_millis,
+                message: SiftId::from_u128(place.message.as_u128()),
+            },
+            None => Self {
+                placed: 0,
+                weight: 0,
+                received_millis: 0,
+                message: SiftId::from_u128(0),
+            },
+        }
+    }
+
+    /// What the application continues from.
+    fn cursor(self) -> sift_app::search::Cursor {
+        sift_app::search::Cursor {
+            after: (self.placed != 0).then(|| sift_app::search::Position {
+                weight: self.weight,
+                received_millis: self.received_millis,
+                message: sift_foundation::identity::LocalId::from_u128(self.message.to_u128()),
+            }),
         }
     }
 }
@@ -274,6 +383,13 @@ pub struct SiftSearch<'a> {
     /// [`sift_search`]. Non-zero is the shell's cue to offer asking again: the caveats say
     /// which, and why, and this says that asking again is worth offering.
     pub failed_accounts: u32,
+    /// Non-zero where more local matches exist past these rows (#293). A shell shows the count
+    /// as incomplete — "200 messages" read as all of them is the mistake — and asks
+    /// [`sift_search_more`] for the next page when the list reaches its end.
+    pub more: u8,
+    /// Where the next page starts, for [`sift_search_more`]. Meaningful only where `more` is
+    /// non-zero.
+    pub next: SiftSearchCursor,
 }
 
 /// An operator whose value is any text — a name, an address, a word.

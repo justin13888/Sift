@@ -298,6 +298,8 @@ pub(crate) struct SearchResult {
     pub(crate) caveats: String,
     pub(crate) delegable: u32,
     pub(crate) failed: u32,
+    /// Where the next page starts, where more local matches exist (#293).
+    pub(crate) next: Option<sift_app::search::Cursor>,
 }
 
 /// One authorization in progress. Empty means none.

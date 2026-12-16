@@ -558,11 +558,123 @@ fn a_keystroke_reads_no_more_rows_than_it_can_show() {
     }
     let account = app.account("work").unwrap();
     for query in ["is:unread", "r", "report", "\"report\"", "from:someone"] {
-        let rows = matching(account, &Query::parse(query), 20, None, None).unwrap();
+        let rows = matching(account, &Query::parse(query), 20, None, None, None).unwrap();
         assert_eq!(rows.len(), 20, "{query} read {} rows", rows.len());
     }
 }
 
+#[test]
+fn a_cut_page_says_more_exist_and_a_complete_one_does_not() {
+    // #293: 200 results of 250 and 200 of 200 must not read the same.
+    let mut app = one_account();
+    for n in 0..250 {
+        put(
+            &mut app,
+            "work",
+            &Mail {
+                subject: "Report",
+                received: n,
+                ..Mail::default()
+            },
+        );
+    }
+    for query in ["report", "from:someone"] {
+        let cut = app.search(query, None, 200).unwrap();
+        assert_eq!(cut.hits.len(), 200, "{query}");
+        assert!(cut.next.is_some(), "{query} at 250 of 200");
+        assert!(
+            app.search(query, None, 250).unwrap().next.is_none(),
+            "{query} at 250"
+        );
+        let first = cut.next.unwrap();
+        let rest = app.search_after(query, None, None, first, 200).unwrap();
+        assert_eq!(rest.hits.len(), 50, "{query}");
+        assert!(rest.next.is_none(), "{query}");
+    }
+}
+
+#[test]
+fn fewer_matches_than_the_limit_is_a_complete_answer() {
+    let mut app = one_account();
+    for n in 0..150 {
+        put(
+            &mut app,
+            "work",
+            &Mail {
+                subject: "Report",
+                received: n,
+                ..Mail::default()
+            },
+        );
+    }
+    let report = app.search("report", None, 200).unwrap();
+    assert_eq!(report.hits.len(), 150);
+    assert!(report.next.is_none());
+}
+
+/// Every page of `query` at `limit`, followed to its end.
+fn paged(app: &mut App, query: &str, limit: u32) -> Vec<LocalId> {
+    let mut report = app.search(query, None, limit).unwrap();
+    let mut all: Vec<LocalId> = report.hits.iter().map(|h| h.row.id).collect();
+    while let Some(next) = report.next {
+        report = app.search_after(query, None, None, next, limit).unwrap();
+        assert!(!report.hits.is_empty(), "a page said more and found none");
+        all.extend(report.hits.iter().map(|h| h.row.id));
+    }
+    all
+}
+
+#[test]
+fn pages_across_accounts_continue_the_merged_order_without_gaps_or_repeats() {
+    // #293 under D-79: the next page is the same merged order, picked up where the last one
+    // stopped — in both orders, received time alone and the field credit.
+    let mut app = one_account();
+    app.add_account("home", "rich").unwrap();
+    for n in 0..37u64 {
+        let account = if n % 3 == 0 { "home" } else { "work" };
+        // Some share a received time, so the order's last tiebreak is exercised across pages.
+        let received = n / 2;
+        let mail = match n % 4 {
+            0 => Mail {
+                subject: "Your invoice",
+                received,
+                ..Mail::default()
+            },
+            1 => Mail {
+                sender: "invoices@example.test",
+                received,
+                ..Mail::default()
+            },
+            2 => Mail {
+                sender: "invoices@example.test",
+                subject: "invoice",
+                received,
+                ..Mail::default()
+            },
+            _ => Mail {
+                recipients: "invoice@example.test",
+                received,
+                ..Mail::default()
+            },
+        };
+        put(&mut app, account, &mail);
+    }
+    for query in ["invoice", "from:someone", "from:invoices"] {
+        let whole: Vec<LocalId> = app
+            .search(query, None, 1_000)
+            .unwrap()
+            .hits
+            .iter()
+            .map(|h| h.row.id)
+            .collect();
+        assert!(!whole.is_empty(), "{query}");
+        for limit in [1, 4, 7] {
+            assert_eq!(paged(&mut app, query, limit), whole, "{query} by {limit}");
+        }
+    }
+}
+
 mod memory;
+mod paging;
 mod reconcile;
 mod server;

@@ -64,6 +64,8 @@ fn the_reported_network_decides_the_tier_and_offline_skips_the_server_half() {
         delegable_accounts: 0,
         sources: SiftRows::empty(),
         failed_accounts: 0,
+        more: 0,
+        next: SiftSearchCursor::of(None),
     };
     assert_eq!(
         unsafe {

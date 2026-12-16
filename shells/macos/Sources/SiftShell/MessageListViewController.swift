@@ -87,6 +87,8 @@ final class MessageListViewController: NSViewController {
         searching = true
         openThread = nil
         base = Self.copy(found)
+        nextPage = found.more != 0 ? found.next : nil
+        pagingFailed = false
         rebuild()
         table.reloadData()
         let interpretation = SiftText.string(found.interpretation)
@@ -117,6 +119,7 @@ final class MessageListViewController: NSViewController {
                     me.serverAnswered(
                         generation: generation,
                         rows: status == Ok ? MessageListViewController.copy(result) : nil,
+                        next: result.more != 0 ? result.next : nil,
                         interpretation: SiftText.string(result.interpretation),
                         caveats: SiftText.string(result.caveats),
                         failed: result.failed_accounts)
@@ -150,6 +153,8 @@ final class MessageListViewController: NSViewController {
         let query: String
         /// Results drawn — `base`, not `rows`: an open thread's members are not results.
         let count: Int
+        /// More local matches exist past `count` (#293), so the count is not all of them.
+        var more = false
         /// How each term was read, joined by `; `.
         let interpretation: String
         /// What the search could not answer, one per line.
@@ -175,10 +180,74 @@ final class MessageListViewController: NSViewController {
         var asking = false
         if case .asking = server { asking = true }
         updateEmptyState(query: last.query, asking: asking)
-        onSearchReport?(
-            SearchOutcome(
-                query: last.query, count: base.count, interpretation: interpretation,
-                caveats: caveats, server: server, localFailed: false))
+        var outcome = SearchOutcome(
+            query: last.query, count: base.count, interpretation: interpretation,
+            caveats: caveats, server: server, localFailed: false)
+        outcome.more = nextPage != nil
+        lastReport = (interpretation, caveats, server)
+        onSearchReport?(outcome)
+    }
+
+    /// What the last report said beside the rows, so a next page reports the same words with
+    /// its new count.
+    private var lastReport: (String, String, SearchOutcome.Server)?
+
+    // MARK: - The next page (#293)
+
+    /// Where the next page of results starts, while more local matches exist past `base`.
+    private var nextPage: SiftSearchCursor?
+    /// A next page was asked for and not yet run: reaching the end asks once, not once per
+    /// redraw of the last row.
+    private var pageRequested = false
+    /// The layer refused a next page. Not asked again by scrolling, which would ask on every
+    /// redraw of the last row; the next search starts over, and the count stays incomplete.
+    private var pagingFailed = false
+
+    /// The list reached its last row: ask for the next page on the next turn of the loop,
+    /// never from inside the table's own drawing.
+    ///
+    /// Not while the server half is out. Its answer is the first page again, merged, and it
+    /// replaces the list; the next page is asked for after it, with the cursor it carries.
+    private func requestNextPage() {
+        guard searching, nextPage != nil, pendingServer == nil, !pageRequested, !pagingFailed
+        else { return }
+        pageRequested = true
+        DispatchQueue.main.async { [weak self] in self?.loadNextPage() }
+    }
+
+    /// Ask for the next page when the last row is already on screen, for a path that changes
+    /// what may be asked without redrawing the rows.
+    private func requestNextPageIfAtEnd() {
+        guard !rows.isEmpty else { return }
+        let visible = table.rows(in: table.visibleRect)
+        if visible.length > 0, NSMaxRange(visible) >= rows.count { requestNextPage() }
+    }
+
+    /// Append the next page in the same D-79 order. A row already drawn is not drawn twice.
+    private func loadNextPage() {
+        pageRequested = false
+        guard searching, pendingServer == nil, let app, let last = lastSearch,
+            let after = nextPage
+        else { return }
+        var found = SiftSearch()
+        let ok = SiftText.withBytes(last.query) { ptr, len in
+            sift_search_more(
+                UnsafeMutablePointer(app), ptr, len, last.account, last.folder, after,
+                Self.searchLimit, &found) == Ok
+        }
+        guard ok else {
+            pagingFailed = true
+            return
+        }
+        let held = Set(base.map(\.id.key))
+        let page = Self.copy(found).filter { !held.contains($0.id.key) }
+        nextPage = found.more != 0 ? found.next : nil
+        let previous = selectedRow()
+        base += page
+        rebuild()
+        table.reloadData()
+        restore(previous)
+        if let said = lastReport { report(said.0, said.1, said.2) }
     }
 
     /// How many results either half shows.
@@ -202,8 +271,8 @@ final class MessageListViewController: NSViewController {
     /// The server half arrived. It is the whole result — the local rows merged with what the
     /// providers found — so it replaces the list rather than adding to it.
     private func serverAnswered(
-        generation: UInt64, rows answered: [MessageRow]?, interpretation: String,
-        caveats: String, failed: UInt32
+        generation: UInt64, rows answered: [MessageRow]?, next: SiftSearchCursor?,
+        interpretation: String, caveats: String, failed: UInt32
     ) {
         guard searching, pendingServer == generation else { return }
         pendingServer = nil
@@ -211,10 +280,14 @@ final class MessageListViewController: NSViewController {
             // The store refused. The local rows are still right; the report says the rest is
             // missing and offers to ask again.
             report(interpretation, "", .couldNotAsk)
+            // Nothing is redrawn on this path, so a last row already on screen — whose drawing
+            // asked while the server was out, and was turned away — would never ask again.
+            requestNextPageIfAtEnd()
             return
         }
         let previous = selection
         base = answered
+        nextPage = next
         rebuild()
         table.reloadData()
         restore(previous)
@@ -261,6 +334,8 @@ final class MessageListViewController: NSViewController {
         cancelServerSearch()
         searching = false
         lastSearch = nil
+        lastReport = nil
+        nextPage = nil
         openThread = nil
         base = []
         rebuild()
@@ -597,6 +672,8 @@ extension MessageListViewController: NSTableViewDataSource, NSTableViewDelegate 
             tableView.makeView(withIdentifier: identifier, owner: self) as? MessageRowView
             ?? MessageRowView(identifier: identifier)
         cell.show(rows[row])
+        // The end of a search's results is where the next page is asked for (#293).
+        if searching, row == rows.count - 1 { requestNextPage() }
         return cell
     }
 

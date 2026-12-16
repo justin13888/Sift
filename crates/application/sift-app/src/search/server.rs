@@ -100,7 +100,7 @@ impl App {
             })
             .ok_or(UNREACHABLE)??;
         let (mut owner, mut candidates) = lock
-            .with(|app| app.local_candidates(&names, &query, folder, limit))
+            .with(|app| app.local_candidates(&names, &query, folder, None, limit))
             .ok_or(UNREACHABLE)??;
         let local: BTreeSet<u128> = candidates.iter().map(|c| c.message).collect();
 
@@ -463,12 +463,12 @@ fn label(
     };
     let account: &OpenAccount = account;
     let count = u32::try_from(found.len()).unwrap_or(u32::MAX);
-    let passing: Vec<LocalId> = matching(account, local_only, count, Some(found), folder)?
+    let passing: Vec<LocalId> = matching(account, local_only, count, Some(found), folder, None)?
         .into_iter()
         .map(|(id, _)| id)
         .filter(|id| !local.contains(&id.as_u128()))
         .collect();
-    let also_local = matching(account, query, count, Some(&passing), folder)?;
+    let also_local = matching(account, query, count, Some(&passing), folder, None)?;
     let also: BTreeSet<u128> = also_local.iter().map(|(id, _)| id.as_u128()).collect();
     let server_only: Vec<LocalId> = passing
         .iter()
