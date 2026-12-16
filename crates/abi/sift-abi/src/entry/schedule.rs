@@ -27,7 +27,7 @@ pub unsafe extern "C" fn sift_action_available(
     }
 }
 
-/// D-99's selection, set from the shell.
+/// D-99's selection, set from the shell, in a folder's list rather than a search's.
 ///
 /// Keyed on **identity**, never on index: a row that moves under a selection is the same
 /// message, and a selection that followed the index would silently retarget the gesture.
@@ -39,6 +39,37 @@ pub unsafe extern "C" fn sift_select(
     app: *mut SiftApp,
     ids: *const SiftId,
     count: usize,
+) -> SiftStatus {
+    unsafe { select(app, ids, count, false) }
+}
+
+/// [`sift_select`] for rows picked in a list of **search results** — FR-17 (#294).
+///
+/// Whether a selection was made over search results is the shell's fact, since only the shell
+/// knows what its list is showing; it travels with the selection so permanent delete is
+/// absent over several hits, whatever the accounts declare. [`sift_select_every_hit`] selects
+/// all of a query's hits rather than the rows picked.
+///
+/// # Safety
+/// As [`sift_select`].
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sift_select_hits(
+    app: *mut SiftApp,
+    ids: *const SiftId,
+    count: usize,
+) -> SiftStatus {
+    unsafe { select(app, ids, count, true) }
+}
+
+/// The selection, and whether it was made over search results.
+///
+/// # Safety
+/// As [`sift_select`].
+unsafe fn select(
+    app: *mut SiftApp,
+    ids: *const SiftId,
+    count: usize,
+    from_search: bool,
 ) -> SiftStatus {
     guard(|| {
         if ids.is_null() && count > 0 {
@@ -53,10 +84,12 @@ pub unsafe extern "C" fn sift_select(
         // SAFETY: the caller's obligation.
         let layer = (unsafe { layer(app) }).ok_or(())?;
         let mut session = layer.session.lock().map_err(|_| ())?;
-        session.app_mut().selection = selected
+        let app = session.app_mut();
+        app.selection = selected
             .iter()
             .map(|id| sift_foundation::identity::LocalId::from_u128(id.to_u128()))
             .collect();
+        app.selection_from_search = from_search;
         Ok(())
     })
 }

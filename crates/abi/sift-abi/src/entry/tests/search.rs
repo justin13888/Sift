@@ -577,3 +577,164 @@ fn a_cut_search_says_more_exist_and_the_next_pages_finish_it() {
     assert_eq!(paged, whole);
     let _ = unsafe { sift_shutdown(app) };
 }
+
+fn available(app: *mut SiftApp, id: &str) -> u8 {
+    let mut available = u8::MAX;
+    assert_eq!(
+        unsafe { sift_action_available(app, id.as_ptr(), id.len(), &raw mut available) },
+        SiftStatus::Ok
+    );
+    available
+}
+
+fn select_every_hit(app: *mut SiftApp, query: &str, account: SiftId) -> Result<u32, SiftStatus> {
+    let mut count = u32::MAX;
+    match unsafe {
+        sift_select_every_hit(
+            app,
+            query.as_ptr(),
+            query.len(),
+            account,
+            0,
+            core::ptr::null(),
+            0,
+            &raw mut count,
+        )
+    } {
+        SiftStatus::Ok => Ok(count),
+        failed => Err(failed),
+    }
+}
+
+/// FR-17 over search results (#294): Select All is every hit, permanent delete is absent over
+/// it, and one gesture and one undo cover all of it.
+#[test]
+fn every_hit_is_selected_acted_on_and_undone_as_one_gesture() {
+    let app = start(run_inline, ignored_root());
+    let _ = hostile_message(app);
+    let query = "before:2999-01-01";
+    let mut found = SiftSearch {
+        rows: SiftRows::empty(),
+        interpretation: SiftStr::null(),
+        caveats: SiftStr::null(),
+        delegable_accounts: 0,
+        sources: SiftRows::empty(),
+        failed_accounts: 0,
+        more: 0,
+        next: SiftSearchCursor::of(None),
+    };
+    // A page of one, so every hit is more than the shell has drawn.
+    let status = unsafe {
+        sift_search(
+            app,
+            query.as_ptr(),
+            query.len(),
+            SiftId::from_u128(0),
+            0,
+            1,
+            &raw mut found,
+        )
+    };
+    assert_eq!(status, SiftStatus::Ok);
+    assert_eq!(found.more, 1, "the corpus has too few messages to page");
+    // SAFETY: the rows are the layer's until the next search.
+    let first: Vec<SiftId> = unsafe { found.rows.as_slice() }
+        .iter()
+        .map(|r| r.id)
+        .collect();
+
+    // Whether the selection was made over search results crosses with it: that is what the
+    // presentation layer withholds permanent delete from several hits on.
+    let from_search = || {
+        // SAFETY: `app` is the live layer this test started.
+        let layer = unsafe { layer(app) }.expect("a layer");
+        layer
+            .session
+            .lock()
+            .expect("session")
+            .app()
+            .selection_from_search
+    };
+    let every = select_every_hit(app, query, SiftId::from_u128(0)).expect("selected");
+    assert!(every > 1, "{every}");
+    assert!(from_search(), "every hit was not marked as search results");
+    assert_eq!(available(app, "message.permanently-delete"), 0);
+    assert_eq!(available(app, "message.archive"), 1);
+    assert_eq!(
+        unsafe { sift_select(app, first.as_ptr(), first.len()) },
+        SiftStatus::Ok
+    );
+    assert!(
+        !from_search(),
+        "a folder's selection read as search results"
+    );
+    assert_eq!(
+        unsafe { sift_select_hits(app, first.as_ptr(), first.len()) },
+        SiftStatus::Ok
+    );
+    assert!(
+        from_search(),
+        "picked hits were not marked as search results"
+    );
+
+    assert_eq!(
+        select_every_hit(app, query, SiftId::from_u128(0)),
+        Ok(every)
+    );
+    let mut gesture = SiftGesture {
+        mutated: 0,
+        enqueued: 0,
+        skipped: 0,
+        optimistic: 0,
+    };
+    let id = "message.archive";
+    let status = unsafe {
+        sift_invoke_action(
+            app,
+            id.as_ptr(),
+            id.len(),
+            core::ptr::null(),
+            0,
+            0,
+            &raw mut gesture,
+        )
+    };
+    assert_eq!(status, SiftStatus::Ok);
+    assert_eq!(gesture.enqueued, every, "not every hit was archived");
+    let mut record = SiftUndoable {
+        messages: 0,
+        timed: 0,
+        remaining_millis: 0,
+        intent: SiftStr::new(""),
+        junk_reporting: SiftJunkReporting(u32::MAX),
+    };
+    assert_eq!(
+        unsafe { sift_undoable(app, &raw mut record) },
+        SiftStatus::Ok
+    );
+    assert_eq!(record.messages, every, "the undo is not the whole gesture");
+    // Archived, so nothing is a hit any more.
+    assert_eq!(select_every_hit(app, query, SiftId::from_u128(0)), Ok(0));
+
+    let mut reversal = SiftGesture {
+        mutated: 0,
+        enqueued: 0,
+        skipped: 0,
+        optimistic: 0,
+    };
+    assert_eq!(
+        unsafe { sift_undo_last(app, &raw mut reversal) },
+        SiftStatus::Ok
+    );
+    assert_eq!(
+        reversal.enqueued, every,
+        "one undo did not restore every hit"
+    );
+
+    // An account the installation does not hold is refused, not read as every account.
+    assert_eq!(
+        select_every_hit(app, query, SiftId::from_u128(u128::MAX)),
+        Err(SiftStatus::Failed)
+    );
+    let _ = unsafe { sift_shutdown(app) };
+}
