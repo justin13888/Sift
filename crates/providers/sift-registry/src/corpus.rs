@@ -103,6 +103,14 @@ fn gmail_over(tagged: bool) -> Replay {
         &wire::search_target("\"quokka\"", 50),
         br#"{"messages":[{"id":"m5","threadId":"t5"},{"id":"m2","threadId":"t1"}],"resultSizeEstimate":2}"#,
     );
+    // And for a word only the newsletter, which is in its inbox tab, holds. A search is what
+    // records every location a message is in, in the order the provider lists them, so a search before the
+    // walk is how the newsletter comes to be held in its tab as well as the inbox (#315).
+    r.on(
+        "GET",
+        &wire::search_target("\"pelican\"", 50),
+        br#"{"messages":[{"id":"m3","threadId":"t2"}],"resultSizeEstimate":1}"#,
+    );
     // And for attachment presence, which sync does not record: m1 (held, never opened) and the
     // archived m5 both carry one.
     r.on(
