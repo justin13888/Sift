@@ -70,7 +70,7 @@ mod report;
 mod server;
 
 use matching::{matching, seen_as_asked};
-use report::{Coverage, caveats, describe, presence_known};
+use report::{Coverage, caveats, describe, presence_known, rebuilding};
 use server::Plan;
 
 /// A server search's loan of one account: whose, its adapter, and the hits it is owed.
@@ -127,6 +127,13 @@ pub struct Report {
     /// the search itself: asking again may succeed, where an account that was held back by
     /// the network policy or a pause will be held back again.
     pub failed_accounts: usize,
+    /// How many accounts in scope have a full-text index built by another reading of text,
+    /// rebuilding from its own stored text on the next wheel fire (D-80).
+    ///
+    /// Until then their index is asked questions it was not written to answer, and a match
+    /// that exists may be missed — so a search says so rather than returning a quietly partial
+    /// answer. Its caveat is under every query with a text term.
+    pub rebuilding_accounts: usize,
 }
 
 impl App {
@@ -188,7 +195,21 @@ impl App {
         report.caveats = caveats(&query, coverage);
         report.caveats.extend(notes);
         report.delegable_accounts = delegable;
+        self.note_rebuilding(&names, &query, &mut report);
         Ok(report)
+    }
+
+    /// [`Report::rebuilding_accounts`] for the accounts in scope, and its caveat where the
+    /// query asks the index anything.
+    fn note_rebuilding(&self, names: &[String], query: &Query, report: &mut Report) {
+        report.rebuilding_accounts = names
+            .iter()
+            .filter_map(|name| self.accounts.get(name))
+            .filter(|a| self.index_stale(a.id))
+            .count();
+        report
+            .caveats
+            .extend(rebuilding(query, report.rebuilding_accounts));
     }
 
     /// The accounts a search covers: the one named, or every one.
@@ -309,6 +330,7 @@ impl App {
             caveats: Vec::new(),
             delegable_accounts: 0,
             failed_accounts: 0,
+            rebuilding_accounts: 0,
         })
     }
 }

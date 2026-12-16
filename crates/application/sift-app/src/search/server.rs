@@ -192,6 +192,8 @@ impl App {
         report.caveats.extend(notes);
         report.delegable_accounts = 0;
         report.failed_accounts = failed;
+        lock.with(|app| app.note_rebuilding(&names, &query, &mut report))
+            .ok_or(UNREACHABLE)?;
         Ok(report)
     }
 
