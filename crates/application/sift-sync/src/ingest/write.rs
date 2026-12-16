@@ -25,19 +25,88 @@ pub fn ingest_found(
     ids: &LocalIdGenerator,
 ) -> Result<Vec<(RemoteMessageId, LocalId)>, IngestError> {
     let tx = store.transaction()?;
+    let found = found_within(&tx, envelopes, ids)?;
+    tx.commit()?;
+    Ok(found)
+}
+
+/// Every message held in no location, by remote identifier, in identity order — D-129's
+/// re-check reads this.
+///
+/// Two kinds of row are here: a server-search hit in no folder this account enumerates —
+/// every archived Gmail message is one, because it carries no location label and so no delta
+/// ever names it — and a message of a folder D-83 retired. Nothing else removes either. A
+/// departure [`MoveWindow`] holds has no remote identifier and is [`settle_moves`]'s, so it is
+/// not listed.
+///
+/// # Errors
+/// See [`IngestError`].
+pub fn locationless(store: &Connection) -> Result<Vec<RemoteMessageId>, IngestError> {
+    let mut stmt = store.prepare(
+        "SELECT m.remote_id FROM message m
+         WHERE m.remote_id IS NOT NULL
+           AND NOT EXISTS (SELECT 1 FROM message_location l WHERE l.message_id = m.id)
+         ORDER BY m.id",
+    )?;
+    let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
+    Ok(rows
+        .map(|r| r.map(RemoteMessageId))
+        .collect::<Result<_, _>>()?)
+}
+
+/// Settle one batch of D-129's re-check: `asked` is what the provider was asked for, and
+/// `answered` the envelopes its successful answer carried.
+///
+/// What it answered is refreshed exactly as a search refreshes it, so one that now names a
+/// folder this account knows lands there. What it did not answer is deleted — and its
+/// full-text entries with it, by the store's own delete trigger, so local search stops finding
+/// it too. A row that gained a location since it was listed, because a delta reached it in the
+/// meantime, is the delta's and is not deleted. One transaction. Returns how many were deleted.
+///
+/// # Errors
+/// See [`IngestError`].
+pub fn reconcile_locationless(
+    store: &mut Connection,
+    asked: &[RemoteMessageId],
+    answered: &[Envelope],
+    ids: &LocalIdGenerator,
+) -> Result<usize, IngestError> {
+    let tx = store.transaction()?;
+    found_within(&tx, answered, ids)?;
+    let mut removed = 0;
+    for remote in asked {
+        if answered.iter().any(|e| e.id == *remote) {
+            continue;
+        }
+        removed += tx.execute(
+            "DELETE FROM message WHERE remote_id = ?1
+               AND NOT EXISTS (SELECT 1 FROM message_location l WHERE l.message_id = message.id)",
+            params![remote.0],
+        )?;
+    }
+    tx.commit()?;
+    Ok(removed)
+}
+
+/// [`ingest_found`]'s rows, written inside a transaction the caller commits.
+fn found_within(
+    tx: &Transaction<'_>,
+    envelopes: &[Envelope],
+    ids: &LocalIdGenerator,
+) -> Result<Vec<(RemoteMessageId, LocalId)>, IngestError> {
     let mut found = Vec::with_capacity(envelopes.len());
     for envelope in envelopes {
         let folders: Vec<i64> = envelope
             .folders
             .iter()
-            .filter_map(|remote| folder_local_id(&tx, remote).ok())
+            .filter_map(|remote| folder_local_id(tx, remote).ok())
             .collect();
         let (first, rest) = match folders.split_first() {
             Some((first, rest)) => (Some(*first), rest),
             None => (None, &[][..]),
         };
         let local = match upsert(
-            &tx,
+            tx,
             first,
             &envelope.id,
             Some(envelope),
@@ -64,7 +133,6 @@ pub fn ingest_found(
         }
         found.push((envelope.id.clone(), local));
     }
-    tx.commit()?;
     Ok(found)
 }
 
