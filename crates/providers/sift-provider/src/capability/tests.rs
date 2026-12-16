@@ -30,6 +30,7 @@ mod declared {
             request_budget: Magnitude::Unknown,
             snippet_source: SnippetSource::ProviderSupplied,
             authentication_verdict: AuthenticationVerdict::WithEnvelope,
+            attachment_presence: AttachmentPresence::WithEnvelope,
             unrecognised: Vec::new(),
         }
     }
@@ -57,6 +58,7 @@ mod declared {
             request_budget: Magnitude::Unknown,
             snippet_source: SnippetSource::ProviderSupplied,
             authentication_verdict: AuthenticationVerdict::PerMessage,
+            attachment_presence: AttachmentPresence::WithBody,
             unrecognised: Vec::new(),
         }
     }
@@ -82,6 +84,7 @@ mod declared {
             request_budget: Magnitude::Unknown,
             snippet_source: SnippetSource::ProviderSupplied,
             authentication_verdict: AuthenticationVerdict::WithEnvelope,
+            attachment_presence: AttachmentPresence::WithBody,
             unrecognised: Vec::new(),
         }
     }
@@ -110,6 +113,7 @@ mod declared {
             request_budget: Magnitude::Unknown,
             snippet_source: SnippetSource::ClientDerived,
             authentication_verdict: AuthenticationVerdict::None,
+            attachment_presence: AttachmentPresence::WithBody,
             unrecognised: Vec::new(),
         }
     }

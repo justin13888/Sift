@@ -152,11 +152,22 @@ fn mail(r: &mut Replay) {
     for fixture in [WALK, CHANGES_ARRIVAL, CHANGES_QUIET, STRUCTURE] {
         recorded(r, fixture);
     }
-    for (fixture, ids) in [
-        (ENVELOPES, &["eaaaaab", "eaaaaac", "maaaaad"][..]),
-        (ENVELOPES_ARRIVAL, &[ARRIVAL][..]),
+    // The third is the mail held once the delta has settled, asked for again by an account
+    // that begins recording attachment presence with it already held (#288): the walk's and
+    // the arrival's envelopes, as one answer.
+    let arrival = parsed(ENVELOPES_ARRIVAL);
+    let mut held = parsed(ENVELOPES);
+    if let (Some(list), Some(arrived)) = (
+        held["response"]["methodResponses"][0][1]["list"].as_array_mut(),
+        arrival["response"]["methodResponses"][0][1]["list"].as_array(),
+    ) {
+        list.extend(arrived.iter().cloned());
+    }
+    for (mut fixture, ids) in [
+        (parsed(ENVELOPES), &["eaaaaab", "eaaaaac", "maaaaad"][..]),
+        (arrival, &[ARRIVAL][..]),
+        (held, &["eaaaaab", "maaaaad", ARRIVAL][..]),
     ] {
-        let mut fixture = parsed(fixture);
         fixture["request"]["methodCalls"][0][1]["ids"] = json!(ids);
         if let Some(list) = fixture["response"]["methodResponses"][0][1]["list"].as_array_mut() {
             list.retain(|envelope| envelope["id"].as_str().is_some_and(|id| ids.contains(&id)));

@@ -23,9 +23,9 @@
 //!   [`Magnitude::Unknown`], which plans at the conservative value.
 
 use crate::capability::{
-    ArchiveSemantics, AuthenticationVerdict, Capabilities, DeltaMechanism, IdStability,
-    JunkReporting, LocationCardinality, Magnitude, MagnitudeSource, PushMechanism, ServerSearch,
-    SnippetSource, TagSupport, ThreadOperations, TrashSemantics, Unrecognised,
+    ArchiveSemantics, AttachmentPresence, AuthenticationVerdict, Capabilities, DeltaMechanism,
+    IdStability, JunkReporting, LocationCardinality, Magnitude, MagnitudeSource, PushMechanism,
+    ServerSearch, SnippetSource, TagSupport, ThreadOperations, TrashSemantics, Unrecognised,
 };
 
 /// The first line of a stored set, and its version.
@@ -141,6 +141,13 @@ impl Spelled for AuthenticationVerdict {
     ];
 }
 
+impl Spelled for AttachmentPresence {
+    const SPELLINGS: &'static [(Self, &'static str)] = &[
+        (Self::WithEnvelope, "with-envelope"),
+        (Self::WithBody, "with-body"),
+    ];
+}
+
 impl Spelled for MagnitudeSource {
     const SPELLINGS: &'static [(Self, &'static str)] = &[
         (Self::Published, "published"),
@@ -234,6 +241,7 @@ impl Capabilities {
             request_budget: Magnitude::Unknown,
             snippet_source: SnippetSource::None,
             authentication_verdict: AuthenticationVerdict::None,
+            attachment_presence: AttachmentPresence::WithBody,
             unrecognised: Vec::new(),
         }
     }
@@ -269,7 +277,8 @@ impl Capabilities {
              max_mutation_batch_size={}\n\
              request_budget={}\n\
              snippet_source={}\n\
-             authentication_verdict={}\n",
+             authentication_verdict={}\n\
+             attachment_presence={}\n",
             self.location_cardinality.spelling(),
             self.tag_support.spelling(),
             self.archive.spelling(),
@@ -286,6 +295,7 @@ impl Capabilities {
             magnitude(self.request_budget),
             self.snippet_source.spelling(),
             self.authentication_verdict.spelling(),
+            self.attachment_presence.spelling(),
         );
         for Unrecognised { row, value } in &self.unrecognised {
             if row.contains(['=', '\n']) || value.contains('\n') {
@@ -355,6 +365,7 @@ impl Capabilities {
                     .is_some(),
                 "snippet_source" => set(&mut caps.snippet_source, value),
                 "authentication_verdict" => set(&mut caps.authentication_verdict, value),
+                "attachment_presence" => set(&mut caps.attachment_presence, value),
                 _ => false,
             };
             if !known {
@@ -402,6 +413,7 @@ mod tests {
             },
             snippet_source: SnippetSource::ClientDerived,
             authentication_verdict: AuthenticationVerdict::WithEnvelope,
+            attachment_presence: AttachmentPresence::WithEnvelope,
             unrecognised: vec![Unrecognised {
                 row: "from_a_later_build".into(),
                 value: "yes=really".into(),
@@ -436,6 +448,7 @@ mod tests {
         distinct::<IdStability>();
         distinct::<SnippetSource>();
         distinct::<AuthenticationVerdict>();
+        distinct::<AttachmentPresence>();
         distinct::<MagnitudeSource>();
     }
 
@@ -457,6 +470,7 @@ mod tests {
         assert!(!caps.permanent_delete);
         assert!(!caps.server_search.offered());
         assert!(!caps.reads_verdict_per_message());
+        assert!(!caps.records_attachments_at_ingest());
         assert!(!caps.identifier_survives_a_move());
         assert_eq!(caps.fetch_batch_size(), Capabilities::CONSERVATIVE_BATCH);
         assert_eq!(caps.mutation_batch_size(), Capabilities::CONSERVATIVE_BATCH);

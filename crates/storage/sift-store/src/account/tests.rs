@@ -468,7 +468,10 @@ fn a_version_four_account_gains_a_body_cache_that_goes_with_its_messages() {
         insert(&store, 1, "old", "Kept across the step", "");
     }
     let a = Account::open(&p, AccountId::from_u128(1)).expect("migrate");
-    assert_eq!(schema::version_of(&a.store).expect("version"), 5);
+    assert_eq!(
+        schema::version_of(&a.store).expect("version"),
+        schema::CURRENT_VERSION
+    );
     a.store
         .execute(
             "INSERT INTO body_cache (message_id, bytes, stored_millis, opened_millis,
@@ -485,6 +488,42 @@ fn a_version_four_account_gains_a_body_cache_that_goes_with_its_messages() {
         .query_row("SELECT count(*) FROM body_cache", [], |r| r.get(0))
         .expect("count");
     assert_eq!(left, 0, "a body outlived its message");
+}
+
+#[test]
+fn a_version_five_account_owes_no_attachment_backfill_until_it_is_told_to() {
+    // #288: the step to version 6 keeps the account row and its mail, and adds the debt as
+    // nothing owed — whether one is owed is decided when the account first declares it records
+    // presence at ingest, which a migration cannot know.
+    let s = Scratch::new("v5-to-backfill");
+    let p = s.paths();
+    {
+        let store = Connection::open(&p.store).expect("store");
+        let journal = Connection::open(&p.journal).expect("journal");
+        schema::create(&store, STORE_SCHEMA_V1, 1).expect("v1 store");
+        schema::create(&journal, JOURNAL_SCHEMA_V1, 1).expect("v1 journal");
+        crate::text::register(&store).expect("tokenizer");
+        schema::migrate_to(&store, &journal, 1, 5).expect("v5");
+        store
+            .execute(
+                "INSERT INTO account (id, ordinal, display_name, capabilities)
+                 VALUES (X'01', 1, 'mail', X'')",
+                [],
+            )
+            .expect("account row");
+        insert(&store, 1, "old", "Kept across the step", "");
+    }
+    let a = Account::open(&p, AccountId::from_u128(1)).expect("migrate");
+    let (owed, held): (Option<Vec<u8>>, i64) = a
+        .store
+        .query_row(
+            "SELECT attachment_backfill, (SELECT count(*) FROM message) FROM account",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .expect("the account row");
+    assert_eq!(owed, None);
+    assert_eq!(held, 1);
 }
 
 #[test]

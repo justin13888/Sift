@@ -41,9 +41,9 @@ pub mod wire;
 pub use adapter::{Gmail, GmailError};
 
 use sift_provider::capability::{
-    ArchiveSemantics, AuthenticationVerdict, Capabilities, DeltaMechanism, IdStability,
-    JunkReporting, LocationCardinality, Magnitude, MagnitudeSource, PushMechanism, ServerSearch,
-    SnippetSource, TagSupport, ThreadOperations, TrashSemantics,
+    ArchiveSemantics, AttachmentPresence, AuthenticationVerdict, Capabilities, DeltaMechanism,
+    IdStability, JunkReporting, LocationCardinality, Magnitude, MagnitudeSource, PushMechanism,
+    ServerSearch, SnippetSource, TagSupport, ThreadOperations, TrashSemantics,
 };
 
 /// What a Gmail account declares.
@@ -92,6 +92,8 @@ pub fn capabilities() -> Capabilities {
         request_budget: Magnitude::Unknown,
         snippet_source: SnippetSource::ProviderSupplied,
         authentication_verdict: AuthenticationVerdict::WithEnvelope,
+        // The metadata form the envelope is fetched in carries no structure.
+        attachment_presence: AttachmentPresence::WithBody,
         unrecognised: Vec::new(),
     }
 }

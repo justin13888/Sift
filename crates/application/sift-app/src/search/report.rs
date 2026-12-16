@@ -7,8 +7,21 @@ use super::*;
 pub(super) struct Coverage {
     /// Every account's server searched the text, so unopened bodies were reached.
     pub(super) bodies: bool,
-    /// And every one evaluated attachment presence itself.
+    /// Attachment presence is known for every message in scope: each account records it at
+    /// ingest, or its server evaluated it itself.
     pub(super) attachments: bool,
+}
+
+/// Whether one account's attachment presence is known once its server half is done (#288).
+///
+/// `at_ingest` is whether the account holds presence for every message itself. `server` is
+/// `None` where its server was not asked or did not answer, and otherwise whether the request
+/// it answered evaluated `has:attachment` — which a query that does not use the operator has
+/// nothing to evaluate, so it is `true` there. A server that was skipped or failed withdraws
+/// nothing the account's own ingest already holds, and one that answered covers an account that
+/// does not.
+pub(super) const fn presence_known(at_ingest: bool, server: Option<bool>) -> bool {
+    at_ingest || matches!(server, Some(true))
 }
 
 /// What this build cannot answer about a particular query.
@@ -41,9 +54,12 @@ pub(super) fn caveats(query: &Query, coverage: Coverage) -> Vec<String> {
             .any(|t| matches!(t, Term::HasAttachment(_)))
     {
         out.push(
-            "`has:attachment` matched nothing. Sync records the envelope, which does not say \
-             whether a message carries attachments — the structure is fetched only when a \
-             message is opened, which is what keeps a forty-megabyte part free until asked for."
+            "`has:attachment` was judged only for messages you have opened on an account whose \
+             sync does not record attachments, or has not yet recorded them for the mail it \
+             held before it began. Where an envelope does not say whether a message carries \
+             one, the structure is fetched only when a message is opened, which is what keeps \
+             a forty-megabyte part free until asked for — so unopened mail there was treated \
+             as carrying none."
                 .to_owned(),
         );
     }

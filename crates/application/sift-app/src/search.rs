@@ -64,12 +64,13 @@ use crate::rows::MessageRow;
 use crate::{App, Locked, OpenAccount, UNREACHABLE};
 
 mod matching;
+pub(crate) mod presence;
 pub(crate) mod reconcile;
 mod report;
 mod server;
 
 use matching::{matching, seen_as_asked};
-use report::{Coverage, caveats, describe};
+use report::{Coverage, caveats, describe, presence_known};
 use server::Plan;
 
 /// A server search's loan of one account: whose, its adapter, and the hits it is owed.
@@ -178,7 +179,13 @@ impl App {
         }
 
         let mut report = self.assemble(&query, candidates, &owner, limit)?;
-        report.caveats = caveats(&query, Coverage::default());
+        // Nothing was asked of a server, so attachment presence is known exactly where every
+        // account in scope records it at ingest (#288).
+        let coverage = Coverage {
+            bodies: false,
+            attachments: names.iter().all(|name| self.records_attachments(name)),
+        };
+        report.caveats = caveats(&query, coverage);
         report.caveats.extend(notes);
         report.delegable_accounts = delegable;
         Ok(report)
@@ -198,6 +205,20 @@ impl App {
                 .into_iter()
                 .map(str::to_owned)
                 .collect(),
+        })
+    }
+
+    /// Whether `name` holds every message's attachment presence, so `has:attachment` is
+    /// answered locally for mail nobody has opened: its ingest records it — a declared
+    /// capability — and owes none to mail held from before it did (#288). A store that cannot
+    /// say is not covered.
+    fn records_attachments(&self, name: &str) -> bool {
+        self.accounts.get(name).is_some_and(|a| {
+            a.capabilities.records_attachments_at_ingest()
+                && matches!(
+                    sift_sync::ingest::attachment_presence_owed(&a.store.store),
+                    Ok(false)
+                )
         })
     }
 

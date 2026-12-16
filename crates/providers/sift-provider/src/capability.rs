@@ -168,6 +168,18 @@ pub enum AuthenticationVerdict {
     None,
 }
 
+/// Where a message's attachment presence comes from — what FR-20's `has:attachment` is
+/// evaluated against locally.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AttachmentPresence {
+    /// Every envelope fetch says it, at no extra cost, so it is recorded at ingest and
+    /// `has:attachment` answers for every message the account holds, offline.
+    WithEnvelope,
+    /// Known only from the structure an open fetched. Until a message is opened its presence
+    /// is unknown, and a search that asks for it says so.
+    WithBody,
+}
+
 /// Rule 4 — a magnitude-valued capability.
 ///
 /// The alternative that was rejected is declaring it *unsupported*, which would make the
@@ -415,6 +427,8 @@ pub struct Capabilities {
     pub snippet_source: SnippetSource,
     /// Where FR-28's verdict comes from — whether anything may ask for it per message.
     pub authentication_verdict: AuthenticationVerdict,
+    /// Where `has:attachment`'s answer comes from — whether ingest can record it.
+    pub attachment_presence: AttachmentPresence,
     /// Rule 2: rows this build does not understand, kept rather than dropped.
     pub unrecognised: Vec<Unrecognised>,
 }
@@ -521,6 +535,13 @@ impl Capabilities {
             self.authentication_verdict,
             AuthenticationVerdict::PerMessage
         )
+    }
+
+    /// Whether ingest records every message's attachment presence, so `has:attachment` is
+    /// answered locally for mail nobody has opened.
+    #[must_use]
+    pub const fn records_attachments_at_ingest(&self) -> bool {
+        matches!(self.attachment_presence, AttachmentPresence::WithEnvelope)
     }
 
     /// Rule 2, as a method: unrecognised rows are ignored and the account is not refused.

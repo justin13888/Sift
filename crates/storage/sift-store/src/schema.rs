@@ -42,7 +42,8 @@ use rusqlite::{Connection, Result as SqlResult};
 /// Version 3 is [`STORE_MIGRATION_V3`]: D-80's full-text index.
 /// Version 4 is [`STORE_MIGRATION_V4`]: D-44's held departures, indexed.
 /// Version 5 is [`STORE_MIGRATION_V5`]: NFR-14's body cache.
-pub const CURRENT_VERSION: u32 = 5;
+/// Version 6 is [`STORE_MIGRATION_V6`]: attachment presence owed to mail already held.
+pub const CURRENT_VERSION: u32 = 6;
 
 /// The oldest version this build can migrate forward from — D-62's migration floor.
 ///
@@ -487,6 +488,23 @@ CREATE TABLE body_cache (
 CREATE INDEX body_cache_eviction ON body_cache(retired DESC, opened_millis);
 ";
 
+/// Version 6 of the store: FR-20's `has:attachment`, owed to the mail an account already held
+/// when it began recording attachment presence at ingest (#288).
+///
+/// An account that starts recording presence with its envelopes — a build that learned to ask,
+/// or a provider that began to say — holds messages whose `has_attachments` is the column's
+/// default rather than anything the server said, and sync never asks for a held envelope
+/// again. Until those are asked for, the account's ingest does not cover its mailbox, and a
+/// search must keep saying so rather than treating the default as an answer.
+///
+/// `attachment_backfill` is that debt. Null owes nothing. Otherwise it is the D-78 identity of
+/// the last message whose presence was asked for again — empty before the first — so a pass
+/// cut short by a failure or a quit resumes after it, in the time order identities already
+/// sort in, rather than starting over.
+pub const STORE_MIGRATION_V6: &str = r"
+ALTER TABLE account ADD COLUMN attachment_backfill BLOB;
+";
+
 /// The columns D-44's settle reads for a held row, in this order: id, thread id, the thread's
 /// remote conversation identifier, `Message-ID`, fallback digest, digest rule version.
 macro_rules! held_select {
@@ -524,6 +542,7 @@ const fn step(version: u32) -> (&'static str, &'static str) {
         3 => ("", STORE_MIGRATION_V3),
         4 => ("", STORE_MIGRATION_V4),
         5 => ("", STORE_MIGRATION_V5),
+        6 => ("", STORE_MIGRATION_V6),
         _ => ("", ""),
     }
 }

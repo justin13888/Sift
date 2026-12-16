@@ -27,6 +27,7 @@ rather than being derived from an awkward case and generalized upward.
 | Maximum mutation batch size | **read from the session** — the per-call set limit the server states, published, because a mutation batch is one set call; unknown until the session has been read, as above |
 | Snippet source | provider-supplied |
 | Authentication verdict | with the envelope |
+| Attachment presence | with the envelope — the protocol's own attachment-presence property, asked beside the rest of the envelope |
 
 ## Delta and push
 

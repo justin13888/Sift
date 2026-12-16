@@ -111,11 +111,16 @@ impl App {
             attachments: true,
         };
         for name in &names {
-            let plan = lock.with(|app| app.plan(name, &query)).ok_or(UNREACHABLE)?;
+            // An account whose ingest records attachment presence answered `has:attachment`
+            // locally whether or not its server is asked or answers (#288).
+            let (plan, at_ingest) = lock
+                .with(|app| (app.plan(name, &query), app.records_attachments(name)))
+                .ok_or(UNREACHABLE)?;
             let (terms, local_only) = match plan {
                 Plan::Ask { terms, local_only } => (terms, local_only),
                 Plan::Skip(note) => {
-                    coverage = Coverage::default();
+                    coverage.bodies = false;
+                    coverage.attachments &= presence_known(at_ingest, None);
                     notes.extend(note);
                     continue;
                 }
@@ -130,13 +135,14 @@ impl App {
             let (id, found) = match Self::ask(lock, name, &terms)? {
                 Ok(found) => found,
                 Err(note) => {
-                    coverage = Coverage::default();
+                    coverage.bodies = false;
+                    coverage.attachments &= presence_known(at_ingest, None);
                     failed += 1;
                     notes.push(note);
                     continue;
                 }
             };
-            coverage.attachments &= evaluates_attachments;
+            coverage.attachments &= presence_known(at_ingest, Some(evaluates_attachments));
             // A term that reaches bodies and was not sent — an operator this build does not
             // know, or a phrase this server cannot quote — was matched only against what the
             // local index holds, so for it the unopened bodies were searched by nobody.

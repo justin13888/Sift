@@ -305,7 +305,8 @@ fn an_account_removed_between_its_plan_and_its_request_skips_its_half() {
 
 #[test]
 fn attachment_presence_is_asked_of_the_server_and_its_hits_are_the_servers() {
-    // Sync does not record attachment presence, so locally `has:attachment` matches nothing
+    // This account's sync does not record attachment presence and nothing has been opened,
+    // so locally `has:attachment` matches nothing
     // and says so. A server that evaluates it answers for the whole mailbox: its hits are
     // labelled Server, the archived one is inserted, and the caveat is no longer true.
     let mut app = synced();
@@ -340,6 +341,19 @@ fn attachment_presence_is_asked_of_the_server_and_its_hits_are_the_servers() {
         "{:?}",
         report.caveats
     );
+}
+
+#[test]
+fn presence_is_known_from_ingest_or_from_a_server_that_evaluated_it() {
+    use crate::search::presence_known;
+    // Recorded at ingest: known whatever the server did.
+    assert!(presence_known(true, None));
+    assert!(presence_known(true, Some(false)));
+    assert!(presence_known(true, Some(true)));
+    // Not recorded: known only where a server answered and evaluated it.
+    assert!(!presence_known(false, None));
+    assert!(!presence_known(false, Some(false)));
+    assert!(presence_known(false, Some(true)));
 }
 
 #[test]

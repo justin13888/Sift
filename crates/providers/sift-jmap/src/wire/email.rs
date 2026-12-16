@@ -19,6 +19,8 @@ pub const ENVELOPE_PROPERTIES: &[&str] = &[
     "from",
     "to",
     "preview",
+    // FR-20's `has:attachment`, recorded at ingest so it is answered offline.
+    "hasAttachment",
     AUTHENTICATION_RESULTS,
 ];
 
@@ -131,6 +133,9 @@ pub fn parse_envelope(email: &Value, server: &str) -> Result<Envelope, Refusal> 
         read: has(SEEN),
         flagged: has(FLAGGED),
         size_estimate: email.get("size").and_then(Value::as_u64).unwrap_or(0),
+        // RFC 8621's own property, asked with every envelope. A server that left it out has
+        // said nothing, which leaves what an open recorded where it is.
+        attachments: email.get("hasAttachment").and_then(Value::as_bool),
     })
 }
 

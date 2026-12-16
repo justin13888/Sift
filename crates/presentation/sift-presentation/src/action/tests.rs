@@ -26,6 +26,7 @@ fn caps(tags: TagSupport, junk: JunkReporting) -> Capabilities {
         request_budget: Magnitude::Unknown,
         snippet_source: SnippetSource::ClientDerived,
         authentication_verdict: AuthenticationVerdict::WithEnvelope,
+        attachment_presence: sift_provider::capability::AttachmentPresence::WithBody,
         unrecognised: Vec::new(),
     }
 }

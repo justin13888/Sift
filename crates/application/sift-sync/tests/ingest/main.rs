@@ -19,6 +19,7 @@ use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 use std::rc::Rc;
 
+mod attachments;
 mod driver;
 mod folders;
 mod hold;
@@ -146,6 +147,7 @@ fn shape() -> Capabilities {
         request_budget: Magnitude::Unknown,
         snippet_source: SnippetSource::ProviderSupplied,
         authentication_verdict: AuthenticationVerdict::WithEnvelope,
+        attachment_presence: sift_provider::capability::AttachmentPresence::WithEnvelope,
         unrecognised: Vec::new(),
     }
 }

@@ -428,7 +428,7 @@ mod tests {
             request_budget: Magnitude::Unknown,
             snippet_source: SnippetSource::ProviderSupplied,
             authentication_verdict: AuthenticationVerdict::WithEnvelope,
-            unrecognised: Vec::new(),
+            ..Capabilities::undeclared()
         }
     }
 

@@ -33,6 +33,7 @@ has gone away is surfaced under NFR-29 below, like every other degradation on th
 | Maximum mutation batch size | **20 — conservative default**, for the same reason: a store, copy or move names its messages the same way |
 | Snippet source | **client-derived** — no preview field exists; derived only from a body already fetched, never by fetching one |
 | Authentication verdict | none — no verdict is read, so every sender's origin is null |
+| Attachment presence | with the body — the envelope fetch asks for no structure |
 
 ## D-31 — A hand-written IMAP client
 

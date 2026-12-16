@@ -583,14 +583,16 @@ impl App {
         // D-81: body text and attachment filenames enter the index at first fetch, from the
         // sanitized tree — and again on a later fetch, which after an eviction is what puts a
         // body back. A write that fails does not withhold the message from the person who
-        // asked to read it; the next open writes it again.
+        // asked to read it; the next open writes it again. FR-20's attachment presence is
+        // recorded with it, from the structure: what the reader lists as attachments (#288).
         let names: Vec<&str> = body
             .parts
             .iter()
             .filter_map(|p| p.filename.as_deref())
             .collect();
+        let has_attachments = body.parts.iter().any(|p| !p.is_body());
         if let Some(account) = self.accounts.get(&owner) {
-            let _ = index_body(account, id, &rendered.text, &names);
+            let _ = index_body(account, id, &rendered.text, &names, has_attachments);
         }
         // NFR-14: what a fetch brought back is kept, under the budget. A write that fails leaves
         // the message uncached — an FR-12 state, never a reason to withhold it. A body the

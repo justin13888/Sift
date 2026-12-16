@@ -129,6 +129,9 @@ fn envelope_from(value: &serde_json::Value) -> Result<Envelope, Refusal> {
             .get("sizeEstimate")
             .and_then(serde_json::Value::as_u64)
             .unwrap_or(0),
+        // The metadata form carries no structure to read it from, so the account declares
+        // presence known only from an opened body.
+        attachments: None,
     })
 }
 

@@ -404,6 +404,7 @@ mod tests {
             request_budget: Magnitude::Unknown,
             snippet_source: SnippetSource::ProviderSupplied,
             authentication_verdict: AuthenticationVerdict::WithEnvelope,
+            attachment_presence: crate::capability::AttachmentPresence::WithEnvelope,
             unrecognised: Vec::new(),
         }
     }

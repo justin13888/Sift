@@ -32,11 +32,13 @@ use sift_store::schema::{HELD_DEPARTURES, HELD_SELECT};
 mod folders;
 mod moves;
 mod page;
+mod presence;
 mod write;
 
 pub use folders::*;
 pub use moves::*;
 pub use page::*;
+pub use presence::*;
 pub use write::*;
 
 /// What went wrong writing.
