@@ -244,7 +244,27 @@ the user, where the affordance that applied the change is also the affordance th
 Offering a countdown toast for every message the reader marks read would make the mechanism
 worthless by making it constant.
 
+**A compensation that moves a message puts it back where the gesture took it from.** Archive, delete
+to trash and move are reversed by a move back, and "back" is captured at the gesture, per message,
+because once the change is applied nothing records it. The origin is:
 
+- **the inbox, where the message was in it.** On an account whose archive semantics are remove from
+  inbox, that is the one location archive takes away; on any account it is where triage happens. A
+  message in the inbox is often in another location as well — an inbox tab is one — and restoring it
+  to that other location leaves it out of the inbox, so an undone archive that reports success would
+  have left the message archived;
+- otherwise, a location with no special use before one with a role, since that is a place somebody
+  filed the message; archive, sent and drafts after those; trash and spam last;
+- among locations of the same rank, a stable choice, never the deciding rule.
+
+It is never "the lowest folder identifier": that is an artefact of the order the provider listed its
+folders in. A bulk gesture captures each message's own origin, so messages taken from different folders
+each return to their own. A message with no captured origin is reported as not undone rather than moved
+to a folder nobody chose.
+
+Junk reporting is the exception, and deliberately: its compensation is report-not-junk, whose
+destination is the inbox. A message reported from another folder therefore comes back to the inbox
+rather than to that folder.
 
 Stating a rule rather than a list is deliberate. The list was previously "archive, delete, and move",
 which D-40 falsified the moment it added an intent whose whole argument is that report-junk and

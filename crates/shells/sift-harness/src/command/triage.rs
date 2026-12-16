@@ -109,8 +109,14 @@ pub(super) fn queue(app: &mut App, args: &[&str]) -> Output {
     for name in names {
         let a = app.account(&name)?;
         for e in a.queue.entries() {
+            // A move's destination is the whole of it, and FR-15's undo is a move back: where
+            // it goes is the one thing that says whether an undo put the message back (#315).
+            let to = match e.intent {
+                Intent::MoveTo { folder } => format!("  to {folder}"),
+                _ => String::new(),
+            };
             out.push(format!(
-                "{name}  {}  seq={}  {}  {}",
+                "{name}  {}  seq={}  {}  {}{to}",
                 e.message,
                 e.sequence,
                 e.intent.name(),

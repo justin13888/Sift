@@ -352,16 +352,7 @@ impl Session {
             // hides the row and the provider applies the change, nothing says where it came
             // from. Read here, or the most common destructive action in the product has no
             // undo at all — which is exactly what the first run of this showed.
-            let restore_to: Option<i64> = account
-                .store
-                .store
-                .query_row(
-                    "SELECT folder_id FROM message_location WHERE message_id = ?1
-                     ORDER BY folder_id LIMIT 1",
-                    rusqlite::params![message.to_bytes().to_vec()],
-                    |r| r.get(0),
-                )
-                .ok();
+            let restore_to = origin(account, message);
             // Journal first, store second — D-74's ordering. The reverse loses a mutation the
             // user watched succeed.
             self.app_mut()
@@ -495,6 +486,44 @@ impl Session {
     }
 }
 
+/// FR-15's origin: the location a gesture takes `message` out of, which is where its
+/// compensation puts it back — `None` where it is in no folder the provider still enumerates.
+///
+/// **The inbox, where the message is in it.** On an account whose archive semantics are remove
+/// from inbox, that is the one location archive takes away, and on any account it is where
+/// triage happens. A message in the inbox is often in another location too — an inbox tab is a
+/// folder of its own (#298) — and it was the lowest local identifier that used to win, which
+/// could be the tab: undoing the archive then moved the message into the tab and left it out
+/// of the inbox (#315).
+///
+/// Elsewhere, a folder with no special use before one with a role, because that is a place
+/// somebody filed it; archive, sent and drafts after those; trash and spam last, since a
+/// message in one of them and anywhere else is on its way out of the other. The local
+/// identifier only breaks a tie between locations of the same rank, so the answer is stable.
+///
+/// The role names are the ones `sift_sync::ingest::special_use_name` writes.
+fn origin(account: &sift_app::OpenAccount, message: LocalId) -> Option<i64> {
+    account
+        .store
+        .store
+        .query_row(
+            "SELECT l.folder_id FROM message_location l JOIN folder f ON f.id = l.folder_id
+             WHERE l.message_id = ?1 AND f.retired = 0
+             ORDER BY CASE COALESCE(f.special_use, '')
+                          WHEN 'Inbox' THEN 0
+                          WHEN '' THEN 1
+                          WHEN 'Trash' THEN 3
+                          WHEN 'Spam' THEN 3
+                          ELSE 2
+                      END,
+                      l.folder_id
+             LIMIT 1",
+            rusqlite::params![message.to_bytes().to_vec()],
+            |r| r.get(0),
+        )
+        .ok()
+}
+
 /// The intent a gesture builds. Parameters come from the gesture, never from the register.
 fn build(kind: MutationKind, parameter: Option<&str>) -> Result<Intent, String> {
     Ok(match kind {
@@ -527,7 +556,8 @@ mod tests {
     use super::*;
     use sift_app::App;
 
-    /// One shape account holding a message in its inbox (folder 1), with a second folder.
+    /// One shape account holding a message in its inbox (folder 1), with a user folder (2 and
+    /// 8), a trash (3) and an archive (4).
     fn session() -> (Session, LocalId) {
         let mut app = App::new();
         app.add_account("mail", "rich").expect("add");
@@ -537,7 +567,8 @@ mod tests {
             .store
             .execute(
                 "INSERT INTO folder (id, remote_id, special_use, display_name, watched)
-                 VALUES (2, 'work', NULL, 'Work', 0)",
+                 VALUES (2, 'work', NULL, 'Work', 0), (3, 'bin', 'Trash', 'Bin', 0),
+                        (4, 'old', 'Archive', 'Old', 0), (8, 'kept', NULL, 'Kept', 0)",
                 [],
             )
             .expect("folder");
@@ -579,6 +610,119 @@ mod tests {
                 ("move-to".to_owned(), Some("1".to_owned())),
             ]
         );
+    }
+
+    /// Put `message` in `folders` and nowhere else.
+    fn locate(session: &mut Session, message: LocalId, folders: &[i64]) {
+        let account = session.app_mut().account("mail").expect("open");
+        let id = message.to_bytes().to_vec();
+        account
+            .store
+            .store
+            .execute(
+                "DELETE FROM message_location WHERE message_id = ?1",
+                rusqlite::params![id],
+            )
+            .expect("clear");
+        for folder in folders {
+            account
+                .store
+                .store
+                .execute(
+                    "INSERT INTO message_location (message_id, folder_id) VALUES (?1, ?2)",
+                    rusqlite::params![id, folder],
+                )
+                .expect("locate");
+        }
+    }
+
+    #[test]
+    fn an_undone_archive_returns_to_the_inbox_over_a_lower_numbered_location() {
+        // #315: an inbox tab is a location of its own, and the provider may list it before
+        // the inbox. The lowest identifier won, so the undo moved the message into the tab
+        // and left it archived.
+        let (mut session, id) = session();
+        let account = session.app_mut().account("mail").expect("open");
+        account
+            .store
+            .store
+            .execute(
+                "INSERT INTO folder (id, remote_id, special_use, display_name, watched)
+                 VALUES (0, 'a-tab', NULL, 'A tab', 0)",
+                [],
+            )
+            .expect("folder");
+        locate(&mut session, id, &[0, 1]);
+        session
+            .invoke("message.archive", None, false, 1_000)
+            .expect("archive");
+        session.undo_last(2_000).expect("undo");
+        assert_eq!(
+            journaled(&mut session),
+            [
+                ("archive".to_owned(), None),
+                ("move-to".to_owned(), Some("1".to_owned())),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_bulk_gesture_returns_each_message_to_its_own_folder() {
+        // FR-17 and FR-15: one undo group, and one origin per message rather than per gesture.
+        let (mut session, first) = session();
+        let account = session.app_mut().account("mail").expect("open");
+        let second = account.ids.next();
+        sift_app::insert_message(account, second, "filed", 200).expect("insert");
+        locate(&mut session, second, &[2]);
+        session.app_mut().selection = vec![first, second];
+        session
+            .invoke("message.delete-to-trash", None, false, 1_000)
+            .expect("trash");
+        let undone = session.undo_last(2_000).expect("undo");
+        assert_eq!(undone.enqueued, [first, second]);
+        let journal = journaled(&mut session);
+        assert_eq!(
+            journal[2..],
+            [
+                ("move-to".to_owned(), Some("1".to_owned())),
+                ("move-to".to_owned(), Some("2".to_owned())),
+            ],
+            "{journal:?}"
+        );
+    }
+
+    #[test]
+    fn below_the_inbox_a_filed_folder_outranks_archive_and_archive_outranks_trash() {
+        // FR-15's fallback, each role folder numbered below the location that wins over it.
+        for (located, origin) in [(&[3, 8][..], "8"), (&[4, 8], "8"), (&[3, 4], "4")] {
+            let (mut session, id) = session();
+            locate(&mut session, id, located);
+            let moved = session.invoke("message.move-to-folder", Some("1"), false, 1_000);
+            moved.expect("move");
+            session.undo_last(2_000).expect("undo");
+            let journal = journaled(&mut session);
+            assert_eq!(journal[1].1.as_deref(), Some(origin), "{journal:?}");
+        }
+    }
+
+    #[test]
+    fn a_message_in_no_enumerated_folder_has_no_origin_and_is_not_guessed_at() {
+        // A retired folder is not somewhere a message can be moved to (D-83), so it is no
+        // origin either, and the undo is refused rather than sent somewhere nobody chose.
+        let (mut session, id) = session();
+        locate(&mut session, id, &[2]);
+        let account = session.app_mut().account("mail").expect("open");
+        account
+            .store
+            .store
+            .execute("UPDATE folder SET retired = 1 WHERE id = 2", [])
+            .expect("retire");
+        session
+            .invoke("message.archive", None, false, 1_000)
+            .expect("archive");
+        let refused = session.undo_last(2_000).expect_err("no origin");
+        assert!(refused.contains("has no compensation"), "{refused}");
+        assert!(session.undoable().is_some(), "the record stands");
     }
 
     #[test]
