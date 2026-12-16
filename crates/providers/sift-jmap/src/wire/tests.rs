@@ -209,11 +209,27 @@ fn a_fixture_key_ignores_key_order_and_whitespace_but_not_content() {
 }
 
 #[test]
+fn a_mailbox_carries_its_parent_and_whether_the_server_names_a_role() {
+    // #285: nested by the server's own `parentId`, and standard by any role it names — one
+    // FR-5 has a special use for, or one it does not.
+    let parsed = parse_mailboxes(&json!({"list": [
+        {"id": "a", "name": "Inbox", "parentId": null, "role": "inbox"},
+        {"id": "b", "name": "Receipts", "parentId": "a", "role": null},
+        {"id": "c", "name": "Starred", "role": "flagged"},
+    ]}));
+    assert_eq!(parsed[0].parent, None);
+    assert_eq!(parsed[1].parent.as_deref(), Some("a"));
+    assert!(parsed[0].is_system() && !parsed[1].is_system() && parsed[2].is_system());
+    assert_eq!(parsed[2].special_use(), None);
+}
+
+#[test]
 fn a_location_that_names_no_mailbox_matches_nothing() {
     let mailboxes = vec![Mailbox {
         id: "c".into(),
         name: "Junk Mail".into(),
         role: Some("junk".into()),
+        parent: None,
     }];
     assert_eq!(
         search_filter(&[SearchTerm::Location("spam".into())], &mailboxes),

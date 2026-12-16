@@ -231,6 +231,8 @@ fn inbox() -> RemoteFolder {
         id: RemoteFolderId("INBOX".into()),
         display_name: "Inbox".into(),
         special_use: Some(SpecialUse::Inbox),
+        parent: None,
+        system: true,
     }
 }
 
@@ -239,6 +241,8 @@ fn archive() -> RemoteFolder {
         id: RemoteFolderId("ARCH".into()),
         display_name: "Archive".into(),
         special_use: Some(SpecialUse::Archive),
+        parent: None,
+        system: true,
     }
 }
 

@@ -88,6 +88,8 @@ fn a_display_name_is_normalized_before_it_is_stored() {
             id: RemoteFolderId("F".into()),
             display_name: "Rece\u{202e}ipts".into(),
             special_use: None,
+            parent: None,
+            system: false,
         }],
     )
     .unwrap();
