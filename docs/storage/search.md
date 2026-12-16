@@ -127,6 +127,10 @@ behind the running build is rebuilt from the text the index stores, which is D-8
 it: on the scheduler's next fire for that account, off the shell's loop, with no resynchronization
 (NFR-18) and nothing derived dropped (D-32). Until the rebuild finishes, a search that asks that
 account's index for text says the index is being rebuilt rather than returning a quietly partial answer.
+The rebuild holds the account for as long as it takes, and that grows with the account's text, so the
+first change to the reading waits until either its cost has been measured against the
+[reference environment](../product/reference-environment.md) or the rebuild has been split into
+bounded steps that release the account between them.
 
 **The ranking function is stated where it is used, not here.** Within one account the index's own scoring
 orders results; across accounts D-79 above ranks on corpus-independent features, and that boundary is

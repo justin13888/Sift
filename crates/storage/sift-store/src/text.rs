@@ -101,6 +101,11 @@ pub fn stamp(conn: &Connection) -> rusqlite::Result<()> {
 /// next open owes the rebuild again rather than trusting half of one. Envelope fields, body
 /// text and attachment names all survive, because they are the stored text being re-read.
 ///
+/// **Unbounded in time.** Its length grows with the account's indexed text, and whoever holds
+/// the connection holds it throughout. Nothing calls it while [`TOKENIZER_VERSION`] is the first
+/// reading, and a test holds the version there until the cost is measured on the reference rig
+/// or the rebuild is divided into steps.
+///
 /// # Errors
 /// The store refused; nothing was changed.
 pub fn rebuild(conn: &Connection) -> rusqlite::Result<()> {
@@ -311,6 +316,19 @@ mod tests {
         // NFR-54's form on both sides: the same string composed and decomposed is one word.
         let conn = table();
         assert_eq!(hits(&conn, "\"ferme\u{0301}\""), vec![1]);
+    }
+
+    #[test]
+    fn the_reading_is_not_moved_until_its_rebuild_is_measured_or_bounded() {
+        // A bump makes every account's next fire run [`rebuild`]: one statement, under the
+        // application's lock that the shell's actions also take, for as long as it lasts. That
+        // has been measured only on the interim rig (`account::tests::rebuild_cost`), which
+        // passes no gate. Before the first bump, measure it on the reference rig (Q-10), or
+        // divide it into steps that let go of the lock between them.
+        assert_eq!(
+            TOKENIZER_VERSION, 1,
+            "a new reading rebuilds every index under the lock: measure or bound the rebuild first"
+        );
     }
 
     #[test]

@@ -542,6 +542,8 @@ impl App {
                 Err(why) => report.failures.push((name, why)),
             },
             // Local store work, so a pause, which holds back the provider, does not hold it.
+            // One step, so the lock is held for the whole rebuild: `sift_store::text::rebuild`
+            // says why that is held to the first reading until it is measured or bounded.
             Due::Reindex(_) => match lock.with(|app| app.reindex(id)).flatten() {
                 Some(Ok(())) => report.reindexed.push(name),
                 Some(Err(why)) => report.failures.push((name, why)),
