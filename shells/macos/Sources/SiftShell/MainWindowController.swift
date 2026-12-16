@@ -220,8 +220,26 @@ final class MainWindowController: NSObject, NSWindowDelegate {
             // the whole Message menu is empty. Keyed on identity rather than index: a row that
             // moves under a selection is the same message, and a selection that followed the
             // index would silently retarget the gesture.
-            var ids = row.map { [$0.id] } ?? []
-            _ = sift_select(UnsafeMutablePointer(self.app), &ids, ids.count)
+            //
+            // Every row picked, not the one the caret is on, so a gesture acts on all of them;
+            // and a list of search results says so, which is what withholds permanent delete
+            // from several hits (FR-17, #294).
+            var ids = self.list.selectedRows.map(\.id)
+            if ids.isEmpty, let row { ids = [row.id] }
+            let count = ids.count
+            if self.list.isSearching {
+                _ = sift_select_hits(UnsafeMutablePointer(self.app), &ids, count)
+            } else {
+                _ = sift_select(UnsafeMutablePointer(self.app), &ids, count)
+            }
+        }
+        // Select All over search results selected every hit, most of them not drawn: the reader
+        // shows none of them, and the count is said, since nothing on screen states it.
+        list.onEveryHit = { [weak self] count in
+            guard let self else { return }
+            self.reader.show(nil, app: self.app, chosen: false)
+            self.wireKeyViewLoop()
+            announce(everyHitSentence(count), from: self.list.focusTarget)
         }
 
         // D-4's unified inbox is the zero anchor: every account, merged on one comparator.

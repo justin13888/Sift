@@ -237,6 +237,109 @@ impl App {
         Ok(report)
     }
 
+    /// Every hit of a search, past any page's limit — FR-17's bulk form over search results
+    /// (#294). In D-79's merged order, then each of `shown` this walk did not reach.
+    ///
+    /// `shown` is what the shell's list holds of this query: the server half's results, which
+    /// the local index cannot find because what matched is in a body nobody opened, and which
+    /// only exist for this query because the shell asked for them. A shown message is kept
+    /// where it is still a result the user would see — the scope's, visible through the overlay
+    /// (D-51), and answering the query's state terms as it reads now — so a hit archived since
+    /// it was drawn is not acted on twice. Each message is in the answer once.
+    ///
+    /// The local results are walked a page at a time from the top, each page continuing after
+    /// the last, until none is left. Nothing bounds the count: it is a query the user wrote
+    /// and asked to act on whole, and each intent it becomes is a journal row like any
+    /// selection's.
+    ///
+    /// # Errors
+    /// As [`App::search_in`].
+    pub fn every_hit(
+        &mut self,
+        input: &str,
+        account: Option<&str>,
+        folder: Option<i64>,
+        shown: &[LocalId],
+    ) -> Result<Vec<LocalId>, String> {
+        self.every_hit_by(input, account, folder, shown, EVERY_HIT_PAGE)
+    }
+
+    /// [`App::every_hit`], made the selection a gesture acts on, and marked as made over
+    /// search results so FR-17's exclusion holds (#311). Returns how many it selected.
+    ///
+    /// # Errors
+    /// As [`App::search_in`]. The selection is left as it was.
+    pub fn select_every_hit(
+        &mut self,
+        input: &str,
+        account: Option<&str>,
+        folder: Option<i64>,
+        shown: &[LocalId],
+    ) -> Result<usize, String> {
+        let every = self.every_hit(input, account, folder, shown)?;
+        let count = every.len();
+        self.selection = every;
+        self.selection_from_search = true;
+        Ok(count)
+    }
+
+    /// [`App::every_hit`], `page` local results at a time.
+    pub(crate) fn every_hit_by(
+        &mut self,
+        input: &str,
+        account: Option<&str>,
+        folder: Option<i64>,
+        shown: &[LocalId],
+        page: u32,
+    ) -> Result<Vec<LocalId>, String> {
+        let names = self.scope(account)?;
+        let mut seen = BTreeSet::new();
+        let mut every = Vec::new();
+        let mut after = None;
+        loop {
+            let report = self.local_search(input, account, folder, after, page.max(1))?;
+            let before = every.len();
+            for hit in &report.hits {
+                if seen.insert(hit.row.id.as_u128()) {
+                    every.push(hit.row.id);
+                }
+            }
+            // A page that added nothing, or one with no place to continue from, ends the walk
+            // rather than asking for the same page again.
+            match report.next.and_then(|next| next.after) {
+                Some(next) if every.len() > before => after = Some(next),
+                _ => break,
+            }
+        }
+        let query = Query::parse(input);
+        for &message in shown {
+            if seen.contains(&message.as_u128()) {
+                continue;
+            }
+            let Some(owner) = self.owner_of_stored(message) else {
+                continue;
+            };
+            if !names.contains(&owner) {
+                continue;
+            }
+            let Some(account) = self.accounts.get(&owner) else {
+                continue;
+            };
+            if let Some(folder) = folder
+                && !located_in(account, message, folder)?
+            {
+                continue;
+            }
+            let Some(row) = crate::rows::message_row(account, message)? else {
+                continue;
+            };
+            if seen_as_asked(&query, &row) && seen.insert(message.as_u128()) {
+                every.push(message);
+            }
+        }
+        Ok(every)
+    }
+
     /// The local half, from the top or continuing after a place.
     fn local_search(
         &mut self,
@@ -438,6 +541,25 @@ impl App {
             rebuilding_accounts: 0,
         })
     }
+}
+
+/// How many local results one step of [`App::every_hit`] reads: the shell's page, so each
+/// step costs what scrolling to the next page would.
+const EVERY_HIT_PAGE: u32 = 200;
+
+/// Whether `message` is in `folder` of `account` — a shown hit kept under a folder scope.
+fn located_in(account: &OpenAccount, message: LocalId, folder: i64) -> Result<bool, String> {
+    account
+        .store
+        .store
+        .query_row(
+            "SELECT 1 FROM message_location WHERE message_id = ?1 AND folder_id = ?2",
+            rusqlite::params![message.to_bytes().to_vec(), folder],
+            |_| Ok(()),
+        )
+        .optional()
+        .map(|found| found.is_some())
+        .map_err(|e| e.to_string())
 }
 
 #[cfg(test)]

@@ -88,6 +88,74 @@ pub unsafe extern "C" fn sift_search_more(
     }
 }
 
+/// FR-17 — select **every** hit of a search, not only the rows a shell has drawn (#294).
+///
+/// Takes what [`sift_search`] took, and `shown`: every row the shell's list holds for this
+/// query, server results among them. The selection becomes every local match of the query in
+/// D-79's order, however many pages that is, then each shown row the walk did not reach that
+/// is still a result — in scope, not hidden by a queued gesture, and answering the query's
+/// state terms now. It is marked as made over search results, as [`sift_select_hits`] marks
+/// it, so permanent delete is absent over it. A gesture then acts on all of it as one undo
+/// group, and the flush batches it to each account's declared size.
+///
+/// `out_count` is how many messages were selected — what a shell says the next action
+/// applies to. An account the installation does not hold is an error, and so is a store that
+/// refused; the selection is then left as it was.
+///
+/// # Safety
+/// `app` and `out_count` must be valid; the query must point to its length in UTF-8, and
+/// `shown` to `shown_count` identifiers.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sift_select_every_hit(
+    app: *mut SiftApp,
+    query: *const u8,
+    query_len: usize,
+    account: SiftId,
+    folder: i64,
+    shown: *const SiftId,
+    shown_count: usize,
+    out_count: *mut u32,
+) -> SiftStatus {
+    unsafe {
+        guard_out(out_count, || {
+            let query = borrowed(query, query_len)?;
+            if shown.is_null() && shown_count > 0 {
+                return Err(());
+            }
+            let shown: Vec<sift_foundation::identity::LocalId> = if shown_count == 0 {
+                Vec::new()
+            } else {
+                core::slice::from_raw_parts(shown, shown_count)
+                    .iter()
+                    .map(|id| sift_foundation::identity::LocalId::from_u128(id.to_u128()))
+                    .collect()
+            };
+            let folder = folder_scope(account, folder)?;
+            let layer = layer(app).ok_or(())?;
+            let mut session = layer.session.lock().map_err(|_| ())?;
+            let named = if account == SiftId::from_u128(0) {
+                None
+            } else {
+                // Unlike a search's, an account that is not held is refused: selecting every
+                // account's hits for a scope that named one would act on mail nobody asked for.
+                Some(
+                    session
+                        .app()
+                        .accounts()
+                        .find(|(_, a)| a.id.as_u128() == account.to_u128())
+                        .map(|(name, _)| name.clone())
+                        .ok_or(())?,
+                )
+            };
+            let count = session
+                .app_mut()
+                .select_every_hit(query, named.as_deref(), folder, &shown)
+                .map_err(|_| ())?;
+            Ok(u32::try_from(count).unwrap_or(u32::MAX))
+        })
+    }
+}
+
 /// The local half, from the top or after a cursor, with the session held for its store reads.
 fn local_search(
     layer: &crate::layer::Layer,

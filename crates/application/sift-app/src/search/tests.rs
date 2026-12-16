@@ -674,6 +674,7 @@ fn pages_across_accounts_continue_the_merged_order_without_gaps_or_repeats() {
     }
 }
 
+mod every;
 mod memory;
 mod paging;
 mod reconcile;

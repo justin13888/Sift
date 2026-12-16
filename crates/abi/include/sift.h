@@ -2469,6 +2469,34 @@ SiftStatus sift_search_more(SiftApp *app,
                             SiftSearch *out);
 
 /**
+ * FR-17 — select **every** hit of a search, not only the rows a shell has drawn (#294).
+ *
+ * Takes what [`sift_search`] took, and `shown`: every row the shell's list holds for this
+ * query, server results among them. The selection becomes every local match of the query in
+ * D-79's order, however many pages that is, then each shown row the walk did not reach that
+ * is still a result — in scope, not hidden by a queued gesture, and answering the query's
+ * state terms now. It is marked as made over search results, as [`sift_select_hits`] marks
+ * it, so permanent delete is absent over it. A gesture then acts on all of it as one undo
+ * group, and the flush batches it to each account's declared size.
+ *
+ * `out_count` is how many messages were selected — what a shell says the next action
+ * applies to. An account the installation does not hold is an error, and so is a store that
+ * refused; the selection is then left as it was.
+ *
+ * # Safety
+ * `app` and `out_count` must be valid; the query must point to its length in UTF-8, and
+ * `shown` to `shown_count` identifiers.
+ */
+SiftStatus sift_select_every_hit(SiftApp *app,
+                                 const uint8_t *query,
+                                 size_t query_len,
+                                 SiftId account,
+                                 int64_t folder,
+                                 const SiftId *shown,
+                                 size_t shown_count,
+                                 uint32_t *out_count);
+
+/**
  * FR-21 — the server half of a search, run on the layer's worker (#49, D-19).
  *
  * Takes what [`sift_search`] took, the folder scope included, and **returns at once**: the
@@ -2774,7 +2802,7 @@ SiftStatus sift_annunciator(SiftApp *app, SiftAnnunciator *out);
 SiftStatus sift_action_available(SiftApp *app, const uint8_t *id, size_t id_len, uint8_t *out);
 
 /**
- * D-99's selection, set from the shell.
+ * D-99's selection, set from the shell, in a folder's list rather than a search's.
  *
  * Keyed on **identity**, never on index: a row that moves under a selection is the same
  * message, and a selection that followed the index would silently retarget the gesture.
@@ -2783,6 +2811,19 @@ SiftStatus sift_action_available(SiftApp *app, const uint8_t *id, size_t id_len,
  * `app` must be valid; `ids` must point to `count` identifiers.
  */
 SiftStatus sift_select(SiftApp *app, const SiftId *ids, size_t count);
+
+/**
+ * [`sift_select`] for rows picked in a list of **search results** — FR-17 (#294).
+ *
+ * Whether a selection was made over search results is the shell's fact, since only the shell
+ * knows what its list is showing; it travels with the selection so permanent delete is
+ * absent over several hits, whatever the accounts declare. [`sift_select_every_hit`] selects
+ * all of a query's hits rather than the rows picked.
+ *
+ * # Safety
+ * As [`sift_select`].
+ */
+SiftStatus sift_select_hits(SiftApp *app, const SiftId *ids, size_t count);
 
 /**
  * What a reader reports about the message in front of it — D-52's mark-read dwell (#261).

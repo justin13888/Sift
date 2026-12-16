@@ -102,6 +102,49 @@ fn a_bulk_move_drains_in_one_fire() {
 }
 
 #[test]
+fn every_hit_of_a_search_is_one_gesture_in_declared_batches_and_one_undo() {
+    // #294: Select All over the results of a query matching all hundred and twenty — more than
+    // `search` shows — archives every one in batches of the declared fifty, one undo brings
+    // every one back the same way, and permanent delete is never offered over them.
+    for corpus in CORPORA {
+        let out = bulk(
+            corpus,
+            "select --every-hit bulk",
+            &[
+                "actions",
+                "do message.permanently-delete",
+                "do message.archive",
+                "wheel mail",
+                "undo",
+                "wheel mail",
+                "queue mail",
+            ],
+        );
+        assert!(
+            out.contains("120 selected, every hit of a search"),
+            "{corpus}\n{out}"
+        );
+        assert!(
+            !out.lines()
+                .any(|l| l.trim() == "message.permanently-delete"),
+            "{corpus}: offered over every hit\n{out}"
+        );
+        assert!(
+            out.contains("it cannot be undone, so it is not offered over several search results"),
+            "{corpus}\n{out}"
+        );
+        assert_eq!(
+            out.matches("archive enqueued").count(),
+            120,
+            "{corpus}\n{out}"
+        );
+        assert!(out.contains("over 120 message(s)"), "{corpus}\n{out}");
+        assert_eq!(out.matches(DRAINED).count(), 2, "{corpus}\n{out}");
+        assert!(out.contains("(queue empty)"), "{corpus}\n{out}");
+    }
+}
+
+#[test]
 fn a_throttle_partway_leaves_the_rest_pending_and_the_next_fire_honours_its_delay() {
     // D-87: the second batch is throttled for an hour. The first settled, the throttled fifty
     // are pending again beside the twenty never issued, and a fire inside the hour sends

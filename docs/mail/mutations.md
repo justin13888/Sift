@@ -541,6 +541,14 @@ maximum mutation batch size — or, where that is unknown, to the conservative d
 [magnitude-capability rule](provider-model.md) requires. Permanent delete is excluded from the
 search-result form, as stated above.
 
+**The search-result form is every hit, not the hits on screen.** A search's results are shown a page at a
+time, and selecting all of them selects every message the query matches, however many pages that is,
+together with the results the provider's own search contributed. It is still a selection: one gesture
+over it is one undo group (D-85), and the flush cuts it into batches exactly as it does any other, so
+the search-result form adds nothing to batching, undo or the capability gate, and cannot diverge from
+the selection form in any of them. A hit the user has already acted on since it was drawn is not
+selected again.
+
 ## FR-18, NFR-16, NFR-17 — Crash safety and exactly-once behaviour
 
 **NFR-16.** No data loss on abrupt termination at any point. The mutation queue and the store MUST be

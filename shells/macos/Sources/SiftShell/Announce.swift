@@ -29,6 +29,18 @@ func announce(
         ])
 }
 
+/// What Select All over search results says (#294): how many messages the next action applies
+/// to. Most of them are past the drawn rows, so nothing on screen states the count.
+func everyHitSentence(_ count: Int) -> String {
+    switch count {
+    case 0: return "No results to select."
+    case 1: return "The one result selected."
+    default:
+        let number = NumberFormatter.localizedString(from: NSNumber(value: count), number: .decimal)
+        return "All \(number) results selected. An action applies to all \(number) messages."
+    }
+}
+
 extension NSFont {
     /// A fixed-pitch face at a text style's size, for the places that show addresses, logs and
     /// tables where columns must line up. Sized from the style rather than a point size, so the
