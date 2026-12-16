@@ -42,6 +42,7 @@ use sift_observe::wakeups::{Cause, Wakeups};
 use sift_session::Session;
 use sift_subsystem::Subsystem;
 
+pub mod latency;
 mod overhead;
 
 pub use overhead::{NFR44_BUDGET, Overhead, Span, overhead, workload, workload_main};

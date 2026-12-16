@@ -325,4 +325,16 @@ fn the_corpus_written_into_an_app_is_sealed_and_searchable_with_no_credential_st
     // A word only a body carries answers only from the bodies that were indexed.
     let body = app.search("ledger", None, 200).expect("search");
     assert!(!body.hits.is_empty(), "no indexed body matched");
+
+    // A fresh application opens what the first one wrote, and finds the same mail in it.
+    drop(app);
+    let mut relaunched = sift_app::App::new();
+    sift_corpus::attach(&mut relaunched, &scratch.0, &run).expect("attach");
+    let again = relaunched.search("ledger", None, 200).expect("search");
+    assert_eq!(again.hits.len(), body.hits.len());
+    drop(relaunched);
+
+    // A directory holding no corpus is refused rather than searched as an empty one.
+    let empty = Scratch::new("empty");
+    assert!(sift_corpus::attach(&mut sift_app::App::new(), &empty.0, &run).is_err());
 }

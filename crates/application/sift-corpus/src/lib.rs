@@ -328,6 +328,39 @@ pub fn into_app(
     Ok(out)
 }
 
+/// Open the corpus [`into_app`] wrote under `dir` in a fresh application — a launch, as far as
+/// the store is concerned: new connections, an empty page cache, every page read and decrypted
+/// from the file again. Nothing is written.
+///
+/// `app` must be new, so its accounts get the identities the writing application gave them,
+/// and `scratch` must be what the corpus was written with.
+///
+/// # Errors
+/// The shape cannot be planned, an account could not be added, or its files are missing or do
+/// not open under the key the seed names.
+pub fn attach(app: &mut App, dir: &Path, scratch: &Scratch) -> Result<(), CorpusError> {
+    let options = &scratch.options;
+    for account in &options.shape.plan()? {
+        app.add_account(&account.display_name, KIND)
+            .map_err(CorpusError::Container)?;
+        let open = app
+            .account(&account.display_name)
+            .map_err(CorpusError::Container)?;
+        let paths = AccountPaths::under(dir, open.id);
+        if !paths.store.exists() {
+            return Err(CorpusError::Container(format!(
+                "{} holds no corpus for `{}`",
+                dir.display(),
+                account.display_name
+            )));
+        }
+        let key = scratch_key(options.seed, account.index);
+        open.store = Account::open_sealed(&paths, open.id, &key)
+            .map_err(|e| CorpusError::Container(e.to_string()))?;
+    }
+    Ok(())
+}
+
 /// The key a scratch account is sealed under: from the seed, so a run is reproducible, and
 /// never a secret, because nothing it protects is.
 fn scratch_key(seed: u64, account: usize) -> [u8; 32] {
