@@ -32,7 +32,7 @@ final class MessageListViewController: NSViewController {
     /// oldest ones; the bound is here because every list this shell asks for has one.
     private static let threadLimit: UInt32 = 200
 
-    private let table = NSTableView()
+    private let table = ListTable()
     private let scroll = NSScrollView()
     private var app: OpaquePointer?
     private var observation = SiftObservation(SiftObservation_NONE)
@@ -85,6 +85,7 @@ final class MessageListViewController: NSViewController {
         // further delivery for it can arrive on any thread.
         cancel()
         searching = true
+        everyHitSelected = false
         openThread = nil
         base = Self.copy(found)
         nextPage = found.more != 0 ? found.next : nil
@@ -246,8 +247,54 @@ final class MessageListViewController: NSViewController {
         base += page
         rebuild()
         table.reloadData()
-        restore(previous)
+        // The layer's selection is already every hit, this page's included; only the drawing
+        // has to catch up with it.
+        if everyHitSelected { selectEveryRow() } else { restore(previous) }
         if let said = lastReport { report(said.0, said.1, said.2) }
+    }
+
+    // MARK: - Every hit (#294)
+
+    /// Select All over search results selected every hit of the query, not only the rows
+    /// drawn. Cleared by the next selection the person makes, and by the next search.
+    private(set) var everyHitSelected = false
+    /// The table's selection is being redrawn to match every hit, so the change it reports is
+    /// not a selection the person made and must not replace the layer's.
+    private var selectingEveryHit = false
+
+    /// Told how many messages Select All over search results selected — what the next action
+    /// applies to, for the window to say.
+    var onEveryHit: ((Int) -> Void)?
+
+    /// FR-17's Select All over search results: the layer selects every hit of the query,
+    /// however many pages that is and with the server's results among them, marked as search
+    /// results so permanent delete is absent over it. Every row drawn is shown selected.
+    ///
+    /// `false` where there is no search on screen or the layer refused, so the table's own
+    /// Select All runs instead and the drawn rows cross as picked hits.
+    @discardableResult
+    func selectEveryHit() -> Bool {
+        guard searching, let app, let last = lastSearch else { return false }
+        var shown = base.map(\.id)
+        let shownCount = shown.count
+        var count: UInt32 = 0
+        let ok = SiftText.withBytes(last.query) { ptr, len in
+            sift_select_every_hit(
+                UnsafeMutablePointer(app), ptr, len, last.account, last.folder, &shown,
+                shownCount, &count) == Ok
+        }
+        guard ok else { return false }
+        selectEveryRow()
+        everyHitSelected = true
+        onEveryHit?(Int(count))
+        return true
+    }
+
+    /// Draw every row as selected without telling anyone the selection changed.
+    private func selectEveryRow() {
+        selectingEveryHit = true
+        defer { selectingEveryHit = false }
+        table.selectRowIndexes(IndexSet(integersIn: 0..<rows.count), byExtendingSelection: false)
     }
 
     /// How many results either half shows.
@@ -290,7 +337,12 @@ final class MessageListViewController: NSViewController {
         nextPage = next
         rebuild()
         table.reloadData()
-        restore(previous)
+        // Every hit now includes what the server found, which the layer only knows from the
+        // rows this list holds — so it is asked again with them.
+        if !(everyHitSelected && selectEveryHit()) {
+            everyHitSelected = false
+            restore(previous)
+        }
         report(interpretation, caveats, failed > 0 ? .failed(failed) : .answered)
     }
 
@@ -333,6 +385,7 @@ final class MessageListViewController: NSViewController {
         guard searching else { return }
         cancelServerSearch()
         searching = false
+        everyHitSelected = false
         lastSearch = nil
         lastReport = nil
         nextPage = nil
@@ -360,6 +413,8 @@ final class MessageListViewController: NSViewController {
         table.selectionHighlightStyle = .regular
         table.dataSource = self
         table.delegate = self
+        // ⌘A over search results is every hit, not the rows that happen to be drawn (#294).
+        table.onSelectAll = { [weak self] in self?.selectEveryHit() ?? false }
         table.setAccessibilityLabel("Messages")
 
         let column = NSTableColumn(identifier: .init("message"))
@@ -407,6 +462,7 @@ final class MessageListViewController: NSViewController {
     func observe(app: OpaquePointer, account: SiftId, folder: Int64 = 0, window: UInt32 = 500) {
         self.app = app
         cancel()
+        everyHitSelected = false
         // Another list: a thread open in the last one is not open in this one.
         openThread = nil
 
@@ -678,7 +734,31 @@ extension MessageListViewController: NSTableViewDataSource, NSTableViewDelegate 
     }
 
     func tableViewSelectionDidChange(_ notification: Notification) {
+        // Redrawing every hit as selected is not a selection the person made, and the layer
+        // already holds the larger one it stands for.
+        guard !selectingEveryHit else { return }
+        everyHitSelected = false
         onSelect?(selectedRow())
+    }
+}
+
+extension MessageListViewController {
+    /// Every row selected, in list order — what crosses as D-99's selection, so a gesture acts
+    /// on each message picked rather than on the one the caret is on.
+    var selectedRows: [MessageRow] {
+        table.selectedRowIndexes.compactMap { $0 < rows.count ? rows[$0] : nil }
+    }
+}
+
+/// The list's table, asking the list first when Select All arrives (#294).
+private final class ListTable: NSTableView {
+    /// Whether the list handled Select All itself; where it did not, the table selects every
+    /// row it draws, as any table does.
+    var onSelectAll: (() -> Bool)?
+
+    override func selectAll(_ sender: Any?) {
+        if onSelectAll?() == true { return }
+        super.selectAll(sender)
     }
 }
 
