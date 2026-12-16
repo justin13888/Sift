@@ -62,8 +62,8 @@ pub fn jmap() -> Replay {
 /// carry **no role** — the shape a server that assigns only the roles it must presents.
 ///
 /// Archive and junk reporting both branch on those roles, and no recording has the other
-/// branch. It answers no write: what such an account does on archive (#310) and on a junk
-/// report (#313) is not yet decided, and the answer is recorded with the decision.
+/// branch. It answers no write, because such an account sends none for either: archive
+/// (#310) and a junk report (#313) are both refused there before any request.
 #[must_use]
 pub fn jmap_without_roles() -> Replay {
     let mut r = discovery();

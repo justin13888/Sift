@@ -87,6 +87,16 @@ the archive role has nowhere to land the message, so archive there is refused wi
 delete-to-trash is on an account with no trash mailbox: the message stays in the inbox, and no patch that
 could leave it in no mailbox is ever sent (#310). Offering no archive on such an account at all, as D-98
 would have it, needs a declared capability the session's mailboxes refine, and is not yet built.
+
+A junk report is the standard junk keyword, with its not-junk opposite cleared, together with a move to
+the mailbox in the junk role; reporting not-junk is the reverse, with a move to the inbox. The keyword is
+what trains the server, and the move is what the person sees happen. An account with no mailbox in the
+junk role has nowhere to move the message, and a report that left it in the inbox it was reported from
+would hide the row only until the report settled and then bring it back. So a junk report there is refused
+without a request, as archive is: the keywords are not sent alone, the row returns to the list once the
+refusal settles, and nothing on the server changes (#313). Offering no junk report on such an account at
+all needs the same mailbox-refined capability archive does.
+
 A tag is a keyword, and a tag name the protocol cannot carry as a keyword is refused rather than
 rewritten.
 

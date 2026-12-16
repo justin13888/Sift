@@ -131,13 +131,6 @@ fn every_intent(with_roles: bool) -> (Vec<WireMutation>, serde_json::Map<String,
                 json!({ "keywords/$junk": true, "keywords/$notjunk": null, "mailboxIds": { "c": true } }),
             ),
         ]);
-    } else {
-        // With no junk mailbox the report is the keywords alone, and nothing moves (#313).
-        cases.push((
-            "jk",
-            Operation::ReportJunk,
-            json!({ "keywords/$junk": true, "keywords/$notjunk": null }),
-        ));
     }
     let mut update = serde_json::Map::new();
     let mut batch = Vec::new();
@@ -146,9 +139,12 @@ fn every_intent(with_roles: bool) -> (Vec<WireMutation>, serde_json::Map<String,
         batch.push(mutation(id, operation));
     }
     // With no archive mailbox there is nowhere to land the message, and leaving it in no
-    // mailbox is a patch the protocol forbids, so archive puts nothing in the set (#310).
+    // mailbox is a patch the protocol forbids, so archive puts nothing in the set (#310). With
+    // no junk mailbox a report would leave the message in the inbox it was reported from, so
+    // it puts nothing in the set either (#313).
     if !with_roles {
         batch.push(mutation("ar", Operation::Archive));
+        batch.push(mutation("jk", Operation::ReportJunk));
     }
     // A permanent deletion is a destruction in the same set, never a patch.
     batch.push(mutation("pd", Operation::PermanentlyDelete));
@@ -193,8 +189,13 @@ fn every_intent_makes_exactly_the_patch_it_should_and_no_other_method() {
         let (batch, _) = every_intent(with_roles);
         let (outcomes, posts) = apply_every_intent(with_roles);
         for (mutation, outcome) in batch.iter().zip(&outcomes) {
-            // Archive with no archive mailbox is refused without a request (#310).
-            let expected = if !with_roles && mutation.operation == Operation::Archive {
+            // Archive with no archive mailbox (#310), and a junk report with no junk mailbox
+            // (#313), are refused without a request.
+            let refused = matches!(
+                mutation.operation,
+                Operation::Archive | Operation::ReportJunk
+            );
+            let expected = if !with_roles && refused {
                 MutationOutcome::Refused
             } else {
                 MutationOutcome::Applied
@@ -221,6 +222,30 @@ fn archive_with_no_archive_mailbox_is_refused_without_emptying_a_membership() {
     );
     let j = jmap(r);
     let outcomes = j.apply(&[mutation("eaaaaab", Operation::Archive)]).unwrap();
+    assert_eq!(outcomes, [MutationOutcome::Refused]);
+    let posts: Vec<_> = asked(&j)
+        .into_iter()
+        .filter(|(verb, _, _)| verb == "POST")
+        .map(|(_, _, body)| methods(&body))
+        .collect();
+    assert_eq!(posts, [vec!["Mailbox/get".to_owned()]]);
+}
+
+#[test]
+fn a_junk_report_with_no_junk_mailbox_is_refused_without_a_request() {
+    // #313: the keywords alone would leave the message in the inbox it was reported from, and
+    // the row would come back once the report settled. With nowhere to move it, nothing is
+    // sent.
+    let mut r = discovered();
+    constructed(
+        &mut r,
+        &[wire::mailboxes_call(ACCOUNT)],
+        mailboxes_without(&["junk"]),
+    );
+    let j = jmap(r);
+    let outcomes = j
+        .apply(&[mutation("eaaaaab", Operation::ReportJunk)])
+        .unwrap();
     assert_eq!(outcomes, [MutationOutcome::Refused]);
     let posts: Vec<_> = asked(&j)
         .into_iter()

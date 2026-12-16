@@ -141,6 +141,39 @@ fn a_jmap_permanent_delete_is_confirmed_and_stays_listed_until_it_is_issued() {
 }
 
 #[test]
+fn a_junk_report_with_no_junk_mailbox_is_refused_and_the_row_comes_back() {
+    // #313: on an account with no junk mailbox a report has nowhere to move the message, so
+    // the adapter refuses it without a request — the corpus answers no write at all — and the
+    // row the overlay hid is listed again once the refusal settles.
+    let out = session(&[
+        "account add-replayed mail jmap-without-roles",
+        "window open",
+        "sync mail",
+        "sync mail",
+        "account writes mail on",
+        "select #1",
+        "do message.report-junk",
+        "list mail",
+        "flush mail",
+        "list mail",
+        "queue mail",
+    ]);
+    let (_, hidden) = out
+        .split_once("optimistic: yes")
+        .unwrap_or_else(|| panic!("{out}"));
+    let (hidden, settled) = hidden
+        .split_once(" issued: ")
+        .unwrap_or_else(|| panic!("{out}"));
+    assert!(!hidden.contains("Something new"), "{out}");
+    assert!(
+        out.contains("1 issued: 0 applied, 1 refused"),
+        "the report was sent:\n{out}"
+    );
+    assert!(settled.contains("Something new"), "{out}");
+    assert!(out.contains("(queue empty)"), "{out}");
+}
+
+#[test]
 fn the_variant_without_roles_is_selectable_and_lists_no_archive_or_junk_role() {
     let out = session(&[
         "account add-replayed mail jmap-without-roles",
