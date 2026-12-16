@@ -145,8 +145,8 @@ pub fn operation_for(intent: &Intent, resolve: &impl Resolve) -> Result<Operatio
 /// a trait.
 ///
 /// # Errors
-/// See [`FlushError`]. A provider failure leaves the batch in `Issued` or `Reconciling`
-/// rather than back in `Pending`, because an intent whose request left is not pending.
+/// See [`FlushError`]. A failure other than a throttle leaves the batch `Issued` or
+/// `Reconciling`, because an intent whose request left and was not refused is not pending.
 pub fn flush_once<A: Adapter + ?Sized>(
     adapter: &A,
     queue: &mut Queue,
@@ -330,7 +330,11 @@ pub fn settle(
                 }
                 report.reconciling = ids.len();
             }
+            // Answered with nothing applied: pending again, or the batcher — which takes only
+            // pending intents — would never send FR-17's remainder after the stated delay.
             if let Failure::Throttled { retry_after_millis } = failure {
+                let back = |id: &&u128| queue.set_state(**id, State::Pending);
+                report.deferred += ids.iter().filter(back).count();
                 report.retry_after_millis = Some(retry_after_millis);
             }
             return Err(FlushFailure {
@@ -725,11 +729,8 @@ mod tests {
         // The number the wheel needs survives the error rather than being thrown away at
         // the one moment it matters.
         assert_eq!(failure.report.retry_after_millis, Some(5_000));
-        assert_eq!(
-            queue.entries()[0].state,
-            State::Issued,
-            "an intent whose request left went back to pending"
-        );
+        assert_eq!(queue.entries()[0].state, State::Pending);
+        assert_eq!(failure.report.deferred, 1);
     }
 
     #[test]

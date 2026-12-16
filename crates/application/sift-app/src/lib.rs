@@ -38,6 +38,7 @@ pub mod signin;
 // an item of it is public, so every path a shell names is the one it named before.
 mod accounts;
 mod announce;
+mod drain;
 mod network;
 mod open_account;
 mod pressure;
@@ -48,6 +49,7 @@ mod sync;
 mod writes;
 
 pub use announce::NewMail;
+pub use drain::Drained;
 pub use open_account::{
     AccessRefusal, Live, Locked, OpenAccount, OutOfReach, PROVIDER_KIND, REPLAYED_KIND, Remote,
     insert_message, list_messages,

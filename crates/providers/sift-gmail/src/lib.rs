@@ -107,15 +107,13 @@ pub const FETCH_BATCH_SIZE: u32 = 50;
 /// How many intents one mutation batch carries — Q-9's mutation row for this provider.
 ///
 /// **A conservative default, not the published limit, and deliberately.** The provider's
-/// label-change call accepts a thousand identifiers, but [`Adapter::apply`] sends each intent
-/// as its own request, because a label change shared across messages succeeds or fails as one
-/// and the per-message outcome D-85 records would be lost. A batch is then that many requests
-/// in sequence on a lent adapter, so planning a thousand would hold the account for the
-/// length of a thousand round trips while buying no fewer of them. Fifty keeps the batch the
-/// fetch row's size, which is what every flush already issued.
-///
-/// The thousand becomes the declared value, with its published source, when the adapter
-/// coalesces label changes onto that call.
+/// label-change call accepts a thousand identifiers, and [`Adapter::apply`] coalesces a batch's
+/// identical label changes onto it (#317), so fifty archives are one request. Trashing has no
+/// batch form, though: a batch of a thousand trashes would be a thousand round trips in
+/// sequence on a lent adapter. And since a flush now drains its queue in back-to-back batches
+/// within one wheel fire, a bigger batch would no longer bring the last intent to the server
+/// sooner — it would only save one request in twenty on a bulk label change. Fifty keeps the
+/// batch the fetch row's size, which is what every flush already issued.
 ///
 /// [`Adapter::apply`]: sift_provider::adapter::Adapter::apply
 pub const MUTATION_BATCH_SIZE: u32 = 50;

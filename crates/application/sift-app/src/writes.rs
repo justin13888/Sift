@@ -235,6 +235,15 @@ impl App {
     /// As [`App::flush`]; and the account was removed while its batch was out, or is already
     /// talking to its provider, or the application could not be reached.
     pub fn flush_held<L: Locked + ?Sized>(lock: &mut L, name: &str) -> Result<Flushed, String> {
+        Self::flush_step(lock, name).map(|(flushed, _)| flushed)
+    }
+
+    /// [`App::flush_held`], and whether the provider sent any intent of the batch back to
+    /// `Pending` — what tells a drain that another batch now would resend it (#317).
+    pub(crate) fn flush_step<L: Locked + ?Sized>(
+        lock: &mut L,
+        name: &str,
+    ) -> Result<(Flushed, bool), String> {
         let started = std::time::Instant::now();
         let mut reconnected = false;
         let (id, adapter, issued) = loop {
@@ -250,7 +259,7 @@ impl App {
                         return Err(unreached.why);
                     }
                 }
-                Begun::Done(flushed) => return Ok(flushed),
+                Begun::Done(flushed) => return Ok((flushed, false)),
                 Begun::Out {
                     id,
                     adapter,
@@ -285,8 +294,14 @@ impl App {
         if lock.serves_bodies() && lock.with(|app| app.bodies_pending()).unwrap_or(false) {
             App::serve_bodies_held(lock, Some((id, adapter.as_ref())));
         }
-        lock.with(|app| app.end_flush(id, adapter, issued, answer, started))
-            .ok_or(UNREACHABLE)?
+        // Deferred before the answer is what never left: a message with no remote identifier
+        // yet. Anything deferred beyond it, the provider answered as transient.
+        let unsent = issued.report().deferred;
+        let flushed = lock
+            .with(|app| app.end_flush(id, adapter, issued, answer, started))
+            .ok_or(UNREACHABLE)??;
+        let sent_back = flushed.report.deferred > unsent;
+        Ok((flushed, sent_back))
     }
 
     /// Whether lending this account would first need a reconnect — it is there, nobody has it,
@@ -323,6 +338,25 @@ impl App {
                 notices: Vec::new(),
             }));
         }
+        // D-87: a delay the provider stated is a floor under the next batch, honoured by the
+        // first fire at or after it rather than by a wait. Reported with what is left of it.
+        let now = self.clock.monotonic();
+        let account = self.account(name)?;
+        if let Some(floor) = account.flush_not_before.filter(|floor| *floor > now) {
+            let left = floor.since(now).as_millis();
+            return Ok(Begun::Done(Flushed {
+                authorized: true,
+                held: 0,
+                report: sift_mutations::flush::FlushReport {
+                    retry_after_millis: Some(u64::try_from(left).unwrap_or(u64::MAX)),
+                    ..sift_mutations::flush::FlushReport::default()
+                },
+                queued: account.queue.len(),
+                error: None,
+                notices: Vec::new(),
+            }));
+        }
+        account.flush_not_before = None;
         // Reconnect for the same reason `sync` does: an account the last run left behind
         // opens with no adapter, and someone who triaged before the first sync of a session
         // would be told Sift cannot reach an account it can reach. This is already the one
@@ -408,6 +442,7 @@ impl App {
         >,
         started: std::time::Instant,
     ) -> Result<Flushed, String> {
+        let now = self.clock.monotonic();
         // Removed while the batch was out: its queue went with it under FR-4, so the answer
         // has nothing to settle, and the adapter nothing to go back to.
         let account = self
@@ -416,6 +451,17 @@ impl App {
         let outcome = sift_mutations::flush::settle(&mut account.queue, issued, answer);
         account.adapter = Some(adapter);
         account.lent = false;
+        // D-87: the stated delay becomes the floor `begin_flush` honours. Saturating, because
+        // the number is the server's and its nanoseconds can exceed what the clock holds.
+        if let Err(failure) = &outcome
+            && let Some(millis) = failure.report.retry_after_millis
+        {
+            let nanos = u64::try_from(core::time::Duration::from_millis(millis).as_nanos())
+                .unwrap_or(u64::MAX);
+            account.flush_not_before = Some(sift_scheduler::clock::Monotonic(
+                now.0.saturating_add(nanos),
+            ));
+        }
         let queued = account.queue.len();
         let (report, error, ended) = match outcome {
             Ok(report) => (
@@ -496,17 +542,22 @@ impl App {
                 Err(why) => report.failures.push((name, why)),
             },
             Due::Flush(_) if paused => {}
-            Due::Flush(_) => match Self::flush_held(lock, &name) {
-                Ok(f) => {
-                    // D-38 — kept, because this flush is how almost every intent is sent and
-                    // a refusal it found cannot be recomputed once the intent has settled.
-                    report.notices.extend(f.notices);
-                    if f.report.issued > 0 {
-                        report.flushed.push(name);
-                    }
+            // The queue drained, not one batch of it (#317).
+            Due::Flush(_) => {
+                let drained = Self::drain_held(lock, &name);
+                // D-38 — kept, because this flush is how almost every intent is sent and a
+                // refusal it found cannot be recomputed once the intent has settled.
+                report.notices.extend(drained.notices);
+                let sent = drained.batches.iter().map(|b| b.issued).filter(|n| *n > 0);
+                let before = report.batches.len();
+                report.batches.extend(sent);
+                if report.batches.len() > before {
+                    report.flushed.push(name.clone());
                 }
-                Err(why) => report.failures.push((name, why)),
-            },
+                if let Some(why) = drained.failure {
+                    report.failures.push((name, why));
+                }
+            }
         }
     }
 

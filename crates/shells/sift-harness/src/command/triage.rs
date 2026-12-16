@@ -239,6 +239,11 @@ pub(super) fn wheel(app: &mut App, args: &[&str]) -> Output {
         report.failures.len(),
         report.notices.len()
     )];
+    // The batches the fire drained back to back, by how many intents each carried (#317).
+    if !report.batches.is_empty() {
+        let sizes: Vec<String> = report.batches.iter().map(usize::to_string).collect();
+        out.push(format!("batches: {}", sizes.join(" ")));
+    }
     out.extend(
         report
             .failures

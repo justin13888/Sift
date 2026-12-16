@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 mod authorization;
+mod bulk;
 mod chrome;
 mod flag;
 mod jmap;

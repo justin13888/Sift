@@ -356,7 +356,32 @@ static VARIANTS: &[(&str, Replayer)] = &[
     ("gmail-tagged", replay_gmail_tagged),
     ("gmail-refusing", replay_gmail_refusing),
     ("jmap-refusing", replay_jmap_refusing),
+    ("gmail-bulk", || replay_gmail_bulk(false)),
+    ("gmail-bulk-throttled", || replay_gmail_bulk(true)),
+    ("jmap-bulk", || replay_jmap_bulk(false)),
+    ("jmap-bulk-throttled", || replay_jmap_bulk(true)),
 ];
+
+/// An inbox of [`corpus::BULK`] messages on each alpha provider, for FR-17's bulk triage at a
+/// size that takes several batches (#317); `throttled` answers the second write with a throttle.
+fn replay_gmail_bulk(throttled: bool) -> Box<dyn ErasedAdapter> {
+    Box::new(sift_gmail::Gmail::new(
+        corpus::gmail_bulk(throttled).unrecorded(),
+        "a-fixture-token",
+    ))
+}
+
+/// [`replay_gmail_bulk`]'s JMAP form, over a server answering from what each call asks.
+fn replay_jmap_bulk(throttled: bool) -> Box<dyn ErasedAdapter> {
+    let origin = sift_jmap::Origin::parse("https://mail.example.test")
+        .unwrap_or_else(|_| unreachable!("a fixed, valid origin"));
+    Box::new(sift_jmap::Jmap::new(
+        corpus::JmapBulk::new(throttled),
+        origin,
+        "someone@example.test",
+        "a-fixture-password",
+    ))
+}
 
 /// Every name [`replayed`] resolves: each kind's own corpus, then the variants.
 pub fn corpora() -> impl Iterator<Item = &'static str> {
