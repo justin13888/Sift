@@ -41,6 +41,20 @@ fn needs_trigrams(c: char) -> bool {
     )
 }
 
+/// Which reading of text [`tokenize_spanned`] gives — D-80's reindex, made detectable.
+///
+/// The engine stores the tokens a document produced when it was **written**, and reads every
+/// query with the build that is **running**. A change to how text is read — the segmentation,
+/// the trigram scripts, [`fold`], or the normalization form — therefore leaves every existing
+/// entry matched one way and every query read another: matches that should exist and do not,
+/// with no error anywhere. The store records this number beside its index and rebuilds the
+/// index from its own stored text when the two differ (D-80, D-81).
+///
+/// **Bumped with any change to what [`tokenize_spanned`] returns**, including a change that
+/// arrives through [`normalize::for_index`]. A test pins the tokenizer's output for a fixed
+/// sample to this number, so such a change fails until it is bumped.
+pub const TOKENIZER_VERSION: u32 = 1;
+
 /// Tokenize text for the index.
 ///
 /// Three properties D-81 fixes, each with a consequence:
@@ -309,6 +323,52 @@ mod tests {
                 assert_eq!(fold(source), token.text);
             }
         }
+    }
+
+    /// Text reaching every path the tokenizer has: segmentation, apostrophes and underscores,
+    /// digits, folding in both normalization forms, case, a compatibility form, punctuation,
+    /// and each script the trigram index covers, in runs short and long.
+    const PINNED_SAMPLE: &str = "Déjà vu — CAFÉ cafe\u{0301}, don't stop_here 42 ＦＵＬＬ \
+                                 日本語のテキスト 日本 한국어입니다 ภาษาไทย ភាសា ພາສາ naïve!";
+
+    /// The fingerprint of [`tokenize_spanned`]'s output for [`PINNED_SAMPLE`], per
+    /// [`TOKENIZER_VERSION`]. A version is never re-pinned: a new reading is a new row.
+    const PINNED: &[(u32, u64)] = &[(1, 0x6b09_0289_82ca_b661)];
+
+    /// FNV-1a over every token's text, its kind, and its span — stable across builds and
+    /// platforms, which a standard-library hasher does not promise.
+    fn fingerprint(tokens: &[(Token, core::ops::Range<usize>)]) -> u64 {
+        let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+        let mut feed = |bytes: &[u8]| {
+            for byte in bytes {
+                hash ^= u64::from(*byte);
+                hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+            }
+        };
+        for (token, span) in tokens {
+            feed(token.text.as_bytes());
+            feed(&[0xff, u8::from(token.trigram)]);
+            feed(&(span.start as u64).to_le_bytes());
+            feed(&(span.end as u64).to_le_bytes());
+        }
+        hash
+    }
+
+    #[test]
+    fn a_change_to_the_reading_of_text_bumps_the_tokenizer_version() {
+        // D-80: a stored index read by a different tokenizer degrades silently. The version
+        // is what lets the store notice and rebuild, so it must move whenever the output does.
+        let actual = fingerprint(&tokenize_spanned(PINNED_SAMPLE));
+        let pinned = PINNED
+            .iter()
+            .find_map(|&(version, print)| (version == TOKENIZER_VERSION).then_some(print));
+        assert_eq!(
+            pinned,
+            Some(actual),
+            "the tokenizer's output changed: bump TOKENIZER_VERSION and pin \
+             ({}, {actual:#x}) as a new row",
+            TOKENIZER_VERSION + u32::from(pinned.is_some()),
+        );
     }
 
     #[test]
