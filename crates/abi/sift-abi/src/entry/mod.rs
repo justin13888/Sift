@@ -210,6 +210,8 @@ pub unsafe extern "C" fn sift_initialize(
                 account_names: std::sync::Mutex::new(Vec::new()),
                 folder_rows: std::sync::Mutex::new(Vec::new()),
                 folder_names: std::sync::Mutex::new(Vec::new()),
+                tag_rows: std::sync::Mutex::new(Vec::new()),
+                tag_names: std::sync::Mutex::new(Vec::new()),
                 query_operators: std::sync::Mutex::new((Vec::new(), Vec::new())),
                 query_check: std::sync::Mutex::new(Vec::new()),
                 provider_rows: std::sync::Mutex::new(Vec::new()),
@@ -472,6 +474,8 @@ mod resource;
 pub use resource::*;
 mod actions;
 pub use actions::*;
+mod tags;
+pub use tags::*;
 
 #[cfg(test)]
 mod tests;

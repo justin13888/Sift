@@ -90,6 +90,62 @@ fn a_page_that_cannot_be_written_leaves_the_cursor_where_it_was() {
 }
 
 #[test]
+fn a_flag_change_rewrites_a_held_messages_tags_from_its_refetched_envelope() {
+    // FR-37 (#312): a label removed at the provider arrives as a flag change on a message the
+    // store already holds. The refetched envelope is the provider's whole word on its tags.
+    let s = Scratch::new("flag-tags");
+    let mut account = s.open();
+    ingest::reconcile_folders(&account.store, &[inbox()]).unwrap();
+    let folder = ingest::folder_local_id(&account.store, &RemoteFolderId("INBOX".into())).unwrap();
+    let ids = ids();
+    let mut tagged = envelope("m1", "one", 100);
+    tagged.tags = vec!["Receipts".into(), "Travel".into()];
+    ingest::apply_page(
+        &mut account.store,
+        folder,
+        &page(vec![present("m1", Provenance::Discovered)], "c1", false).unwrap(),
+        &[tagged],
+        &ids,
+    )
+    .unwrap();
+    let names = |account: &Account| -> Vec<String> {
+        let mut stmt = account
+            .store
+            .prepare(
+                "SELECT t.name FROM message_tag mt JOIN tag t ON t.id = mt.tag_id
+                 JOIN message m ON m.id = mt.message_id
+                 WHERE m.remote_id = 'm1' ORDER BY t.name",
+            )
+            .unwrap();
+        stmt.query_map([], |r| r.get::<_, String>(0))
+            .unwrap()
+            .map(|n| n.unwrap().trim_matches(['\u{2068}', '\u{2069}']).to_owned())
+            .collect()
+    };
+    assert_eq!(names(&account), ["Receipts", "Travel"]);
+
+    let mut untagged = envelope("m1", "one", 100);
+    untagged.tags = vec!["Travel".into()];
+    let report = ingest::apply_page(
+        &mut account.store,
+        folder,
+        &page(
+            vec![Change::FlagsChanged {
+                id: RemoteMessageId("m1".into()),
+            }],
+            "c2",
+            false,
+        )
+        .unwrap(),
+        &[untagged],
+        &ids,
+    )
+    .unwrap();
+    assert_eq!(report.updated, 1);
+    assert_eq!(names(&account), ["Travel"]);
+}
+
+#[test]
 fn reapplying_a_page_changes_nothing_the_second_time() {
     // D-82 leans on this and records it as its weak point: cursor-first makes early deltas
     // redundant rather than lost, which is only safe because reapplication is safe.

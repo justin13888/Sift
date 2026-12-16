@@ -3,10 +3,18 @@
 use super::*;
 
 pub(super) fn list(app: &mut App, args: &[&str]) -> Output {
-    let names: Vec<String> = match args {
-        [] => app.account_names().into_iter().map(str::to_owned).collect(),
-        [name] => vec![(*name).to_owned()],
-        _ => return Err("list [account]".to_owned()),
+    let (names, folder): (Vec<String>, Option<i64>) = match args {
+        [] => (
+            app.account_names().into_iter().map(str::to_owned).collect(),
+            None,
+        ),
+        [name] => (vec![(*name).to_owned()], None),
+        // One folder's list, as a shell draws it when the folder is selected (#196, #312).
+        [name, "--folder", folder] => (
+            vec![(*name).to_owned()],
+            Some(folder.parse().map_err(|_| "a folder is a number")?),
+        ),
+        _ => return Err("list [account [--folder <id>]]".to_owned()),
     };
     let mut out = Vec::new();
     for name in names {
@@ -14,7 +22,10 @@ pub(super) fn list(app: &mut App, args: &[&str]) -> Output {
         // D-51 and D-55 both live in the projection now, rather than being reimplemented
         // here: a shell that reads through the overlay itself is a shell that can disagree
         // with the other one about what a person sees.
-        let rows = sift_app::rows::message_rows(a, L_LIST)?;
+        let rows = match folder {
+            Some(folder) => sift_app::rows::folder_rows(a, folder, L_LIST)?,
+            None => sift_app::rows::message_rows(a, L_LIST)?,
+        };
         for row in &rows {
             let suffix = if row.pending.is_empty() {
                 String::new()

@@ -306,6 +306,14 @@ fn replay_jmap() -> Box<dyn ErasedAdapter> {
     jmap_over(corpus::jmap())
 }
 
+/// [`replay_gmail`] with one message carrying a user label until the delta (#312).
+fn replay_gmail_tagged() -> Box<dyn ErasedAdapter> {
+    Box::new(sift_gmail::Gmail::new(
+        corpus::gmail_tagged().unrecorded(),
+        "a-fixture-token",
+    ))
+}
+
 /// [`replay_jmap`] over the mailbox list with no `archive` and no `junk` role.
 fn replay_jmap_without_roles() -> Box<dyn ErasedAdapter> {
     jmap_over(corpus::jmap_without_roles())
@@ -330,7 +338,10 @@ type Replayer = fn() -> Box<dyn ErasedAdapter>;
 ///
 /// Each declares what its kind's live adapter would, because it *is* that adapter: only the
 /// exchanges differ.
-static VARIANTS: &[(&str, Replayer)] = &[("jmap-without-roles", replay_jmap_without_roles)];
+static VARIANTS: &[(&str, Replayer)] = &[
+    ("jmap-without-roles", replay_jmap_without_roles),
+    ("gmail-tagged", replay_gmail_tagged),
+];
 
 /// Every name [`replayed`] resolves: each kind's own corpus, then the variants.
 pub fn corpora() -> impl Iterator<Item = &'static str> {

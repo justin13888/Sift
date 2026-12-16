@@ -16,6 +16,7 @@ mod observation;
 mod resources;
 mod row;
 mod search;
+mod tags;
 mod triage;
 mod undo;
 

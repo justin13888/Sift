@@ -17,6 +17,20 @@ pub use self::jmap::{jmap, jmap_without_roles};
 /// The Gmail corpus.
 #[must_use]
 pub fn gmail() -> Replay {
+    gmail_over(false)
+}
+
+/// The Gmail corpus with `A receipt` (`m1`) carrying the user label `Receipts` (#312).
+///
+/// The label is on `m1` in the backfill's two envelope fetches and gone from the delta's,
+/// which refetches `m1` for its read-state change. So a session that removes the tag, flushes
+/// and syncs again sees the provider report it gone.
+#[must_use]
+pub fn gmail_tagged() -> Replay {
+    gmail_over(true)
+}
+
+fn gmail_over(tagged: bool) -> Replay {
     use sift_gmail::wire;
     use sift_provider::adapter::{RemoteFolderId, RemoteMessageId};
 
@@ -117,7 +131,12 @@ pub fn gmail() -> Replay {
     // It answers with every envelope regardless of what was asked for, which is the second
     // thing this fixture is checking. An adapter that believed an answer it did not request
     // would insert messages the delta never listed, with a provenance nothing assigned them.
-    r.respond("POST", &wire::batch_target(), batch(envelopes));
+    if tagged {
+        for _ in 0..2 {
+            r.respond("POST", &wire::batch_target(), batch(envelopes, true));
+        }
+    }
+    r.respond("POST", &wire::batch_target(), batch(envelopes, false));
     // The hostile attachment's bytes: a PE header under a name that renders as a document and
     // a type that declares one. All three of FR-10's sources disagree, which is the case the
     // requirement calls suspicious in its own right.
@@ -319,7 +338,7 @@ fn hostile() -> String {
     )
 }
 
-fn batch(envelopes: &[(&str, &str, &str, u64, bool)]) -> Response {
+fn batch(envelopes: &[(&str, &str, &str, u64, bool)], tagged: bool) -> Response {
     let mut body = String::new();
     // Deliberately answered back to front.
     for (position, (id, thread, subject, received, read)) in envelopes.iter().enumerate().rev() {
@@ -329,6 +348,8 @@ fn batch(envelopes: &[(&str, &str, &str, u64, bool)]) -> Response {
         } else if *id == "m3" {
             // The newsletter is in its inbox tab as well as the inbox.
             r#""CATEGORY_UPDATES","INBOX""#
+        } else if *id == "m1" && tagged {
+            r#""INBOX","UNREAD","Label_11""#
         } else if *read {
             r#""INBOX""#
         } else {

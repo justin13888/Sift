@@ -1858,6 +1858,41 @@ typedef struct {
 } SiftResourceStream;
 
 /**
+ * One tag a shell offers to choose from (#312).
+ */
+typedef struct {
+  /**
+   * What to draw: normalized and isolated under NFR-54, like every name that crosses here.
+   * Whoever can label a message chooses it.
+   */
+  SiftStr name;
+  /**
+   * What to hand [`sift_invoke_action`] as `message.add-tag`'s or `message.remove-tag`'s
+   * parameter. **Never drawn.** It is the same name without the isolation, which would
+   * otherwise become part of a tag created from it.
+   */
+  SiftStr value;
+} SiftTag;
+
+/**
+ * A contiguous, borrowed array of fixed-layout records.
+ *
+ * The alternative — an opaque row handle with a per-field accessor — was excluded
+ * arithmetically rather than on taste. FR-6's list row carries about ten fields, and
+ * NFR-6 requires 60 fps with **zero dropped frames over a 10,000-row fling**. That is a
+ * hundred thousand boundary crossings per fling, against one delivery.
+ *
+ * # Safety
+ *
+ * Borrowed for the duration of the delivery. Each record's text fields are [`SiftStr`]
+ * pointing into layer-owned storage with the same lifetime.
+ */
+typedef struct {
+  const SiftTag *ptr;
+  size_t len;
+} SiftRows_SiftTag;
+
+/**
  * Initialize the layer.
  *
  * The shell supplies its host callbacks **once**, here — D-67's set is process-scoped and
@@ -3195,5 +3230,33 @@ uint32_t sift_action_count(void);
  * `out` must be a valid writable pointer.
  */
 SiftStatus sift_action_id(uint32_t index, SiftStr *out);
+
+/**
+ * FR-37 — every tag a message in the selection carries, once each (#312).
+ *
+ * What *Remove Tag…* offers, so a person chooses a tag the selection has rather than typing
+ * one: a typed name nothing carries is a removal that settles as success and changes
+ * nothing. Read through the overlay (D-51), so a removal still on its way is not offered
+ * again and a pending addition is. Ordered by value without regard to case.
+ *
+ * The rows are borrowed like every other row array here. Their text lives in the layer until
+ * the next call to this or to [`sift_account_tags`] replaces it.
+ *
+ * # Safety
+ * `app` and `out` must be valid.
+ */
+SiftStatus sift_selection_tags(SiftApp *app, SiftRows_SiftTag *out);
+
+/**
+ * FR-37 — every tag one account's messages carry, once each (#312).
+ *
+ * What *Add Tag…* offers before a person types a new name. A tag a pending addition is
+ * applying is included; one no stored message carries is not. Ordered and borrowed as
+ * [`sift_selection_tags`]'s rows are. An account this installation does not hold is an error.
+ *
+ * # Safety
+ * `app` and `out` must be valid.
+ */
+SiftStatus sift_account_tags(SiftApp *app, SiftId account, SiftRows_SiftTag *out);
 
 #endif  /* SIFT_ABI_H */

@@ -244,3 +244,45 @@ fn a_raw_source_past_l36_is_refused_whole_and_settled() {
         sift_provider::adapter::Failure::Permanent
     );
 }
+
+#[test]
+fn an_envelopes_tags_are_label_names_and_never_identifiers() {
+    // #312: a shell offers the selection's tags to remove, and a removal resolves a name. An
+    // identifier stored as a tag would be offered and then removed as a name no label has.
+    // `IMPORTANT` is D-12's residual case, on the tag axis by its own name; `UNREAD` and
+    // `INBOX` are other axes; `Label_404` is a label deleted between the two reads.
+    let mut r = account();
+    r.respond(
+        "POST",
+        &wire::batch_target(),
+        batch_answer(&[(
+            0,
+            200,
+            r#"{"id":"m1","internalDate":"5",
+                "labelIds":["INBOX","UNREAD","IMPORTANT","Label_11","Label_404"]}"#,
+        )]),
+    );
+    let g = gmail(r);
+    let envelopes = g.fetch_envelopes(&[RemoteMessageId("m1".into())]).unwrap();
+    assert_eq!(envelopes[0].tags, ["IMPORTANT", "Receipts"]);
+    // The label set is read once, for the identifiers it did not yet know.
+    assert_eq!(replay_of(&g).count_of("GET", &wire::labels_target()), 1);
+}
+
+#[test]
+fn an_envelope_with_no_tags_reads_no_label_set() {
+    let mut r = account();
+    r.respond(
+        "POST",
+        &wire::batch_target(),
+        batch_answer(&[(
+            0,
+            200,
+            r#"{"id":"m1","internalDate":"5","labelIds":["INBOX"]}"#,
+        )]),
+    );
+    let g = gmail(r);
+    let envelopes = g.fetch_envelopes(&[RemoteMessageId("m1".into())]).unwrap();
+    assert!(envelopes[0].tags.is_empty());
+    assert_eq!(replay_of(&g).count_of("GET", &wire::labels_target()), 0);
+}

@@ -38,6 +38,19 @@ pub(super) fn undo(session: &mut Session) -> Output {
     Ok(out)
 }
 
+/// FR-37's tags to choose from (#312): the selection's with no argument, which is what
+/// *Remove Tag…* offers, or an account's, which is what *Add Tag…* offers.
+pub(super) fn tags(session: &mut Session, args: &[&str]) -> Output {
+    let names = match args {
+        [] => session.selection_tags()?,
+        [account] => session.account_tags(account)?,
+        _ => return Err("tags [account]".to_owned()),
+    };
+    let mut out = vec![format!("-- {} tag(s)", names.len())];
+    out.extend(names.into_iter().map(|t| format!("tag  {}", t.name)));
+    Ok(out)
+}
+
 pub(super) fn actions(session: &mut Session) -> Output {
     let mut out = vec![format!(
         "-- {} of {} available",
