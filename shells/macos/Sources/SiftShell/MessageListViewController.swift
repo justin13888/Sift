@@ -243,7 +243,7 @@ final class MessageListViewController: NSViewController {
         let held = Set(base.map(\.id.key))
         let page = Self.copy(found).filter { !held.contains($0.id.key) }
         nextPage = found.more != 0 ? found.next : nil
-        let previous = selectedRow()
+        let previous = currentPick()
         base += page
         rebuild()
         table.reloadData()
@@ -332,7 +332,7 @@ final class MessageListViewController: NSViewController {
             requestNextPageIfAtEnd()
             return
         }
-        let previous = selection
+        let previous = currentPick()
         base = answered
         nextPage = next
         rebuild()
@@ -542,7 +542,7 @@ final class MessageListViewController: NSViewController {
     /// as a move keeps a row's identity and a cell's state, and `reloadData` keeps neither.
     /// What it costs today is animation. What appending cost was correctness.
     private func received(_ incoming: [MessageRow]) {
-        let previous = selectedRow()
+        let previous = currentPick()
         let wasEmpty = rows.isEmpty
         let replacing = awaitingFirst
         awaitingFirst = false
@@ -554,7 +554,7 @@ final class MessageListViewController: NSViewController {
         // table keeps the old index, which now names some other message while the reader goes
         // on showing the old one. Cleared first so the reader is told even where the new first
         // row sits at the index the old selection had.
-        if replacing, let previous, !rows.contains(where: { $0 == previous }) {
+        if replacing, let caret = previous.caret, !rows.contains(where: { $0 == caret }) {
             table.deselectAll(nil)
             if !rows.isEmpty { selectOnItsOwn(0) }
         }
@@ -569,7 +569,7 @@ final class MessageListViewController: NSViewController {
         // a person click before the product does anything, and the top of the list is what
         // they were going to click. Selected on the list's own account, so the reader shows it
         // and never marks it read: D-52's dwell is for a message the person chose.
-        if wasEmpty, previous == nil, !rows.isEmpty {
+        if wasEmpty, previous.caret == nil, !rows.isEmpty {
             selectOnItsOwn(0)
         }
     }
@@ -625,12 +625,44 @@ final class MessageListViewController: NSViewController {
     /// A message drawn twice — once in the list and once beneath an open thread — keeps the
     /// selection on the copy that had it.
     private func restore(_ row: MessageRow?) {
-        guard let row else { return }
-        guard
-            let index = rows.firstIndex(where: { $0 == row && $0.threadMember == row.threadMember })
-                ?? rows.firstIndex(where: { $0 == row })
-        else { return }
+        guard let row, let index = index(of: row) else { return }
         table.selectRowIndexes([index], byExtendingSelection: false)
+    }
+
+    /// Where `row` is drawn now, preferring the copy drawn the same way it was.
+    private func index(of row: MessageRow) -> Int? {
+        rows.firstIndex(where: { $0 == row && $0.threadMember == row.threadMember })
+            ?? rows.firstIndex(where: { $0 == row })
+    }
+
+    /// Every row picked, and the one the caret is on — what a redraw has to put back.
+    private typealias Pick = (rows: [MessageRow], caret: MessageRow?)
+
+    private func currentPick() -> Pick { (selectedRows, selectedRow()) }
+
+    /// A pick being redrawn before its caret's row: not a change to report yet.
+    private var restoringPick = false
+
+    /// Put back every row of a pick by identity, not only the caret's: every picked row crosses
+    /// as the selection (#294), so a redraw that kept one would shrink what a gesture acts on.
+    /// The rest go first and quietly, then the caret's, so the reader keeps it and the whole
+    /// selection crosses once. A picked row no longer drawn is not selected.
+    private func restore(_ pick: Pick) {
+        let caret = pick.caret.flatMap { index(of: $0) }
+        var others = IndexSet(pick.rows.compactMap { index(of: $0) })
+        if let caret { others.remove(caret) }
+        guard !others.isEmpty else {
+            restore(pick.caret)
+            return
+        }
+        guard let caret else {
+            table.selectRowIndexes(others, byExtendingSelection: false)
+            return
+        }
+        restoringPick = true
+        table.selectRowIndexes(others, byExtendingSelection: false)
+        restoringPick = false
+        table.selectRowIndexes([caret], byExtendingSelection: true)
     }
 
     // MARK: D-54's native rows (#199)
@@ -691,7 +723,7 @@ final class MessageListViewController: NSViewController {
     /// A thread whose row has left the list closes with it: there is nowhere to draw it.
     private func refreshThread() {
         guard let open = openThread else { return }
-        let previous = selectedRow()
+        let previous = currentPick()
         if !base.contains(where: { $0 == open.anchor }) {
             openThread = nil
         } else if let members = threadMembers(of: open.anchor) {
@@ -736,7 +768,7 @@ extension MessageListViewController: NSTableViewDataSource, NSTableViewDelegate 
     func tableViewSelectionDidChange(_ notification: Notification) {
         // Redrawing every hit as selected is not a selection the person made, and the layer
         // already holds the larger one it stands for.
-        guard !selectingEveryHit else { return }
+        guard !selectingEveryHit, !restoringPick else { return }
         everyHitSelected = false
         onSelect?(selectedRow())
     }
