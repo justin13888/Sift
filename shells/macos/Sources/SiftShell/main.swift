@@ -38,6 +38,12 @@ if CommandLine.arguments.contains("--probe-quarantine") {
     exit(Provenance.probe())
 }
 
+// #283: every account record the layer can lend, held against what its sidebar dot, status line
+// and popover must say. Pure functions, so no core and no window.
+if CommandLine.arguments.contains(AccountStatusProbe.flag) {
+    exit(AccountStatusProbe.run())
+}
+
 // D-35's report, written for real: the handler installed against the path given, an image
 // loaded after launch and a second thread parked, then a fatal signal. The process ends by that
 // signal, and the report at the path is what a crash would have left.

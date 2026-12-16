@@ -1,0 +1,29 @@
+#!/usr/bin/env bash
+#MISE description="#283 — every account record against what its sidebar dot, status line and popover must say."
+#
+# Builds the macOS shell, then runs the bundle's own `--probe-account-status` mode: each D-49
+# condition crossed with offline, a running sync, the write posture and a queue, held against an
+# oracle written out apart from the code it checks. Exits non-zero on any disagreement.
+# `AccountStatusProbe.swift` says what it covers.
+#
+# The exported, team-signed Release bundle, as `body-view-probe` explains: an ad-hoc build
+# cannot launch, so this refuses rather than running nothing or something stale.
+set -euo pipefail
+
+cd "${MISE_PROJECT_ROOT:-$(git rev-parse --show-toplevel)}"
+
+[[ "$(uname -s)" == "Darwin" ]] || {
+    echo "account-status-probe: the probe is the macOS shell's. The Linux shell is not built yet." >&2
+    exit 1
+}
+
+mise run macos --release
+
+binary="shells/macos/.build/export/Sift.app/Contents/MacOS/Sift"
+[[ -x "$binary" ]] || {
+    echo "account-status-probe: no exported bundle at $binary." >&2
+    echo "       An ad-hoc build (--ad-hoc, or CI=true) exports nothing and cannot launch;" >&2
+    echo "       the probe needs a team-signed Release build." >&2
+    exit 1
+}
+exec "$binary" --probe-account-status
