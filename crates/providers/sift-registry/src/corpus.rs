@@ -346,8 +346,9 @@ fn batch(envelopes: &[(&str, &str, &str, u64, bool)], tagged: bool) -> Response 
         let labels = if *id == "m5" {
             ""
         } else if *id == "m3" {
-            // The newsletter is in its inbox tab as well as the inbox.
-            r#""CATEGORY_UPDATES","INBOX""#
+            // The newsletter is in its inbox tab as well as the inbox, and arrives starred, so
+            // there is a message the server delivered flagged to unflag (#314).
+            r#""CATEGORY_UPDATES","INBOX","STARRED""#
         } else if *id == "m1" && tagged {
             r#""INBOX","UNREAD","Label_11""#
         } else if *read {
