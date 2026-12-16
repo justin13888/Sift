@@ -309,10 +309,10 @@ final class MainWindowController: NSObject, NSWindowDelegate {
 
     /// What the next search is scoped to — `search.narrow-to-account` and
     /// `search.narrow-to-folder`. FR-44's smart folder is a scope of its own, which it carries
-    /// rather than taking the window's.
+    /// rather than taking the window's, with the query it held when this window last ran it.
     enum Narrowing {
         case none, account, folder
-        case saved(id: Int64, name: String, account: SiftId, folder: Int64)
+        case saved(id: Int64, name: String, query: String, account: SiftId, folder: Int64)
     }
     var narrowed = Narrowing.none
 
@@ -325,7 +325,7 @@ final class MainWindowController: NSObject, NSWindowDelegate {
             case .none: list.search(query, app: app)
             case .account: list.search(query, app: app, account: account)
             case .folder: list.search(query, app: app, account: account, folder: folder)
-            case .saved(_, _, let account, let folder):
+            case .saved(_, _, _, let account, let folder):
                 list.search(query, app: app, account: account, folder: folder)
             }
         }
@@ -430,7 +430,7 @@ final class MainWindowController: NSObject, NSWindowDelegate {
             case .none: "all accounts"
             case .account: "this account"
             case .folder: "this folder"
-            case .saved(_, let name, _, _): "the smart folder \u{201C}\(name)\u{201D}"
+            case .saved(_, let name, _, _, _): "the smart folder \u{201C}\(name)\u{201D}"
             }
         // A count with more past it is drawn as `200+` and said in words (#293): "200 messages"
         // read as all of them is what made the oldest matches look absent. The headline is
