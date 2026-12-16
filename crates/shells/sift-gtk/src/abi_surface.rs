@@ -34,6 +34,7 @@ pub fn default_bindings() -> Vec<(&'static str, &'static str)> {
         ("message.archive", "e"),
         ("message.delete-to-trash", "Delete"),
         ("message.flag", "s"),
+        ("message.unflag", "<Shift>s"),
         ("message.mark-read", "<Shift>u"),
         ("read.next-message", "j"),
         ("read.previous-message", "k"),

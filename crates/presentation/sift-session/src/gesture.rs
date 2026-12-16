@@ -127,6 +127,9 @@ pub enum Unavailable {
     /// FR-17: an intent nothing can undo is not offered over several search results, whatever
     /// the account declares. A capability answer would send the user looking for a setting.
     ExcludedOverSearchHits,
+    /// Unflag over a selection where nothing reads as flagged: there is nothing for it to do
+    /// (#314). Neither the account nor the scope is the reason.
+    NothingFlagged,
 }
 
 impl Unavailable {
@@ -146,6 +149,7 @@ impl Unavailable {
             Self::ExcludedOverSearchHits => {
                 "it cannot be undone, so it is not offered over several search results (FR-17)"
             }
+            Self::NothingFlagged => "nothing in the selection is flagged",
         }
     }
 }
@@ -154,10 +158,15 @@ impl Session {
     /// What is true right now, for deciding enablement.
     #[must_use]
     pub fn action_context<'a>(&self, capabilities: &'a Option<Capabilities>) -> Context<'a> {
+        self.context(capabilities, self.selection_has_flagged())
+    }
+
+    fn context<'a>(&self, capabilities: &'a Option<Capabilities>, flagged: bool) -> Context<'a> {
         Context {
             selection_len: self.app().selection.len(),
             selection_is_thread: self.app().selection_is_thread(),
             selection_from_search: self.app().selection_from_search,
+            selection_has_flagged: flagged,
             has_open_message: self.app().open_message.is_some(),
             open_sender_attested: self.app().open_sender_attested(),
             has_window: self.app().has_window,
@@ -165,11 +174,23 @@ impl Session {
         }
     }
 
+    /// [`Self::action_context`] for one action. The selection's rows are read for their flag
+    /// only where the action is unflag, the one it decides, so a shell asking after each
+    /// item of a menu reads no row for the others.
+    fn context_for<'a>(
+        &self,
+        action: &Action,
+        capabilities: &'a Option<Capabilities>,
+    ) -> Context<'a> {
+        let flagged = action.mutates == Some(MutationKind::Unflag) && self.selection_has_flagged();
+        self.context(capabilities, flagged)
+    }
+
     /// Whether an action is available — which is what decides whether a shell draws it.
     #[must_use]
     pub fn action_available(&self, id: &str) -> bool {
         let capabilities = self.app().selection_capabilities();
-        action::by_id(id).is_some_and(|a| a.is_available(&self.action_context(&capabilities)))
+        action::by_id(id).is_some_and(|a| a.is_available(&self.context_for(a, &capabilities)))
     }
 
     /// D-40's junk-reporting value over the selection: the intersection of its accounts'
@@ -184,12 +205,38 @@ impl Session {
             .map_or(JunkReporting::None, |c| c.junk_reporting)
     }
 
+    /// Whether any message in the selection reads as flagged — the row a shell draws, so the
+    /// overlay decides where a flag or unflag is still on its way (D-51). What offers
+    /// `message.unflag` (#314).
+    ///
+    /// A message no account holds, one the overlay hides, or a store that cannot be read
+    /// counts as not flagged, which withholds unflag rather than offering one that would
+    /// change nothing. It stops at the first flagged message.
+    #[must_use]
+    pub fn selection_has_flagged(&self) -> bool {
+        self.app().selection.iter().any(|&message| {
+            let Some(owner) = self
+                .app()
+                .owner_of(message)
+                .cloned()
+                .or_else(|| self.app().owner_of_stored(message))
+            else {
+                return false;
+            };
+            self.app()
+                .accounts()
+                .find(|(name, _)| **name == owner)
+                .and_then(|(_, account)| sift_app::rows::message_row(account, message).ok()?)
+                .is_some_and(|row| row.flagged)
+        })
+    }
+
     /// Why an action is not available, or `None` where it is.
     #[must_use]
     pub fn why_unavailable(&self, id: &str) -> Option<Unavailable> {
         let capabilities = self.app().selection_capabilities();
         let action = action::by_id(id)?;
-        let context = self.action_context(&capabilities);
+        let context = self.context_for(action, &capabilities);
         if action.is_available(&context) {
             return None;
         }
@@ -198,6 +245,15 @@ impl Session {
         }
         if action.excluded_over_search_hits(&context) {
             return Some(Unavailable::ExcludedOverSearchHits);
+        }
+        // Only once the scope and the account would allow it, so a selection no account holds
+        // is still told that rather than told nothing is flagged.
+        let permitted = action
+            .mutates
+            .zip(capabilities.as_ref())
+            .is_some_and(|(kind, caps)| kind.representative().permitted_by(caps));
+        if context.selection_len > 0 && permitted && action.nothing_to_unflag(&context) {
+            return Some(Unavailable::NothingFlagged);
         }
         Some(if action.mutates.is_some() && capabilities.is_none() {
             Unavailable::NoAccountBehindTheSelection
@@ -452,6 +508,7 @@ fn build(kind: MutationKind, parameter: Option<&str>) -> Result<Intent, String> 
                 .map_err(|_| "folder must be a number")?,
         },
         MutationKind::Flag => Intent::Flag,
+        MutationKind::Unflag => Intent::Unflag,
         MutationKind::MarkRead => Intent::MarkRead,
         MutationKind::MarkUnread => Intent::MarkUnread,
         MutationKind::AddTag => Intent::AddTag {
@@ -540,6 +597,33 @@ mod tests {
         assert_eq!(gesture.skipped[0].0, id);
         assert!(journaled(&mut session).is_empty());
         assert!(session.undoable().is_none());
+    }
+
+    #[test]
+    fn unflag_is_offered_once_the_row_reads_flagged_and_builds_the_unflag_intent() {
+        // #314. Nothing is flagged, so unflag is absent and says why; a pending flag makes
+        // the row read flagged through the overlay, and unflag then enqueues `unflag`.
+        let (mut session, id) = session();
+        let unflag = "message.unflag";
+        assert!(!session.action_available(unflag));
+        assert_eq!(
+            session.why_unavailable(unflag),
+            Some(Unavailable::NothingFlagged)
+        );
+        assert!(session.invoke(unflag, None, false, 500).is_err());
+        session
+            .invoke("message.flag", None, false, 1_000)
+            .expect("flag");
+        assert!(session.selection_has_flagged());
+        assert!(session.action_available(unflag));
+        let gesture = session.invoke(unflag, None, false, 2_000).expect("unflag");
+        assert_eq!(gesture.intent, Some("unflag"));
+        assert_eq!(gesture.enqueued, [id]);
+        assert_eq!(
+            journaled(&mut session),
+            [("flag".to_owned(), None), ("unflag".to_owned(), None)]
+        );
+        assert!(!session.action_available(unflag), "the row reads unflagged");
     }
 
     #[test]

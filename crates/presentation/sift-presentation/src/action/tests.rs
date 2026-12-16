@@ -35,6 +35,7 @@ fn full<'a>(c: &'a Capabilities) -> Context<'a> {
         selection_len: 1,
         selection_is_thread: true,
         selection_from_search: false,
+        selection_has_flagged: true,
         has_open_message: true,
         open_sender_attested: true,
         has_window: true,
@@ -84,6 +85,7 @@ fn every_intent_has_an_action() {
         "mark-read",
         "mark-unread",
         "flag",
+        "unflag",
         "add-tag",
         "remove-tag",
         "report-junk",
@@ -123,6 +125,7 @@ fn scope_gates_before_capability_does() {
         selection_len: 0,
         selection_is_thread: false,
         selection_from_search: false,
+        selection_has_flagged: false,
         has_open_message: false,
         open_sender_attested: false,
         has_window: true,
@@ -144,6 +147,7 @@ fn application_actions_work_with_no_window_open() {
         selection_len: 0,
         selection_is_thread: false,
         selection_from_search: false,
+        selection_has_flagged: false,
         has_open_message: false,
         open_sender_attested: false,
         has_window: false,
@@ -172,6 +176,7 @@ fn a_mutating_action_with_no_known_capabilities_is_unavailable() {
         selection_len: 1,
         selection_is_thread: true,
         selection_from_search: false,
+        selection_has_flagged: false,
         has_open_message: true,
         open_sender_attested: true,
         has_window: true,
@@ -197,6 +202,7 @@ fn find_in_message_is_offered_exactly_when_a_message_is_open() {
         selection_len: 1,
         selection_is_thread: true,
         selection_from_search: false,
+        selection_has_flagged: false,
         has_open_message: true,
         open_sender_attested: true,
         has_window: true,
@@ -222,6 +228,7 @@ fn show_plain_text_is_offered_exactly_when_a_message_is_open() {
         selection_len: 1,
         selection_is_thread: false,
         selection_from_search: false,
+        selection_has_flagged: false,
         has_open_message: true,
         open_sender_attested: true,
         has_window: true,
@@ -247,6 +254,7 @@ fn show_raw_source_is_offered_exactly_when_a_message_is_open() {
         selection_len: 1,
         selection_is_thread: false,
         selection_from_search: false,
+        selection_has_flagged: false,
         has_open_message: true,
         open_sender_attested: false,
         has_window: true,
@@ -274,6 +282,7 @@ fn always_allow_from_sender_is_offered_exactly_when_the_open_sender_is_attested(
         selection_len: 1,
         selection_is_thread: false,
         selection_from_search: false,
+        selection_has_flagged: false,
         has_open_message: true,
         open_sender_attested: true,
         has_window: true,
@@ -305,6 +314,7 @@ fn an_action_nothing_can_perform_is_absent_whatever_the_account_declares() {
         selection_len: 1,
         selection_is_thread: true,
         selection_from_search: false,
+        selection_has_flagged: false,
         has_open_message: true,
         open_sender_attested: true,
         has_window: true,
@@ -361,6 +371,7 @@ fn the_thread_gestures_are_offered_exactly_when_the_selection_is_a_thread() {
         selection_len: 1,
         selection_is_thread: true,
         selection_from_search: false,
+        selection_has_flagged: false,
         has_open_message: false,
         open_sender_attested: false,
         has_window: true,
@@ -401,6 +412,30 @@ fn permanent_delete_is_absent_over_several_search_hits_and_nowhere_else() {
             "only the irreversible intent goes"
         );
     }
+}
+
+#[test]
+fn unflag_is_offered_exactly_where_something_in_the_selection_is_flagged() {
+    // #314: a message the server delivered flagged had no way back but undo. Unflag is its
+    // own action, absent where it would change nothing; flag stays offered either way.
+    let c = caps(TagSupport::ReadWrite, JunkReporting::NativeReport);
+    let unflag = by_id("message.unflag").expect("in the register");
+    let flag = by_id("message.flag").expect("in the register");
+    assert_eq!(unflag.mutates, Some(MutationKind::Unflag));
+    assert_eq!(
+        unflag.mutates.map(|k| k.representative()),
+        Some(Intent::Unflag)
+    );
+    let flagged = full(&c);
+    let unflagged = Context {
+        selection_has_flagged: false,
+        ..flagged
+    };
+    assert!(unflag.is_available(&flagged));
+    assert!(!unflag.is_available(&unflagged), "nothing to unflag");
+    assert!(unflag.nothing_to_unflag(&unflagged));
+    assert!(!flag.nothing_to_unflag(&unflagged), "only unflag is gated");
+    assert!(flag.is_available(&flagged) && flag.is_available(&unflagged));
 }
 
 #[test]

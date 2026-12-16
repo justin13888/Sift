@@ -94,6 +94,7 @@ pub enum MutationKind {
     PermanentlyDelete,
     MoveTo,
     Flag,
+    Unflag,
     MarkRead,
     MarkUnread,
     AddTag,
@@ -113,6 +114,7 @@ impl MutationKind {
             Self::PermanentlyDelete => Intent::PermanentlyDelete,
             Self::MoveTo => Intent::MoveTo { folder: 0 },
             Self::Flag => Intent::Flag,
+            Self::Unflag => Intent::Unflag,
             Self::MarkRead => Intent::MarkRead,
             Self::MarkUnread => Intent::MarkUnread,
             Self::AddTag => Intent::AddTag {
@@ -175,6 +177,10 @@ pub const ACTIONS: &[Action] = &[
     // folder must be one of the message's own account's — the gesture refuses the rest.
     mutate("message.move-to-folder", MutationKind::MoveTo),
     mutate("message.flag", MutationKind::Flag),
+    // Its own action rather than a toggle (#314): an identifier names one intent, and over a
+    // selection of mixed state a toggle would have to guess which. Absent where nothing in
+    // the selection is flagged, because then there is nothing for it to do.
+    mutate("message.unflag", MutationKind::Unflag),
     mutate("message.mark-read", MutationKind::MarkRead),
     mutate("message.mark-unread", MutationKind::MarkUnread),
     mutate("message.add-tag", MutationKind::AddTag),
@@ -259,6 +265,9 @@ pub struct Context<'a> {
     /// Whether the selection was made in a list of search results rather than a folder's. A
     /// shell reports it with the selection, because only the shell knows what its list shows.
     pub selection_from_search: bool,
+    /// Whether any message in the selection reads as flagged, through the overlay — what
+    /// decides whether unflag has anything to do (#314).
+    pub selection_has_flagged: bool,
     pub has_open_message: bool,
     /// Whether the open message's sender is attested, so FR-8's durable allowance has an
     /// origin to key on. False wherever no message is open.
@@ -293,7 +302,7 @@ impl Action {
             Scope::AttestedSender => ctx.has_open_message && ctx.open_sender_attested,
             Scope::Thread => ctx.selection_is_thread,
         };
-        if !scope_ok || self.excluded_over_search_hits(ctx) {
+        if !scope_ok || self.excluded_over_search_hits(ctx) || self.nothing_to_unflag(ctx) {
             return false;
         }
         match (self.mutates, ctx.capabilities) {
@@ -313,6 +322,13 @@ impl Action {
             && self
                 .mutates
                 .is_some_and(|kind| kind.representative().requires_confirmation())
+    }
+
+    /// Unflag over a selection where nothing reads as flagged has nothing to do, so it is
+    /// absent there (#314) rather than offered as a gesture that changes nothing.
+    #[must_use]
+    pub fn nothing_to_unflag(&self, ctx: &Context<'_>) -> bool {
+        self.mutates == Some(MutationKind::Unflag) && !ctx.selection_has_flagged
     }
 }
 

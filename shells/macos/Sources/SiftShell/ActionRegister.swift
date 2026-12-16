@@ -73,6 +73,8 @@ enum ActionRegister {
                 Item("message.move-to-folder", "Move to Folder…", "m", shiftCommand),
                 nil,
                 Item("message.flag", "Flag", "l", shiftCommand),
+                // Absent where nothing selected is flagged (#314), like every unavailable item.
+                Item("message.unflag", "Unflag", "l", optionShiftCommand),
                 Item("message.mark-read", "Mark as Read", "r", controlCommand),
                 Item("message.mark-unread", "Mark as Unread", "u", shiftCommand),
                 nil,

@@ -128,10 +128,16 @@ feature they cannot reach; its absence tells them the truth.
 
 ### The actions
 
-**Message and selection** — archive, delete to trash, permanently delete, move to folder, flag, mark
-read, mark unread, add tag, remove tag, report junk, report not junk. These are exactly
+**Message and selection** — archive, delete to trash, permanently delete, move to folder, flag, unflag,
+mark read, mark unread, add tag, remove tag, report junk, report not junk. These are exactly
 [FR-13](../mail/mutations.md)'s intent set, and the correspondence is deliberate: **the action set MUST
 NOT contain a mutation that is not an intent**, or the closed set FR-13 describes has a second door.
+
+**Flag and unflag are two actions, not one toggle.** An identifier names one intent, and over a selection
+of mixed state a toggle would have to guess which it meant. Unflag's enablement includes the selection's
+state: it is **absent where nothing selected reads as flagged**, through the overlay, because there it
+would change nothing. Flag is offered either way. Without unflag, a message that arrived flagged, or one
+whose undo had been superseded by a later gesture, could not be unflagged from Sift at all.
 
 **Reading** — open message, open in standalone reader, next and previous message, next and previous
 unread, expand and collapse thread, show plain text, show raw source, toggle the dark transform for this
