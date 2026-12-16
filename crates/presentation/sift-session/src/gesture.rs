@@ -556,7 +556,8 @@ mod tests {
     use super::*;
     use sift_app::App;
 
-    /// One shape account holding a message in its inbox (folder 1), with a second folder.
+    /// One shape account holding a message in its inbox (folder 1), with a user folder (2 and
+    /// 8), a trash (3) and an archive (4).
     fn session() -> (Session, LocalId) {
         let mut app = App::new();
         app.add_account("mail", "rich").expect("add");
@@ -566,7 +567,8 @@ mod tests {
             .store
             .execute(
                 "INSERT INTO folder (id, remote_id, special_use, display_name, watched)
-                 VALUES (2, 'work', NULL, 'Work', 0)",
+                 VALUES (2, 'work', NULL, 'Work', 0), (3, 'bin', 'Trash', 'Bin', 0),
+                        (4, 'old', 'Archive', 'Old', 0), (8, 'kept', NULL, 'Kept', 0)",
                 [],
             )
             .expect("folder");
@@ -687,6 +689,20 @@ mod tests {
             ],
             "{journal:?}"
         );
+    }
+
+    #[test]
+    fn below_the_inbox_a_filed_folder_outranks_archive_and_archive_outranks_trash() {
+        // FR-15's fallback, each role folder numbered below the location that wins over it.
+        for (located, origin) in [(&[3, 8][..], "8"), (&[4, 8], "8"), (&[3, 4], "4")] {
+            let (mut session, id) = session();
+            locate(&mut session, id, located);
+            let moved = session.invoke("message.move-to-folder", Some("1"), false, 1_000);
+            moved.expect("move");
+            session.undo_last(2_000).expect("undo");
+            let journal = journaled(&mut session);
+            assert_eq!(journal[1].1.as_deref(), Some(origin), "{journal:?}");
+        }
     }
 
     #[test]
