@@ -281,6 +281,13 @@ fn a_version_one_account_is_carried_forward_with_its_mail() {
     assert!(
         plan(&a.store, "SELECT id FROM message WHERE remote_id = ?1").contains("message_remote")
     );
+    // The index this open created was written by the running reading, so it owes no rebuild
+    // (#292): the `from < 3` stamp in `Account::finish`.
+    assert_eq!(
+        crate::text::built_with(&a.store).expect("version"),
+        crate::text::TOKENIZER_VERSION
+    );
+    assert!(!crate::text::stale(&a.store).expect("stale"));
 
     // And it is idempotent across a reopen: nothing runs twice.
     drop(a);
@@ -398,6 +405,12 @@ fn mail_already_held_is_indexed_by_the_migration_that_creates_the_index() {
     let a = Account::open(&p, AccountId::from_u128(1)).expect("migrate");
     assert_eq!(found(&a.store, "\"quarterly\""), vec!["old"]);
     assert_eq!(found(&a.store, "{recipients} : \"bob\""), vec!["old"]);
+    // Built by this open's migration, every entry by the running reading: not stale (#292).
+    assert_eq!(
+        crate::text::built_with(&a.store).expect("version"),
+        crate::text::TOKENIZER_VERSION
+    );
+    assert!(!crate::text::stale(&a.store).expect("stale"));
 }
 
 #[test]
