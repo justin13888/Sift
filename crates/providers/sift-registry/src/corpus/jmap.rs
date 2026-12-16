@@ -33,7 +33,7 @@ const ARRIVAL: &str = "uaaaaaf";
 /// and two changes, and then quiet. The writes it answers are `Email/set`s on [`ARRIVAL`],
 /// constructed beside the recordings: archived by role, put back in the inbox, which is what
 /// undoing the archive asks for, marked read and unread, moved to the trash, destroyed,
-/// moved to `Projects`, and reported as junk and as not junk.
+/// moved to `Projects`, reported as junk and as not junk, and unflagged.
 #[must_use]
 pub fn jmap() -> Replay {
     let mut r = discovery();
@@ -67,6 +67,8 @@ pub fn jmap() -> Replay {
         json!({ "keywords/$junk": null, "keywords/$notjunk": true, "mailboxIds": { "a": true } }),
         "sbr",
     );
+    // FR-13's unflag of the arrival, which arrives flagged (#314).
+    set(&mut r, json!({ "keywords/$flagged": null }), "sbs");
     r
 }
 
@@ -128,6 +130,12 @@ fn mail(r: &mut Replay) {
         fixture["request"]["methodCalls"][0][1]["ids"] = json!(ids);
         if let Some(list) = fixture["response"]["methodResponses"][0][1]["list"].as_array_mut() {
             list.retain(|envelope| envelope["id"].as_str().is_some_and(|id| ids.contains(&id)));
+            // The arrival is delivered flagged, so there is a message the server flagged to
+            // unflag (#314). The recording flags the newsletter, in an update the delta does
+            // not refetch (#331).
+            for envelope in list.iter_mut().filter(|e| e["id"] == ARRIVAL) {
+                envelope["keywords"]["$flagged"] = json!(true);
+            }
         }
         recorded(r, &bytes(&fixture));
     }

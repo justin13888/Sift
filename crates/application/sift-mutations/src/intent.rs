@@ -453,7 +453,9 @@ mod tests {
     fn the_intent_set_is_exactly_the_action_registers_message_actions() {
         // D-98: "these are exactly FR-13's intent set; the action set MUST NOT contain a
         // mutation that is not an intent." Twelve here, because FR-13's nine count
-        // read/unread, flag/unflag and add/remove tag as one row each.
+        // read/unread, flag/unflag and add/remove tag as one row each — and twelve message
+        // actions in the register, one per intent, since `message.unflag` joined it (#314).
+        // The register's own `every_intent_has_an_action` checks the other direction.
         assert_eq!(all().len(), 12);
     }
 }
