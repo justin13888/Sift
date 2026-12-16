@@ -24,6 +24,7 @@
 
 pub mod gesture;
 mod tags;
+pub use tags::Tag;
 
 use std::collections::BTreeMap;
 

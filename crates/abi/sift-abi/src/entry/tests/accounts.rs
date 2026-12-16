@@ -47,6 +47,12 @@ fn the_selections_tags_and_the_accounts_tags_cross_the_boundary_by_name() {
         SiftStatus::Ok
     );
     let message = sift_foundation::identity::LocalId::from_u128(41);
+    // As ingest stores a tag name: isolated for display.
+    let stored = |name: &str| {
+        sift_foundation::normalize::for_display(name)
+            .as_str()
+            .to_owned()
+    };
     {
         let layer = unsafe { layer(app) }.expect("a layer");
         let mut session = layer.session.lock().expect("the session");
@@ -66,45 +72,54 @@ fn the_selections_tags_and_the_accounts_tags_cross_the_boundary_by_name() {
         let store = &account.store.store;
         for (on, tag) in [(message, "Receipts"), (other, "travel")] {
             store
-                .execute("INSERT OR IGNORE INTO tag (name) VALUES (?1)", [tag])
+                .execute(
+                    "INSERT OR IGNORE INTO tag (name) VALUES (?1)",
+                    [stored(tag)],
+                )
                 .expect("tag");
             store
                 .execute(
                     "INSERT INTO message_tag (message_id, tag_id)
                      SELECT ?1, id FROM tag WHERE name = ?2",
-                    (on.to_bytes().to_vec(), tag),
+                    (on.to_bytes().to_vec(), stored(tag)),
                 )
                 .expect("message tag");
         }
     }
-    let read = |rows: &SiftRows<'static, SiftStr<'static>>| -> Vec<String> {
+    let read = |rows: &SiftRows<'static, SiftTag<'static>>| -> Vec<(String, String)> {
         unsafe { rows.as_slice() }
             .iter()
-            .map(|s| unsafe { s.as_str() }.unwrap_or_default().to_owned())
+            .map(|t| {
+                (
+                    unsafe { t.name.as_str() }.unwrap_or_default().to_owned(),
+                    unsafe { t.value.as_str() }.unwrap_or_default().to_owned(),
+                )
+            })
             .collect()
     };
+    let tag = |value: &str| (format!("\u{2068}{value}\u{2069}"), value.to_owned());
 
     let selected = SiftId::from_u128(message.as_u128());
     assert_eq!(
         unsafe { sift_select(app, &raw const selected, 1) },
         SiftStatus::Ok
     );
-    let mut rows = SiftRows::<SiftStr<'static>>::empty();
+    let mut rows = SiftRows::<SiftTag<'static>>::empty();
     assert_eq!(
         unsafe { sift_selection_tags(app, &raw mut rows) },
         SiftStatus::Ok
     );
-    assert_eq!(read(&rows), ["Receipts"]);
+    assert_eq!(read(&rows), [tag("Receipts")]);
 
-    let mut rows = SiftRows::<SiftStr<'static>>::empty();
+    let mut rows = SiftRows::<SiftTag<'static>>::empty();
     assert_eq!(
         unsafe { sift_account_tags(app, id, &raw mut rows) },
         SiftStatus::Ok
     );
-    assert_eq!(read(&rows), ["Receipts", "travel"]);
+    assert_eq!(read(&rows), [tag("Receipts"), tag("travel")]);
 
     // An account nobody added has no tags to list.
-    let mut none = SiftRows::<SiftStr<'static>>::empty();
+    let mut none = SiftRows::<SiftTag<'static>>::empty();
     assert_ne!(
         unsafe { sift_account_tags(app, SiftId::from_u128(7), &raw mut none) },
         SiftStatus::Ok

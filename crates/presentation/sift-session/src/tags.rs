@@ -25,7 +25,7 @@ impl Session {
     ///
     /// # Errors
     /// A store could not be read.
-    pub fn selection_tags(&self) -> Result<Vec<String>, String> {
+    pub fn selection_tags(&self) -> Result<Vec<Tag>, String> {
         let mut names = Vec::new();
         for &message in &self.app().selection {
             let Some(owner) = self
@@ -54,7 +54,7 @@ impl Session {
     ///
     /// # Errors
     /// There is no such account, or its store could not be read.
-    pub fn account_tags(&self, account: &str) -> Result<Vec<String>, String> {
+    pub fn account_tags(&self, account: &str) -> Result<Vec<Tag>, String> {
         let (_, open) = self
             .app()
             .accounts()
@@ -69,7 +69,7 @@ impl Session {
             )
             .map_err(|e| e.to_string())?;
         let mut names = stmt
-            .query_map([], |r| r.get::<_, String>(0))
+            .query_map([], |r| r.get::<_, String>(0).map(|n| value_of(&n)))
             .map_err(|e| e.to_string())?
             .collect::<Result<Vec<_>, _>>()
             .map_err(|e| e.to_string())?;
@@ -99,7 +99,9 @@ fn carried(account: &OpenAccount, message: LocalId) -> Result<Vec<String>, Strin
         )
         .map_err(|e| e.to_string())?;
     let mut names = stmt
-        .query_map([message.to_bytes().to_vec()], |r| r.get::<_, String>(0))
+        .query_map([message.to_bytes().to_vec()], |r| {
+            r.get::<_, String>(0).map(|n| value_of(&n))
+        })
         .map_err(|e| e.to_string())?
         .collect::<Result<Vec<_>, _>>()
         .map_err(|e| e.to_string())?;
@@ -113,16 +115,47 @@ fn carried(account: &OpenAccount, message: LocalId) -> Result<Vec<String>, Strin
     Ok(names)
 }
 
-/// Case-insensitive by name, then by the exact name so two spellings keep a stable order, and
-/// each exact name once.
-fn ordered(mut names: Vec<String>) -> Vec<String> {
-    names.sort_by(|a, b| {
+/// One tag a shell offers: what it shows, and what it hands back.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Tag {
+    /// The name as native chrome may draw it, normalized and isolated under NFR-54. A tag name
+    /// is attacker-controlled: whoever can label a message chooses it.
+    pub name: String,
+    /// The name an `add-tag` or `remove-tag` gesture takes. Never drawn: it is the normalized
+    /// name without the isolation, which would otherwise become part of a tag created from it.
+    pub value: String,
+}
+
+/// The value a stored name stands for. The store keeps each tag's name in [`for_display`]'s
+/// form, isolated, and a gesture names the tag without the isolation.
+///
+/// [`for_display`]: sift_foundation::normalize::for_display
+fn value_of(stored: &str) -> String {
+    stored
+        .strip_prefix('\u{2068}')
+        .and_then(|s| s.strip_suffix('\u{2069}'))
+        .unwrap_or(stored)
+        .to_owned()
+}
+
+/// Case-insensitive by value, then by the exact value so two spellings keep a stable order,
+/// each exact value once, with the name each is drawn by.
+fn ordered(mut values: Vec<String>) -> Vec<Tag> {
+    values.sort_by(|a, b| {
         a.to_lowercase()
             .cmp(&b.to_lowercase())
             .then_with(|| a.cmp(b))
     });
-    names.dedup();
-    names
+    values.dedup();
+    values
+        .into_iter()
+        .map(|value| Tag {
+            name: sift_foundation::normalize::for_display(&value)
+                .as_str()
+                .to_owned(),
+            value,
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -130,7 +163,20 @@ mod tests {
     use sift_app::App;
     use sift_foundation::identity::LocalId;
 
+    use super::Tag;
     use crate::Session;
+
+    /// What a gesture would be handed, in the order a shell offers them.
+    fn values(tags: Result<Vec<Tag>, String>) -> Vec<String> {
+        tags.expect("tags").into_iter().map(|t| t.value).collect()
+    }
+
+    /// The name a tag is stored under, as ingest writes it: isolated for display.
+    fn stored(name: &str) -> String {
+        sift_foundation::normalize::for_display(name)
+            .as_str()
+            .to_owned()
+    }
 
     /// One account, `a`, holding two messages: the first tagged `receipts` and `Travel`, the
     /// second `travel` and `Travel`, with a tag `orphan` no message carries.
@@ -146,7 +192,7 @@ mod tests {
             account
                 .store
                 .store
-                .execute("INSERT INTO tag (name) VALUES (?1)", [name])
+                .execute("INSERT INTO tag (name) VALUES (?1)", [stored(name)])
                 .expect("tag");
         }
         for (message, name) in [
@@ -161,7 +207,7 @@ mod tests {
                 .execute(
                     "INSERT INTO message_tag (message_id, tag_id)
                      SELECT ?1, id FROM tag WHERE name = ?2",
-                    rusqlite::params![message.to_bytes().to_vec(), name],
+                    rusqlite::params![message.to_bytes().to_vec(), stored(name)],
                 )
                 .expect("message tag");
         }
@@ -172,14 +218,11 @@ mod tests {
     fn a_selection_offers_the_union_of_its_messages_tags_once_each() {
         let (mut s, first, second) = tagged();
         s.app_mut().selection = vec![first, second];
-        assert_eq!(
-            s.selection_tags().expect("tags"),
-            ["receipts", "Travel", "travel"]
-        );
+        assert_eq!(values(s.selection_tags()), ["receipts", "Travel", "travel"]);
         s.app_mut().selection = vec![second];
-        assert_eq!(s.selection_tags().expect("tags"), ["Travel", "travel"]);
+        assert_eq!(values(s.selection_tags()), ["Travel", "travel"]);
         s.app_mut().selection = Vec::new();
-        assert!(s.selection_tags().expect("tags").is_empty());
+        assert!(values(s.selection_tags()).is_empty());
     }
 
     #[test]
@@ -191,11 +234,11 @@ mod tests {
             .expect("remove");
         s.invoke("message.add-tag", Some("Invoices"), false, 2)
             .expect("add");
-        assert_eq!(s.selection_tags().expect("tags"), ["Invoices", "Travel"]);
+        assert_eq!(values(s.selection_tags()), ["Invoices", "Travel"]);
         // The account offers the pending addition to add elsewhere. It still offers
         // `receipts`, which the store holds until the provider reports the removal.
         assert_eq!(
-            s.account_tags("a").expect("tags"),
+            values(s.account_tags("a")),
             ["Invoices", "receipts", "Travel", "travel"]
         );
     }
@@ -204,7 +247,7 @@ mod tests {
     fn an_account_offers_only_the_tags_a_message_carries() {
         let (s, _, _) = tagged();
         assert_eq!(
-            s.account_tags("a").expect("tags"),
+            values(s.account_tags("a")),
             ["receipts", "Travel", "travel"]
         );
         assert!(s.account_tags("nobody").is_err());

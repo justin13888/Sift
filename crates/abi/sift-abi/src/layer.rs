@@ -215,8 +215,8 @@ pub(crate) struct Layer {
     pub(crate) folder_names: Mutex<Vec<(String, String)>>,
     /// The tags last listed for a selection or an account (#312), and the names they borrow —
     /// one table for both calls, replaced by each.
-    pub(crate) tag_rows: Mutex<Vec<crate::repr::SiftStr<'static>>>,
-    pub(crate) tag_names: Mutex<Vec<String>>,
+    pub(crate) tag_rows: Mutex<Vec<crate::entry::SiftTag<'static>>>,
+    pub(crate) tag_names: Mutex<Vec<sift_session::Tag>>,
     /// FR-20's vocabulary as last listed, and the joined value words its records borrow.
     pub(crate) query_operators: Mutex<(Vec<crate::entry::SiftQueryOperator<'static>>, Vec<String>)>,
     /// How the last query checked was read, token by token. Its text is the grammar's own
