@@ -21,7 +21,7 @@ Capability notes for the Gmail adapter. The abstraction it implements is in
 | ID stability | stable globally |
 | Server search | full query syntax, including operators Sift's own grammar does not expose |
 | Maximum fetch batch size | **50 — published.** See below |
-| Maximum mutation batch size | **50 — conservative default.** The provider publishes a thousand; see below for why that is not yet the declared value |
+| Maximum mutation batch size | **50 — conservative default.** The provider publishes a thousand; see below for why that is not the declared value |
 | Snippet source | provider-supplied |
 | Authentication verdict | with the envelope |
 
@@ -47,14 +47,16 @@ declares **50**, published. The label-change endpoint accepts a **thousand** ide
 call.
 
 With one row the two had to share the smaller value. [The capability model](../provider-model.md)
-now has a fetch row and a mutation row, so the thousand has somewhere to go — but it is not yet
-the declared **mutation** value. This adapter applies each intent as its own request: one
-label-change call across many messages succeeds or fails as a whole, and the per-intent outcome
-[D-85](../mutations.md) records would be lost. A batch of a thousand would then be a thousand
-round trips in sequence on a lent adapter, for no fewer requests than a batch of fifty. So the
-mutation row declares **50**, sourced as a conservative default — the size every flush already
-issued — and it becomes the published thousand when the adapter coalesces label changes onto
-that call with a per-intent outcome preserved.
+now has a fetch row and a mutation row, so the thousand has somewhere to go — but it is not the
+declared **mutation** value. The adapter sends a batch's mutations that make the same label
+change as **one** label-change call, so a batch of fifty archives is one request. A call across
+many messages succeeds or fails as a whole, so one the provider refuses is asked again a message
+at a time, which keeps the per-intent outcome [D-85](../mutations.md) records; every operation
+here is idempotent, so asking again is safe. Trashing has no batch form and stays one request per
+message, so a batch of a thousand could still be a thousand round trips in sequence on a lent
+adapter. A flush drains its queue in back-to-back batches within one wheel fire, so a larger
+batch would not bring the last intent to the server sooner. The mutation row therefore declares
+**50**, sourced as a conservative default — the size every flush already issued.
 
 The **request budget** stays unknown, and deliberately. The provider publishes it in quota
 units per second rather than in requests, and the units differ per method — a history page and

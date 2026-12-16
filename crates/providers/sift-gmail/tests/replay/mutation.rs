@@ -234,6 +234,163 @@ fn a_mutation_against_a_message_that_is_gone_is_settled_rather_than_retried_fore
 }
 
 // ---------------------------------------------------------------------------
+// 6a. A batch, coalesced (#317): one label-change call per distinct change.
+// ---------------------------------------------------------------------------
+
+fn status(code: u16, body: &[u8]) -> Response {
+    Response {
+        status: code,
+        headers: vec![],
+        body: body.to_vec(),
+    }
+}
+
+/// Every label-change body the adapter sent, in order.
+fn modify_bodies(g: &Gmail<Replay>) -> Vec<serde_json::Value> {
+    let replay = replay_of(g);
+    replay
+        .performed
+        .iter()
+        .zip(&replay.bodies)
+        .filter(|(e, _)| e.target == wire::batch_modify_target())
+        .map(|(_, b)| serde_json::from_slice(b).expect("the body was not JSON"))
+        .collect()
+}
+
+#[test]
+fn fifty_archives_in_one_batch_are_one_call_naming_all_fifty() {
+    let g = gmail(modifying());
+    let batch: Vec<WireMutation> = (0..50)
+        .map(|n| mutation(&format!("m{n}"), Operation::Archive))
+        .collect();
+    let outcomes = g.apply(&batch).unwrap();
+    assert_eq!(
+        outcomes,
+        vec![sift_provider::adapter::MutationOutcome::Applied; 50]
+    );
+    let bodies = modify_bodies(&g);
+    assert_eq!(bodies.len(), 1, "{bodies:?}");
+    let ids: Vec<String> = (0..50).map(|n| format!("m{n}")).collect();
+    assert_eq!(bodies[0]["ids"], serde_json::json!(ids));
+    assert_eq!(bodies[0]["removeLabelIds"], serde_json::json!(["INBOX"]));
+}
+
+#[test]
+fn a_mixed_batch_is_one_call_per_distinct_label_change_and_trash_stays_per_message() {
+    let mut r = modifying();
+    for id in ["m6", "m7"] {
+        r.respond(
+            "POST",
+            &wire::trash_target(&RemoteMessageId(id.into())),
+            status(200, format!("{{\"id\":\"{id}\"}}").as_bytes()),
+        );
+    }
+    let g = gmail(r);
+    let batch = [
+        mutation("m0", Operation::Archive),
+        mutation("m1", Operation::SetRead(true)),
+        mutation("m2", Operation::Archive),
+        mutation("m3", Operation::SetFlagged(true)),
+        mutation("m4", Operation::SetRead(true)),
+        mutation("m5", Operation::Archive),
+        mutation("m6", Operation::DeleteToTrash),
+        mutation("m7", Operation::DeleteToTrash),
+    ];
+    let outcomes = g.apply(&batch).unwrap();
+    assert_eq!(
+        outcomes,
+        vec![sift_provider::adapter::MutationOutcome::Applied; 8]
+    );
+    let calls: Vec<(serde_json::Value, serde_json::Value, serde_json::Value)> = modify_bodies(&g)
+        .into_iter()
+        .map(|b| {
+            (
+                b["ids"].clone(),
+                b["addLabelIds"].clone(),
+                b["removeLabelIds"].clone(),
+            )
+        })
+        .collect();
+    use serde_json::json;
+    assert_eq!(
+        calls,
+        [
+            (json!(["m0", "m2", "m5"]), json!([]), json!(["INBOX"])),
+            (json!(["m1", "m4"]), json!([]), json!(["UNREAD"])),
+            (json!(["m3"]), json!(["STARRED"]), json!([])),
+        ]
+    );
+    for id in ["m6", "m7"] {
+        assert_eq!(
+            replay_of(&g).count_of("POST", &wire::trash_target(&RemoteMessageId(id.into()))),
+            1
+        );
+    }
+}
+
+#[test]
+fn a_refused_call_is_asked_again_per_message_so_only_the_gone_one_is_refused() {
+    // D-85's per-intent outcome: the provider refuses a call naming three when one of them is
+    // gone, and the other two must not settle as refused with it.
+    let mut r = account();
+    for code in [404, 204, 404, 204] {
+        r.respond("POST", &wire::batch_modify_target(), status(code, b""));
+    }
+    let g = gmail(r);
+    let outcomes = g
+        .apply(&[
+            mutation("m1", Operation::Archive),
+            mutation("m2", Operation::Archive),
+            mutation("m3", Operation::Archive),
+        ])
+        .unwrap();
+    use sift_provider::adapter::MutationOutcome::{Applied, Refused};
+    assert_eq!(outcomes, vec![Applied, Refused, Applied]);
+    let ids: Vec<serde_json::Value> = modify_bodies(&g)
+        .into_iter()
+        .map(|b| b["ids"].clone())
+        .collect();
+    assert_eq!(
+        ids,
+        [
+            serde_json::json!(["m1", "m2", "m3"]),
+            serde_json::json!(["m1"]),
+            serde_json::json!(["m2"]),
+            serde_json::json!(["m3"]),
+        ]
+    );
+}
+
+#[test]
+fn a_rate_limit_stated_as_a_refusal_fails_the_batch_rather_than_fanning_out() {
+    // Asking again message by message would answer a rate limit with more requests.
+    let mut r = account();
+    r.respond(
+        "POST",
+        &wire::batch_modify_target(),
+        status(
+            403,
+            br#"{"error":{"code":403,"message":"slow down","errors":[{"reason":"rateLimitExceeded"}]}}"#,
+        ),
+    );
+    let g = gmail(r);
+    let error = g
+        .apply(&[
+            mutation("m1", Operation::Archive),
+            mutation("m2", Operation::Archive),
+        ])
+        .unwrap_err();
+    assert_eq!(
+        g.classify(&error),
+        sift_provider::adapter::Failure::Transient
+    );
+    assert_eq!(
+        replay_of(&g).count_of("POST", &wire::batch_modify_target()),
+        1
+    );
+}
+
+// ---------------------------------------------------------------------------
 // 7. Every intent, pinned to the request it makes.
 //
 // The individual tests above check one behaviour each. This section is a different

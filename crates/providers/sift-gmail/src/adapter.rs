@@ -13,6 +13,8 @@ use sift_provider::transport::{Request, Response, Transport, TransportError};
 use crate::label::{self, Label};
 use crate::wire::{self, Refusal};
 
+mod apply;
+
 /// What can go wrong, above the transport.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum GmailError {
@@ -516,12 +518,9 @@ impl<T: Transport> Adapter for Gmail<T> {
         Ok(Some(source))
     }
 
+    /// One request per distinct label change in the batch — see `apply.rs` (#317).
     fn apply(&self, batch: &[WireMutation]) -> Result<Vec<MutationOutcome>, Self::Error> {
-        let mut outcomes = Vec::with_capacity(batch.len());
-        for mutation in batch {
-            outcomes.push(self.apply_one(mutation)?);
-        }
-        Ok(outcomes)
+        self.apply_batch(batch)
     }
 
     /// **There is no doorbell.**
@@ -714,53 +713,6 @@ impl<T: Transport> Gmail<T> {
                 None => LabelChange::default(),
             },
             Operation::DeleteToTrash | Operation::PermanentlyDelete => LabelChange::default(),
-        })
-    }
-
-    fn apply_one(&self, mutation: &WireMutation) -> Result<MutationOutcome, GmailError> {
-        // Every mutation this provider accepts is naturally idempotent — a label set to a
-        // value it already holds is not an error, and neither is trashing what is already
-        // trashed. There is no idempotency key to send, and D-85's *Reconciling* therefore
-        // resolves by re-issuing rather than by first establishing server state.
-        //
-        // That is a property of the operations rather than a convenience, and it is why
-        // FR-13's one non-idempotent intent is also the one this provider will not do.
-        let response = match &mutation.operation {
-            Operation::DeleteToTrash => self.post(
-                &wire::trash_target(&mutation.message),
-                "application/json",
-                b"{}",
-            )?,
-            // The scope Sift asks for cannot do this, and the scope that can also authorizes
-            // sending. Refused rather than approximated: `docs/mail/mutations.md` requires
-            // an unsupported operation be *absent*, and the capability table already says
-            // so — reaching here at all means a caller ignored it.
-            Operation::PermanentlyDelete => {
-                return Ok(MutationOutcome::Refused);
-            }
-            operation => {
-                let change = self.resolve(operation)?;
-                if change.add.is_empty() && change.remove.is_empty() {
-                    return Ok(MutationOutcome::Applied);
-                }
-                self.post(
-                    &wire::batch_modify_target(),
-                    "application/json",
-                    &wire::batch_modify_body(
-                        core::slice::from_ref(&mutation.message),
-                        &change.add,
-                        &change.remove,
-                    ),
-                )?
-            }
-        };
-        Ok(match response.status {
-            s if (200..300).contains(&s) => MutationOutcome::Applied,
-            // The message is gone. The intent cannot apply and never will, which is settled
-            // rather than retryable.
-            404 => MutationOutcome::Refused,
-            403 => MutationOutcome::Refused,
-            _ => MutationOutcome::Transient,
         })
     }
 }
