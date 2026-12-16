@@ -305,7 +305,8 @@ fn an_account_removed_between_its_plan_and_its_request_skips_its_half() {
 
 #[test]
 fn attachment_presence_is_asked_of_the_server_and_its_hits_are_the_servers() {
-    // Sync does not record attachment presence, so locally `has:attachment` matches nothing
+    // This account's sync does not record attachment presence and nothing has been opened,
+    // so locally `has:attachment` matches nothing
     // and says so. A server that evaluates it answers for the whole mailbox: its hits are
     // labelled Server, the archived one is inserted, and the caveat is no longer true.
     let mut app = synced();

@@ -7,7 +7,8 @@ use super::*;
 pub(super) struct Coverage {
     /// Every account's server searched the text, so unopened bodies were reached.
     pub(super) bodies: bool,
-    /// And every one evaluated attachment presence itself.
+    /// Attachment presence is known for every message in scope: each account records it at
+    /// ingest, or its server evaluated it itself.
     pub(super) attachments: bool,
 }
 
@@ -41,9 +42,11 @@ pub(super) fn caveats(query: &Query, coverage: Coverage) -> Vec<String> {
             .any(|t| matches!(t, Term::HasAttachment(_)))
     {
         out.push(
-            "`has:attachment` matched nothing. Sync records the envelope, which does not say \
-             whether a message carries attachments — the structure is fetched only when a \
-             message is opened, which is what keeps a forty-megabyte part free until asked for."
+            "`has:attachment` was judged only for messages you have opened on an account whose \
+             sync does not record attachments. Its envelope does not say whether a message \
+             carries one — the structure is fetched only when a message is opened, which is \
+             what keeps a forty-megabyte part free until asked for — so unopened mail there \
+             was treated as carrying none."
                 .to_owned(),
         );
     }

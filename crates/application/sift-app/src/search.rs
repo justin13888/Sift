@@ -178,7 +178,13 @@ impl App {
         }
 
         let mut report = self.assemble(&query, candidates, &owner, limit)?;
-        report.caveats = caveats(&query, Coverage::default());
+        // Nothing was asked of a server, so attachment presence is known exactly where every
+        // account in scope records it at ingest (#288).
+        let coverage = Coverage {
+            bodies: false,
+            attachments: names.iter().all(|name| self.records_attachments(name)),
+        };
+        report.caveats = caveats(&query, coverage);
         report.caveats.extend(notes);
         report.delegable_accounts = delegable;
         Ok(report)
@@ -199,6 +205,14 @@ impl App {
                 .map(str::to_owned)
                 .collect(),
         })
+    }
+
+    /// Whether `name`'s ingest records every message's attachment presence — a declared
+    /// capability, so `has:attachment` is answered locally for mail nobody has opened.
+    fn records_attachments(&self, name: &str) -> bool {
+        self.accounts
+            .get(name)
+            .is_some_and(|a| a.capabilities.records_attachments_at_ingest())
     }
 
     /// A folder scope names one folder of the one account in scope, or there is none.

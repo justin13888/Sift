@@ -167,7 +167,8 @@ fn a_phrase_only_in_a_fetched_body_is_found_and_goes_with_its_message() {
 
     // First fetch writes the body into the entry the row already has.
     let account = app.account("work").unwrap();
-    crate::document::index_body(account, id, "Meet at\nthe tapas place on Fifth", &[]).unwrap();
+    crate::document::index_body(account, id, "Meet at\nthe tapas place on Fifth", &[], false)
+        .unwrap();
     assert_eq!(found(&mut app, "\"tapas place\"", 10), vec![id]);
     let caveats = app.search("tapas", None, 10).unwrap().caveats;
     assert!(
@@ -199,11 +200,28 @@ fn a_phrase_only_in_a_fetched_body_is_found_and_goes_with_its_message() {
 }
 
 #[test]
+fn an_opened_body_records_whether_it_carries_an_attachment() {
+    // #288: the structure a fetch brought back decides `has:attachment`, both ways, and a
+    // reopen that finds the attachment gone records that too.
+    let mut app = one_account();
+    let with = put(&mut app, "work", &Mail::default());
+    let without = put(&mut app, "work", &Mail::default());
+    let account = app.account("work").unwrap();
+    crate::document::index_body(account, with, "See attached", &["a.pdf"], true).unwrap();
+    crate::document::index_body(account, without, "Nothing attached", &[], false).unwrap();
+    assert_eq!(found(&mut app, "has:attachment", 10), vec![with]);
+
+    let account = app.account("work").unwrap();
+    crate::document::index_body(account, with, "See attached", &[], false).unwrap();
+    assert!(found(&mut app, "has:attachment", 10).is_empty());
+}
+
+#[test]
 fn an_unsegmentable_body_is_found_by_a_substring() {
     let mut app = one_account();
     let id = put(&mut app, "work", &Mail::default());
     let account = app.account("work").unwrap();
-    crate::document::index_body(account, id, "明日の東京都の天気予報です", &[]).unwrap();
+    crate::document::index_body(account, id, "明日の東京都の天気予報です", &[], false).unwrap();
     assert_eq!(found(&mut app, "天気予報", 10), vec![id]);
     assert_eq!(found(&mut app, "東京", 10), vec![id]);
     assert!(found(&mut app, "大阪", 10).is_empty());
@@ -366,7 +384,7 @@ fn the_field_credit_decides_which_rows_survive_an_accounts_cut() {
         },
     );
     let account = app.account("work").unwrap();
-    crate::document::index_body(account, body, "The invoice is attached", &[]).unwrap();
+    crate::document::index_body(account, body, "The invoice is attached", &[], false).unwrap();
 
     assert_eq!(found(&mut app, "invoice", 1), vec![subject]);
     assert_eq!(found(&mut app, "invoice", 2), vec![subject, sender]);

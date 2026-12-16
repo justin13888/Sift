@@ -400,6 +400,10 @@ pub(super) fn stored_origin(
 /// same one NFR-54 applies, so the text the index holds is the text it tokenized. Nothing is
 /// written where the entry already holds exactly this, so reopening a message costs no write.
 ///
+/// `has_attachments` is what the fetched structure says, and is recorded on the message row so
+/// FR-20's `has:attachment` answers for an opened message on every account — including one
+/// whose envelope does not say (#288).
+///
 /// # Errors
 /// The store refused.
 pub(crate) fn index_body(
@@ -407,17 +411,25 @@ pub(crate) fn index_body(
     id: LocalId,
     text: &str,
     attachments: &[&str],
+    has_attachments: bool,
 ) -> Result<usize, String> {
     let body = sift_foundation::normalize::for_index(text);
     let names = sift_foundation::normalize::for_index(&attachments.join("\n"));
-    account
-        .store
-        .store
+    let store = &account.store.store;
+    let key = id.to_bytes().to_vec();
+    let presence = store
+        .execute(
+            "UPDATE message SET has_attachments = ?2 WHERE id = ?1 AND has_attachments IS NOT ?2",
+            rusqlite::params![key, has_attachments],
+        )
+        .map_err(|e| e.to_string())?;
+    let text = store
         .execute(
             "UPDATE message_text SET body = ?2, attachments = ?3
              WHERE rowid = (SELECT docid FROM message_text_key WHERE message_id = ?1)
                AND (body IS NOT ?2 OR attachments IS NOT ?3)",
-            rusqlite::params![id.to_bytes().to_vec(), body, names],
+            rusqlite::params![key, body, names],
         )
-        .map_err(|e| e.to_string())
+        .map_err(|e| e.to_string())?;
+    Ok(presence + text)
 }
