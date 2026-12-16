@@ -43,9 +43,9 @@ pub use adapter::{Jmap, JmapError};
 pub use wire::Origin;
 
 use sift_provider::capability::{
-    ArchiveSemantics, AuthenticationVerdict, Capabilities, DeltaMechanism, IdStability,
-    JunkReporting, LocationCardinality, Magnitude, PushMechanism, SnippetSource, TagSupport,
-    ThreadOperations, TrashSemantics,
+    ArchiveSemantics, AttachmentPresence, AuthenticationVerdict, Capabilities, DeltaMechanism,
+    IdStability, JunkReporting, LocationCardinality, Magnitude, PushMechanism, SnippetSource,
+    TagSupport, ThreadOperations, TrashSemantics,
 };
 
 /// What a JMAP account declares.
@@ -76,6 +76,8 @@ pub fn capabilities() -> Capabilities {
         request_budget: Magnitude::Unknown,
         snippet_source: SnippetSource::ProviderSupplied,
         authentication_verdict: AuthenticationVerdict::WithEnvelope,
+        // The protocol's own `hasAttachment`, asked with every envelope at no extra cost.
+        attachment_presence: AttachmentPresence::WithEnvelope,
         unrecognised: Vec::new(),
     }
 }

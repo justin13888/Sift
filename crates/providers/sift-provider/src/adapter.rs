@@ -400,6 +400,14 @@ pub struct Envelope {
     /// What the provider says the whole message would cost to fetch. Advisory: the fetch is
     /// still bounded by L-13 against the transferred length, because a sender controls both.
     pub size_estimate: u64,
+    /// Whether the message carries an attachment, where the envelope fetch said — FR-20's
+    /// `has:attachment`, answered locally.
+    ///
+    /// `None` is "this read did not say", which is not "no attachment": an account whose
+    /// [`AttachmentPresence`](crate::capability::AttachmentPresence) is not
+    /// [`WithEnvelope`](crate::capability::AttachmentPresence::WithEnvelope) always answers
+    /// `None`, and ingest then leaves whatever an open already recorded where it is.
+    pub attachments: Option<bool>,
     /// FR-28 — what the account's own server established about the sender, where it said.
     ///
     /// Read only from a header that server wrote, and never from one the sender could have

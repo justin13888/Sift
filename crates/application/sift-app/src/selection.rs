@@ -4,9 +4,9 @@
 use crate::{App, OpenAccount, rows};
 use sift_foundation::identity::LocalId;
 use sift_provider::capability::{
-    ArchiveSemantics, AuthenticationVerdict, Capabilities, DeltaMechanism, IdStability,
-    JunkReporting, LocationCardinality, Magnitude, PushMechanism, ServerSearch, SnippetSource,
-    TagSupport, ThreadOperations, TrashSemantics,
+    ArchiveSemantics, AttachmentPresence, AuthenticationVerdict, Capabilities, DeltaMechanism,
+    IdStability, JunkReporting, LocationCardinality, Magnitude, PushMechanism, ServerSearch,
+    SnippetSource, TagSupport, ThreadOperations, TrashSemantics,
 };
 use sift_store::account::Account;
 
@@ -243,6 +243,13 @@ fn intersect(a: &Capabilities, b: &Capabilities) -> Capabilities {
         request_budget: Magnitude::Unknown,
         snippet_source: a.snippet_source,
         authentication_verdict: a.authentication_verdict,
+        attachment_presence: if a.records_attachments_at_ingest()
+            && b.records_attachments_at_ingest()
+        {
+            AttachmentPresence::WithEnvelope
+        } else {
+            AttachmentPresence::WithBody
+        },
         unrecognised: Vec::new(),
     }
 }
@@ -293,6 +300,7 @@ pub(crate) fn shape_named(shape: &str) -> Result<Capabilities, String> {
         request_budget: Magnitude::Unknown,
         snippet_source: SnippetSource::ProviderSupplied,
         authentication_verdict: AuthenticationVerdict::PerMessage,
+        attachment_presence: AttachmentPresence::WithEnvelope,
         unrecognised: Vec::new(),
     };
     Ok(match shape {
@@ -312,6 +320,7 @@ pub(crate) fn shape_named(shape: &str) -> Result<Capabilities, String> {
             id_stability: IdStability::StablePerFolder,
             snippet_source: SnippetSource::ClientDerived,
             authentication_verdict: AuthenticationVerdict::None,
+            attachment_presence: AttachmentPresence::WithBody,
             ..base
         },
         // Identifiers that do not survive a move, which forces D-44's corroborated join.

@@ -24,6 +24,7 @@ Capability notes for the Gmail adapter. The abstraction it implements is in
 | Maximum mutation batch size | **50 — conservative default.** The provider publishes a thousand; see below for why that is not the declared value |
 | Snippet source | provider-supplied |
 | Authentication verdict | with the envelope |
+| Attachment presence | with the body — the metadata form the envelope is fetched in carries no structure |
 
 ## Delta
 

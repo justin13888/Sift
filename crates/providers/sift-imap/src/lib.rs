@@ -28,9 +28,9 @@
 //! recorded.
 
 use sift_provider::capability::{
-    ArchiveSemantics, AuthenticationVerdict, Capabilities, DeltaMechanism, IdStability,
-    JunkReporting, LocationCardinality, Magnitude, MagnitudeSource, Probed, PushMechanism,
-    SnippetSource, TagSupport, ThreadOperations, TrashSemantics,
+    ArchiveSemantics, AttachmentPresence, AuthenticationVerdict, Capabilities, DeltaMechanism,
+    IdStability, JunkReporting, LocationCardinality, Magnitude, MagnitudeSource, Probed,
+    PushMechanism, SnippetSource, TagSupport, ThreadOperations, TrashSemantics,
 };
 
 /// How many messages one fetch names, and how many intents one mutation batch carries — Q-9's
@@ -140,6 +140,8 @@ pub fn capabilities_from(advertised: &Advertised) -> Capabilities {
         // flag, and a backfill-derived snippet would mark an entire mailbox read.
         snippet_source: SnippetSource::ClientDerived,
         authentication_verdict: AuthenticationVerdict::None,
+        // The envelope fetch asks for no structure, so presence is known from an open alone.
+        attachment_presence: AttachmentPresence::WithBody,
         unrecognised: Vec::new(),
     }
 }

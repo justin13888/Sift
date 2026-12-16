@@ -24,6 +24,7 @@ Consumer and organizational accounts share one code path.
 | Maximum mutation batch size | **20 — published.** Mutations travel as the same JSON batch, under the same cap |
 | Snippet source | provider-supplied |
 | Authentication verdict | **per message** — see *Authentication verdict* below |
+| Attachment presence | with the body — the envelope selection does not yet ask for it |
 
 ## Delta
 

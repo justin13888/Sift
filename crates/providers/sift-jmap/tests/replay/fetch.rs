@@ -33,6 +33,44 @@ fn an_envelope_is_read_from_the_recorded_answer() {
 }
 
 #[test]
+fn attachment_presence_comes_with_the_envelope() {
+    // FR-20's `has:attachment`, answered at ingest: the receipt carries a PDF, the reply and
+    // the newsletter carry nothing, and the envelope says so without a structure fetch.
+    let j = jmap(account(&[ENVELOPES]));
+    assert!(j.capabilities().records_attachments_at_ingest());
+    let envelopes = j
+        .fetch_envelopes(&ids_of(&["maaaaad", "eaaaaac", "eaaaaab"]))
+        .unwrap();
+    let presence = |id: &str| envelopes.iter().find(|e| e.id.0 == id).unwrap().attachments;
+    assert_eq!(presence("eaaaaab"), Some(true));
+    assert_eq!(presence("eaaaaac"), Some(false));
+    assert_eq!(presence("maaaaad"), Some(false));
+    let (_, _, body) = asked(&j).pop().unwrap();
+    assert!(
+        body["methodCalls"][0][1]["properties"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("hasAttachment"))
+    );
+}
+
+#[test]
+fn a_server_that_leaves_attachment_presence_out_has_said_nothing() {
+    let mut r = account(&[]);
+    constructed(
+        &mut r,
+        &[wire::envelopes_call(ACCOUNT, &ids_of(&["quiet"]))],
+        json!({ "methodResponses": [["Email/get", {
+            "accountId": ACCOUNT, "state": "s",
+            "list": [{ "id": "quiet", "keywords": {} }],
+            "notFound": [],
+        }, "e"]] }),
+    );
+    let got = jmap(r).fetch_envelopes(&ids_of(&["quiet"])).unwrap();
+    assert_eq!(got[0].attachments, None);
+}
+
+#[test]
 fn an_envelope_fetch_never_asks_for_a_body() {
     let j = jmap(account(&[ENVELOPES]));
     j.fetch_envelopes(&ids_of(&["maaaaad", "eaaaaac", "eaaaaab"]))

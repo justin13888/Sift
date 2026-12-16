@@ -428,6 +428,7 @@ mod tests {
             request_budget: Magnitude::Unknown,
             snippet_source: SnippetSource::ProviderSupplied,
             authentication_verdict: AuthenticationVerdict::WithEnvelope,
+            attachment_presence: sift_provider::capability::AttachmentPresence::WithBody,
             unrecognised: Vec::new(),
         }
     }

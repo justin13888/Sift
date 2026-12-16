@@ -174,6 +174,8 @@ impl Writer {
             read: sent || !self.rng.chance(12),
             flagged: self.rng.chance(2),
             size_estimate: size,
+            // Not drawn, so the generated mailbox stays the one every earlier seed produced.
+            attachments: None,
             // No server stood behind this mail, so none reported a verdict on it: FR-28's
             // row stays absent and D-11 reads the origin as null.
             authentication: AuthenticationReport::Reported(None),

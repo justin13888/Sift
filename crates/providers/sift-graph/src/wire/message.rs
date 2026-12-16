@@ -61,6 +61,9 @@ pub fn parse_envelope(value: &serde_json::Value) -> Result<Envelope, Refusal> {
         // The published resource carries no size. Zero is "not stated", which is what the
         // interface's advisory field allows; L-13 bounds the transfer regardless.
         size_estimate: 0,
+        // The envelope select does not ask, so the account declares presence known only from
+        // an opened body.
+        attachments: None,
         // FR-28: read where the resource carries the header block. `ENVELOPE_SELECT` leaves it
         // behind for cost, so an envelope fetch did not ask — which is not a server reporting
         // nothing, and leaves the verdict the open path read (`Adapter::authentication`) where
