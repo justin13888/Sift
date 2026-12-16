@@ -322,7 +322,7 @@ reach a toolkit directly.
 
 **Why anything is needed at all.** The protocol as previously stated is entirely shell-initiated: the
 shells *"send intents and requests and receive prepared view models"*, and every callback answers an
-observation the shell registered. Eight things in this design are core-initiated and answer no observation,
+observation the shell registered. Nine things in this design are core-initiated and answer no observation,
 and each of them is a requirement rather than a convenience:
 
 | Event | Requirement | Why no observation can carry it |
@@ -335,6 +335,7 @@ and each of them is a requirement rather than a convenience:
 | An authorization callback arrived | [D-36](../security/credentials.md) | The platform delivers it to the process, not to a view |
 | New mail arrived | [FR-23](ui-shell.md) | The scheduler's tick brings it in with nobody looking, and a notification exists for exactly the state in which no window is open |
 | An account a gesture was refused for is back | [D-122](lifecycle.md) | The refused calls are not observations, and a standalone reader that was refused has none to be told through |
+| A write the provider refused | [D-38](../mail/mutations.md) | The scheduler's flush sends almost every intent with nobody looking, and the correction it causes must be announced whether or not a window is open to draw it |
 
 **The seventh entry was added by amendment**, as this section requires. FR-23's notification had an
 activation half from the start and no delivery half: nothing could tell a shell that an account had
@@ -359,6 +360,17 @@ need a new one. The entry carries
 the account, and is called once per refused account on the first main-loop hop that finds its adapter
 home — never for an account nothing was refused for, so it costs nothing at idle.
 
+**The ninth entry was added by amendment** too (#316). D-38 requires that when Sift's own action
+fails, the correction be accompanied by a notice naming what did not take effect. A provider's
+refusal settles the intent at once and retires its overlay, so the row returns to where the server
+has it — and the flush that sends almost every intent is the scheduler's, with nobody looking. The
+entry carries the account, the intent by its stable identifier, and how many messages it did not
+take effect on: the [state register](state-register.md)'s reconciliation notice, with the shell
+supplying every word. Like new mail, a refusal cannot be recomputed afterwards, so the layer holds
+what a flush found until the main-loop hop announces it, merged per account and intent so that what
+it holds is bounded by the number of accounts times the closed intent set. It is called only where a
+flush was refused, so it costs nothing at idle.
+
 **Why a closed registered set rather than a general channel.** Every one of these is a case where the
 core must reach the *application*, not a view, so the natural implementation is for the core to hold
 something toolkit-shaped — and that is the one thing [presentation layer](presentation-layer.md) forbids,
@@ -367,7 +379,7 @@ two-shell economics rests on. Registering callbacks inverts it: the shell hands 
 pointers, the layer knows nothing about what they do, and the toolkit stays entirely above the boundary.
 
 Keeping the set **closed and enumerated here** is what stops it becoming the general escape hatch that
-dissolves the command-and-view-model shape. A ninth host callback is an amendment to this table, which
+dissolves the command-and-view-model shape. A tenth host callback is an amendment to this table, which
 is the same discipline [mutations](../mail/mutations.md) applies to FR-13's intent set.
 
 **They are delivered under D-48's rules like everything else** — on the main loop, non-reentrant — with
@@ -379,10 +391,10 @@ shutdown. This is why they are not cancellable, and why cancellability would be 
 **What it costs:** a second shape on a boundary D-17 wants narrow, and a set that will be under pressure
 to grow every time something in the core wants to tell somebody.
 
-**Contestable because:** eight entries is enough that a general event channel with an identified payload
-would be a smaller surface than eight signatures, and would fold neatly into the
+**Contestable because:** nine entries is enough that a general event channel with an identified payload
+would be a smaller surface than nine signatures, and would fold neatly into the
 [state register](state-register.md)'s identified-and-parameterized shape. That design is
-better if the set grows and worse while it is small, because it replaces eight checked signatures with one
+better if the set grows and worse while it is small, because it replaces nine checked signatures with one
 that carries a discriminant — reintroducing exactly the runtime dispatch D-66 refused.
 
 ## Ownership

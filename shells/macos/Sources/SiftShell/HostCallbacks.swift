@@ -1,7 +1,7 @@
 import AppKit
 import CSift
 
-// MARK: - D-67's eight host callbacks
+// MARK: - D-67's nine host callbacks
 //
 // Registered once, at initialization. Not scoped to any view, not cancellable, and they
 // survive the destruction of every window — which is the whole reason they exist rather than
@@ -71,6 +71,16 @@ func hostCallbacks() -> SiftHostCallbacks {
             // answered busy while another job had its provider (#233, #262). It is back, so
             // every reader that could not open one of its messages asks again.
             DispatchQueue.main.async { ApplicationShell.shared.accountReturned(account) }
+        },
+        reconciliation_notice: { _, account, intent, count in
+            // D-38 — the ninth. The provider refused a write Sift made, and settling it put the
+            // rows back. The intent's identifier is borrowed for this call only (D-66), so it is
+            // copied here; the words are this shell's.
+            let what = SiftText.string(intent)
+            DispatchQueue.main.async {
+                ApplicationShell.shared.raiseReconciliationNotice(
+                    account: account, intent: what, count: count)
+            }
         }
     )
 }

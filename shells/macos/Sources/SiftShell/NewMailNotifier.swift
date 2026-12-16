@@ -97,16 +97,57 @@ final class NewMailNotifier: NSObject, UNUserNotificationCenterDelegate {
         }
     }
 
+    /// D-38 — post a write the provider refused. Called on the main loop, a turn after the host
+    /// callback. Silent, because it reports something that did not happen rather than something
+    /// that arrived; by account and intent, so a second refusal of the same kind replaces the
+    /// first rather than stacking.
+    ///
+    /// **Never asks for permission.** A refusal is not one of the moments above: a prompt that
+    /// arrives as a change fails reads as being about the failure. Where nobody has answered
+    /// yet, or the answer was no, the window's own notice and VoiceOver carry it — and with no
+    /// window open, the next window opened still shows the row where the server has it.
+    func announceRefusal(_ notice: ReconciliationNotice, account: SiftId) {
+        guard let center else { return }
+        let content = UNMutableNotificationContent()
+        content.title = notice.title
+        content.body = notice.sentence
+        content.threadIdentifier = account.key
+        content.userInfo = [Self.accountKey: account.key]
+        let identifier = Self.refusedPrefix + "\(account.key).\(notice.intent)"
+        let request = UNNotificationRequest(identifier: identifier, content: content, trigger: nil)
+        center.getNotificationSettings { settings in
+            switch settings.authorizationStatus {
+            case .authorized, .provisional:
+                center.add(request, withCompletionHandler: nil)
+            default:
+                return
+            }
+        }
+    }
+
+    private static let refusedPrefix = "refused."
+
     // MARK: - UNUserNotificationCenterDelegate
 
     /// Shown even while Sift is frontmost. The main window's list already shows the row, but
     /// the frontmost window may be Settings, a reader, or a different account's mail.
+    ///
+    /// A refused write is the exception: while a main window is on screen it already draws the
+    /// notice, so the notification goes to the list without a second banner over it (#316).
     func userNotificationCenter(
         _ center: UNUserNotificationCenter,
         willPresent notification: UNNotification,
         withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void
     ) {
-        completionHandler([.banner, .list, .sound])
+        guard notification.request.identifier.hasPrefix(Self.refusedPrefix) else {
+            completionHandler([.banner, .list, .sound])
+            return
+        }
+        // The windows are the main loop's; the centre may call from elsewhere.
+        DispatchQueue.main.async {
+            let drawn = ApplicationShell.shared.windows.contains { $0.isOnScreen }
+            completionHandler(drawn ? [.list] : [.banner, .list])
+        }
     }
 
     /// FR-23's activation — **opens that message**, on a process that may have just been
@@ -128,6 +169,45 @@ final class NewMailNotifier: NSObject, UNUserNotificationCenterDelegate {
             }
         }
         completionHandler()
+    }
+}
+
+/// D-38's reconciliation notice in this shell's words. The layer sends the account, the intent's
+/// stable identifier and a count; every word below is the shell's (D-56).
+struct ReconciliationNotice {
+    let account: String?
+    let intent: String
+    let count: UInt32
+
+    var title: String { "A change did not take effect" }
+
+    /// What did not take effect, by intent, count and account.
+    var sentence: String {
+        let messages = count == 1 ? "1 message" : "\(count) messages"
+        let place = account.map { " in “\($0)”" } ?? ""
+        let back = count == 1
+            ? "It is back where the server has it." : "They are back where the server has them."
+        return "The provider refused to \(Self.verb(intent)) \(messages)\(place). \(back)"
+    }
+
+    /// The intent as a verb. An identifier this shell does not know still says that a change
+    /// was refused, rather than nothing.
+    static func verb(_ intent: String) -> String {
+        switch intent {
+        case "archive": return "archive"
+        case "delete-to-trash": return "move to Trash"
+        case "permanently-delete": return "permanently delete"
+        case "move-to": return "move"
+        case "mark-read": return "mark as read"
+        case "mark-unread": return "mark as unread"
+        case "flag": return "flag"
+        case "unflag": return "unflag"
+        case "add-tag": return "tag"
+        case "remove-tag": return "untag"
+        case "report-junk": return "report as junk"
+        case "report-not-junk": return "report as not junk"
+        default: return "change"
+        }
     }
 }
 

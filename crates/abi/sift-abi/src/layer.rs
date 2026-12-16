@@ -254,6 +254,10 @@ pub(crate) struct Layer {
     /// And it is not dropped when a hop finds nothing else to do, because "delivered and unread
     /// at that moment" cannot be recomputed afterwards — an announcement lost here is lost.
     pub(crate) new_mail: Mutex<BTreeMap<u128, sift_app::NewMail>>,
+    /// D-38's reconciliation notices — how many messages each refused intent did not take
+    /// effect on, by account and intent — waiting for the hop that announces them. Merged as
+    /// `new_mail` is, so bounded by the accounts times the closed intent set.
+    pub(crate) notices: Mutex<BTreeMap<(u128, &'static str), u64>>,
     /// The row `sift_message_row` last handed out, and the text it borrows.
     pub(crate) looked_up: Mutex<Option<sift_app::rows::MessageRow>>,
     /// The thread `sift_thread_rows` last listed (#199), and the text its records borrow.

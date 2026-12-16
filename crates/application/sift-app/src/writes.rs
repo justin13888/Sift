@@ -310,6 +310,7 @@ impl App {
                 report: sift_mutations::flush::FlushReport::default(),
                 queued: self.account(name)?.queue.len(),
                 error: None,
+                notices: Vec::new(),
             }));
         }
         if !self.may_issue(name) {
@@ -319,6 +320,7 @@ impl App {
                 report: sift_mutations::flush::FlushReport::default(),
                 queued: self.account(name)?.queue.len(),
                 error: None,
+                notices: Vec::new(),
             }));
         }
         // Reconnect for the same reason `sync` does: an account the last run left behind
@@ -368,7 +370,7 @@ impl App {
             Ok(issued) => (issued.report().clone(), None),
             Err(failure) => {
                 ended = Some(diagnostics::flush_ended(&failure.error));
-                (failure.report, Some(failure.error.to_string()))
+                (*failure.report, Some(failure.error.to_string()))
             }
         };
         // Nothing to send, or the marker could not be written: returned at once, because a
@@ -390,6 +392,7 @@ impl App {
             report,
             queued,
             error,
+            notices: Vec::new(),
         }))
     }
 
@@ -422,18 +425,20 @@ impl App {
             ),
             Err(failure) => {
                 let ended = diagnostics::flush_ended(&failure.error);
-                (failure.report, Some(failure.error.to_string()), ended)
+                (*failure.report, Some(failure.error.to_string()), ended)
             }
         };
         // NFR-55 — a batch went out, so its outcome is recorded whichever way it ended.
         let event = diagnostics::flush_event(id.as_u128(), ended, report.issued, started.elapsed());
         self.diagnose(&event);
+        let notices = reconciliation_notices(id, &report);
         Ok(Flushed {
             authorized: true,
             held: 0,
             report,
             queued,
             error,
+            notices,
         })
     }
 
@@ -492,8 +497,14 @@ impl App {
             },
             Due::Flush(_) if paused => {}
             Due::Flush(_) => match Self::flush_held(lock, &name) {
-                Ok(f) if f.report.issued > 0 => report.flushed.push(name),
-                Ok(_) => {}
+                Ok(f) => {
+                    // D-38 — kept, because this flush is how almost every intent is sent and
+                    // a refusal it found cannot be recomputed once the intent has settled.
+                    report.notices.extend(f.notices);
+                    if f.report.issued > 0 {
+                        report.flushed.push(name);
+                    }
+                }
                 Err(why) => report.failures.push((name, why)),
             },
         }
@@ -524,6 +535,30 @@ pub struct Flushed {
     pub queued: usize,
     /// The provider or the journal refused, in the layer's own words.
     pub error: Option<String>,
+    /// D-38's reconciliation notices: one per intent the provider refused, with how many
+    /// messages it did not take effect on. Empty unless something was refused.
+    pub notices: Vec<sift_foundation::state::State>,
+}
+
+/// D-38 — what one flush's refusals say, as the state register's reconciliation notice.
+///
+/// One per intent rather than one per message, so a bulk archive the provider refused is one
+/// notice naming the count, ordered by the intent's identifier.
+fn reconciliation_notices(
+    account: AccountId,
+    report: &sift_mutations::flush::FlushReport,
+) -> Vec<sift_foundation::state::State> {
+    let mut counts: std::collections::BTreeMap<&'static str, u64> =
+        std::collections::BTreeMap::new();
+    for (_, intent) in &report.refusals {
+        *counts.entry(intent.name()).or_default() += 1;
+    }
+    counts
+        .into_iter()
+        .map(|(intent, count)| {
+            sift_foundation::state::State::reconciliation_notice(account, intent, count)
+        })
+        .collect()
 }
 
 /// Where a flush stands after its first held step.

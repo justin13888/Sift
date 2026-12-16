@@ -22,7 +22,7 @@ use list::{list, observe, open, parse_id, poll, resolve, row, select, thread, wi
 use read::{attachments, blocked, body, close, links, resource, save};
 use search::{relevance, search};
 use sync::{folder_list, folders, memory, now_millis, sync, watch};
-use triage::{actions, flush, invoke, queue, restart, tags, undo};
+use triage::{actions, flush, invoke, queue, restart, tags, undo, wheel};
 
 type Output = Result<Vec<String>, String>;
 
@@ -40,7 +40,7 @@ pub fn run(session: &mut Session, line: &str) -> Output {
             Subsystem::Store
         }
         "observe" | "poll" => Subsystem::Presentation,
-        "do" | "queue" | "flush" | "restart" => Subsystem::Mutations,
+        "do" | "queue" | "flush" | "wheel" | "restart" => Subsystem::Mutations,
         "actions" | "select" | "open" | "tags" => Subsystem::Presentation,
         "sync" => Subsystem::Sync,
         "body" | "resource" | "close" | "blocked" | "links" => Subsystem::Sanitize,
@@ -78,6 +78,7 @@ fn dispatch(session: &mut Session, verb: &str, rest: &[&str]) -> Output {
         "window" => window(app, &rest),
         "queue" => queue(app, &rest),
         "flush" => flush(app, &rest),
+        "wheel" => wheel(app, &rest),
         "restart" => restart(app, &rest),
         "memory" => memory(app),
         "folders" => folders(app, &rest),
@@ -108,6 +109,7 @@ fn help() -> Vec<String> {
         "account callback <name> <url>                    finish one, from what the scheme handed back",
         "account forget <name>                            FR-4: erase every credential, by enumeration",
         "account list                                     accounts and what they declare",
+        "account condition <name>                         D-49's one condition for the account",
         "folders <account>                                what the provider enumerates (D-83)",
         "folder-list <account>                            what a shell lists: id, role, name (#196)",
         "watch <account> <remote-id> <on|off>             FR-43's watched set",
@@ -140,6 +142,7 @@ fn help() -> Vec<String> {
         "do <action-id> [arg]                             invoke an action by identifier (D-98)",
         "queue [account]                                  the durable queue, by state",
         "flush <account> [--leave-in-flight]              issue one batch; optionally stop there",
+        "wheel <account>                                  the wheel's flush: what a fire sends, and D-38's notices",
         "restart <account>                                what a crash leaves: Issued -> Reconciling",
         "memory                                           per-subsystem attribution (D-24), and the caches",
     ]

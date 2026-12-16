@@ -117,6 +117,10 @@ pub(super) fn account(app: &mut App, args: &[&str]) -> Output {
                 remaining.len()
             )])
         }
+        ["condition", name] => Ok(vec![format!(
+            "`{name}` condition: {}",
+            app.condition_of(name)?.name()
+        )]),
         ["list"] => {
             let mut out = Vec::new();
             for (name, a) in app.accounts() {

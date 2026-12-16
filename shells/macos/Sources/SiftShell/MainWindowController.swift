@@ -44,6 +44,8 @@ final class MainWindowController: NSObject, NSWindowDelegate {
     /// What the query in the field will be misread as, as sentences.
     private var queryNotes: [String] = []
     private let undoBar = UndoBar(frame: .zero)
+    /// D-38's notice of a refused write, in the window (#316).
+    private let refusalBar = ReconciliationBar(frame: .zero)
 
     /// Told when the last window closes, so FR-25's distinction can be honoured: closing a
     /// window lowers Sift back to the menu bar and is **not** quitting.
@@ -161,7 +163,7 @@ final class MainWindowController: NSObject, NSWindowDelegate {
         // blank when there is nothing to say.
         let container = NSView()
         let splitView = split.view
-        for view in [splitView, annunciator, undoBar] as [NSView] {
+        for view in [splitView, annunciator, undoBar, refusalBar] as [NSView] {
             view.translatesAutoresizingMaskIntoConstraints = false
             // **Every one of them, before any constraint mentions one.** A constraint between
             // two views with no common ancestor raises, and AppKit catches that exception at
@@ -182,6 +184,10 @@ final class MainWindowController: NSObject, NSWindowDelegate {
             annunciator.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -12),
             undoBar.bottomAnchor.constraint(equalTo: container.bottomAnchor, constant: -20),
             undoBar.centerXAnchor.constraint(equalTo: container.centerXAnchor),
+            // Above the undo toast's place rather than at the top, where the badge is: a
+            // refusal often follows an undoable gesture, and both are read together.
+            refusalBar.bottomAnchor.constraint(equalTo: undoBar.topAnchor, constant: -8),
+            refusalBar.centerXAnchor.constraint(equalTo: container.centerXAnchor),
         ])
 
         let host = NSViewController()
@@ -545,6 +551,15 @@ final class MainWindowController: NSObject, NSWindowDelegate {
     func accountReturned(_ account: SiftId) {
         reader.accountReturned(account)
     }
+
+    /// D-38 — the provider refused a write, and its rows are back (#316). Drawn in every
+    /// window, whatever account it shows: the row may have come back into any of them.
+    func showReconciliationNotice(_ notice: ReconciliationNotice) {
+        refusalBar.show(notice)
+    }
+
+    /// Whether this window is on screen to draw an in-window notice.
+    var isOnScreen: Bool { window?.isVisible == true }
 
     /// `read.find-in-message` — FR-24, in this window's reader (D-116).
     func findInMessage() {

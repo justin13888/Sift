@@ -378,4 +378,20 @@ extension ApplicationShell {
         for window in windows { window.accountReturned(account) }
         for reader in standaloneReaders { reader.accountReturned(account) }
     }
+
+    /// D-38 — the provider refused `count` of `account`'s `intent`, and the rows are back where
+    /// the server has them. Said in every main window, whatever the notification permission;
+    /// as a notification, which reaches the person with no window open; and aloud to
+    /// VoiceOver, once. **Nothing here moves**, so the notice is the same under reduced
+    /// motion: what does not take effect is never said only by an animation.
+    func raiseReconciliationNotice(account: SiftId, intent: String, count: UInt32) {
+        guard count > 0 else { return }
+        let named = app.flatMap { app in
+            Account.all(app: app).first(where: { $0.id.same(as: account) })?.name
+        }
+        let notice = ReconciliationNotice(account: named, intent: intent, count: count)
+        for window in windows { window.showReconciliationNotice(notice) }
+        NewMailNotifier.shared.announceRefusal(notice, account: account)
+        announce(notice.sentence, priority: .high)
+    }
 }

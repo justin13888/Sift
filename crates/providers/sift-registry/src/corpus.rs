@@ -12,12 +12,12 @@ use sift_provider::transport::{Replay, Response};
 
 mod jmap;
 
-pub use self::jmap::{jmap, jmap_without_roles};
+pub use self::jmap::{jmap, jmap_refusing, jmap_without_roles};
 
 /// The Gmail corpus.
 #[must_use]
 pub fn gmail() -> Replay {
-    gmail_over(false)
+    gmail_over(false, false)
 }
 
 /// The Gmail corpus with `A receipt` (`m1`) carrying the user label `Receipts` (#312).
@@ -27,10 +27,18 @@ pub fn gmail() -> Replay {
 /// and syncs again sees the provider report it gone.
 #[must_use]
 pub fn gmail_tagged() -> Replay {
-    gmail_over(true)
+    gmail_over(true, false)
 }
 
-fn gmail_over(tagged: bool) -> Replay {
+/// The Gmail corpus, whose server refuses every label change with 404 — a message deleted in
+/// the web client a moment before the flush. D-38's case: a write Sift made that the provider
+/// said no to in its own terms (#316).
+#[must_use]
+pub fn gmail_refusing() -> Replay {
+    gmail_over(false, true)
+}
+
+fn gmail_over(tagged: bool, refusing: bool) -> Replay {
     use sift_gmail::wire;
     use sift_provider::adapter::{RemoteFolderId, RemoteMessageId};
 
@@ -162,7 +170,7 @@ fn gmail_over(tagged: bool) -> Replay {
         "POST",
         &wire::batch_modify_target(),
         Response {
-            status: 204,
+            status: if refusing { 404 } else { 204 },
             headers: vec![],
             body: vec![],
         },

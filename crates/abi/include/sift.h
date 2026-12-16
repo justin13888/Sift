@@ -502,7 +502,7 @@ typedef struct {
 } SiftRows_SiftMessageRow;
 
 /**
- * The eight callbacks the shell registers, once, at initialization.
+ * The nine callbacks the shell registers, once, at initialization.
  *
  * Every field is required. There is no "optional callback": a shell that cannot destroy
  * its windows cannot honour L3, and a shell that cannot raise re-authentication has an
@@ -610,6 +610,22 @@ typedef struct {
    * standalone reader that was refused has none to be told through.
    */
   void (*account_returned)(HostContext, SiftId account);
+  /**
+   * **A write the provider refused** — D-38, the state register's reconciliation notice.
+   *
+   * Sift's own action did not take effect: the provider refused `intent` — its stable
+   * identifier, such as `archive` — on `count` messages of `account`, and settling the
+   * refusal put each row back where the server has it. The shell names what did not take
+   * effect in its own words, without animation, so the notice is the same under reduced
+   * motion. `intent` is borrowed for the call (D-66).
+   *
+   * From any flush — the wheel's, which sends almost every intent with nobody looking, and
+   * the runtime panel's — once per account and intent per main-loop hop, the counts of the
+   * flushes since the last one added. Never where nothing was refused, so it costs nothing at
+   * idle. Why this is not an observation: a refusal is announced whether or not a window is
+   * open to draw it, and it cannot be recomputed once the intent has settled.
+   */
+  void (*reconciliation_notice)(HostContext, SiftId account, SiftStr intent, uint32_t count);
 } SiftHostCallbacks;
 
 /**

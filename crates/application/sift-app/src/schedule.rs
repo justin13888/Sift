@@ -174,6 +174,10 @@ pub struct TickReport {
     /// Already filtered: quiet mode, each account's per-folder rule, and one entry per message
     /// however many accounts it arrived in.
     pub new_mail: Vec<NewMail>,
+    /// D-38's reconciliation notices from this fire's flushes: an intent the provider refused,
+    /// and how many messages it did not take effect on. Carried out for the reason `new_mail`
+    /// is — the refusal has settled, and nothing afterwards says it happened.
+    pub notices: Vec<sift_foundation::state::State>,
     /// The D-44 digests `new_mail` has announced in this fire, and which account announced
     /// each — FR-23's cross-account comparison. Held for one fire and no longer, so it is
     /// bounded by what one fire brings in and writes nothing durable.
