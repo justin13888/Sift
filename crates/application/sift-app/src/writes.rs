@@ -368,7 +368,7 @@ impl App {
             Ok(issued) => (issued.report().clone(), None),
             Err(failure) => {
                 ended = Some(diagnostics::flush_ended(&failure.error));
-                (failure.report, Some(failure.error.to_string()))
+                (*failure.report, Some(failure.error.to_string()))
             }
         };
         // Nothing to send, or the marker could not be written: returned at once, because a
@@ -422,7 +422,7 @@ impl App {
             ),
             Err(failure) => {
                 let ended = diagnostics::flush_ended(&failure.error);
-                (failure.report, Some(failure.error.to_string()), ended)
+                (*failure.report, Some(failure.error.to_string()), ended)
             }
         };
         // NFR-55 — a batch went out, so its outcome is recorded whichever way it ended.

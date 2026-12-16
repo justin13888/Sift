@@ -36,6 +36,9 @@ pub struct FlushReport {
     pub applied: usize,
     /// The provider refused, in its own terms. Settled: retrying changes nothing.
     pub refused: usize,
+    /// What each refusal was: the message, and the intent that did not take effect on it —
+    /// what D-38's notice names, since settling retires the overlay and the row returns.
+    pub refusals: Vec<(LocalId, Intent)>,
     /// Left for the scheduler to try again.
     pub deferred: usize,
     /// The request went out and no answer came back — D-85's `Reconciling`.
@@ -71,7 +74,8 @@ pub enum FlushError {
 /// matter, leaving the caller to rediscover the queue's state by reading it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FlushFailure {
-    pub report: FlushReport,
+    /// Boxed, so a failure stays small beside the report it carries.
+    pub report: Box<FlushReport>,
     pub error: FlushError,
 }
 
@@ -224,7 +228,7 @@ pub fn issue(
             continue;
         };
         let operation = operation_for(&intent, resolve).map_err(|error| FlushFailure {
-            report: report.clone(),
+            report: Box::new(report.clone()),
             error,
         })?;
         batch.push(WireMutation {
@@ -255,7 +259,7 @@ pub fn issue(
 
     // Durable, and before the request leaves.
     mark_issued(&ids).map_err(|said| FlushFailure {
-        report: report.clone(),
+        report: Box::new(report.clone()),
         error: FlushError::Provider {
             failure: Failure::Transient,
             // Not the provider's: the queue's own write. Named as nothing rather than as a
@@ -329,7 +333,10 @@ pub fn settle(
             if let Failure::Throttled { retry_after_millis } = failure {
                 report.retry_after_millis = Some(retry_after_millis);
             }
-            return Err(FlushFailure { report, error });
+            return Err(FlushFailure {
+                report: Box::new(report),
+                error,
+            });
         }
     };
 
@@ -342,6 +349,9 @@ pub fn settle(
             // Settled rather than retried: the provider said no in its own terms, and a
             // hundred more attempts get the same answer.
             MutationOutcome::Refused => {
+                if let Some(q) = queue.entries().iter().find(|q| q.id == *id) {
+                    report.refusals.push((q.message, q.intent.clone()));
+                }
                 queue.set_state(*id, State::Settled);
                 report.refused += 1;
             }
@@ -732,6 +742,7 @@ mod tests {
         let mut mark = |_: &[u128]| Ok(());
         let report = flush_once(&adapter, &mut queue, &Map, &mut mark).unwrap();
         assert_eq!(report.refused, 1);
+        assert_eq!(report.refusals, vec![(message(1), Intent::Archive)]);
         assert_eq!(report.deferred, 1);
         assert_eq!(queue.len(), 1, "the refused intent stayed in the queue");
         assert_eq!(queue.entries()[0].state, State::Pending);
