@@ -603,3 +603,104 @@ fn releasing_the_page_cache_gives_back_what_a_read_warmed() {
         "{released:?} after release, {warmed:?} before"
     );
 }
+
+/// A reading of text from before folding: words split on anything not alphanumeric, lowercased,
+/// and diacritics kept — so `Café` is the token `café` and a query for `cafe` misses it.
+fn unfolded(text: &str) -> Vec<(sift_index::ingest::Token, std::ops::Range<usize>)> {
+    let mut out = Vec::new();
+    let mut start = None;
+    for (i, c) in text.char_indices().chain([(text.len(), ' ')]) {
+        match (c.is_alphanumeric(), start) {
+            (true, None) => start = Some(i),
+            (false, Some(from)) => {
+                out.push((
+                    sift_index::ingest::Token {
+                        text: text[from..i].to_lowercase(),
+                        trigram: false,
+                    },
+                    from..i,
+                ));
+                start = None;
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+static UNFOLDED: crate::text::Reader = crate::text::Reader(unfolded);
+
+#[test]
+fn a_fresh_account_records_the_running_reading() {
+    let s = Scratch::new("index-version-fresh");
+    let a = Account::open(&s.paths(), AccountId::from_u128(1)).expect("open");
+    assert_eq!(
+        crate::text::built_with(&a.store).expect("version"),
+        crate::text::TOKENIZER_VERSION
+    );
+    assert!(!crate::text::stale(&a.store).expect("stale"));
+}
+
+#[test]
+fn an_index_from_before_the_record_was_written_by_the_first_reading() {
+    // Every index before version 7 was written by version 1, whatever the running build reads.
+    let s = Scratch::new("index-version-v6");
+    let p = s.paths();
+    {
+        let store = Connection::open(&p.store).expect("store");
+        let journal = Connection::open(&p.journal).expect("journal");
+        crate::text::register(&store).expect("register");
+        schema::create(&store, STORE_SCHEMA_V1, 1).expect("v1 store");
+        schema::create(&journal, JOURNAL_SCHEMA_V1, 1).expect("v1 journal");
+        schema::migrate_to(&store, &journal, 1, 6).expect("v6");
+    }
+    let a = Account::open(&p, AccountId::from_u128(1)).expect("migrate");
+    assert_eq!(crate::text::built_with(&a.store).expect("version"), 1);
+}
+
+#[test]
+fn an_index_written_by_another_reading_is_rebuilt_from_its_own_text() {
+    // D-80: the index stores its text so that a change to how text is read can be reindexed,
+    // with no resynchronization (NFR-18) and nothing derived dropped (D-32).
+    let s = Scratch::new("index-rebuild");
+    let p = s.paths();
+    {
+        let store = Connection::open(&p.store).expect("store");
+        let journal = Connection::open(&p.journal).expect("journal");
+        crate::text::register_reader(&store, &UNFOLDED).expect("register");
+        schema::create(&store, STORE_SCHEMA_V1, 1).expect("v1 store");
+        schema::create(&journal, JOURNAL_SCHEMA_V1, 1).expect("v1 journal");
+        schema::migrate(&store, &journal, 1).expect("current");
+        insert(&store, 1, "one", "Café on Friday", "bob@example.test");
+        // Body text and attachment names arrive at first fetch, into the entry.
+        store
+            .execute(
+                "UPDATE message_text SET body = 'the crème brûlée', attachments = 'Menü.pdf'
+                 WHERE rowid = (SELECT docid FROM message_text_key WHERE message_id = ?1)",
+                [vec![1u8; 16]],
+            )
+            .expect("body");
+        // An older reading than the one running.
+        store
+            .execute("UPDATE text_index SET tokenizer_version = 0", [])
+            .expect("older");
+        assert_eq!(found(&store, "\"café\""), vec!["one"]);
+    }
+
+    let a = Account::open(&p, AccountId::from_u128(1)).expect("reopen");
+    assert!(crate::text::stale(&a.store).expect("stale"));
+    // The running reading folds the query; the entry was not folded when it was written.
+    assert!(found(&a.store, "\"cafe\"").is_empty(), "already folded");
+
+    crate::text::rebuild(&a.store).expect("rebuild");
+    assert!(!crate::text::stale(&a.store).expect("stale"));
+    assert_eq!(found(&a.store, "\"cafe\""), vec!["one"]);
+    assert_eq!(found(&a.store, "{body} : \"creme brulee\""), vec!["one"]);
+    assert_eq!(found(&a.store, "{attachments} : \"menu\""), vec!["one"]);
+    assert_eq!(found(&a.store, "{recipients} : \"bob\""), vec!["one"]);
+    let integrity: rusqlite::Result<usize> = a.store.execute(
+        "INSERT INTO message_text (message_text) VALUES ('integrity-check')",
+        [],
+    );
+    assert!(integrity.is_ok(), "{integrity:?}");
+}

@@ -43,7 +43,8 @@ use rusqlite::{Connection, Result as SqlResult};
 /// Version 4 is [`STORE_MIGRATION_V4`]: D-44's held departures, indexed.
 /// Version 5 is [`STORE_MIGRATION_V5`]: NFR-14's body cache.
 /// Version 6 is [`STORE_MIGRATION_V6`]: attachment presence owed to mail already held.
-pub const CURRENT_VERSION: u32 = 6;
+/// Version 7 is [`STORE_MIGRATION_V7`]: the reading of text the full-text index was built with.
+pub const CURRENT_VERSION: u32 = 7;
 
 /// The oldest version this build can migrate forward from — D-62's migration floor.
 ///
@@ -505,6 +506,28 @@ pub const STORE_MIGRATION_V6: &str = r"
 ALTER TABLE account ADD COLUMN attachment_backfill BLOB;
 ";
 
+/// Version 7 of the store: which reading of text wrote [`STORE_MIGRATION_V3`]'s index (D-80,
+/// D-81).
+///
+/// The engine keeps the tokens a document produced when it was written and reads every query
+/// with the tokenizer that is running, so an index written by one reading and asked by another
+/// misses matches without an error anywhere. `text_index` holds the
+/// [`sift_index::ingest::TOKENIZER_VERSION`] the index's entries were produced by, in one row,
+/// and an open that finds it behind the running build owes a rebuild from the index's own stored
+/// text — [`crate::text`] says how.
+///
+/// Every index that existed before this step was written by version 1, the only reading there
+/// has been, so the step records 1 rather than whatever the running build reads: a later build
+/// carrying a store from before this step forward then sees the difference and rebuilds.
+pub const STORE_MIGRATION_V7: &str = r"
+CREATE TABLE text_index (
+    id                  INTEGER PRIMARY KEY CHECK (id = 0),
+    tokenizer_version   INTEGER NOT NULL
+) STRICT;
+
+INSERT INTO text_index (id, tokenizer_version) VALUES (0, 1);
+";
+
 /// The columns D-44's settle reads for a held row, in this order: id, thread id, the thread's
 /// remote conversation identifier, `Message-ID`, fallback digest, digest rule version.
 macro_rules! held_select {
@@ -543,6 +566,7 @@ const fn step(version: u32) -> (&'static str, &'static str) {
         4 => ("", STORE_MIGRATION_V4),
         5 => ("", STORE_MIGRATION_V5),
         6 => ("", STORE_MIGRATION_V6),
+        7 => ("", STORE_MIGRATION_V7),
         _ => ("", ""),
     }
 }

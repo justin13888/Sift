@@ -157,13 +157,22 @@ impl Account {
             schema::create(&store, STORE_SCHEMA_V1, 1)?;
             schema::create(&journal, JOURNAL_SCHEMA_V1, 1)?;
             schema::migrate(&store, &journal, 1)?;
+            crate::text::stamp(&store)?;
             return Ok(Self { store, journal, id });
         }
 
         match admit_pair(store_version, journal_version)? {
             Migration::None => {}
             // Forward-only, ordered, and both halves together.
-            Migration::Forward { from } => schema::migrate(&store, &journal, from)?,
+            Migration::Forward { from } => {
+                schema::migrate(&store, &journal, from)?;
+                // An index this open created was written by the running reading, every entry
+                // of it, so it owes no rebuild. One that already existed keeps the version
+                // its own step recorded.
+                if from < 3 {
+                    crate::text::stamp(&store)?;
+                }
+            }
         }
         Ok(Self { store, journal, id })
     }
