@@ -306,6 +306,9 @@ pub struct App {
     /// NFR-14's body cache — its hit, miss and eviction counts. The entries themselves are in
     /// each account's store; see [`body_cache`].
     body_cache: body_cache::Counters,
+    /// How many times the governor has released the accounts' page cache — its report's
+    /// evictions. The cache itself is the engine's, inside each account's connections.
+    database_cache_releases: u64,
     /// D-10's authority — the filter engine built from the bundled lists, or its absence.
     ///
     /// **Held only while a window is open and the governor is at L0**, which is NFR-42's
@@ -460,6 +463,7 @@ impl App {
             bodies: body::Bodies::default(),
             attention: attention::Attention::default(),
             body_cache: body_cache::Counters::default(),
+            database_cache_releases: 0,
             // Absent until a window opens: no window means no body view and so no caller.
             filter: sift_block::engine::Authority::Absent,
             network: sift_net::tier::Tier::Conservative,
