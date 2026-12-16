@@ -198,5 +198,52 @@ fn saved_searches_cross_with_their_scope_and_count_and_are_kept_in_the_registry(
         SiftStatus::Ok
     );
     assert_eq!(saved(app).0, [inbox]);
+
+    // A smart folder whose folder is gone is listed, but uncounted: the shell draws no count
+    // rather than a zero that says nothing matches.
+    {
+        let layer = unsafe { layer(app) }.expect("a layer");
+        let mut session = layer.session.lock().expect("the session");
+        let account = session.app_mut().account(name).expect("open");
+        account
+            .store
+            .store
+            .execute(
+                "INSERT INTO folder (id, remote_id, special_use, display_name, watched)
+                     VALUES (2, 'Filed', NULL, 'Filed', 1)",
+                [],
+            )
+            .expect("folder");
+    }
+    let filed = save(app, "Filed", "invoice", account, 2).expect("saved");
+    {
+        let layer = unsafe { layer(app) }.expect("a layer");
+        let mut session = layer.session.lock().expect("the session");
+        let account = session.app_mut().account(name).expect("open");
+        account
+            .store
+            .store
+            .execute("DELETE FROM folder WHERE id = 2", [])
+            .expect("removed");
+    }
+    let (ids, rows) = saved(app);
+    assert_eq!(ids, [inbox, filed]);
+    assert_eq!(
+        rows[1],
+        (
+            "Filed".into(),
+            "invoice".into(),
+            account.to_u128(),
+            2,
+            0,
+            0,
+            1
+        ),
+        "a smart folder whose folder is gone crossed with a count"
+    );
+    assert_eq!(
+        rows[0].6, 0,
+        "a countable smart folder crossed as uncounted"
+    );
     assert_eq!(unsafe { sift_shutdown(app) }, SiftStatus::Ok);
 }

@@ -236,6 +236,51 @@ fn a_count_reads_to_its_bound_and_then_says_more() {
 }
 
 #[test]
+fn a_search_whose_folder_is_gone_is_kept_but_not_counted() {
+    // The shell draws no count for it rather than a zero that says nothing matches, and
+    // running it says why instead of returning nothing.
+    let scratch = Scratch::new("gone");
+    let keys = Recording::default();
+    let mut app = with_container(&scratch.0, &keys);
+    let store = |app: &mut App, sql: &str| {
+        app.account("work")
+            .expect("account")
+            .store
+            .store
+            .execute(sql, [])
+            .expect("store");
+    };
+    store(
+        &mut app,
+        "INSERT INTO folder (id, remote_id, special_use, display_name, watched)
+         VALUES (2, 'filed', NULL, 'Filed', 1)",
+    );
+    put(&mut app, "receipt", 1, 1);
+    let id = app
+        .save_search("Filed", "receipt", Some("work"), Some(2))
+        .expect("saved");
+    let saved = app.saved(id).expect("listed");
+    assert_eq!(
+        app.saved_search_count(&saved).expect("counted"),
+        Count {
+            matches: 0,
+            more: false
+        }
+    );
+    store(&mut app, "DELETE FROM folder WHERE id = 2");
+    assert!(
+        app.saved_search_count(&saved).is_err(),
+        "a search whose folder is gone was counted"
+    );
+    assert!(app.run_saved_search(id, 10).is_err());
+    assert_eq!(
+        app.saved_searches().expect("listed"),
+        [saved],
+        "a search whose folder is gone was dropped"
+    );
+}
+
+#[test]
 fn saving_and_counting_arm_nothing_on_the_wheel() {
     // D-130: a smart folder has no timer of its own. Its count is read on a refresh something
     // else caused, so a saved search adds no wakeup — and an installation with nothing else
