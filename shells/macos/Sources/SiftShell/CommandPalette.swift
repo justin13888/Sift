@@ -124,7 +124,7 @@ final class CommandPalette: NSWindowController {
                 sift_action_available(UnsafeMutablePointer(app), ptr, len, &flag) == Ok
             }
             guard ok, flag != 0 else { continue }
-            out.append((id, ActionRegister.titles[id] ?? id))
+            out.append((id, ActionRegister.title(id, app: app) ?? id))
         }
         return out
     }

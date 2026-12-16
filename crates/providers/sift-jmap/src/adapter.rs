@@ -432,15 +432,17 @@ impl<T: Transport> Jmap<T> {
                     matches!(operation, Operation::AddTag(_)),
                 ));
             }
-            // The standard junk keywords are the report; the move to the junk mailbox is what
-            // a person sees happen, and the account may not have one to move to.
+            // The standard junk keywords are the report, and the move to the junk mailbox is
+            // what a person sees happen. An account with no junk mailbox has nowhere to move
+            // it, and a report that left the message in the inbox would bring the row back
+            // once it settled, so the intent is refused without a request, as archive is
+            // (#313).
             Operation::ReportJunk => {
+                let junk = role("junk").ok_or(MutationOutcome::Refused)?;
                 for p in wire::junk_patches(true) {
                     set(p);
                 }
-                if let Some(junk) = role("junk") {
-                    set(wire::only_in(&junk));
-                }
+                set(wire::only_in(&junk));
             }
             Operation::ReportNotJunk => {
                 for p in wire::junk_patches(false) {

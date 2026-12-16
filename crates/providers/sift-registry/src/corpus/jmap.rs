@@ -32,8 +32,8 @@ const ARRIVAL: &str = "uaaaaaf";
 /// discovery, the mailbox list, the inbox's walk and its envelopes, a delta with one arrival
 /// and two changes, and then quiet. The writes it answers are `Email/set`s on [`ARRIVAL`],
 /// constructed beside the recordings: archived by role, put back in the inbox, which is what
-/// undoing the archive asks for, marked read and unread, moved to the trash, destroyed, and
-/// moved to `Projects`.
+/// undoing the archive asks for, marked read and unread, moved to the trash, destroyed,
+/// moved to `Projects`, and reported as junk and as not junk.
 #[must_use]
 pub fn jmap() -> Replay {
     let mut r = discovery();
@@ -55,6 +55,18 @@ pub fn jmap() -> Replay {
     // FR-13's move to a folder with no role (#312). Its undo is the move back to the inbox
     // above.
     set(&mut r, json!({ "mailboxIds": { "i": true } }), "sbp");
+    // FR-39's report pair (#313): the junk keywords and the move to the junk role mailbox,
+    // and their reverse back to the inbox, which is also what undoing the report sends.
+    set(
+        &mut r,
+        json!({ "keywords/$junk": true, "keywords/$notjunk": null, "mailboxIds": { "c": true } }),
+        "sbq",
+    );
+    set(
+        &mut r,
+        json!({ "keywords/$junk": null, "keywords/$notjunk": true, "mailboxIds": { "a": true } }),
+        "sbr",
+    );
     r
 }
 
@@ -62,8 +74,8 @@ pub fn jmap() -> Replay {
 /// carry **no role** — the shape a server that assigns only the roles it must presents.
 ///
 /// Archive and junk reporting both branch on those roles, and no recording has the other
-/// branch. It answers no write: what such an account does on archive (#310) and on a junk
-/// report (#313) is not yet decided, and the answer is recorded with the decision.
+/// branch. It answers no write, because such an account sends none for either: archive
+/// (#310) and a junk report (#313) are both refused there before any request.
 #[must_use]
 pub fn jmap_without_roles() -> Replay {
     let mut r = discovery();

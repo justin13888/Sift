@@ -29,7 +29,7 @@
 use sift_foundation::identity::LocalId;
 use sift_mutations::intent::Intent;
 use sift_presentation::action::{self, Action, Context, MutationKind};
-use sift_provider::capability::Capabilities;
+use sift_provider::capability::{Capabilities, JunkReporting};
 
 use crate::Session;
 
@@ -60,6 +60,10 @@ pub struct Undoable {
     /// the change is also the one that reverses it — and a countdown on every message the
     /// reader marks read would make the mechanism worthless by making it constant.
     pub timed: bool,
+    /// D-40's junk-reporting value over the selection the gesture acted on, captured then.
+    /// What a junk report did — a report or a move — is a fact of the accounts it went to,
+    /// and the selection has moved on by the time the affordance is drawn (#313).
+    pub junk_reporting: JunkReporting,
 }
 
 impl Undoable {
@@ -168,6 +172,18 @@ impl Session {
         action::by_id(id).is_some_and(|a| a.is_available(&self.action_context(&capabilities)))
     }
 
+    /// D-40's junk-reporting value over the selection: the intersection of its accounts'
+    /// (D-99), or [`JunkReporting::None`] where nothing is selected or no account holds it.
+    ///
+    /// What lets a shell word the junk affordance as what the accounts will do — a report or
+    /// a move — from the declared capability rather than from a provider's name (#313).
+    #[must_use]
+    pub fn selection_junk_reporting(&self) -> JunkReporting {
+        self.app()
+            .selection_capabilities()
+            .map_or(JunkReporting::None, |c| c.junk_reporting)
+    }
+
     /// Why an action is not available, or `None` where it is.
     #[must_use]
     pub fn why_unavailable(&self, id: &str) -> Option<Unavailable> {
@@ -245,6 +261,7 @@ impl Session {
 
         // At the gesture rather than per message: FR-17's bulk operation is one undoable unit.
         let undo_group = self.app_mut().next_intent_id();
+        let junk_reporting = self.selection_junk_reporting();
         let mut enqueued = Vec::new();
         let mut skipped = Vec::new();
         let mut origins: Vec<(LocalId, Intent, Option<i64>)> = Vec::new();
@@ -308,6 +325,7 @@ impl Session {
                 messages: enqueued.len(),
                 at_millis: now,
                 timed: intent.removes_from_view(),
+                junk_reporting,
             });
             self.undone.clear();
             self.undone = origins;

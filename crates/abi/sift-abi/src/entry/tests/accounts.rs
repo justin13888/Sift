@@ -500,6 +500,166 @@ fn a_watched_account_issues_nothing_and_says_how_much_it_is_holding() {
     assert_eq!(unsafe { sift_shutdown(app) }, SiftStatus::Ok);
 }
 
+fn no_undoable() -> SiftUndoable<'static> {
+    SiftUndoable {
+        messages: 0,
+        timed: 0,
+        remaining_millis: 0,
+        intent: SiftStr::new(""),
+        junk_reporting: SiftJunkReporting(u32::MAX),
+    }
+}
+
+#[test]
+fn the_junk_reporting_capability_crosses_for_the_selection_and_the_undo_record() {
+    // D-40 (#313): a shell words the junk affordance from the declared capability, so the
+    // value has to cross — for the selection the menu is drawn over, and for the gesture the
+    // undo bar describes after the selection has moved on.
+    let app = start(run_inline, ignored_root());
+    let mut junk = SiftJunkReporting(u32::MAX);
+    assert_eq!(
+        unsafe { sift_selection_junk_reporting(app, &raw mut junk) },
+        SiftStatus::Ok
+    );
+    assert_eq!(junk, SiftJunkReporting::NONE, "nothing is selected");
+
+    let message = hostile_message(app);
+    assert_eq!(
+        unsafe { sift_select(app, &raw const message, 1) },
+        SiftStatus::Ok
+    );
+    assert_eq!(
+        unsafe { sift_selection_junk_reporting(app, &raw mut junk) },
+        SiftStatus::Ok
+    );
+    assert_eq!(
+        junk,
+        SiftJunkReporting::NATIVE_REPORT,
+        "the replayed account files a native report"
+    );
+
+    assert_eq!(do_action(app, "message.report-junk"), SiftStatus::Ok);
+    assert_eq!(
+        unsafe { sift_select(app, core::ptr::null(), 0) },
+        SiftStatus::Ok
+    );
+    let mut undoable = no_undoable();
+    assert_eq!(
+        unsafe { sift_undoable(app, &raw mut undoable) },
+        SiftStatus::Ok
+    );
+    assert_eq!(unsafe { undoable.intent.as_str() }, Some("report-junk"));
+    assert_eq!(
+        undoable.junk_reporting,
+        SiftJunkReporting::NATIVE_REPORT,
+        "the record keeps what the gesture's accounts declared, not the empty selection now"
+    );
+
+    assert_eq!(unsafe { sift_shutdown(app) }, SiftStatus::Ok);
+}
+
+#[test]
+fn a_folder_move_only_account_crosses_as_a_move_and_wins_a_mixed_selection() {
+    // D-40, D-99 (#313): an account that can only move to its junk folder crosses as
+    // FOLDER_MOVE_ONLY, so a shell words its junk pair as a move; and a selection spanning it
+    // and an account that reports natively is the intersection, which is the move too.
+    let app = start(run_inline, ignored_root());
+    let reports = hostile_message(app);
+
+    // A second account over the same corpus, declaring only a folder move. No adapter in this
+    // build declares that value, so it is set on the open account's declared set — the one
+    // the selection's capabilities are read from.
+    let name = "moves";
+    let mut account = SiftId::from_u128(0);
+    assert_eq!(
+        unsafe { sift_add_replayed_account(app, name.as_ptr(), name.len(), &raw mut account) },
+        SiftStatus::Ok
+    );
+    sync_and_settle(app, name);
+    {
+        let layer = unsafe { layer(app) }.expect("a live layer");
+        let mut session = layer.session.lock().expect("session");
+        session
+            .app_mut()
+            .account(name)
+            .expect("open")
+            .capabilities
+            .junk_reporting = sift_provider::capability::JunkReporting::FolderMoveOnly;
+    }
+    let mut ends = Ends {
+        oldest_at: u64::MAX,
+        oldest: 0,
+        newest_at: 0,
+        newest: 0,
+    };
+    let mut observation = SiftObservation::NONE;
+    assert_eq!(
+        unsafe {
+            sift_observe_messages(
+                app,
+                account,
+                0,
+                50,
+                keep_ends,
+                (&raw mut ends).cast::<c_void>(),
+                &raw mut observation,
+            )
+        },
+        SiftStatus::Ok
+    );
+    let _ = unsafe { sift_cancel_observation(app, observation) };
+    assert_ne!(ends.oldest_at, u64::MAX, "the account delivered no rows");
+    let moves = SiftId::from_u128(ends.oldest);
+    assert_ne!(moves.bytes, reports.bytes, "two accounts, two messages");
+
+    let junk_over = |selection: &[SiftId]| {
+        assert_eq!(
+            unsafe { sift_select(app, selection.as_ptr(), selection.len()) },
+            SiftStatus::Ok
+        );
+        let mut junk = SiftJunkReporting(u32::MAX);
+        assert_eq!(
+            unsafe { sift_selection_junk_reporting(app, &raw mut junk) },
+            SiftStatus::Ok
+        );
+        junk
+    };
+    assert_eq!(
+        junk_over(&[moves]),
+        SiftJunkReporting::FOLDER_MOVE_ONLY,
+        "an account that only moves is worded as a move, never as a report (FR-39)"
+    );
+    assert_eq!(
+        junk_over(&[reports]),
+        SiftJunkReporting::NATIVE_REPORT,
+        "the other account still reports"
+    );
+    assert_eq!(
+        junk_over(&[reports, moves]),
+        SiftJunkReporting::FOLDER_MOVE_ONLY,
+        "a selection spanning both is the intersection, which is the move"
+    );
+
+    assert_eq!(do_action(app, "message.report-junk"), SiftStatus::Ok);
+    assert_eq!(
+        unsafe { sift_select(app, core::ptr::null(), 0) },
+        SiftStatus::Ok
+    );
+    let mut undoable = no_undoable();
+    assert_eq!(
+        unsafe { sift_undoable(app, &raw mut undoable) },
+        SiftStatus::Ok
+    );
+    assert_eq!(undoable.messages, 2, "the gesture covered both messages");
+    assert_eq!(
+        undoable.junk_reporting,
+        SiftJunkReporting::FOLDER_MOVE_ONLY,
+        "the undo bar words the mixed gesture as a move"
+    );
+
+    assert_eq!(unsafe { sift_shutdown(app) }, SiftStatus::Ok);
+}
+
 #[test]
 fn undo_reverses_the_gesture_the_register_could_only_report() {
     let app = start(run_inline, ignored_root());
@@ -510,12 +670,7 @@ fn undo_reverses_the_gesture_the_register_could_only_report() {
     );
     assert_eq!(do_action(app, "message.archive"), SiftStatus::Ok);
 
-    let mut undoable = SiftUndoable {
-        messages: 0,
-        timed: 0,
-        remaining_millis: 0,
-        intent: SiftStr::new(""),
-    };
+    let mut undoable = no_undoable();
     assert_eq!(
         unsafe { sift_undoable(app, &raw mut undoable) },
         SiftStatus::Ok

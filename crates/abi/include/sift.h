@@ -758,6 +758,30 @@ typedef struct {
 } SiftGesture;
 
 /**
+ * D-40's junk-reporting capability, as a shell words the junk affordance from it (#313).
+ *
+ * A declared capability, never a provider name: a shell words *native report* as a report and
+ * *folder move only* as a move, and offers neither for *none*.
+ *
+ * A `#[repr(transparent)]` newtype with constants rather than a C enum, because cbindgen
+ * emits an enum as both a tagged type and a typedef and Swift then sees the name twice.
+ */
+typedef uint32_t SiftJunkReporting;
+/**
+ * A report distinct from moving to the junk folder, which trains the provider's
+ * classifier. Worded as a report.
+ */
+#define SiftJunkReporting_NATIVE_REPORT 0
+/**
+ * Only a move to the junk folder. Worded as a move, and never as a report (FR-39).
+ */
+#define SiftJunkReporting_FOLDER_MOVE_ONLY 1
+/**
+ * Neither: the junk actions are absent (FR-39).
+ */
+#define SiftJunkReporting_NONE 2
+
+/**
  * The gesture that undo would reverse.
  */
 typedef struct {
@@ -777,6 +801,11 @@ typedef struct {
    * so unlike every other borrowed string here it outlives any document.
    */
   SiftStr intent;
+  /**
+   * D-40's value over the selection the gesture acted on, so a junk report is worded as a
+   * report or as a move by what its accounts declared then, not by the selection now (#313).
+   */
+  SiftJunkReporting junk_reporting;
 } SiftUndoable;
 
 /**
@@ -3258,5 +3287,18 @@ SiftStatus sift_selection_tags(SiftApp *app, SiftRows_SiftTag *out);
  * `app` and `out` must be valid.
  */
 SiftStatus sift_account_tags(SiftApp *app, SiftId account, SiftRows_SiftTag *out);
+
+/**
+ * D-40 — the junk-reporting capability over the current selection (#313).
+ *
+ * The intersection of the selected messages' accounts' values (D-99), so a selection that
+ * spans an account that reports and one that only moves is worded as a move. With nothing
+ * selected, or no account holding the selection, it is [`SiftJunkReporting::NONE`], which
+ * is also when [`sift_action_available`] reports both junk actions absent.
+ *
+ * # Safety
+ * `app` and `out` must be valid.
+ */
+SiftStatus sift_selection_junk_reporting(SiftApp *app, SiftJunkReporting *out);
 
 #endif  /* SIFT_ABI_H */
