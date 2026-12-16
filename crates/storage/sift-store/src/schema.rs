@@ -44,7 +44,8 @@ use rusqlite::{Connection, Result as SqlResult};
 /// Version 5 is [`STORE_MIGRATION_V5`]: NFR-14's body cache.
 /// Version 6 is [`STORE_MIGRATION_V6`]: attachment presence owed to mail already held.
 /// Version 7 is [`STORE_MIGRATION_V7`]: the reading of text the full-text index was built with.
-pub const CURRENT_VERSION: u32 = 7;
+/// Version 8 is [`STORE_MIGRATION_V8`]: each folder's parent, and whether it is a standard one.
+pub const CURRENT_VERSION: u32 = 8;
 
 /// The oldest version this build can migrate forward from — D-62's migration floor.
 ///
@@ -528,6 +529,31 @@ CREATE TABLE text_index (
 INSERT INTO text_index (id, tokenizer_version) VALUES (0, 1);
 ";
 
+/// Version 8 of the store: the folder tree (FR-5, #285).
+///
+/// `parent_id` is the local identity (D-83) of the folder this one is nested beneath, as the
+/// provider nests them, or null at the top. It is a local identity rather than the provider's
+/// own so the tree survives a provider renaming its identifiers the way every other folder
+/// reference here does, and a parent that is deleted leaves its children at the top rather
+/// than deleting them.
+///
+/// `system` is whether the provider declares the folder one of its own standard mailboxes. A
+/// folder with a special use is one by definition, so the step marks those; the rest, and every
+/// parent, arrive with the next folder discovery, which runs at the start of every sync round.
+///
+/// `message_unread` indexes the messages not yet read, so each folder's unread count is a walk
+/// of the mail that is unread rather than of all of it: a large mailbox is mostly read, and the
+/// counts are asked for every time a sidebar redraws. The query that counts must spell the
+/// index's condition exactly as it is written here for the planner to use it.
+pub const STORE_MIGRATION_V8: &str = r"
+ALTER TABLE folder ADD COLUMN parent_id INTEGER REFERENCES folder(id) ON DELETE SET NULL;
+ALTER TABLE folder ADD COLUMN system INTEGER NOT NULL DEFAULT 0;
+
+UPDATE folder SET system = 1 WHERE special_use IS NOT NULL AND special_use <> '';
+
+CREATE INDEX message_unread ON message(id) WHERE (flags & 1) = 0;
+";
+
 /// The columns D-44's settle reads for a held row, in this order: id, thread id, the thread's
 /// remote conversation identifier, `Message-ID`, fallback digest, digest rule version.
 macro_rules! held_select {
@@ -567,6 +593,7 @@ const fn step(version: u32) -> (&'static str, &'static str) {
         5 => ("", STORE_MIGRATION_V5),
         6 => ("", STORE_MIGRATION_V6),
         7 => ("", STORE_MIGRATION_V7),
+        8 => ("", STORE_MIGRATION_V8),
         _ => ("", ""),
     }
 }
@@ -712,6 +739,34 @@ mod tests {
                 "the store schema mentions `{forbidden}`"
             );
         }
+    }
+
+    #[test]
+    fn a_version_seven_folder_is_standard_by_its_special_use_and_at_the_top() {
+        // #285: the step cannot know a parent or a role FR-5 does not name — the next discovery
+        // writes those — but a folder with a special use is a standard one by definition.
+        let store = Connection::open_in_memory().expect("store");
+        let journal = Connection::open_in_memory().expect("journal");
+        create(&store, STORE_SCHEMA_V1, 1).expect("v1 store");
+        create(&journal, JOURNAL_SCHEMA_V1, 1).expect("v1 journal");
+        crate::text::register(&store).expect("tokenizer");
+        migrate_to(&store, &journal, 1, 7).expect("v7");
+        store
+            .execute_batch(
+                "INSERT INTO folder (id, remote_id, special_use, display_name)
+                 VALUES (1, 'a', 'Trash', 'Bin'), (2, 'b', NULL, 'Receipts'), (3, 'c', '', 'X');",
+            )
+            .expect("folders");
+        migrate(&store, &journal, 7).expect("v8");
+        let mut stmt = store
+            .prepare("SELECT id, system, parent_id FROM folder ORDER BY id")
+            .expect("columns");
+        let rows: Vec<(i64, i64, Option<i64>)> = stmt
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .expect("read")
+            .collect::<SqlResult<_>>()
+            .expect("rows");
+        assert_eq!(rows, [(1, 1, None), (2, 0, None), (3, 0, None)]);
     }
 
     #[test]

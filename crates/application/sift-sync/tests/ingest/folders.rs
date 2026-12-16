@@ -106,3 +106,77 @@ fn a_display_name_is_normalized_before_it_is_stored() {
         "the override reached the store raw"
     );
 }
+
+/// A user folder, beneath `parent` where one is named.
+fn nested(id: &str, parent: Option<&str>) -> RemoteFolder {
+    RemoteFolder {
+        id: RemoteFolderId(id.into()),
+        display_name: id.into(),
+        special_use: None,
+        parent: parent.map(|p| RemoteFolderId(p.into())),
+        system: false,
+    }
+}
+
+/// `(remote id, parent's remote id, system)` for every folder, by remote id.
+fn tree(store: &rusqlite::Connection) -> Vec<(String, Option<String>, i64)> {
+    let mut stmt = store
+        .prepare(
+            "SELECT f.remote_id, p.remote_id, f.system FROM folder f
+             LEFT JOIN folder p ON p.id = f.parent_id ORDER BY f.remote_id",
+        )
+        .unwrap();
+    stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap()
+}
+
+#[test]
+fn the_tree_is_the_providers_own_and_a_child_listed_before_its_parent_still_nests() {
+    // #285. Parents are named by the provider's identifier and stored by D-83's local one, so a
+    // child enumerated ahead of its parent must still find it.
+    let s = Scratch::new("tree");
+    let account = s.open();
+    let mut special = archive();
+    special.system = false;
+    let flagged = RemoteFolder {
+        system: true,
+        ..nested("STARRED", None)
+    };
+    ingest::reconcile_folders(
+        &account.store,
+        &[
+            nested("child", Some("parent")),
+            nested("parent", None),
+            nested("orphan", Some("hidden-root")),
+            nested("self", Some("self")),
+            inbox(),
+            special,
+            flagged,
+        ],
+    )
+    .unwrap();
+    assert_eq!(
+        tree(&account.store),
+        [
+            ("ARCH".to_owned(), None, 1),
+            ("INBOX".to_owned(), None, 1),
+            ("STARRED".to_owned(), None, 1),
+            ("child".to_owned(), Some("parent".to_owned()), 0),
+            ("orphan".to_owned(), None, 0),
+            ("parent".to_owned(), None, 0),
+            ("self".to_owned(), None, 0),
+        ],
+        "a special use is standard whatever the adapter said; a hidden root, or the folder \
+         itself, is the top"
+    );
+
+    // The parent goes, and its child rises to the top rather than naming a retired folder.
+    ingest::reconcile_folders(&account.store, &[nested("child", Some("parent")), inbox()]).unwrap();
+    let child = tree(&account.store)
+        .into_iter()
+        .find(|(id, ..)| id == "child")
+        .unwrap();
+    assert_eq!(child.1, None);
+}
