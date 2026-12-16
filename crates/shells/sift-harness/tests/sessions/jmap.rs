@@ -141,6 +141,67 @@ fn a_jmap_permanent_delete_is_confirmed_and_stays_listed_until_it_is_issued() {
 }
 
 #[test]
+fn a_jmap_junk_report_and_its_opposite_reach_the_wire_as_two_requests() {
+    // FR-39 (#313): both inside one flush interval, and neither coalesced away. The corpus
+    // answers only the exact report patch and the exact not-junk patch, so each applied
+    // flush is that request on the wire.
+    let mut cmds = jmap();
+    cmds.extend([
+        "select #1",
+        "do message.report-junk",
+        "do message.report-not-junk",
+        "queue mail",
+        "flush mail",
+        "flush mail",
+        "queue mail",
+    ]);
+    let out = session(&cmds);
+    assert!(out.contains("report-junk  Pending"), "{out}");
+    assert!(out.contains("report-not-junk  Pending"), "{out}");
+    let applied = out
+        .lines()
+        .filter(|l| l.contains("1 issued: 1 applied, 0 refused"))
+        .count();
+    assert_eq!(applied, 2, "{out}");
+    assert!(out.contains("(queue empty)"), "{out}");
+}
+
+#[test]
+fn undoing_a_jmap_junk_report_reports_not_junk() {
+    // FR-15 and D-40 (#313): the compensation of a report is the opposite report, sent as its
+    // own request after the first.
+    let mut cmds = jmap();
+    cmds.extend([
+        "select #1",
+        "do message.report-junk",
+        "list mail",
+        "undo",
+        "flush mail",
+        "flush mail",
+        "list mail",
+        "queue mail",
+    ]);
+    let out = session(&cmds);
+    assert!(out.contains("undo `report-junk`"), "{out}");
+    assert!(out.contains("report-not-junk enqueued"), "{out}");
+    let (reported, undone) = out
+        .split_once("reversed by compensation")
+        .unwrap_or_else(|| panic!("{out}"));
+    let reported = reported
+        .rsplit("optimistic: yes")
+        .next()
+        .unwrap_or_default();
+    assert!(!reported.contains("Something new"), "{out}");
+    assert!(undone.contains("Something new"), "{out}");
+    let applied = out
+        .lines()
+        .filter(|l| l.contains("1 issued: 1 applied, 0 refused"))
+        .count();
+    assert_eq!(applied, 2, "{out}");
+    assert!(out.contains("(queue empty)"), "{out}");
+}
+
+#[test]
 fn a_junk_report_with_no_junk_mailbox_is_refused_and_the_row_comes_back() {
     // #313: on an account with no junk mailbox a report has nowhere to move the message, so
     // the adapter refuses it without a request — the corpus answers no write at all — and the

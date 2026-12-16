@@ -251,6 +251,72 @@ fn a_delete_to_trash_hides_the_row_flushes_and_settles() {
 }
 
 #[test]
+fn a_junk_report_and_its_opposite_reach_the_wire_as_two_requests() {
+    // FR-39 (#313): both inside one flush interval, and neither coalesced away — each is its
+    // own label change, posted and applied.
+    let mut cmds = live();
+    cmds.extend([
+        "sync mail",
+        "account writes mail on",
+        "select #1",
+        "do message.report-junk",
+        "do message.report-not-junk",
+        "queue mail",
+        "flush mail",
+        "flush mail",
+        "queue mail",
+    ]);
+    let out = session(&cmds);
+    assert!(out.contains("report-junk  Pending"), "{out}");
+    assert!(out.contains("report-not-junk  Pending"), "{out}");
+    let applied = out
+        .lines()
+        .filter(|l| l.contains("1 issued: 1 applied, 0 refused"))
+        .count();
+    assert_eq!(applied, 2, "{out}");
+    assert!(out.contains("(queue empty)"), "{out}");
+}
+
+#[test]
+fn undoing_a_junk_report_reports_not_junk() {
+    // FR-15 and D-40 (#313): the compensation of a report is the opposite report, and the
+    // row the report hid is listed again.
+    let mut cmds = live();
+    cmds.extend([
+        "sync mail",
+        "account writes mail on",
+        "list mail",
+        "select #1",
+        "do message.report-junk",
+        "list mail",
+        "undo",
+        "list mail",
+        "flush mail",
+        "flush mail",
+        "queue mail",
+    ]);
+    let out = session(&cmds);
+    assert!(out.contains("undo `report-junk`"), "{out}");
+    assert!(out.contains("report-not-junk enqueued"), "{out}");
+    let (before, after) = out
+        .split_once("optimistic: yes")
+        .unwrap_or_else(|| panic!("{out}"));
+    let (reported, undone) = after
+        .split_once("reversed by compensation")
+        .unwrap_or_else(|| panic!("{out}"));
+    let listed = |text: &str| text.lines().filter(|l| l.starts_with("mail  ")).count();
+    assert_eq!(listed(reported) + 1, listed(before), "{out}");
+    let undone = undone.split(" issued: ").next().unwrap_or_default();
+    assert_eq!(listed(undone), listed(before), "{out}");
+    let applied = out
+        .lines()
+        .filter(|l| l.contains("1 issued: 1 applied, 0 refused"))
+        .count();
+    assert_eq!(applied, 2, "{out}");
+    assert!(out.contains("(queue empty)"), "{out}");
+}
+
+#[test]
 fn a_mutation_is_durably_enqueued_before_it_is_applied_optimistically() {
     // The failure model states it from both sides: an intent MUST be durably enqueued before
     // it is applied optimistically to local state, not after. The reverse would leave local

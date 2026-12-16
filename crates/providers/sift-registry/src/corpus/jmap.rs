@@ -32,8 +32,8 @@ const ARRIVAL: &str = "uaaaaaf";
 /// discovery, the mailbox list, the inbox's walk and its envelopes, a delta with one arrival
 /// and two changes, and then quiet. The writes it answers are `Email/set`s on [`ARRIVAL`],
 /// constructed beside the recordings: archived by role, put back in the inbox, which is what
-/// undoing the archive asks for, marked read and unread, moved to the trash, destroyed, and
-/// moved to `Projects`.
+/// undoing the archive asks for, marked read and unread, moved to the trash, destroyed,
+/// moved to `Projects`, and reported as junk and as not junk.
 #[must_use]
 pub fn jmap() -> Replay {
     let mut r = discovery();
@@ -55,6 +55,18 @@ pub fn jmap() -> Replay {
     // FR-13's move to a folder with no role (#312). Its undo is the move back to the inbox
     // above.
     set(&mut r, json!({ "mailboxIds": { "i": true } }), "sbp");
+    // FR-39's report pair (#313): the junk keywords and the move to the junk role mailbox,
+    // and their reverse back to the inbox, which is also what undoing the report sends.
+    set(
+        &mut r,
+        json!({ "keywords/$junk": true, "keywords/$notjunk": null, "mailboxIds": { "c": true } }),
+        "sbq",
+    );
+    set(
+        &mut r,
+        json!({ "keywords/$junk": null, "keywords/$notjunk": true, "mailboxIds": { "a": true } }),
+        "sbr",
+    );
     r
 }
 
