@@ -3196,4 +3196,32 @@ uint32_t sift_action_count(void);
  */
 SiftStatus sift_action_id(uint32_t index, SiftStr *out);
 
+/**
+ * FR-37 — every tag a message in the selection carries, by name, once each (#312).
+ *
+ * What *Remove Tag…* offers, so a person chooses a tag the selection has rather than typing
+ * one: a typed name nothing carries is a removal that settles as success and changes
+ * nothing. Read through the overlay (D-51), so a removal still on its way is not offered
+ * again and a pending addition is. Ordered by name without regard to case.
+ *
+ * The rows are borrowed like every other row array here. Their text lives in the layer until
+ * the next call to this or to [`sift_account_tags`] replaces it.
+ *
+ * # Safety
+ * `app` and `out` must be valid.
+ */
+SiftStatus sift_selection_tags(SiftApp *app, SiftRows_SiftStr *out);
+
+/**
+ * FR-37 — every tag one account's messages carry, by name, once each (#312).
+ *
+ * What *Add Tag…* offers before a person types a new name. A tag a pending addition is
+ * applying is included; one no stored message carries is not. Ordered and borrowed as
+ * [`sift_selection_tags`]'s rows are. An account this installation does not hold is an error.
+ *
+ * # Safety
+ * `app` and `out` must be valid.
+ */
+SiftStatus sift_account_tags(SiftApp *app, SiftId account, SiftRows_SiftStr *out);
+
 #endif  /* SIFT_ABI_H */

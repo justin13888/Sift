@@ -100,6 +100,13 @@ and means the layer that can be destroyed on a window close holds nothing author
 
 The shape of what crosses is defined in [presentation layer](presentation-layer.md).
 
+What a gesture may be given is a view model too. Where an action takes a parameter the register does not
+supply (a destination folder for a move, a name for a tag), the layer lists the values to choose from:
+an account's folders, the tags the selection carries, and the tags the account already uses. A shell
+offers those rather than asking for free text. A removal typed by hand can name a tag nothing carries,
+and that settles as success while changing nothing. Adding a tag still accepts a new name, because
+creating a tag is part of FR-37.
+
 ## Message content on this path
 
 Message bodies cross this boundary post-sanitization only. Raw provider payloads MUST NOT be handed to a

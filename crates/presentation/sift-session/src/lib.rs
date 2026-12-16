@@ -23,6 +23,7 @@
 //! the thread that would have to drain the delivery.
 
 pub mod gesture;
+mod tags;
 
 use std::collections::BTreeMap;
 

@@ -36,6 +36,83 @@ fn the_account_list_names_what_a_shell_must_name_to_reach_it() {
 }
 
 #[test]
+fn the_selections_tags_and_the_accounts_tags_cross_the_boundary_by_name() {
+    // #312: Remove Tag chooses from what the selection carries, and Add Tag offers what the
+    // account already uses.
+    let app = start(drop_it, ignored_root());
+    let name = "mail";
+    let mut id = SiftId::from_u128(0);
+    assert_eq!(
+        unsafe { sift_add_replayed_account(app, name.as_ptr(), name.len(), &raw mut id) },
+        SiftStatus::Ok
+    );
+    let message = sift_foundation::identity::LocalId::from_u128(41);
+    {
+        let layer = unsafe { layer(app) }.expect("a layer");
+        let mut session = layer.session.lock().expect("the session");
+        let account = session.app_mut().account(name).expect("open");
+        account
+            .store
+            .store
+            .execute(
+                "INSERT INTO folder (id, remote_id, special_use, display_name, watched)
+                 VALUES (1, 'INBOX', 'Inbox', 'Inbox', 1)",
+                [],
+            )
+            .expect("folder");
+        sift_app::insert_message(account, message, "tagged", 100).expect("insert");
+        let other = sift_foundation::identity::LocalId::from_u128(42);
+        sift_app::insert_message(account, other, "also tagged", 200).expect("insert");
+        let store = &account.store.store;
+        for (on, tag) in [(message, "Receipts"), (other, "travel")] {
+            store
+                .execute("INSERT OR IGNORE INTO tag (name) VALUES (?1)", [tag])
+                .expect("tag");
+            store
+                .execute(
+                    "INSERT INTO message_tag (message_id, tag_id)
+                     SELECT ?1, id FROM tag WHERE name = ?2",
+                    (on.to_bytes().to_vec(), tag),
+                )
+                .expect("message tag");
+        }
+    }
+    let read = |rows: &SiftRows<'static, SiftStr<'static>>| -> Vec<String> {
+        unsafe { rows.as_slice() }
+            .iter()
+            .map(|s| unsafe { s.as_str() }.unwrap_or_default().to_owned())
+            .collect()
+    };
+
+    let selected = SiftId::from_u128(message.as_u128());
+    assert_eq!(
+        unsafe { sift_select(app, &raw const selected, 1) },
+        SiftStatus::Ok
+    );
+    let mut rows = SiftRows::<SiftStr<'static>>::empty();
+    assert_eq!(
+        unsafe { sift_selection_tags(app, &raw mut rows) },
+        SiftStatus::Ok
+    );
+    assert_eq!(read(&rows), ["Receipts"]);
+
+    let mut rows = SiftRows::<SiftStr<'static>>::empty();
+    assert_eq!(
+        unsafe { sift_account_tags(app, id, &raw mut rows) },
+        SiftStatus::Ok
+    );
+    assert_eq!(read(&rows), ["Receipts", "travel"]);
+
+    // An account nobody added has no tags to list.
+    let mut none = SiftRows::<SiftStr<'static>>::empty();
+    assert_ne!(
+        unsafe { sift_account_tags(app, SiftId::from_u128(7), &raw mut none) },
+        SiftStatus::Ok
+    );
+    assert_eq!(unsafe { sift_shutdown(app) }, SiftStatus::Ok);
+}
+
+#[test]
 fn an_accounts_folders_cross_the_boundary_and_scope_what_takes_one() {
     // #196: sync discovered folders and nothing listed them back, so no shell could move
     // to one, step between them, or narrow a search to one.
