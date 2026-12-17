@@ -159,11 +159,14 @@ impl App {
             .is_some_and(|a| matches!(sift_store::text::stale(&a.store.store), Ok(true)))
     }
 
-    /// D-80's rebuild of `id`'s index from its own stored text. `None` where the account is no
-    /// longer open.
-    pub(crate) fn reindex(&mut self, id: AccountId) -> Option<Result<(), String>> {
+    /// One L-44 step of D-80's rebuild of `id`'s index from its own stored text (#339). `None`
+    /// where the account is no longer open.
+    pub(crate) fn reindex(
+        &mut self,
+        id: AccountId,
+    ) -> Option<Result<sift_store::text::Rebuild, String>> {
         let account = self.by_id(id)?;
-        Some(sift_store::text::rebuild(&account.store.store).map_err(|e| e.to_string()))
+        Some(sift_store::text::rebuild_step(&account.store.store).map_err(|e| e.to_string()))
     }
 }
 
@@ -177,7 +180,8 @@ pub enum Due {
     Sync(AccountId),
     Flush(AccountId),
     /// The account's full-text index was built by another reading of text, and is rebuilt
-    /// from its own stored text (D-80). Store work only: no provider is reached.
+    /// from its own stored text (D-80), one L-44 step per hold. Store work only: no provider
+    /// is reached.
     Reindex(AccountId),
 }
 
@@ -192,7 +196,8 @@ pub struct TickReport {
     /// opposed to `synced`, which says only that the wheel reached the account.
     pub inserted: usize,
     pub flushed: Vec<String>,
-    /// Accounts whose full-text index this fire rebuilt under the running reading (D-80).
+    /// Accounts whose full-text index this fire finished rebuilding under the running reading
+    /// (D-80) — swapped in, rather than only stepped.
     pub reindexed: Vec<String>,
     /// How many intents each mutation batch this fire's flushes issued carried, in the order
     /// they went out — the batches one fire drains back to back (#317). A batch that issued

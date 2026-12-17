@@ -1,6 +1,6 @@
 //! Every numeric bound Sift enforces at runtime, in one place.
 //!
-//! Owns L-1 through L-43. See `docs/limits.md`.
+//! Owns L-1 through L-44. See `docs/limits.md`.
 //!
 //! # Why this is a register rather than a scattered set of constants
 //!
@@ -240,6 +240,13 @@ pub const L42_ACCOUNT_PAGE_CACHE: u64 = 4 * MIB;
 /// already redraws the folders' unread counts, so this bounds what that refresh costs however
 /// large a match set grows. Past it the count says *more than this* rather than a number.
 pub const L43_SAVED_SEARCH_COUNT: u64 = 99;
+
+/// L-44 · Index entries one step of a full-text index rebuild re-reads — D-81, #339.
+///
+/// Each step is one transaction and one hold of the application, so this bounds how long a
+/// shell action waits behind a rebuild rather than the account's whole text. The entries past
+/// it wait for the next step.
+pub const L44_REBUILD_STEP_ENTRIES: u64 = 200;
 
 // ---------------------------------------------------------------------------
 // Time limits. Bounds on behaviour, not performance targets: a target belongs to its
@@ -708,6 +715,12 @@ pub const ALL: &[Limit] = &[
         magnitude: Count(L43_SAVED_SEARCH_COUNT),
         bounds: "matches a smart folder's count reads before it says there are more",
         consequence: Capacity,
+    },
+    Limit {
+        id: "L-44",
+        magnitude: Count(L44_REBUILD_STEP_ENTRIES),
+        bounds: "index entries one step of a full-text index rebuild re-reads",
+        consequence: Queue,
     },
     Limit {
         id: "L-37",

@@ -738,9 +738,10 @@ fn prose(seed: &mut u64, words: usize) -> String {
 }
 
 /// D-80's rebuild at the scale corpus's size of one account, timed: the cost a
-/// `TOKENIZER_VERSION` bump puts on every account's next fire, which holds the application's
-/// lock for its whole length. A measurement rather than a check — run it in release and say
-/// which machine produced the figure. `SIFT_REBUILD_MESSAGES` sets the count.
+/// `TOKENIZER_VERSION` bump puts on every account's next fire, in total and in its longest
+/// L-44 step — which is the longest the application's lock is held for it. A measurement
+/// rather than a check — run it in release and say which machine produced the figure.
+/// `SIFT_REBUILD_MESSAGES` sets the count.
 #[test]
 #[ignore = "a measurement: cargo test --release -p sift-store -- --ignored rebuild_cost --nocapture"]
 fn rebuild_cost() {
@@ -782,8 +783,15 @@ fn rebuild_cost() {
         .execute("UPDATE text_index SET tokenizer_version = 0", [])
         .expect("older");
 
-    let started = std::time::Instant::now();
-    crate::text::rebuild(&a.store).expect("rebuild");
+    let (started, mut longest) = (std::time::Instant::now(), core::time::Duration::ZERO);
+    loop {
+        let step = std::time::Instant::now();
+        let done = crate::text::rebuild_step(&a.store).expect("step");
+        longest = longest.max(step.elapsed());
+        if !matches!(done, crate::text::Rebuild::Stepped { .. }) {
+            break;
+        }
+    }
     let took = started.elapsed();
-    println!("rebuild of {count} messages, every body indexed: {took:?}");
+    println!("rebuild of {count} messages, every body indexed: {took:?}, longest step {longest:?}");
 }

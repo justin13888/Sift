@@ -127,10 +127,20 @@ behind the running build is rebuilt from the text the index stores, which is D-8
 it: on the scheduler's next fire for that account, off the shell's loop, with no resynchronization
 (NFR-18) and nothing derived dropped (D-32). Until the rebuild finishes, a search that asks that
 account's index for text says the index is being rebuilt rather than returning a quietly partial answer.
-The rebuild holds the account for as long as it takes, and that grows with the account's text, so the
-first change to the reading waits until either its cost has been measured against the
-[reference environment](../product/reference-environment.md) or the rebuild has been split into
-bounded steps that release the account between them.
+
+**Amended (#339): the rebuild runs in bounded steps, into a second index swapped in whole.** Its length
+grows with the account's text, and the application is held across every store call, so a rebuild done in
+one piece would stall every shell action for as long as it lasted. Each step re-reads at most
+[L-44](../limits.md) entries and is its own hold, so a shell action waits for one step rather than the
+rebuild, and a reader waiting on a body is served between steps. The live index cannot be rewritten
+piecewise, because the engine removes an entry's old tokens by re-reading its text with the running
+reading and so removes the wrong ones; the steps therefore fill a second index from the live one's
+stored text in entry order, and the step that copies the last entry swaps it in, in the same transaction
+that records the running version. Writes made meanwhile — an arrival, an envelope update, a deletion, a
+body written at first fetch — are carried into the entries the rebuild has already passed, and the rest
+are read when it reaches them. The second index and how far it has reached are in the store, so a
+rebuild resumes across a quit, and one begun for a reading that is no longer the running one is begun
+again. The live index answers every query until the swap, with the rebuilding caveat above.
 
 **The ranking function is stated where it is used, not here.** Within one account the index's own scoring
 orders results; across accounts D-79 above ranks on corpus-independent features, and that boundary is
