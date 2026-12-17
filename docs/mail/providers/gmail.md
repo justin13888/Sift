@@ -50,19 +50,49 @@ call.
 With one row the two had to share the smaller value. [The capability model](../provider-model.md)
 now has a fetch row and a mutation row, so the thousand has somewhere to go — but it is not the
 declared **mutation** value. The adapter sends a batch's mutations that make the same label
-change as **one** label-change call, so a batch of fifty archives is one request. A call across
-many messages succeeds or fails as a whole, so one the provider refuses is asked again a message
-at a time, which keeps the per-intent outcome [D-85](../mutations.md) records; every operation
-here is idempotent, so asking again is safe. Trashing has no batch form and stays one request per
-message, so a batch of a thousand could still be a thousand round trips in sequence on a lent
-adapter. A flush drains its queue in back-to-back batches within one wheel fire, so a larger
-batch would not bring the last intent to the server sooner. The mutation row therefore declares
-**50**, sourced as a conservative default — the size every flush already issued.
+change as **one** label-change call, so a batch of fifty archives is one request.
+
+**What the label-change call answers when one of its messages is gone is not published.** The
+provider documents one status for the whole call and says nothing about an identifier that no
+longer names a message. The adapter therefore holds for either answer rather than relying on
+one. Where the provider refuses the whole call, the call is asked again a message at a time, so
+only the gone message's intent settles as refused and the per-intent outcome
+[D-85](../mutations.md) records survives the grouping; every operation here is idempotent, so
+asking again is safe. Where the provider ignores the gone identifier and answers success, that
+intent settles as applied, which is the silent resolution [FR-16](../mutations.md) asks for: the
+message is gone, and the delta that removes it is already on its way.
+
+**The mutation row declares 50, sourced as a conservative default, and not the published
+thousand.** Coalescing is what the provider-model rule asks for before a published figure may be
+declared, and it is in place; the thousand still loses on three counts, each of which grows
+with the batch:
+
+- **Trashing has no batch form.** It stays one request per message, so a batch of a thousand
+  trashes would be a thousand round trips in sequence on a lent adapter.
+- **A throttle hands back the whole batch.** The provider's published per-user budget is six
+  thousand quota units a minute, and a trash costs twenty. Draining a selection costs the same
+  units at any batch size, since a flush sends its batches back to back; what the size decides
+  is what a throttle costs. A rate limit part-way through fails the batch as a whole, and every
+  intent in it — those already applied too — goes back to pending to be issued again from its
+  first member. A batch of fifty trashes is a sixth of a minute's budget and fits inside it; a
+  batch of a thousand is more than three minutes, so every retry would be throttled again at
+  about the same member and the batch would re-trash its head without ever reaching its tail.
+- **The per-message fallback is paid per member.** A refused group of a thousand would be
+  followed by a thousand single-message calls.
+
+Against that, a larger batch buys a bounded saving. A flush drains its queue in back-to-back
+batches within one wheel fire, so it would not bring the last intent to the server sooner. On a
+bulk label change it would save nineteen calls in twenty — a thousand archives are twenty
+label-change calls at fifty and one at a thousand — which is a thousand quota units against
+fifty, still a sixth of one minute's budget for the whole selection. That saving does not
+outweigh a trash batch that cannot finish. Fifty is the size every flush already issued. These
+quota figures are the provider's published ones, read at the time of writing, and are
+hypotheses about the account's experience like every other number here.
 
 The **request budget** stays unknown, and deliberately. The provider publishes it in quota
-units per second rather than in requests, and the units differ per method — a history page and
-a label change do not cost the same. Converting one into the other would be Sift inventing a
-number and calling it published, which is exactly what rule 4 exists to prevent.
+units per user per minute rather than in requests, and the units differ per method — a history
+page and a label change do not cost the same. Converting one into the other would be Sift
+inventing a number and calling it published, which is exactly what rule 4 exists to prevent.
 
 ## D-7 — Push mechanism
 

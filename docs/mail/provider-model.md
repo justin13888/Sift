@@ -96,7 +96,10 @@ capability — a rate limit, a maximum request size — inherits without further
 accepts anywhere.** Where the provider publishes a larger limit for a call the adapter does not make in
 batch, declaring it would plan batches no request uses that limit for, and would hold a lent adapter for
 that many round trips. Such a row declares a conservative default, and the provider document records
-the published figure and what would let the adapter declare it.
+the published figure and what would let the adapter declare it. Carrying the larger figure is necessary
+for declaring it, not sufficient: where a batch that large costs more than it saves — a sibling operation
+with no batch form, a throttle that hands back a batch larger than the quota lets through — the row may
+declare less, and the provider document says why.
 
 **A probed capability is a cached observation, and a failed probe is not an observation.** The first rule
 above reads absence as refusal, which is correct for a capability nobody declared — and wrong for one
