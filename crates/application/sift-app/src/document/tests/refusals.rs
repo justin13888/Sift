@@ -1,5 +1,5 @@
 use super::*;
-use crate::document::fetch::remote_target;
+use crate::document::fetch::{fetched_target, remote_headers, remote_target};
 
 #[test]
 fn a_pause_refusal_says_so() {
@@ -40,6 +40,91 @@ fn a_remote_address_is_fetched_over_tls_at_its_own_host_and_path() {
     assert_eq!(
         remote_target("https://cdn.example.test/a b/é"),
         Some(("cdn.example.test".to_owned(), "/a%20b/%C3%A9".to_owned()))
+    );
+}
+
+#[test]
+fn an_allowed_image_is_fetched_without_its_tracking_parameters() {
+    // #286: the bundled lists' removal rules apply to what the broker fetches, not only to
+    // what a reader is shown.
+    assert_eq!(
+        fetched_target("https://cdn.example.test/hero.png?w=600&utm_source=news&mc_eid=7f3a#x"),
+        Some(("cdn.example.test".to_owned(), "/hero.png?w=600".to_owned()))
+    );
+    assert_eq!(
+        fetched_target("https://cdn.example.test/hero.png?utm_campaign=spring"),
+        Some(("cdn.example.test".to_owned(), "/hero.png".to_owned()))
+    );
+}
+
+#[test]
+fn an_opened_documents_links_are_shown_without_their_tracking_parameters() {
+    // #286: through the open path itself, so the removal set the render hands to `unwrap`
+    // is what is asserted — an empty one leaves every parameter below in place.
+    let mut app = App::new();
+    let id = a_synced_message(&mut app);
+    let html = br#"<p><a href="https://shop.example.test/sale?id=42&amp;utm_source=news&amp;utm_medium=email&amp;fbclid=IwAR0">Sale</a> <a href="https://click.tracker.test/c?u=https%3A%2F%2Fexample.test%2Foffer%3Fgclid%3Dx1%26ref%3Dkept&amp;rcpt=7f3a91">Offer</a> <a href="mailto:list@example.test?subject=utm_source">Write</a></p>"#;
+    let structure = vec![PartDescriptor {
+        id: "1".to_owned(),
+        media_type: "text/html".to_owned(),
+        filename: None,
+        size: html.len() as u64,
+    }];
+    let now = app.clock.wall_millis();
+    let store = &app.account("mail").expect("open").store.store;
+    crate::body_cache::put(
+        store,
+        id,
+        &structure,
+        &[("1".to_owned(), html.to_vec())],
+        now,
+    )
+    .expect("cached");
+
+    let document = app.open_document(id, false, false).expect("opened");
+    let targets: Vec<&str> = document.links.iter().map(|l| l.target.as_str()).collect();
+    assert!(
+        targets.contains(&"https://shop.example.test/sale?id=42"),
+        "{targets:?}"
+    );
+    // Unwrapped first, then stripped: the wrapper's destination loses its own parameters.
+    assert!(
+        targets.contains(&"https://example.test/offer?ref=kept"),
+        "{targets:?}"
+    );
+    // A mailto query is the message it composes, not a tracker.
+    assert!(
+        targets.contains(&"mailto:list@example.test?subject=utm_source"),
+        "{targets:?}"
+    );
+}
+
+#[test]
+fn a_remote_fetch_carries_exactly_the_generic_header_set() {
+    // #286, Thunderbird parity: a generic user agent, no `accept-language`, no client hints,
+    // no cookie, no referrer — the request as it reaches the wire, framing included.
+    let (host, target) = fetched_target("https://cdn.example.test/a.png").expect("fetchable");
+    let bytes = sift_http::wire::serialize_accepting(
+        "GET",
+        &target,
+        &host,
+        &remote_headers(),
+        b"",
+        "identity",
+    );
+    let request = String::from_utf8(bytes).expect("ascii");
+    let mut lines: Vec<&str> = request.split("\r\n").filter(|l| !l.is_empty()).collect();
+    assert_eq!(lines.remove(0), "GET /a.png HTTP/1.1");
+    lines.sort_unstable();
+    assert_eq!(
+        lines,
+        [
+            "accept-encoding: identity",
+            "accept: image/png,image/gif,image/jpeg,image/webp",
+            "connection: keep-alive",
+            "host: cdn.example.test",
+            "user-agent: Mozilla/5.0",
+        ]
     );
 }
 

@@ -136,7 +136,18 @@ impl Blocker {
     /// consumable directly rather than through a translation nobody maintains.
     #[must_use]
     pub fn from_rules(rules: &[String]) -> Self {
-        let text = rules.join("\n");
+        // A `$removeparam` rule decides nothing about whether a resource loads: it rewrites
+        // an address, which [`crate::link`] does from the same list text. Left in, it would
+        // count as a network rule the backstop lacks and show FR-34 a gap that is not one.
+        let rules: Vec<&String> = rules
+            .iter()
+            .filter(|r| !r.contains("$removeparam=") && !r.contains(",removeparam="))
+            .collect();
+        let text = rules
+            .iter()
+            .map(|r| r.as_str())
+            .collect::<Vec<_>>()
+            .join("\n");
 
         // Two sets from **one source**. The conversion consumes its set, so both are built
         // from the same text rather than one being derived from the other.
