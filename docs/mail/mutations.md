@@ -145,7 +145,9 @@ orders and explains.
 **Chosen:** a message's local state is a **base**, which the authoritative delta writes, plus a **pending
 overlay** contributed by intents that have been enqueued and not yet resolved. Everything the user sees
 reads through the overlay; the delta never writes through it. An overlay entry is retired when its intent
-succeeds, is compensated, or is reconciled under D-38.
+is compensated or reconciled under D-38, and, for an intent that succeeds, **not at the success but once
+a delta walked after it has written the base**: success leaves the queue, and the entry stays until the
+base has caught up with it.
 **Rejected:** one materialized state that both the delta and the optimistic apply write to.
 
 **Why this needed deciding at all.** FR-14 applies an intent to local state immediately; the
@@ -169,8 +171,19 @@ comparison between them at a defined moment rather than a race between two write
 **It is also what makes D-38 implementable.** That decision requires distinguishing "this changed under
 me" from "my own operation did not land", and records the cost as "the queue must retain enough about each
 intent to distinguish" them. The overlay is where that is retained: an intent whose overlay entry is still
-present when the server reports a conflicting state failed, and one whose entry was already retired
-describes a change made elsewhere.
+present and **not yet applied** when the server reports a conflicting state failed, and one that the
+provider already applied, or whose entry was already retired, describes a change made elsewhere.
+
+**Why success does not retire the entry.** The provider applying an intent is not the base learning of
+it: only the delta writes the base, and the next one may be a whole poll interval away on an account with
+no push. An entry retired at the success shows the server's old state for that whole gap — the message the
+user read reads unread, the archived row returns to the list — which is the silent undo above, reached
+from the other side. So an applied intent keeps its entry, marked applied, and the entry is retired once a
+sync of the account has walked its delta after the apply: whatever that delta reported is the base the row
+then shows. The alternative, writing the base on success, was rejected because it makes Sift's own guess
+about the provider's effect a second writer to the base — the race this decision exists to remove. An
+applied entry is held in memory and not journalled: what it protects is a gap of one sync, so a restart
+inside that gap shows the base until the restarted account's first sync.
 
 **What it costs.** The [data model](../storage/data-model.md) has to represent it, and a read of a message
 is a read of two things rather than one — on the path NFR-2's 50 ms folder switch and NFR-6's scrolling
@@ -410,7 +423,7 @@ than on attempts, because an intent that failed twice in a week offline and one 
 times in a minute are not the same situation and attempt counting cannot tell them apart.
 
 **An expired or quarantined intent retires its overlay.** D-51 retires an overlay when its intent
-*"succeeds, is compensated, or is reconciled"*, and neither of these matches — so on a literal reading
+succeeds and the base has caught up, is compensated, or is reconciled, and neither of these matches — so on a literal reading
 the user sees an archive that will never happen, permanently, with no rule saying whether that was
 intended. **It was not.** The overlay is retired when the intent leaves the
 executable set, the base state shows through, and the user is told through the *intent expired* or
