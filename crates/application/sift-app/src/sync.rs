@@ -341,10 +341,14 @@ impl App {
             // adapter was lent to this walk, so no flush settled one during it: a walk that
             // ends here began after every applied intent the set holds. A walk that failed
             // keeps them, because its delta may not have been read.
+            //
+            // D-85 (#335), on the same reasoning: an intent left `Reconciling` before this walk
+            // began now has current server state behind it, so it goes back to be issued again.
             if matches!(&outcome, Ok(Ok(_)))
                 && let Some(account) = app.by_id(id)
             {
                 account.queue.retire_confirmed();
+                account.queue.reconcile();
             }
             // D-38 (#334): a corrected message the walk removed has no row left to mark.
             // Whatever the outcome, because a walk that failed part-way has still removed

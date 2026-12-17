@@ -2,10 +2,10 @@
 //! the flush, and the work a wheel fire performs.
 
 use crate::{
-    App, Due, Live, Locked, Remote, TickReport, UNREACHABLE, authorize, diagnostics,
+    App, Due, Live, Locked, Remote, TickReport, UNREACHABLE, authorize, diagnostics, journal,
     may_be_one_mailbox, settings,
 };
-use sift_foundation::identity::{AccountId, LocalId};
+use sift_foundation::identity::AccountId;
 
 /// The read-only posture: what it gates, and what it does not.
 impl App {
@@ -384,7 +384,10 @@ impl App {
             for id in ids {
                 transaction
                     .execute(
-                        "UPDATE intent SET state = 'Issued' WHERE id = ?1",
+                        // The attempt is counted with the marker, so a restart restores an
+                        // intent a request has carried as one, which nothing coalesces with.
+                        "UPDATE intent SET state = 'Issued', attempt_count = attempt_count + 1
+                         WHERE id = ?1",
                         rusqlite::params![id.to_be_bytes().to_vec()],
                     )
                     .map_err(|e| e.to_string())?;
@@ -455,7 +458,10 @@ impl App {
         let account = self
             .by_id(id)
             .ok_or("the account was removed while its queue was being sent")?;
+        let ids = issued.ids().to_vec();
         let outcome = sift_mutations::flush::settle(&mut account.queue, issued, answer);
+        // In the same held step as the settle, so no flush or restart sees the two disagree.
+        let recorded = journal::record_settled(&account.store.journal, &ids, &account.queue);
         account.adapter = Some(adapter);
         account.lent = false;
         // D-87: the stated delay becomes the floor `begin_flush` honours. Saturating, because
@@ -481,6 +487,11 @@ impl App {
                 (*failure.report, Some(failure.error.to_string()), ended)
             }
         };
+        let error = error.or_else(|| {
+            recorded
+                .err()
+                .map(|why| format!("the journal refused the settled batch: {why}"))
+        });
         // D-38 (#334) — each row a refusal put back is marked until the person looks at it.
         account
             .corrected
@@ -699,83 +710,4 @@ impl Revocation {
         sift_credentials::oauth::revoke(&mut transport, &registration.profile, &self.token)
             .map_err(|e| e.to_string())
     }
-}
-
-/// Read a journal's intents back, for [`Queue::restore`].
-///
-/// **The only place in the product that reads an intent back from disk.** Before this the two
-/// `SELECT … FROM intent` statements in the workspace were both inside a `#[cfg(test)]` block,
-/// which is why nothing failed: the queue was never rebuilt, and no test asked it to be.
-pub(crate) fn read_intents(
-    journal: &rusqlite::Connection,
-) -> Result<Vec<sift_mutations::queue::Restored>, String> {
-    let mut statement = journal
-        .prepare(
-            "SELECT id, undo_group, message_id, operation, parameter, state,
-                    attempt_count, created_millis, per_message_seq
-             FROM intent WHERE state != 'Settled' ORDER BY message_id, per_message_seq",
-        )
-        .map_err(|e| e.to_string())?;
-    let rows = statement
-        .query_map([], |r| {
-            let id: Vec<u8> = r.get(0)?;
-            let undo_group: Option<Vec<u8>> = r.get(1)?;
-            let message: Vec<u8> = r.get(2)?;
-            let operation: String = r.get(3)?;
-            let parameter: Option<String> = r.get(4)?;
-            let state: String = r.get(5)?;
-            Ok((
-                id,
-                undo_group,
-                message,
-                operation,
-                parameter,
-                state,
-                r.get::<_, i64>(6)?,
-                r.get::<_, i64>(7)?,
-                r.get::<_, i64>(8)?,
-            ))
-        })
-        .map_err(|e| e.to_string())?;
-
-    let mut out = Vec::new();
-    for row in rows {
-        let (id, undo_group, message, operation, parameter, state, attempts, created, sequence) =
-            row.map_err(|e| e.to_string())?;
-        let bytes: [u8; 16] = message
-            .as_slice()
-            .try_into()
-            .map_err(|_| "a message identity is not 16 bytes".to_owned())?;
-
-        // NFR-48: an operation this build does not recognise is **quarantined** — held, shown,
-        // and executable by a later build. Dropping it would lose a gesture; guessing at it
-        // would perform one the user did not ask for.
-        let (intent, state) =
-            match sift_mutations::intent::Intent::from_parts(&operation, parameter.as_deref()) {
-                Some(intent) => (intent, sift_mutations::intent::State::from_name(&state)),
-                None => (
-                    sift_mutations::intent::Intent::Archive,
-                    sift_mutations::intent::State::Quarantined,
-                ),
-            };
-
-        out.push(sift_mutations::queue::Restored {
-            id: be_u128(&id),
-            undo_group: undo_group.as_deref().map(be_u128),
-            message: LocalId::from_bytes(bytes),
-            intent,
-            state,
-            attempts: u32::try_from(attempts).unwrap_or(u32::MAX),
-            created_millis: u64::try_from(created).unwrap_or(0),
-            sequence: u64::try_from(sequence).unwrap_or(0),
-        });
-    }
-    Ok(out)
-}
-
-fn be_u128(bytes: &[u8]) -> u128 {
-    let mut out = [0u8; 16];
-    let n = bytes.len().min(16);
-    out[16 - n..].copy_from_slice(&bytes[..n]);
-    u128::from_be_bytes(out)
 }

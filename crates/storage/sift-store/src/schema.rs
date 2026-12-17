@@ -45,7 +45,8 @@ use rusqlite::{Connection, Result as SqlResult};
 /// Version 6 is [`STORE_MIGRATION_V6`]: attachment presence owed to mail already held.
 /// Version 7 is [`STORE_MIGRATION_V7`]: the reading of text the full-text index was built with.
 /// Version 8 is [`STORE_MIGRATION_V8`]: each folder's parent, and whether it is a standard one.
-pub const CURRENT_VERSION: u32 = 8;
+/// Version 9 is [`JOURNAL_MIGRATION_V9`]: the `Issued` rows no earlier build settled, dropped.
+pub const CURRENT_VERSION: u32 = 9;
 
 /// The oldest version this build can migrate forward from — D-62's migration floor.
 ///
@@ -554,6 +555,17 @@ UPDATE folder SET system = 1 WHERE special_use IS NOT NULL AND special_use <> ''
 CREATE INDEX message_unread ON message(id) WHERE (flags & 1) = 0;
 ";
 
+/// Version 9 of the journal: the intents an earlier build left `Issued` however they ended.
+///
+/// No build before this one wrote a settle back, so the journal held every write ever issued
+/// as `Issued`, and D-85's restart rule would reconcile each — sending every write the user
+/// ever made once more, over whatever changed at the server since (#335). Almost all of them
+/// were applied long ago; the one that may not have been is a crash's, milliseconds wide.
+/// Dropping them costs at most that one; keeping them costs a replay of the account's history.
+pub const JOURNAL_MIGRATION_V9: &str = r"
+DELETE FROM intent WHERE state = 'Issued';
+";
+
 /// The columns D-44's settle reads for a held row, in this order: id, thread id, the thread's
 /// remote conversation identifier, `Message-ID`, fallback digest, digest rule version.
 macro_rules! held_select {
@@ -594,6 +606,7 @@ const fn step(version: u32) -> (&'static str, &'static str) {
         6 => ("", STORE_MIGRATION_V6),
         7 => ("", STORE_MIGRATION_V7),
         8 => ("", STORE_MIGRATION_V8),
+        9 => (JOURNAL_MIGRATION_V9, ""),
         _ => ("", ""),
     }
 }

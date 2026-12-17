@@ -9,6 +9,7 @@ mod network;
 mod push;
 mod refresh;
 mod reindex;
+mod restart;
 
 use super::*;
 use sift_credentials::store::CredentialStore as _;

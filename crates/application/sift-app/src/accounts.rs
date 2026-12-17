@@ -1,7 +1,7 @@
 //! Opening the installation container, and adding an account to it — by provider, by
 //! password, by OAuth, or as a capability shape in a scratch root.
 
-use crate::writes::read_intents;
+use crate::journal::read_intents;
 use crate::{
     App, Live, OpenAccount, Scratch, authorize, container, settings, shape_named, signin,
     stored_capabilities, takes_password,
@@ -59,6 +59,9 @@ impl App {
 
             let mut queue = Queue::new();
             queue.restore(read_intents(&account.journal)?);
+            // D-85: what was `Issued` when the last run ended went out and was never answered,
+            // so it reconciles — after this run's first completed sync — rather than replaying.
+            queue.recover_after_restart();
 
             // What the account declared when it was last connected, or — for one added before
             // that was stored — the undeclared set, until its first reconnect replaces it.
