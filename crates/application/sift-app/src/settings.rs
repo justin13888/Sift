@@ -8,12 +8,14 @@
 //! dark transform is off, the debug surfaces are off, there is no data cap, and the per-sender
 //! allowlist is empty.
 //!
-//! # Organised by scope, not by topic
+//! # Stored by scope, shown by topic
 //!
 //! Scope is the split storage already makes, and the split that decides behaviour: an account
-//! setting disappears with FR-4's removal and an installation setting does not. Organising by
-//! topic would put the cache budget beside the per-sender allowlist, which look related and
-//! have opposite lifetimes.
+//! setting disappears with FR-4's removal and an installation setting does not. D-101 shows
+//! settings under topic tabs and keeps scope inside each tab — the installation's settings
+//! first, then one group per account — so the cache budget is never beside the per-sender
+//! allowlist, which look related and have opposite lifetimes. Which tab a setting goes in is
+//! D-101's Tab column, placed by each shell.
 //!
 //! # Two of these are not preferences
 //!
@@ -68,8 +70,8 @@ pub struct Setting {
     pub key: &'static str,
     pub scope: Scope,
     pub default: Value,
-    /// Which requirement or decision owns it — so a settings screen can say *why* a thing is
-    /// there, and so a reviewer can find the argument rather than the value.
+    /// Which requirement or decision owns it — so a reviewer can find the argument rather than
+    /// the value. For the specification only: D-101 keeps identifiers out of the settings window.
     pub owner: &'static str,
     /// True where the value is a record of decisions made in context rather than a preference.
     /// A shell shows these and does not offer bulk editing of them.
