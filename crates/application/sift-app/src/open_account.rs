@@ -327,7 +327,8 @@ pub struct OpenAccount {
     ///
     /// What [`MessageRow::corrected`](crate::rows::MessageRow::corrected) reads, so the list can
     /// mark such a row by a means reduced motion does not suppress. A mark goes when the reader
-    /// has rendered the message ([`App::corrected_seen`]). Not persisted: a launch shows the
+    /// has rendered the message ([`App::corrected_seen`]), or when an intent is enqueued for
+    /// it ([`App::enqueue_intent`]). Not persisted: a launch shows the
     /// list as the server has it, with nothing to reconcile. Bounded by the account's own
     /// messages, since each entry is one of them and a refusal of the same message again adds
     /// nothing.

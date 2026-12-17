@@ -43,7 +43,7 @@ pub struct MessageRow {
     pub pending: Vec<&'static str>,
     /// D-38's correction (#334): a provider refused one of Sift's own writes to this message,
     /// and settling the refusal put the row back where the server has it. Held until the
-    /// reader has rendered the message, so a shell can mark the row by a means reduced motion
+    /// reader has rendered the message or a gesture acts on it again, so a shell can mark the row by a means reduced motion
     /// does not suppress. A fact, not a string: the shell words the mark (D-56).
     pub corrected: bool,
 }
