@@ -58,6 +58,48 @@ fn an_allowed_image_is_fetched_without_its_tracking_parameters() {
 }
 
 #[test]
+fn an_opened_documents_links_are_shown_without_their_tracking_parameters() {
+    // #286: through the open path itself, so the removal set the render hands to `unwrap`
+    // is what is asserted — an empty one leaves every parameter below in place.
+    let mut app = App::new();
+    let id = a_synced_message(&mut app);
+    let html = br#"<p><a href="https://shop.example.test/sale?id=42&amp;utm_source=news&amp;utm_medium=email&amp;fbclid=IwAR0">Sale</a> <a href="https://click.tracker.test/c?u=https%3A%2F%2Fexample.test%2Foffer%3Fgclid%3Dx1%26ref%3Dkept&amp;rcpt=7f3a91">Offer</a> <a href="mailto:list@example.test?subject=utm_source">Write</a></p>"#;
+    let structure = vec![PartDescriptor {
+        id: "1".to_owned(),
+        media_type: "text/html".to_owned(),
+        filename: None,
+        size: html.len() as u64,
+    }];
+    let now = app.clock.wall_millis();
+    let store = &app.account("mail").expect("open").store.store;
+    crate::body_cache::put(
+        store,
+        id,
+        &structure,
+        &[("1".to_owned(), html.to_vec())],
+        now,
+    )
+    .expect("cached");
+
+    let document = app.open_document(id, false, false).expect("opened");
+    let targets: Vec<&str> = document.links.iter().map(|l| l.target.as_str()).collect();
+    assert!(
+        targets.contains(&"https://shop.example.test/sale?id=42"),
+        "{targets:?}"
+    );
+    // Unwrapped first, then stripped: the wrapper's destination loses its own parameters.
+    assert!(
+        targets.contains(&"https://example.test/offer?ref=kept"),
+        "{targets:?}"
+    );
+    // A mailto query is the message it composes, not a tracker.
+    assert!(
+        targets.contains(&"mailto:list@example.test?subject=utm_source"),
+        "{targets:?}"
+    );
+}
+
+#[test]
 fn a_remote_fetch_carries_exactly_the_generic_header_set() {
     // #286, Thunderbird parity: a generic user agent, no `accept-language`, no client hints,
     // no cookie, no referrer — the request as it reaches the wire, framing included.
