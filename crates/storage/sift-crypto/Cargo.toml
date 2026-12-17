@@ -24,7 +24,6 @@ todo = "warn"
 dbg_macro = "deny"
 
 [dependencies]
-sift-foundation.workspace = true
 # D-23's content address and D-43's keyed derivation. Chosen "to avoid a hardware mandate
 # rather than for speed" — the SHA extensions a SHA-256 choice would want arrived late on
 # mainstream Intel mobile, later than the 2020-era reference laptop.
