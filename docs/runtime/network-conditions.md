@@ -76,11 +76,12 @@ correction there.
 Mutations flush in every tier above offline, **including Paused**. They are tiny, and a triage action that
 does not take effect because the user is on cellular is a broken product.
 
-**Known gap — a held change stream outlives a pause.** Paused's "no push" holds for opening: no change
-stream is opened while an account or the tier is paused, and a stream that rings while paused arms
-nothing. But a stream already held when the pause or a path change arrives is not yet torn down under
-NFR-33; it ends by its own hold, within L-40 ([scheduling](scheduling.md)). Closing that gap is #327;
-until it lands, this row's teardown is the requirement and the held stream is the exception to it.
+**A held change stream is torn down with the rest.** Paused's "no push" holds for opening and for
+holding: no change stream is opened while an account or the tier is paused, and a stream already held
+when the pause arrives is hung up under NFR-33 rather than left to its own hold (#327). A path change
+hangs up every held stream, since each was dialled over the path before; a tier that no longer prefers
+push, or no path at all, hangs up each that may no longer be held. A hung-up stream is neither a failure
+nor a ring, and is opened again at the next wheel fire on a usable path ([scheduling](scheduling.md)).
 
 **Server-side search follows on-demand fetching.** [FR-21](../storage/search.md) puts it under this table,
 and it is sent in Unrestricted, Conservative and Minimal: it is one request a person asked for, bounded by

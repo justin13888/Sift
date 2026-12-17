@@ -23,8 +23,9 @@
 //! - **Threads and connections:** one stream per account at most, held from its opening until
 //!   its thread reports back, and never more than L-23 leaves once every account's own
 //!   conversation and one for on-demand work are counted.
-//! - **Rate:** an account's stream is opened at most once per L-30. A server that rings at once
-//!   on every hold rings at most once a minute, so a ring can at most double the poll.
+//! - **Rate:** an account's stream is opened at most once per L-30, unless Sift hung it up
+//!   itself (below). A server that rings at once on every hold rings at most once a minute, so
+//!   a ring can at most double the poll.
 //! - **Failure:** a stream that ended in under L-30 without a change is a failure, and each
 //!   one in a row doubles the wait before the next opening, to L-24's cap — no retry storm,
 //!   on wake or otherwise (NFR-38). A delay the provider stated is a floor under that wait,
@@ -32,12 +33,24 @@
 //!   again this run.
 //! - **The path:** nothing is opened with no path, or where the tier does not prefer push —
 //!   cellular, a paused account, or a paused tier (the network-conditions table).
+//!
+//! # What ends one early (#327)
+//!
+//! Each stream runs on a [`Hangup`] line its record keeps. **A path change hangs up every
+//! held stream**, because each was dialled over the path before (NFR-33); **a pause, a tier
+//! that no longer prefers push, or no path at all hangs up each stream that may no longer be
+//! held**. The transport severs the socket, the thread reports back at once, and that
+//! report is neither a failure nor a ring to count: the stream's opening is forgotten, so
+//! the next fire on a usable path opens it again rather than waiting out L-30. A delay the
+//! provider stated is still honoured (D-87), and the record stays held until the thread has
+//! reported, so L-23's bound counts the thread for as long as it runs.
 
 use crate::{App, Credentials, container, signin};
 use sift_foundation::identity::AccountId;
 use sift_foundation::limits::{L23_CONNECTIONS, L24_BACKOFF_CAP, L30_SYNC_POLL};
 use sift_provider::adapter::{Failure, RemoteFolderId};
 use sift_provider::capability::PushMechanism;
+use sift_provider::transport::Hangup;
 use sift_scheduler::clock::Monotonic;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -45,8 +58,9 @@ use std::collections::{BTreeMap, BTreeSet};
 #[derive(Debug, Default)]
 pub(crate) struct Streams {
     /// Accounts whose stream is out on a thread, from its opening until the thread reports
-    /// back — whatever became of the account meanwhile. What bounds the threads.
-    held: BTreeSet<AccountId>,
+    /// back — whatever became of the account meanwhile — each with the line that ends it
+    /// early. What bounds the threads.
+    held: BTreeMap<AccountId, Hangup>,
     /// When each account's stream was last opened, on the wheel's clock.
     opened: BTreeMap<AccountId, Monotonic>,
     /// Consecutive streams that ended early without a change, per account.
@@ -72,19 +86,18 @@ impl Streams {
 
     /// The earliest an account's stream may be opened again: L-30 after the last opening,
     /// doubled for each failure in a row, to L-24's cap — and never before a delay the
-    /// provider stated (D-87), whichever is later.
+    /// provider stated (D-87), whichever is later. The stated delay holds even where the
+    /// opening was forgotten, as a hang-up forgets it.
     fn not_before(&self, id: AccountId) -> Option<Monotonic> {
-        let opened = *self.opened.get(&id)?;
-        let failures = self.failures.get(&id).copied().unwrap_or(0).min(16);
-        let wait = L30_SYNC_POLL
-            .saturating_mul(1 << failures)
-            .min(L24_BACKOFF_CAP.max(L30_SYNC_POLL));
-        let backoff = opened.after(wait);
-        Some(
-            self.throttled
-                .get(&id)
-                .map_or(backoff, |&floor| backoff.max(floor)),
-        )
+        let backoff = self.opened.get(&id).map(|opened| {
+            let failures = self.failures.get(&id).copied().unwrap_or(0).min(16);
+            let wait = L30_SYNC_POLL
+                .saturating_mul(1 << failures)
+                .min(L24_BACKOFF_CAP.max(L30_SYNC_POLL));
+            opened.after(wait)
+        });
+        // `None` orders before any instant, so this is the later of the two that exist.
+        backoff.max(self.throttled.get(&id).copied())
     }
 
     /// How many streams are out on threads.
@@ -105,6 +118,8 @@ pub struct Opening {
     store: Credentials,
     connect: signin::ServerConnect,
     folders: Vec<RemoteFolderId>,
+    /// The line the hold runs on, whose other end the application's record keeps.
+    line: Hangup,
 }
 
 impl core::fmt::Debug for Opening {
@@ -152,23 +167,27 @@ impl Opening {
     ///
     /// The password is read from the credential store here, as a reconnect reads it, and held
     /// only by the adapter, for as long as the hold lasts.
+    ///
+    /// Runs on the stream's [`Hangup`] line, so a path change or a pause ends it from outside
+    /// (#327); a hold hung up before it began dials nothing.
     #[must_use]
     pub fn hold(self) -> Rang {
         use sift_credentials::store::CredentialStore as _;
-        let outcome = self
-            .store
-            .read(self.id, sift_credentials::store::Item::Password)
-            .map_err(|_| Failure::Transient)
-            .and_then(|password| {
-                (self.connect)(
-                    self.descriptor,
-                    &self.server.address,
-                    &self.server.username,
-                    &password,
-                )
+        let outcome = self.line.within(|| {
+            self.store
+                .read(self.id, sift_credentials::store::Item::Password)
                 .map_err(|_| Failure::Transient)
-            })
-            .and_then(|adapter| adapter.watch(&self.folders).map_err(|e| e.failure));
+                .and_then(|password| {
+                    (self.connect)(
+                        self.descriptor,
+                        &self.server.address,
+                        &self.server.username,
+                        &password,
+                    )
+                    .map_err(|_| Failure::Transient)
+                })
+                .and_then(|adapter| adapter.watch(&self.folders).map_err(|e| e.failure))
+        });
         Rang {
             account: self.id,
             outcome,
@@ -213,7 +232,7 @@ impl App {
             let id = account.id;
             if account.capabilities.push != PushMechanism::EventStream
                 || account.may_send(&name).is_err()
-                || self.streams.held.contains(&id)
+                || self.streams.held.contains_key(&id)
                 || self.streams.settled.contains(&id)
                 || self.streams.not_before(id).is_some_and(|at| now < at)
             {
@@ -230,7 +249,8 @@ impl App {
             let folders = sift_sync::ingest::watched_folders(&account.store.store)
                 .map(|f| f.into_iter().map(|(_, remote)| remote).collect())
                 .unwrap_or_default();
-            self.streams.held.insert(id);
+            let line = Hangup::new();
+            self.streams.held.insert(id, line.clone());
             self.streams.opened.insert(id, now);
             openings.push(Opening {
                 id,
@@ -239,9 +259,40 @@ impl App {
                 store: self.credentials.clone(),
                 connect: self.server_connect.clone(),
                 folders,
+                line,
             });
         }
         openings
+    }
+
+    /// Hang up each held stream that may no longer be held — #327, NFR-33's teardown.
+    ///
+    /// Every one where `path_changed`, since each was dialled over the path before. Otherwise
+    /// those [`App::streams_to_open`] would not open now: with no path, where the tier does not
+    /// prefer push, and for an account paused or gone. The record of each stays held until its
+    /// thread reports back to [`App::stream_ended`], which a severed socket makes at once.
+    pub(crate) fn hang_up_streams(&mut self, path_changed: bool) {
+        if self.streams.held.is_empty() {
+            return;
+        }
+        let link = self.observed.as_ref().map(|c| c.link);
+        let usable = !path_changed
+            && self.network_up()
+            && link.is_some_and(|link| self.network.prefer_push(link));
+        let keep: BTreeSet<AccountId> = if usable {
+            self.accounts
+                .iter()
+                .filter(|(name, _)| !self.is_paused(name))
+                .map(|(_, account)| account.id)
+                .collect()
+        } else {
+            BTreeSet::new()
+        };
+        for (id, line) in &self.streams.held {
+            if !keep.contains(id) {
+                line.hang_up();
+            }
+        }
     }
 
     /// A stream's hold came to `rang` — the held step its thread takes when it returns.
@@ -250,11 +301,23 @@ impl App {
     /// brings the platform timer forward to it, as a read dwell does. Nothing is armed for an
     /// account removed or paused meanwhile, and nothing for a stream that did not ring — the
     /// poll is still armed, and the next fire decides whether to hold the stream again.
+    ///
+    /// **A stream hung up here is not counted** (#327): its end says nothing about the server,
+    /// so it is neither a failure nor a settlement, and its opening is forgotten so the next
+    /// fire on a usable path opens it again. A change it reported before the hang-up reached it
+    /// still arms the sync, as any ring does.
     pub fn stream_ended(&mut self, rang: Rang) -> bool {
-        use sift_scheduler::wheel::Work;
         let id = rang.account;
-        self.streams.held.remove(&id);
+        let hung = self
+            .streams
+            .held
+            .remove(&id)
+            .is_some_and(|line| line.is_hung());
         let now = self.clock.monotonic();
+        if hung {
+            self.streams.opened.remove(&id);
+            return rang.rang() && self.ring(id, now);
+        }
         // A stated delay is a floor under the next opening however the hold is counted below
         // (D-87); any other outcome clears one an earlier hold left.
         match rang.outcome {
@@ -297,6 +360,12 @@ impl App {
                 return false;
             }
         }
+        self.ring(id, now)
+    }
+
+    /// Arm the sync a ring calls for, unless the account was removed or paused meanwhile.
+    fn ring(&mut self, id: AccountId, now: Monotonic) -> bool {
+        use sift_scheduler::wheel::Work;
         let paused = self
             .accounts
             .iter()

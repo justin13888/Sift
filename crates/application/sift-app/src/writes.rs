@@ -102,6 +102,9 @@ impl App {
     /// # Errors
     /// There is no such account, the key is unknown or is not account-scoped, the value is not
     /// one it can hold, it is security state, or there is no container to record it in.
+    ///
+    /// Pausing an account (D-95) hangs up its held change stream, under NFR-33's teardown
+    /// (#327).
     pub fn set_account_setting(
         &mut self,
         name: &str,
@@ -122,7 +125,11 @@ impl App {
             .container
             .as_mut()
             .ok_or("this session has no container, so a setting would not survive it")?;
-        container.set_account_setting(id, key, value)
+        container.set_account_setting(id, key, value)?;
+        if key == "sync.paused" {
+            self.hang_up_streams(false);
+        }
+        Ok(())
     }
 
     /// FR-4 — erase an account: its files, its registry row, and every credential item.
