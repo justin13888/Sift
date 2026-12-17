@@ -102,12 +102,70 @@ fn a_refusal_the_panels_flush_met_reaches_the_shell_as_a_notice() {
     expected.sort_unstable();
     found.sort_unstable();
     assert_eq!(found, expected);
+
+    // The list a shell observes is redrawn when the mark goes, on the hop the render signal
+    // posts rather than at the next sync: the delivery that follows carries the row unmarked.
+    let deliveries: &'static Marks = Box::leak(Box::default());
+    let mut observation = SiftObservation::NONE;
+    assert_eq!(
+        unsafe {
+            sift_observe_messages(
+                app,
+                SiftId::from_u128(0),
+                0,
+                100,
+                keep_marks,
+                core::ptr::from_ref(deliveries).cast_mut().cast(),
+                &raw mut observation,
+            )
+        },
+        SiftStatus::Ok
+    );
+    let delivered = || {
+        deliveries
+            .lock()
+            .expect("deliveries")
+            .last()
+            .cloned()
+            .expect("a delivery")
+    };
+    let mut first = delivered();
+    first.sort_unstable();
+    assert_eq!(first, expected, "the observed window carries both marks");
+    let before = deliveries.lock().expect("deliveries").len();
+
     assert_eq!(
         unsafe { sift_reader_attention(app, selected[0], SIFT_ATTENTION_RENDERED) },
         SiftStatus::Ok
     );
     assert_eq!(marked(), vec![selected[1].to_u128()]);
+    assert!(
+        deliveries.lock().expect("deliveries").len() > before,
+        "the mark went and the shell was not told"
+    );
+    assert_eq!(delivered(), vec![selected[1].to_u128()]);
+    let _ = unsafe { sift_cancel_observation(app, observation) };
     let _ = unsafe { sift_shutdown(app) };
+}
+
+/// Each delivery's marked rows, in order of delivery.
+type Marks = std::sync::Mutex<Vec<Vec<u128>>>;
+
+extern "C" fn keep_marks(
+    context: *mut c_void,
+    _: SiftObservation,
+    _: Generation,
+    rows: SiftRows<'_, SiftMessageRow<'_>>,
+) {
+    // SAFETY: the context is the test's own leaked `Marks`, and the rows are live for the
+    // duration of the callback.
+    let marks = unsafe { &*context.cast::<Marks>() };
+    let marked = unsafe { rows.as_slice() }
+        .iter()
+        .filter(|row| row.corrected != 0)
+        .map(|row| row.id.to_u128())
+        .collect();
+    marks.lock().expect("marks").push(marked);
 }
 
 /// Two flushes before one hop are one notice per account and intent, their counts added — so
