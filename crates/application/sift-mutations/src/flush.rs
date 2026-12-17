@@ -145,8 +145,9 @@ pub fn operation_for(intent: &Intent, resolve: &impl Resolve) -> Result<Operatio
 /// a trait.
 ///
 /// # Errors
-/// See [`FlushError`]. A failure other than a throttle leaves the batch `Issued` or
-/// `Reconciling`, because an intent whose request left and was not refused is not pending.
+/// See [`FlushError`]. No failure leaves the batch `Issued`: an unanswered request leaves it
+/// `Reconciling`, a permanent one settles it as refused, and any other answer puts it back to
+/// `Pending` (#335).
 pub fn flush_once<A: Adapter + ?Sized>(
     adapter: &A,
     queue: &mut Queue,
@@ -187,6 +188,13 @@ impl Issued {
     #[must_use]
     pub fn report(&self) -> &FlushReport {
         &self.report
+    }
+
+    /// The intents in the batch, in the order they were sent — what a caller reads back after
+    /// [`settle`] to make each one's outcome durable.
+    #[must_use]
+    pub fn ids(&self) -> &[u128] {
+        &self.ids
     }
 }
 
@@ -321,21 +329,47 @@ pub fn settle(
                 FlushError::Provider { failure, .. } => *failure,
                 FlushError::NotYetSynced(_) => Failure::Transient,
             };
-            // The request left. Whether the server applied it is unknown, and D-85's answer
-            // is to establish server state before trying again rather than replaying blindly
-            // — which is what NFR-17 means by exactly-once *observable*.
-            if matches!(failure, Failure::Unknown) {
-                for id in &ids {
-                    queue.set_state(*id, State::Reconciling);
+            // No failure leaves the batch `Issued` (#335): nothing at runtime resolves that
+            // state, so a batch left there would go unsent for the life of the process.
+            match failure {
+                // The request left. Whether the server applied it is unknown, and D-85's
+                // answer is to establish server state before trying again rather than
+                // replaying blindly — which is what NFR-17 means by exactly-once *observable*.
+                Failure::Unknown => {
+                    for id in &ids {
+                        queue.set_state(*id, State::Reconciling);
+                    }
+                    report.reconciling = ids.len();
                 }
-                report.reconciling = ids.len();
-            }
-            // Answered with nothing applied: pending again, or the batcher — which takes only
-            // pending intents — would never send FR-17's remainder after the stated delay.
-            if let Failure::Throttled { retry_after_millis } = failure {
-                let back = |id: &&u128| queue.set_state(**id, State::Pending);
-                report.deferred += ids.iter().filter(back).count();
-                report.retry_after_millis = Some(retry_after_millis);
+                // Settled: retrying changes nothing. Every intent the call carried is refused,
+                // so D-38's notice names each and its overlay retires.
+                Failure::Permanent => {
+                    for id in &ids {
+                        if let Some(q) = queue.entries().iter().find(|q| q.id == *id) {
+                            report.refusals.push((q.message, q.intent.clone()));
+                        }
+                        if queue.set_state(*id, State::Settled) {
+                            report.refused += 1;
+                        }
+                    }
+                    queue.collect_settled();
+                }
+                // Answered, and not processed: a throttle, the provider's own trouble, a
+                // credential refused before the request was read. Pending again, so the next
+                // flush re-issues it — after the stated delay, where there is one (D-87).
+                // Where an adapter sent the batch as several requests and an earlier one took,
+                // re-issuing it is safe because an adapter that splits a batch sends only
+                // operations that set a value (NFR-17).
+                Failure::Throttled { .. }
+                | Failure::Transient
+                | Failure::CredentialRefused
+                | Failure::CursorInvalidated => {
+                    let back = |id: &&u128| queue.set_state(**id, State::Pending);
+                    report.deferred += ids.iter().filter(back).count();
+                    if let Failure::Throttled { retry_after_millis } = failure {
+                        report.retry_after_millis = Some(retry_after_millis);
+                    }
+                }
             }
             return Err(FlushFailure {
                 report: Box::new(report),

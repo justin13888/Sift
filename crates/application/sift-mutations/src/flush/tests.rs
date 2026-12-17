@@ -129,6 +129,8 @@ impl Adapter for Fake {
     fn classify(&self, error: &Self::Error) -> Failure {
         match *error {
             "unknown" => Failure::Unknown,
+            "permanent" => Failure::Permanent,
+            "credential" => Failure::CredentialRefused,
             "throttled" => Failure::Throttled {
                 retry_after_millis: 5_000,
             },
@@ -344,6 +346,53 @@ fn a_throttle_comes_back_as_a_number_for_the_wheel() {
     assert_eq!(failure.report.retry_after_millis, Some(5_000));
     assert_eq!(queue.entries()[0].state, State::Pending);
     assert_eq!(failure.report.deferred, 1);
+    // And the next flush, once the wheel honours the delay, sends it again.
+    assert_eq!(queue.next_batch(10)[0].id, 1);
+}
+
+#[test]
+fn an_answered_failure_puts_the_batch_back_to_pending() {
+    // #335: a batch left `Issued` by a network blip was never sent again while the process
+    // ran, because nothing at runtime resolves that state.
+    for said in ["transient", "credential"] {
+        let adapter = Fake::failing(said);
+        let mut queue = queue_with(&[
+            (1, message(1), Intent::Archive),
+            (2, message(2), Intent::Flag),
+        ]);
+        let mut mark = |_: &[u128]| Ok(());
+        let Err(failure) = flush_once(&adapter, &mut queue, &Map, &mut mark) else {
+            panic!("the flush did not fail");
+        };
+        assert_eq!(failure.report.deferred, 2, "{said}");
+        assert_eq!(failure.report.retry_after_millis, None, "{said}");
+        assert!(
+            queue.entries().iter().all(|q| q.state == State::Pending),
+            "{said}"
+        );
+        assert_eq!(queue.next_batch(10).len(), 2, "{said}: not sent again");
+    }
+}
+
+#[test]
+fn a_permanent_failure_settles_the_batch_as_refused() {
+    // `Failure::Permanent` is settled — retrying changes nothing — so each intent is refused,
+    // named in D-38's notice, and gone from the queue rather than held `Issued` for ever.
+    let adapter = Fake::failing("permanent");
+    let mut queue = queue_with(&[
+        (1, message(1), Intent::Archive),
+        (2, message(2), Intent::Flag),
+    ]);
+    let mut mark = |_: &[u128]| Ok(());
+    let Err(failure) = flush_once(&adapter, &mut queue, &Map, &mut mark) else {
+        panic!("the flush did not fail");
+    };
+    assert_eq!(failure.report.refused, 2);
+    assert_eq!(
+        failure.report.refusals,
+        vec![(message(1), Intent::Archive), (message(2), Intent::Flag)]
+    );
+    assert!(queue.is_empty(), "a refused intent stayed in the queue");
 }
 
 #[test]
