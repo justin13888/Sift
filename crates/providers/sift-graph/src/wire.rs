@@ -56,7 +56,7 @@ pub const BATCH_LIMIT: usize = BATCH_CAP as usize;
 /// The fields an envelope fetch asks for, and the whole of it.
 ///
 /// Each is needed by something named: the list row, FR-37's tags, the read and flagged axes,
-/// D-55's sort key, and D-44 — whose join is scoped on `conversationId`, narrowed by
+/// FR-20's attachment presence, D-55's sort key, and D-44 — whose join is scoped on `conversationId`, narrowed by
 /// `internetMessageId`, and corroborated by a digest over the sender, the origination date
 /// and the subject.
 ///
@@ -80,6 +80,7 @@ pub const ENVELOPE_SELECT: &[&str] = &[
     "categories",
     "isRead",
     "flag",
+    "hasAttachments",
 ];
 
 /// What FR-28's verdict is read from: the header block, and the sender alignment is measured

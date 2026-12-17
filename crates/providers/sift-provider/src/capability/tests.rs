@@ -58,7 +58,7 @@ mod declared {
             request_budget: Magnitude::Unknown,
             snippet_source: SnippetSource::ProviderSupplied,
             authentication_verdict: AuthenticationVerdict::PerMessage,
-            attachment_presence: AttachmentPresence::WithBody,
+            attachment_presence: AttachmentPresence::WithEnvelope,
             unrecognised: Vec::new(),
         }
     }
