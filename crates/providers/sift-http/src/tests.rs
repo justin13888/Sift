@@ -550,6 +550,62 @@ fn a_socket_that_will_not_take_or_give_back_the_hold_is_not_used() {
     assert!(release(&socket, None));
 }
 
+impl Severable for std::os::unix::net::UnixStream {
+    fn severer(&self) -> std::io::Result<Sever> {
+        let socket = self.try_clone()?;
+        Ok(Box::new(move || {
+            let _ = socket.shutdown(std::net::Shutdown::Both);
+        }))
+    }
+}
+
+#[test]
+fn a_hang_up_ends_a_read_blocked_on_the_line() {
+    // #327: a held stream's read is ended from another thread, not waited out for L-40.
+    let (near, _far) = std::os::unix::net::UnixStream::pair().expect("a socket pair");
+    let hold = Duration::from_secs(60);
+    near.set_read_timeout(Some(hold)).expect("a read timeout");
+    let line = Hangup::new();
+    let on = on_the_line(Some(&line), &near).expect("a fresh line takes the connection");
+    assert!(on.is_some());
+    let started = std::time::Instant::now();
+    let there = line.clone();
+    let hanging = std::thread::spawn(move || there.hang_up());
+    let read = (&near).read(&mut [0_u8; 1]);
+    hanging.join().expect("the hanging-up thread");
+    assert!(
+        matches!(read, Ok(0) | Err(_)),
+        "a severed read handed back bytes"
+    );
+    assert!(
+        started.elapsed() < hold / 2,
+        "the read waited out its hold rather than ending at the hang-up"
+    );
+}
+
+#[test]
+fn a_line_hung_up_refuses_the_connection_and_no_line_is_no_change() {
+    let (near, _far) = std::os::unix::net::UnixStream::pair().expect("a socket pair");
+    let line = Hangup::new();
+    line.hang_up();
+    assert_eq!(
+        on_the_line(Some(&line), &near).map(|on| on.is_some()),
+        Err(TransportError::Transient)
+    );
+    assert_eq!(on_the_line(None, &near).map(|on| on.is_some()), Ok(false));
+    // The refused connection was not severed: it is the caller's to drop.
+    (&near).write_all(b"x").expect("the socket still writes");
+}
+
+#[test]
+fn nothing_is_dialled_once_the_line_in_scope_is_hung_up() {
+    let line = Hangup::new();
+    line.hang_up();
+    let mut https = Https::to_named_server("mail.home.example", 443).expect("a transport");
+    let dialled = line.within(|| https.connect().map(|_| ()));
+    assert_eq!(dialled, Err(TransportError::Transient));
+}
+
 #[test]
 fn the_default_ceiling_is_the_registered_limit() {
     // A number that drifts from docs/limits.md is the drift the register exists to stop.

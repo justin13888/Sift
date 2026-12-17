@@ -25,6 +25,9 @@
 
 use std::collections::BTreeMap;
 
+pub mod hangup;
+pub use hangup::Hangup;
+
 /// A request, in the shape every provider's transport shares.
 ///
 /// **This is the fixture key.** It holds what identifies the exchange and nothing that
