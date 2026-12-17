@@ -89,7 +89,7 @@ pub fn display_form(url: &str) -> String {
 /// filter lists already carry** rather than a bespoke list — a second list would drift from
 /// the first, and the first is maintained by people who do nothing else.
 #[must_use]
-pub fn unwrap(url: &str, parameter_removals: &[String]) -> Destination {
+pub fn unwrap(url: &str, parameter_removals: &[Removal]) -> Destination {
     let needs_a_mail_handler = url.trim_start().to_ascii_lowercase().starts_with("mailto:");
 
     // A wrapper carries its destination as a parameter. Anything else needs a request to
@@ -123,23 +123,116 @@ pub fn unwrap(url: &str, parameter_removals: &[String]) -> Destination {
     }
 }
 
-/// Remove tracking parameters.
-fn strip_parameters(url: &str, removals: &[String]) -> String {
-    let Some((base, query)) = url.split_once('?') else {
+/// One parameter-removal rule, as a filter list carries it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Removal {
+    /// `$removeparam=NAME`: the parameter with exactly this name, compared without case.
+    Name(String),
+    /// `$removeparam=/^PREFIX/`: every parameter whose name starts with this prefix, which is
+    /// how a list says `utm_*` without listing every campaign field anybody ever invented.
+    Prefix(String),
+}
+
+impl Removal {
+    fn matches(&self, name: &str) -> bool {
+        match self {
+            Self::Name(n) => n.eq_ignore_ascii_case(name),
+            Self::Prefix(p) => name
+                .get(..p.len())
+                .is_some_and(|head| head.eq_ignore_ascii_case(p)),
+        }
+    }
+}
+
+/// The parameter-removal rules a uBlock-syntax list carries.
+///
+/// **Only the subset that holds everywhere is taken**: a generic rule (no address pattern
+/// before the `$`, or `*`) with no option besides `removeparam`, whose value is a literal
+/// name or a regular expression of the one shape `/^literal/`. A rule scoped to a host, a
+/// request type, or an arbitrary expression is skipped rather than approximated — dropping a
+/// parameter the rule did not name could break the destination, and keeping one it did name
+/// costs only the stripping that rule would have done.
+#[must_use]
+pub fn removals_from(list: &str) -> Vec<Removal> {
+    list.lines().filter_map(removal_of).collect()
+}
+
+fn removal_of(line: &str) -> Option<Removal> {
+    let line = line.trim();
+    if line.starts_with('!') || line.starts_with("@@") || line.contains("##") {
+        return None;
+    }
+    let (pattern, options) = line.split_once('$')?;
+    if !(pattern.is_empty() || pattern == "*") {
+        return None;
+    }
+    let value = options.strip_prefix("removeparam=")?;
+    if value.contains(',') {
+        return None;
+    }
+    let literal = |s: &str| {
+        !s.is_empty()
+            && s.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))
+    };
+    if let Some(prefix) = value.strip_prefix("/^").and_then(|v| v.strip_suffix('/')) {
+        return literal(prefix).then(|| Removal::Prefix(prefix.to_owned()));
+    }
+    literal(value).then(|| Removal::Name(value.to_owned()))
+}
+
+/// The removal rules every bundled list carries, parsed once.
+///
+/// D-111 puts every list in the binary, so these are fixed for the life of the process: a
+/// few dozen short strings, held for as long as a link may be shown or an image fetched.
+/// When EasyPrivacy is vendored (#120), its rules join here from the same text the engine
+/// reads, so the two never drift.
+#[must_use]
+pub fn bundled_removals() -> &'static [Removal] {
+    static BUNDLED: std::sync::OnceLock<Vec<Removal>> = std::sync::OnceLock::new();
+    BUNDLED.get_or_init(|| removals_from(crate::engine::BUNDLED_EMAIL_LIST))
+}
+
+/// Remove tracking parameters from an `http`/`https` address.
+///
+/// Used for a destination a person is shown and may open, and for an address the broker
+/// fetches: a parameter whose only purpose is telling a sender which message brought the
+/// reader is no less a disclosure when an image request carries it. Any other scheme is
+/// returned as it is — a `mailto:`'s query is the message it composes. The fragment never
+/// leaves the machine and is kept.
+#[must_use]
+pub fn strip_parameters(url: &str, removals: &[Removal]) -> String {
+    let lower = url
+        .trim_start()
+        .get(..8)
+        .unwrap_or(url)
+        .to_ascii_lowercase();
+    if !(lower.starts_with("https://") || lower.starts_with("http://")) || removals.is_empty() {
+        return url.to_owned();
+    }
+    let (address, fragment) = url
+        .split_once('#')
+        .map_or((url, None), |(a, f)| (a, Some(f)));
+    let Some((base, query)) = address.split_once('?') else {
         return url.to_owned();
     };
     let kept: Vec<&str> = query
         .split('&')
         .filter(|p| {
-            let name = p.split('=').next().unwrap_or("").to_ascii_lowercase();
-            !removals.iter().any(|r| r.eq_ignore_ascii_case(&name))
+            let name = p.split('=').next().unwrap_or("");
+            !p.is_empty() && !removals.iter().any(|r| r.matches(name))
         })
         .collect();
-    if kept.is_empty() {
-        base.to_owned()
-    } else {
-        format!("{base}?{}", kept.join("&"))
+    let mut out = base.to_owned();
+    if !kept.is_empty() {
+        out.push('?');
+        out.push_str(&kept.join("&"));
     }
+    if let Some(fragment) = fragment {
+        out.push('#');
+        out.push_str(fragment);
+    }
+    out
 }
 
 fn percent_decode(value: &str) -> String {
@@ -187,11 +280,70 @@ pub const fn resolves_wrappers_by_fetching() -> bool {
 mod tests {
     use super::*;
 
-    fn removals() -> Vec<String> {
-        ["utm_source", "utm_medium", "utm_campaign", "fbclid"]
-            .iter()
-            .map(|s| (*s).to_owned())
-            .collect()
+    fn removals() -> Vec<Removal> {
+        removals_from(
+            "$removeparam=/^utm_/\n\
+             $removeparam=fbclid\n",
+        )
+    }
+
+    #[test]
+    fn only_the_generic_literal_subset_of_removeparam_is_taken() {
+        let list = "! a comment $removeparam=nope\n\
+                    $removeparam=mc_eid\n\
+                    *$removeparam=gclid\n\
+                    $removeparam=/^utm_/\n\
+                    ||shop.test^$removeparam=ref\n\
+                    $removeparam=sid,doc\n\
+                    $removeparam=/ref[0-9]+/\n\
+                    @@$removeparam=keep\n\
+                    ||tracker.test^\n";
+        assert_eq!(
+            removals_from(list),
+            vec![
+                Removal::Name("mc_eid".to_owned()),
+                Removal::Name("gclid".to_owned()),
+                Removal::Prefix("utm_".to_owned()),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_prefix_rule_strips_every_campaign_field_and_nothing_merely_alike() {
+        let s = strip_parameters(
+            "https://shop.test/item?UTM_Source=a&utm_content=b&utm=c&xutm_d=e&id=7",
+            &removals(),
+        );
+        assert_eq!(s, "https://shop.test/item?utm=c&xutm_d=e&id=7");
+    }
+
+    #[test]
+    fn the_fragment_is_kept_and_not_mistaken_for_a_parameter() {
+        let s = strip_parameters(
+            "https://shop.test/item?id=7&utm_source=mail#reviews",
+            &removals(),
+        );
+        assert_eq!(s, "https://shop.test/item?id=7#reviews");
+        let s = strip_parameters("https://shop.test/item?fbclid=1#top", &removals());
+        assert_eq!(s, "https://shop.test/item#top");
+    }
+
+    #[test]
+    fn a_mailto_query_is_the_message_it_composes_and_is_left_alone() {
+        let url = "mailto:list@list.test?subject=stop&utm_source=mail";
+        assert_eq!(strip_parameters(url, &removals()), url);
+    }
+
+    #[test]
+    fn the_bundled_list_carries_the_common_tracking_parameters() {
+        // #286: the parity subset. Each is a parameter whose only purpose is telling the
+        // sender, or an advertising network, which message or campaign brought the reader.
+        let s = strip_parameters(
+            "https://shop.test/item?id=7&utm_source=a&utm_campaign=b&mc_eid=c&mc_cid=d\
+             &fbclid=e&gclid=f&msclkid=g&_hsenc=h&mkt_tok=i",
+            bundled_removals(),
+        );
+        assert_eq!(s, "https://shop.test/item?id=7");
     }
 
     #[test]

@@ -33,3 +33,28 @@
 ||readnotify.com^
 ||didtheyreadit.com^
 ||r.superhuman.com^
+
+! --- Tracking parameters (FR-30, #286). Stripped from a link before it is shown or opened,
+! and from an allowed image's address before it is fetched. Not blocking rules: the engine
+! layers never see them (Blocker::from_rules leaves them out), and sift_block::link reads
+! them. Each names a parameter the issuing service documents as campaign or click
+! attribution; only generic rules with a literal name or a /^literal/ prefix are honoured.
+$removeparam=/^utm_/
+$removeparam=mc_cid
+$removeparam=mc_eid
+$removeparam=fbclid
+$removeparam=gclid
+$removeparam=dclid
+$removeparam=gbraid
+$removeparam=wbraid
+$removeparam=msclkid
+$removeparam=twclid
+$removeparam=igshid
+$removeparam=yclid
+$removeparam=_hsenc
+$removeparam=_hsmi
+$removeparam=mkt_tok
+$removeparam=vero_id
+$removeparam=oly_enc_id
+$removeparam=oly_anon_id
+$removeparam=ck_subscriber_id

@@ -1,5 +1,5 @@
 use super::*;
-use crate::document::fetch::remote_target;
+use crate::document::fetch::{fetched_target, remote_headers, remote_target};
 
 #[test]
 fn a_pause_refusal_says_so() {
@@ -40,6 +40,49 @@ fn a_remote_address_is_fetched_over_tls_at_its_own_host_and_path() {
     assert_eq!(
         remote_target("https://cdn.example.test/a b/é"),
         Some(("cdn.example.test".to_owned(), "/a%20b/%C3%A9".to_owned()))
+    );
+}
+
+#[test]
+fn an_allowed_image_is_fetched_without_its_tracking_parameters() {
+    // #286: the bundled lists' removal rules apply to what the broker fetches, not only to
+    // what a reader is shown.
+    assert_eq!(
+        fetched_target("https://cdn.example.test/hero.png?w=600&utm_source=news&mc_eid=7f3a#x"),
+        Some(("cdn.example.test".to_owned(), "/hero.png?w=600".to_owned()))
+    );
+    assert_eq!(
+        fetched_target("https://cdn.example.test/hero.png?utm_campaign=spring"),
+        Some(("cdn.example.test".to_owned(), "/hero.png".to_owned()))
+    );
+}
+
+#[test]
+fn a_remote_fetch_carries_exactly_the_generic_header_set() {
+    // #286, Thunderbird parity: a generic user agent, no `accept-language`, no client hints,
+    // no cookie, no referrer — the request as it reaches the wire, framing included.
+    let (host, target) = fetched_target("https://cdn.example.test/a.png").expect("fetchable");
+    let bytes = sift_http::wire::serialize_accepting(
+        "GET",
+        &target,
+        &host,
+        &remote_headers(),
+        b"",
+        "identity",
+    );
+    let request = String::from_utf8(bytes).expect("ascii");
+    let mut lines: Vec<&str> = request.split("\r\n").filter(|l| !l.is_empty()).collect();
+    assert_eq!(lines.remove(0), "GET /a.png HTTP/1.1");
+    lines.sort_unstable();
+    assert_eq!(
+        lines,
+        [
+            "accept-encoding: identity",
+            "accept: image/png,image/gif,image/jpeg,image/webp",
+            "connection: keep-alive",
+            "host: cdn.example.test",
+            "user-agent: Mozilla/5.0",
+        ]
     );
 }
 

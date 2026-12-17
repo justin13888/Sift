@@ -610,10 +610,14 @@ impl App {
         let links: Vec<Link> = rendered
             .links
             .iter()
-            // No removal rules are bundled, so nothing is stripped and the wrapper recovery is
-            // the only transformation. The answer is honest about what it did rather than
-            // claiming a cleaning it did not perform.
-            .map(|target| Link::of(&sift_block::link::unwrap(target, &[])))
+            // FR-30: the wrapper is recovered, then the bundled lists' own removal rules strip
+            // the tracking parameters (#286), so what is shown is what will be opened.
+            .map(|target| {
+                Link::of(&sift_block::link::unwrap(
+                    target,
+                    sift_block::link::bundled_removals(),
+                ))
+            })
             .collect();
 
         // **The allowance is carried across the re-render.** Accepting withheld content

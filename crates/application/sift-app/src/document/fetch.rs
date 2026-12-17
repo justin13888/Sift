@@ -223,19 +223,10 @@ impl sift_broker::stream::Fetch for Web {
     type Source = Remote;
 
     fn open(&mut self, url: &str) -> Result<Remote, Unavailable> {
-        let (host, target) = remote_target(url).ok_or(Unavailable::NotFetchable)?;
+        let (host, target) = fetched_target(url).ok_or(Unavailable::NotFetchable)?;
         let mut https = sift_http::Https::to(&host).map_err(|_| Unavailable::NotFetchable)?;
         let streamed = https
-            .get_streaming(
-                &target,
-                &[
-                    (
-                        "accept".to_owned(),
-                        "image/png,image/gif,image/jpeg,image/webp".to_owned(),
-                    ),
-                    ("user-agent".to_owned(), "Mozilla/5.0".to_owned()),
-                ],
-            )
+            .get_streaming(&target, &remote_headers())
             .map_err(|_| Unavailable::NotFetchable)?;
         // Only the resource itself. A redirect names an address no check above has seen, and
         // following it would be a fetch the broker never decided.
@@ -265,6 +256,33 @@ impl sift_broker::stream::Source for Remote {
     fn declared_length(&self) -> Option<u64> {
         self.declared
     }
+}
+
+/// The headers a remote fetch carries beyond the transport's own framing (`host`,
+/// `accept-encoding: identity`, `connection`), and nothing else (#286).
+///
+/// The same for every installation and every reader: no `accept-language`, which would name
+/// the reader's locale; no client hints; no cookie; no referrer; nothing naming Sift.
+pub(super) fn remote_headers() -> [(String, String); 2] {
+    [
+        (
+            "accept".to_owned(),
+            "image/png,image/gif,image/jpeg,image/webp".to_owned(),
+        ),
+        ("user-agent".to_owned(), "Mozilla/5.0".to_owned()),
+    ]
+}
+
+/// The host and request target an allowed resource is fetched from: [`remote_target`] of the
+/// address with the bundled lists' tracking parameters removed (#286).
+///
+/// The broker decided on the address the sender wrote; this only takes away what that
+/// decision allowed, so a rule that matched on a parameter has already refused the fetch.
+pub(super) fn fetched_target(url: &str) -> Option<(String, String)> {
+    remote_target(&sift_block::link::strip_parameters(
+        url,
+        sift_block::link::bundled_removals(),
+    ))
 }
 
 /// The host and request target a position's address is fetched from, or `None` where it is
