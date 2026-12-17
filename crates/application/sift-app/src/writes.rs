@@ -481,6 +481,10 @@ impl App {
                 (*failure.report, Some(failure.error.to_string()), ended)
             }
         };
+        // D-38 (#334) — each row a refusal put back is marked until the person looks at it.
+        account
+            .corrected
+            .extend(report.refusals.iter().map(|(message, _)| *message));
         // NFR-55 — a batch went out, so its outcome is recorded whichever way it ended.
         let event = diagnostics::flush_event(id.as_u128(), ended, report.issued, started.elapsed());
         self.diagnose(&event);

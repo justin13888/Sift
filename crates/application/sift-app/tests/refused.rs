@@ -210,6 +210,68 @@ fn a_write_the_wheels_flush_had_refused_raises_the_reconciliation_notice() {
     assert!(listed(&mut app).contains(&message), "the row is not back");
     assert!(app.account("mail").expect("open").queue.is_empty());
     assert_eq!(condition(&mut app), before);
+
+    // #334: the row the refusal put back is marked, and no other is, until the reader has
+    // rendered it.
+    let marked = |app: &mut App| -> Vec<_> {
+        sift_app::rows::message_rows(app.account("mail").expect("open"), 100)
+            .expect("rows")
+            .into_iter()
+            .filter(|row| row.corrected)
+            .map(|row| row.id)
+            .collect()
+    };
+    assert_eq!(marked(&mut app), vec![message]);
+    assert!(app.corrected_seen(message), "the mark was there to go");
+    assert!(marked(&mut app).is_empty());
+    assert!(!app.corrected_seen(message), "a second look clears nothing");
+
+    // Acting on a corrected row clears its mark too, so it cannot outlive a later change.
+    let mut report = sift_app::TickReport::default();
+    app.account("mail")
+        .expect("open")
+        .queue
+        .enqueue(2, message, Intent::Archive, 0);
+    app.perform(&sift_app::Due::Flush(id), &mut report);
+    assert_eq!(
+        marked(&mut app),
+        vec![message],
+        "refused again, marked again"
+    );
+    app.enqueue_intent("mail", message, &Intent::Flag, 3, 0)
+        .expect("flagged");
+    assert!(marked(&mut app).is_empty());
+
+    // A marked message the server then expunged — never rendered or acted on again — has its
+    // entry dropped by the next sync walk, so the set holds only what the store holds. Marked
+    // here directly: how a mark is set is asserted above, and this is about how one goes. The
+    // message still held keeps its mark.
+    let other = *listed(&mut app).last().expect("a second message");
+    assert_ne!(other, message);
+    app.account("mail")
+        .expect("open")
+        .corrected
+        .extend([message, other]);
+    app.account("mail")
+        .expect("open")
+        .store
+        .store
+        .execute(
+            "DELETE FROM message WHERE id = ?1",
+            [other.to_bytes().to_vec()],
+        )
+        .expect("expunged");
+    app.sync("mail", 1).expect("the walk after the expunge");
+    assert_eq!(
+        app.account("mail")
+            .expect("open")
+            .corrected
+            .iter()
+            .copied()
+            .collect::<Vec<_>>(),
+        vec![message],
+        "an expunged message keeps its mark for the session, or a held one lost it"
+    );
 }
 
 /// The panel's flush carries the same notice, and a flush that applied everything carries none.

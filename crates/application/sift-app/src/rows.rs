@@ -41,6 +41,11 @@ pub struct MessageRow {
     /// The intents standing against this row that the provider has not yet applied — D-51's
     /// overlay, named so a shell can say *why* a row looks the way it does.
     pub pending: Vec<&'static str>,
+    /// D-38's correction (#334): a provider refused one of Sift's own writes to this message,
+    /// and settling the refusal put the row back where the server has it. Held until the
+    /// reader has rendered the message or a gesture acts on it again, so a shell can mark the row by a means reduced motion
+    /// does not suppress. A fact, not a string: the shell words the mark (D-56).
+    pub corrected: bool,
 }
 
 /// Read one account's rows, in D-55's order, through the overlay.
@@ -388,9 +393,45 @@ fn read_as<P: rusqlite::Params>(
                 .iter()
                 .map(sift_mutations::intent::Intent::name)
                 .collect(),
+            corrected: account.corrected.contains(&id),
         });
     }
     Ok(out)
+}
+
+impl crate::App {
+    /// The reader has rendered `message`, so the person has looked at it: its D-38 correction
+    /// mark goes (#334). Whether one went, so the caller knows the list has a row to redraw.
+    pub fn corrected_seen(&mut self, message: LocalId) -> bool {
+        self.accounts
+            .values_mut()
+            .any(|account| account.corrected.remove(&message))
+    }
+}
+
+impl OpenAccount {
+    /// Drop the D-38 correction marks of messages the store no longer holds (#334).
+    ///
+    /// A refused message the server later expunged — WRITE-4's delete-forever — is never
+    /// rendered or acted on again, so neither [`crate::App::corrected_seen`] nor an enqueued
+    /// intent would ever clear its mark. Run after a sync walk, which is what removes rows. A
+    /// store that cannot be read keeps the mark: a row shown marked is the safe side.
+    pub(crate) fn prune_corrected(&mut self) {
+        if self.corrected.is_empty() {
+            return;
+        }
+        let store = &self.store.store;
+        self.corrected.retain(|id| {
+            !matches!(
+                store.query_row(
+                    "SELECT 1 FROM message WHERE id = ?1",
+                    rusqlite::params![id.to_bytes().to_vec()],
+                    |_| Ok(()),
+                ),
+                Err(rusqlite::Error::QueryReturnedNoRows)
+            )
+        });
+    }
 }
 
 /// The unread state a pending intent asserts, where one does.

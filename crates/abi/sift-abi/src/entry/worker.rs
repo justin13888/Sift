@@ -551,6 +551,7 @@ pub(super) fn row_of(r: &sift_app::rows::MessageRow) -> SiftMessageRow<'_> {
         flagged: u8::from(r.flagged),
         has_attachments: u8::from(r.has_attachments),
         duplicate_across_accounts: 0,
+        corrected: u8::from(r.corrected),
         thread_count: r.thread_count,
     }
 }

@@ -85,6 +85,13 @@ pub struct SiftMessageRow<'a> {
     pub has_attachments: u8,
     /// Marked rather than joined — D-4.
     pub duplicate_across_accounts: u8,
+    /// D-38's correction (#334): the provider refused one of Sift's own writes to this
+    /// message, and the refusal put the row back where the server has it. Non-zero until the
+    /// reader has rendered the message (`SIFT_ATTENTION_RENDERED`) or a gesture acts on it
+    /// again. A flag rather than words:
+    /// the shell marks the row in its own terms, by a means reduced motion does not suppress
+    /// (D-56).
+    pub corrected: u8,
     pub thread_count: u32,
 }
 
