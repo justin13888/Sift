@@ -1792,7 +1792,6 @@ version = "0.1.0"
 dependencies = [
  "aes-gcm",
  "blake3",
- "sift-foundation",
  "subtle",
 ]
 
@@ -1802,7 +1801,6 @@ version = "0.1.0"
 dependencies = [
  "cssparser",
  "sift-foundation",
- "sift-sanitize",
 ]
 
 [[package]]
@@ -1918,9 +1916,6 @@ dependencies = [
 [[package]]
 name = "sift-lifecycle"
 version = "0.1.0"
-dependencies = [
- "sift-foundation",
-]
 
 [[package]]
 name = "sift-mime"
@@ -1940,9 +1935,6 @@ dependencies = [
 [[package]]
 name = "sift-net"
 version = "0.1.0"
-dependencies = [
- "sift-foundation",
-]
 
 [[package]]
 name = "sift-observe"

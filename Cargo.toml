@@ -141,19 +141,16 @@ sift-registry   = { path = "crates/providers/sift-registry" }
 sift-jmap       = { path = "crates/providers/sift-jmap" }
 sift-graph      = { path = "crates/providers/sift-graph" }
 sift-gmail      = { path = "crates/providers/sift-gmail" }
-sift-imap       = { path = "crates/providers/sift-imap" }
 sift-scheduler  = { path = "crates/application/sift-scheduler" }
 sift-net        = { path = "crates/application/sift-net" }
 sift-credentials = { path = "crates/application/sift-credentials" }
 sift-sync       = { path = "crates/application/sift-sync" }
 sift-mutations  = { path = "crates/application/sift-mutations" }
 sift-governor   = { path = "crates/application/sift-governor" }
-sift-lifecycle  = { path = "crates/application/sift-lifecycle" }
 sift-app        = { path = "crates/application/sift-app" }
 sift-corpus     = { path = "crates/application/sift-corpus" }
 sift-presentation = { path = "crates/presentation/sift-presentation" }
 sift-session    = { path = "crates/presentation/sift-session" }
-sift-abi        = { path = "crates/abi/sift-abi" }
 
 [profile.release]
 # D-47: the release binary unwinds. The pipeline establishes a catch boundary at each
