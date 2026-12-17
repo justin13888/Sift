@@ -347,7 +347,7 @@ pub fn settle(
     for (id, outcome) in ids.iter().zip(outcomes.iter()) {
         match outcome {
             MutationOutcome::Applied => {
-                queue.set_state(*id, State::Settled);
+                queue.confirm(*id);
                 report.applied += 1;
             }
             // Settled rather than retried: the provider said no in its own terms, and a

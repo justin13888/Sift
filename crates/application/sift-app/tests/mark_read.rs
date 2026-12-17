@@ -135,11 +135,16 @@ fn a_dwell_marks_read_and_a_manual_mark_unread_undoes_it_on_both_providers() {
             (1, 1),
             "{corpus:?}: the mark-read did not settle: {flushed:?}"
         );
-        assert!(queued(&mut app, message).is_empty(), "{corpus:?}");
-        // What the row reads between this settle and the delta that confirms it is #329's.
+        // Applied, and still overlaying the row until a delta is walked after it (#329).
+        assert_eq!(queued(&mut app, message), ["mark-read"], "{corpus:?}");
+        assert!(!unread(&app, message), "{corpus:?}");
 
         mark_unread(&mut app, &hand, message);
-        assert_eq!(queued(&mut app, message), ["mark-unread"], "{corpus:?}");
+        assert_eq!(
+            queued(&mut app, message),
+            ["mark-read", "mark-unread"],
+            "{corpus:?}"
+        );
         assert!(
             unread(&app, message),
             "{corpus:?}: the overlay shows it read"
@@ -150,7 +155,8 @@ fn a_dwell_marks_read_and_a_manual_mark_unread_undoes_it_on_both_providers() {
             (1, 1),
             "{corpus:?}: the mark-unread did not settle: {flushed:?}"
         );
-        assert!(queued(&mut app, message).is_empty(), "{corpus:?}");
+        assert!(unread(&app, message), "{corpus:?}");
+        assert_eq!(flushed.queued, 0, "{corpus:?}");
     }
 }
 

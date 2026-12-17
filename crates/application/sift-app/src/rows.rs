@@ -38,8 +38,8 @@ pub struct MessageRow {
     pub digest: u64,
     /// How many messages the thread holds. One for a message that is its own thread.
     pub thread_count: u32,
-    /// The intents standing against this row that have not settled — D-51's overlay, named
-    /// so a shell can say *why* a row looks the way it does.
+    /// The intents standing against this row that the provider has not yet applied — D-51's
+    /// overlay, named so a shell can say *why* a row looks the way it does.
     pub pending: Vec<&'static str>,
 }
 
@@ -381,7 +381,10 @@ fn read_as<P: rusqlite::Params>(
             has_attachments: attachments != 0,
             digest: digest_of(&digest),
             thread_count: u32::try_from(threads).unwrap_or(1),
-            pending: pending
+            // What has not been applied yet: an applied intent still overlays the row until its
+            // delta is walked (#329), and is no longer pending.
+            pending: overlay
+                .unsettled(id)
                 .iter()
                 .map(sift_mutations::intent::Intent::name)
                 .collect(),

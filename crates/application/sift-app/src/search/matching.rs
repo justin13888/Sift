@@ -41,7 +41,9 @@ pub(super) fn matching(
     // The messages the overlay has an opinion about (D-51). Their identities are ours, not
     // the user's text, so they are written into the statement as literals rather than bound
     // one parameter each, which no parameter limit then caps.
-    let pending: BTreeSet<LocalId> = account.queue.entries().iter().map(|q| q.message).collect();
+    // Read from the overlay rather than the queue, so an applied intent still overlaying its
+    // message until its delta is walked (#329) is counted with the rest.
+    let pending: BTreeSet<LocalId> = account.queue.overlay().iter().map(|(m, _)| m).collect();
     let pending_literals = pending.iter().map(literal).collect::<Vec<_>>().join(", ");
     let cut = i64::from(limit).saturating_add(i64::try_from(pending.len()).unwrap_or(i64::MAX));
 

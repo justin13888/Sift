@@ -336,6 +336,16 @@ impl App {
             if refreshed && matches!(&outcome, Ok(Ok(_))) && app.by_id(id).is_some() {
                 let _ = app.broker.confirm(id);
             }
+            // D-51 (#329): every intent applied before this walk has had its delta walked, so
+            // the base now says what the provider did with it and its overlay can go. The
+            // adapter was lent to this walk, so no flush settled one during it: a walk that
+            // ends here began after every applied intent the set holds. A walk that failed
+            // keeps them, because its delta may not have been read.
+            if matches!(&outcome, Ok(Ok(_)))
+                && let Some(account) = app.by_id(id)
+            {
+                account.queue.retire_confirmed();
+            }
             // D-102, after the store step: the walk may have moved mail into Archive or Trash
             // or out of every folder, so the retired marks are recomputed and the body cache
             // is brought back under NFR-14's budget in one batch. Whatever the walk's outcome,
