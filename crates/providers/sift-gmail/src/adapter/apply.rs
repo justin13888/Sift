@@ -28,6 +28,11 @@ impl<T: Transport> Gmail<T> {
     /// again one message at a time, which every operation here tolerates because each is
     /// idempotent: a label set to a value it holds is not an error.
     ///
+    /// The provider does not publish which way it answers a call naming a message that is gone
+    /// (#328), so this holds for either: refused as a whole, the group fans out as above;
+    /// answered as success with the gone identifier ignored, that intent settles as applied,
+    /// which is FR-16's silent resolution — the delta that removes the message is on its way.
+    ///
     /// # Errors
     /// The wire failed or the provider limited the rate: the whole batch is the flush's to
     /// classify, as it was when every intent was its own request.
