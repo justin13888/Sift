@@ -403,10 +403,10 @@ into Issued is durable and happens before the request leaves**, so a restart fin
 moves them to Reconciling. The cost is one durable write per issue, on the journal
 [D-74](../storage/data-model.md) separates for exactly this kind of traffic.
 
-Getting this wrong is not symmetric. Assuming unsent replays an archive onto a message the server already
-moved, which FR-18 forbids; assuming sent drops a mutation the user watched succeed, which is the failure
-[data model](../storage/data-model.md) says the queue exists to prevent. Reconciling is the only state
-that assumes neither.
+Getting this wrong is not symmetric. Assuming unsent replays an archive at once onto a message the server
+already moved, against an identifier the move may have changed, which FR-18 forbids; assuming sent drops
+a mutation the user watched succeed, which is the failure [data model](../storage/data-model.md) says the
+queue exists to prevent. Reconciling is the only state that assumes neither.
 
 **How each state is left while the process runs (#335).** No answer leaves an intent Issued: an
 unanswered request moves to Reconciling; a failure the provider calls permanent settles every intent of
@@ -416,8 +416,15 @@ none of it. **Reconciling resolves once a sync of the account has completed afte
 out:** the walk has read current server state, including any identifier a move changed, and the intent
 returns to Pending to be issued again. Re-issuing is how server state is confirmed rather than a blind
 replay, because every operation an adapter sends sets a value — applying one that already took is a
-no-op. Each outcome is written to the journal in the same step as the settle: an intent the provider
-applied or refused leaves it, and one it still holds carries its new state, so a restart reconciles only
+no-op, so nothing double-applies and FR-18 holds. **What it does not preserve is a change made elsewhere
+inside the window:** a message the request did archive, moved back to the inbox from another client
+before the sync completed, is archived again by the re-issue. That is the cost accepted in place of an
+adapter query for each operation's outcome; it is bounded to intents genuinely left without an answer,
+and the re-issue enacts what the user asked for rather than anything they did not. **An intent a request
+has carried never coalesces** with one enqueued after it, because it may already have applied: a read
+reconciled and then cancelled by a later unread would send nothing, leaving the message read. Each
+outcome is written to the journal in the same step as the settle: an intent the provider applied or
+refused leaves it, and one it still holds carries its new state, so a restart reconciles only
 what was genuinely in flight. Journals written before this was so held every write ever issued as
 Issued; the upgrade drops those rows rather than reconcile the account's whole history, at the cost of
 the one a crash may have left in flight.
