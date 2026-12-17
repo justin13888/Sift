@@ -30,9 +30,13 @@ ends in under L-30 without a change is a failure, and each in a row doubles the 
 opening to L-24's cap, never shorter than a delay the provider stated (D-87); one the server settles it
 does not offer is not opened again that run. Nothing is opened with no path, where the tier does not
 prefer push, for a paused account, or past L-23 once every account's own conversation and one for
-on-demand work are counted. **A held stream is not torn down on a path change or a pause**: it ends by
-its own hold, and a ring for a paused account arms nothing. That is a known gap against NFR-33, recorded
-in [network conditions](network-conditions.md) and tracked as #327.
+on-demand work are counted. **A held stream is hung up on a path change or a pause** (NFR-33, #327),
+from outside its thread, by severing its socket: every stream on a path change, and on a pause, a tier
+that no longer prefers push, or no path, each that may no longer be held. It still counts against L-23
+until its thread reports back, which a severed socket makes at once. That end is neither a failure nor
+a ring: the opening is forgotten, so the next fire on a usable path opens the stream again rather than
+waiting out L-30, never before a delay the provider stated. A ring for a paused account arms nothing.
+The rules are in [network conditions](network-conditions.md).
 
 **Connection budget.** Five accounts watching three folders each is fifteen sockets and fifteen
 keepalive timers; the bound is L-23 in [limits](../limits.md). Sift MUST prefer mechanisms that

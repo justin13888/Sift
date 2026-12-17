@@ -62,6 +62,10 @@ impl sift_provider::adapter::Adapter for Doorbell {
     }
     fn watch(&self, _: &[sift_provider::adapter::RemoteFolderId]) -> Result<(), Said> {
         self.held.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        // As the HTTPS transport does (#327): a hold on a line already hung up sends nothing.
+        if sift_provider::transport::Hangup::current().is_some_and(|line| line.is_hung()) {
+            return Err(Said(Failure::Transient));
+        }
         self.ringing.map_err(Said)
     }
     fn search(
@@ -374,8 +378,10 @@ fn a_paused_account_opens_no_stream_and_a_ring_after_a_pause_arms_nothing() {
     p.app
         .set_account_setting("home", "sync.paused", "true")
         .expect("paused");
-    // Paused while out: the ring is recorded, and arms no sync.
-    assert!(!p.app.stream_ended(opening.hold()));
+    // Paused while out: the stream is hung up (#327), and its end arms no sync.
+    let rang = opening.hold();
+    assert!(!rang.rang(), "a stream held through a pause");
+    assert!(!p.app.stream_ended(rang));
     assert_eq!(p.app.next_wake(), None);
     // And nothing is opened while it stays paused.
     p.hand.advance(sift_foundation::limits::L24_BACKOFF_CAP);
@@ -453,4 +459,139 @@ fn a_backoff_longer_than_the_stated_delay_still_governs() {
     assert!(hold_all(&mut p.app).is_empty());
     p.hand.advance(poll);
     assert_eq!(hold_all(&mut p.app), [false]);
+}
+
+#[test]
+fn a_path_change_hangs_up_a_held_stream_and_the_next_fire_opens_it_again() {
+    // NFR-33, #327: the socket was dialled over the path before, so it is torn down rather
+    // than waited out for L-40, and reopened without waiting out L-30.
+    let mut p = pushed(PushMechanism::EventStream, Ok(()));
+    let opening = p.app.streams_to_open().into_iter().next().expect("opened");
+    p.app
+        .observe_network(online(sift_net::condition::LinkClass::Wired));
+    let rang = opening.hold();
+    assert!(!rang.rang(), "a stream held across a path change");
+    // Still held until its thread reports: L-23 counts the thread for as long as it runs.
+    assert!(p.app.streams_to_open().is_empty());
+    assert!(!p.app.stream_ended(rang));
+    assert_eq!(p.app.next_wake(), None, "a hang-up rang");
+    assert_eq!(
+        hold_all(&mut p.app),
+        [true],
+        "not reopened at the next fire"
+    );
+}
+
+#[test]
+fn the_same_path_reported_again_hangs_nothing_up() {
+    let mut p = pushed(PushMechanism::EventStream, Ok(()));
+    let opening = p.app.streams_to_open().into_iter().next().expect("opened");
+    p.app
+        .observe_network(online(sift_net::condition::LinkClass::Wifi));
+    let rang = opening.hold();
+    assert!(
+        rang.rang(),
+        "a re-report of the same path tore the stream down"
+    );
+    assert!(p.app.stream_ended(rang));
+}
+
+#[test]
+fn a_tier_that_no_longer_prefers_push_hangs_up_every_held_stream() {
+    let mut p = pushed(PushMechanism::EventStream, Ok(()));
+    let opening = p.app.streams_to_open().into_iter().next().expect("opened");
+    p.app.set_network_tier(sift_net::tier::Tier::Paused);
+    let rang = opening.hold();
+    assert!(!rang.rang(), "a stream held through a paused tier");
+    assert!(!p.app.stream_ended(rang));
+    assert!(p.app.streams_to_open().is_empty(), "opened while paused");
+    p.app.set_network_tier(sift_net::tier::Tier::Unrestricted);
+    assert_eq!(hold_all(&mut p.app), [true]);
+}
+
+#[test]
+fn pausing_one_account_hangs_up_its_stream_and_no_other() {
+    let scratch =
+        Scratch(std::env::temp_dir().join(format!("sift-app-push-hangup-{}", std::process::id())));
+    let _ = std::fs::remove_dir_all(&scratch.0);
+    let mut p = pushed_in(Some(&scratch.0), PushMechanism::EventStream, Ok(()));
+    let other = another(&mut p, "work", sift_registry::Authentication::Password);
+    let openings = p.app.streams_to_open();
+    assert_eq!(openings.len(), 2);
+    p.app
+        .set_account_setting("home", "sync.paused", "true")
+        .expect("paused");
+    for opening in openings {
+        let account = opening.account();
+        let rang = opening.hold();
+        assert_eq!(rang.rang(), account == other, "{account:?}");
+        assert_eq!(p.app.stream_ended(rang), account == other);
+    }
+    // Resumed, the paused account's stream opens at the next fire, not a poll later.
+    p.app
+        .set_account_setting("home", "sync.paused", "false")
+        .expect("resumed");
+    let openings = p.app.streams_to_open();
+    assert_eq!(
+        openings.iter().map(Opening::account).collect::<Vec<_>>(),
+        [p.id]
+    );
+}
+
+#[test]
+fn a_hang_up_is_not_counted_as_a_failure() {
+    // A hang-up says nothing about the server: the first early failure after it waits two
+    // polls, as the first in a row does, not four.
+    let poll = sift_foundation::limits::L30_SYNC_POLL;
+    let mut p = pushed(PushMechanism::EventStream, Err(Failure::Unknown));
+    let opening = p.app.streams_to_open().into_iter().next().expect("opened");
+    p.app
+        .observe_network(online(sift_net::condition::LinkClass::Wired));
+    assert!(!p.app.stream_ended(opening.hold()));
+    assert_eq!(hold_all(&mut p.app), [false], "not reopened at once");
+    p.hand.advance(poll * 2);
+    assert_eq!(hold_all(&mut p.app), [false], "the hang-up was counted");
+}
+
+#[test]
+fn a_hang_up_after_a_throttled_hold_still_honours_the_stated_delay() {
+    // D-87: the server answered before the hang-up reached the line, so its delay stands
+    // even though the opening is forgotten.
+    let poll = sift_foundation::limits::L30_SYNC_POLL;
+    let stated = poll * 5;
+    let millis = u64::try_from(stated.as_millis()).expect("small");
+    let mut p = pushed(
+        PushMechanism::EventStream,
+        Err(Failure::Throttled {
+            retry_after_millis: millis,
+        }),
+    );
+    let opening = p.app.streams_to_open().into_iter().next().expect("opened");
+    let rang = opening.hold();
+    p.app
+        .observe_network(online(sift_net::condition::LinkClass::Wired));
+    assert!(!p.app.stream_ended(rang));
+    assert!(
+        hold_all(&mut p.app).is_empty(),
+        "reopened at once inside the stated delay"
+    );
+    p.hand.advance(stated - poll / 2);
+    assert!(
+        hold_all(&mut p.app).is_empty(),
+        "opened inside the stated delay"
+    );
+    p.hand.advance(poll / 2);
+    assert_eq!(hold_all(&mut p.app), [false]);
+}
+
+#[test]
+fn a_hang_up_after_a_settling_hold_still_settles_it() {
+    let mut p = pushed(PushMechanism::EventStream, Err(Failure::Permanent));
+    let opening = p.app.streams_to_open().into_iter().next().expect("opened");
+    let rang = opening.hold();
+    p.app
+        .observe_network(online(sift_net::condition::LinkClass::Wired));
+    assert!(!p.app.stream_ended(rang));
+    p.hand.advance(sift_foundation::limits::L24_BACKOFF_CAP * 2);
+    assert!(hold_all(&mut p.app).is_empty(), "asked again once settled");
 }

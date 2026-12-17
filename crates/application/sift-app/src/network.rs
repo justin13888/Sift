@@ -7,9 +7,12 @@ impl App {
     /// The network-derived policy tier, as detection or the user's per-network override
     /// resolved it — D-14, FR-35. Recorded rather than detected here: the platform monitor is
     /// the shell's, and the layer only plans against its answer.
+    ///
+    /// A tier that no longer prefers push hangs up every held change stream (#327).
     pub fn set_network_tier(&mut self, tier: sift_net::tier::Tier) {
         self.network = tier;
         self.resources_under_tier();
+        self.hang_up_streams(false);
     }
 
     /// The tier last recorded by [`App::set_network_tier`].
@@ -20,9 +23,22 @@ impl App {
 
     /// Record what the platform's path monitor observed, and plan against the tier D-58's
     /// table resolves from it — or the user's override for this network, which wins (FR-35).
+    ///
+    /// **A path change hangs up every held change stream** (NFR-33, #327): its socket was
+    /// dialled over the path before, and the next fire on a usable path opens it again. A
+    /// change of path is one of reachability, link or network identity; a report that changes
+    /// only how the same path is metered or constrained is a change of tier, not of path.
     pub fn observe_network(&mut self, conditions: sift_net::condition::Conditions) {
+        let moved = self.observed.as_ref().is_none_or(|before| {
+            before.reachability != conditions.reachability
+                || before.link != conditions.link
+                || before.network_identity != conditions.network_identity
+        });
         self.observed = Some(conditions);
         self.resolve_network();
+        if moved {
+            self.hang_up_streams(true);
+        }
     }
 
     /// Whether the network last reported has an identity FR-35's override can be keyed on.

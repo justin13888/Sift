@@ -34,7 +34,8 @@ pub mod wire;
 
 use core::time::Duration;
 use sift_foundation::limits::L13_FETCH_BYTES;
-use sift_provider::transport::{Request, Response, Stage, Transport, TransportError};
+use sift_provider::transport::hangup::{Attached, Sever};
+use sift_provider::transport::{Hangup, Request, Response, Stage, Transport, TransportError};
 use std::io::{Read, Write};
 use std::net::TcpStream;
 use std::sync::Arc;
@@ -254,6 +255,11 @@ impl Https {
     /// a name that answers differently between the check and the connect (DNS rebinding) is
     /// still only ever connected to at an address that passed.
     fn connect(&mut self) -> Result<Tls, TransportError> {
+        // A hold whose line was hung up dials nothing more (#327): a connect cannot be ended
+        // from outside, and on a dead path it would wait out its timeout for nobody.
+        if Hangup::current().is_some_and(|line| line.is_hung()) {
+            return Err(TransportError::Transient);
+        }
         let name = rustls::pki_types::ServerName::try_from(self.host.clone())
             .map_err(|_| TransportError::Refused(format!("`{}` is not a host name", self.host)))?;
         let addresses =
@@ -284,6 +290,8 @@ impl Https {
         bytes: &[u8],
         held: Option<Duration>,
     ) -> Result<Response, TransportError> {
+        let line = Hangup::current();
+        let _on = on_the_line(line.as_ref(), &tls.sock.inner)?;
         tls.write_all(bytes)
             .and_then(|()| tls.flush())
             .map_err(|e| unanswered(&e, tls.conn.is_handshaking()))?;
@@ -438,6 +446,44 @@ fn hold_reads(
             .map_err(|_| TransportError::Transient)?;
     }
     Ok(held)
+}
+
+/// What severs a connection on a [`Hangup`]'s line, so the severing is tested over a socket
+/// pair rather than a listening socket, as [`Probe`] is.
+trait Severable {
+    fn severer(&self) -> std::io::Result<Sever>;
+}
+
+impl Severable for TcpStream {
+    /// A second handle on the same socket, shut down in both directions: the read blocked on
+    /// the first returns at once, as at a close.
+    fn severer(&self) -> std::io::Result<Sever> {
+        let socket = self.try_clone()?;
+        Ok(Box::new(move || {
+            let _ = socket.shutdown(std::net::Shutdown::Both);
+        }))
+    }
+}
+
+/// Put the connection about to carry a request on `line`, the one in scope on this thread,
+/// for as long as its answer is read — #327.
+///
+/// With no line in scope, nothing: every exchange but a held stream's. A line already hung up
+/// refuses the connection, and nothing is sent on it — transiently, because the hold is over
+/// rather than failed, and its owner has already stopped counting it. A socket that cannot be
+/// given a second handle is refused the same way: a hold nobody could end is the gap this
+/// closes.
+fn on_the_line<'a>(
+    line: Option<&'a Hangup>,
+    socket: &impl Severable,
+) -> Result<Option<Attached<'a>>, TransportError> {
+    let Some(line) = line else {
+        return Ok(None);
+    };
+    let sever = socket.severer().map_err(|_| TransportError::Transient)?;
+    line.attach(sever)
+        .map(Some)
+        .ok_or(TransportError::Transient)
 }
 
 /// Whether a connection whose answer was read under `held` may be pooled.
