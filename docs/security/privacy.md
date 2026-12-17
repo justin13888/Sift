@@ -69,6 +69,15 @@ entirely, so update traffic belongs to the platform's own channel and never to a
 connection. FR-26 in [process model](../architecture/process-model.md) is the requirement; this table is
 where its absence is observable.
 
+**What a remote-content fetch carries is the address and nothing that identifies the reader.** The
+request names a generic user agent shared by every installation and asks for an image; it carries no
+`Accept-Language`, no client hints, no cookie and no referrer. Its address loses the tracking parameters
+the bundled lists name — the [link-handling](../rendering/link-handling.md) rules — before it is
+requested, because a parameter whose only purpose is telling a sender which message brought the reader
+is no less a disclosure in an image request than in a link. Allowing a sender also does not allow an
+open report: [FR-29's heuristics](../rendering/content-blocking.md) still refuse a one-pixel or hidden
+image from an allowed sender.
+
 Remote content is blocked by default because every remote image in a message is a tracking beacon until
 proven otherwise — see [content blocking](../rendering/content-blocking.md). Prefetching an allowed image
 is itself the tracking event, which is why prefetch is gated on the same decision as display and is
