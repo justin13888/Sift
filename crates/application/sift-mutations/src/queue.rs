@@ -74,12 +74,23 @@ pub fn coalesce(earlier: &Intent, later: &Intent) -> Coalesced {
 /// classifies that as concurrent change and corrects it silently — **and the archive
 /// silently undoes itself**.
 ///
-/// It is also what makes D-38 implementable at all: if the overlay is still present when
-/// the server reports a conflicting state, *Sift's own intent failed*; if it was already
-/// retired, the change was made elsewhere. Those are the two cases D-38 treats differently.
+/// It is also what makes D-38 implementable at all: if an *unsettled* intent still overlays
+/// the message when the server reports a conflicting state, *Sift's own intent failed*; if
+/// its intent was already applied, or its overlay already retired, the change was made
+/// elsewhere. Those are the two cases D-38 treats differently.
+///
+/// # An applied intent outlives its settle until the delta that confirms it (#329)
+///
+/// The provider applying an intent is not the base learning of it: only the next delta writes
+/// the base. An intent retired at its settle would show the server's old state again for the
+/// whole gap — a message the user read reads unread, an archived row returns to the list — so
+/// an applied intent leaves the queue into [`Queue::confirming`] and keeps overlaying its
+/// message until [`Queue::retire_confirmed`] runs after a sync that has walked the delta.
 #[derive(Debug, Default, Clone)]
 pub struct Overlay {
     per_message: BTreeMap<LocalId, Vec<Intent>>,
+    /// The same intents less those the provider already applied — what is still in play.
+    unsettled: BTreeMap<LocalId, Vec<Intent>>,
 }
 
 impl Overlay {
@@ -90,25 +101,57 @@ impl Overlay {
     /// the queue** — which is what makes D-74's crash window self-correcting.
     #[must_use]
     pub fn rebuild(queue: &[Queued]) -> Self {
+        Self::rebuild_with(queue, &[])
+    }
+
+    /// Rebuild from the queue and the intents applied and awaiting their confirming delta.
+    ///
+    /// The two are ordered together by per-message sequence, so an applied intent stands where
+    /// it was issued: before anything enqueued against the message after it.
+    #[must_use]
+    pub fn rebuild_with(queue: &[Queued], confirming: &[Queued]) -> Self {
         let mut per_message: BTreeMap<LocalId, Vec<Intent>> = BTreeMap::new();
-        let mut ordered: Vec<&Queued> = queue
+        let mut unsettled: BTreeMap<LocalId, Vec<Intent>> = BTreeMap::new();
+        let mut ordered: Vec<(&Queued, bool)> = queue
             .iter()
             .filter(|q| q.state.contributes_overlay())
+            .map(|q| (q, false))
+            .chain(confirming.iter().map(|q| (q, true)))
             .collect();
-        ordered.sort_by_key(|q| (q.message, q.sequence));
-        for q in ordered {
+        ordered.sort_by_key(|(q, _)| (q.message, q.sequence));
+        for (q, applied) in ordered {
             per_message
                 .entry(q.message)
                 .or_default()
                 .push(q.intent.clone());
+            if !applied {
+                unsettled
+                    .entry(q.message)
+                    .or_default()
+                    .push(q.intent.clone());
+            }
         }
-        Self { per_message }
+        Self {
+            per_message,
+            unsettled,
+        }
     }
 
-    /// The intents overlaying a message, in issue order.
+    /// The intents overlaying a message, in issue order — applied ones awaiting their delta
+    /// included, because what the user sees is what they did.
     #[must_use]
     pub fn for_message(&self, message: LocalId) -> &[Intent] {
         self.per_message.get(&message).map_or(&[], Vec::as_slice)
+    }
+
+    /// The intents overlaying a message that the provider has not yet applied, in issue order.
+    ///
+    /// D-38 reads this rather than [`for_message`](Self::for_message): an applied intent that
+    /// still overlays its message has landed, so a conflicting state the delta reports for it
+    /// is a change made elsewhere, never Sift's own operation failing.
+    #[must_use]
+    pub fn unsettled(&self, message: LocalId) -> &[Intent] {
+        self.unsettled.get(&message).map_or(&[], Vec::as_slice)
     }
 
     /// Whether a message is hidden from the current view by an unresolved intent.
@@ -152,6 +195,10 @@ pub struct Restored {
 #[derive(Debug, Default)]
 pub struct Queue {
     entries: Vec<Queued>,
+    /// Intents the provider applied, out of the queue and still overlaying their messages
+    /// until the delta that reports them has been walked (#329). Never issued, never
+    /// journalled, and emptied by every [`retire_confirmed`](Self::retire_confirmed).
+    confirming: Vec<Queued>,
     next_sequence: BTreeMap<LocalId, u64>,
 }
 
@@ -343,6 +390,43 @@ impl Queue {
         self.entries.retain(|q| q.state != State::Settled);
     }
 
+    /// Settle an intent the provider applied, keeping its overlay until the confirming delta.
+    ///
+    /// The intent leaves the queue — it is `Settled`, nothing will issue it again, and
+    /// [`len`](Self::len) no longer counts it — and joins [`confirming`](Self::confirming),
+    /// which [`overlay`](Self::overlay) still reads. Without this the row reads the base again
+    /// between the flush and the next delta, and the base is still the server's old opinion
+    /// (#329). Returns whether the intent was found.
+    pub fn confirm(&mut self, id: u128) -> bool {
+        let Some(at) = self.entries.iter().position(|q| q.id == id) else {
+            return false;
+        };
+        let mut applied = self.entries.remove(at);
+        applied.state = State::Settled;
+        self.confirming.push(applied);
+        true
+    }
+
+    /// Retire every applied intent's overlay: a delta walked after they were applied has
+    /// written the base, so the base is now the truth about them.
+    ///
+    /// Called once a sync of the whole account has walked its delta. Whatever that delta
+    /// reported is what the row shows from here, and where it disagrees with what Sift applied
+    /// the change was made elsewhere — D-38's concurrent change, not a failed intent.
+    ///
+    /// Returns how many were retired.
+    pub fn retire_confirmed(&mut self) -> usize {
+        let retired = self.confirming.len();
+        self.confirming.clear();
+        retired
+    }
+
+    /// The applied intents still awaiting their confirming delta, in the order they settled.
+    #[must_use]
+    pub fn confirming(&self) -> &[Queued] {
+        &self.confirming
+    }
+
     #[must_use]
     pub fn entries(&self) -> &[Queued] {
         &self.entries
@@ -350,7 +434,7 @@ impl Queue {
 
     #[must_use]
     pub fn overlay(&self) -> Overlay {
-        Overlay::rebuild(&self.entries)
+        Overlay::rebuild_with(&self.entries, &self.confirming)
     }
 
     #[must_use]
@@ -610,5 +694,45 @@ mod tests {
         assert!(!q.overlay().covers(msg(1)));
         q.collect_settled();
         assert!(q.is_empty());
+    }
+
+    #[test]
+    fn an_applied_intent_overlays_its_message_until_the_confirming_delta() {
+        // #329: the base learns of an applied intent only from the next delta, so retiring
+        // the overlay at the settle shows the server's old state for the whole gap.
+        let mut q = Queue::new();
+        q.enqueue(1, msg(1), Intent::Archive, 0);
+        assert!(q.confirm(1));
+        assert!(q.is_empty(), "an applied intent is still counted as queued");
+        assert!(
+            q.next_batch(10).is_empty(),
+            "an applied intent was reissued"
+        );
+        assert_eq!(q.overlay().for_message(msg(1)), &[Intent::Archive]);
+        assert!(
+            q.overlay().unsettled(msg(1)).is_empty(),
+            "an applied intent read as one that may still fail"
+        );
+
+        assert_eq!(q.retire_confirmed(), 1);
+        assert!(!q.overlay().covers(msg(1)));
+        assert!(!q.confirm(1), "an intent no longer queued was confirmed");
+    }
+
+    #[test]
+    fn an_applied_intent_stands_before_what_was_enqueued_after_it() {
+        // The last intent decides, so the order an applied intent and a later pending one
+        // overlay in is the order they were made — an undo after an applied archive wins.
+        let mut q = Queue::new();
+        q.enqueue(1, msg(1), Intent::MarkRead, 0);
+        q.confirm(1);
+        q.enqueue(2, msg(1), Intent::MarkUnread, 0);
+        assert_eq!(q.len(), 1, "the later intent coalesced with an applied one");
+        let overlay = q.overlay();
+        assert_eq!(
+            overlay.for_message(msg(1)),
+            &[Intent::MarkRead, Intent::MarkUnread]
+        );
+        assert_eq!(overlay.unsettled(msg(1)), &[Intent::MarkUnread]);
     }
 }

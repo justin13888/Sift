@@ -231,6 +231,8 @@ pub(super) fn sync(app: &mut App, args: &[&str]) -> Output {
     let account_id = account.id;
     account.adapter = Some(adapter);
     let report = outcome.map_err(|e| e.to_string())?;
+    // D-51 (#329), as `App::sync` does: the delta walked, so applied intents' overlays go.
+    account.queue.retire_confirmed();
     if refreshed {
         // The new pair completed a request, so D-88's superseded one can go. It is retained
         // until exactly this moment, because against a provider that rotates refresh tokens
