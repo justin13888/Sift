@@ -480,6 +480,14 @@ typedef struct {
    * Marked rather than joined — D-4.
    */
   uint8_t duplicate_across_accounts;
+  /**
+   * D-38's correction (#334): the provider refused one of Sift's own writes to this
+   * message, and the refusal put the row back where the server has it. Non-zero until the
+   * reader has rendered the message (`SIFT_ATTENTION_RENDERED`). A flag rather than words:
+   * the shell marks the row in its own terms, by a means reduced motion does not suppress
+   * (D-56).
+   */
+  uint8_t corrected;
   uint32_t thread_count;
 } SiftMessageRow;
 

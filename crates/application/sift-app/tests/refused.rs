@@ -210,6 +210,21 @@ fn a_write_the_wheels_flush_had_refused_raises_the_reconciliation_notice() {
     assert!(listed(&mut app).contains(&message), "the row is not back");
     assert!(app.account("mail").expect("open").queue.is_empty());
     assert_eq!(condition(&mut app), before);
+
+    // #334: the row the refusal put back is marked, and no other is, until the reader has
+    // rendered it.
+    let marked = |app: &mut App| -> Vec<_> {
+        sift_app::rows::message_rows(app.account("mail").expect("open"), 100)
+            .expect("rows")
+            .into_iter()
+            .filter(|row| row.corrected)
+            .map(|row| row.id)
+            .collect()
+    };
+    assert_eq!(marked(&mut app), vec![message]);
+    assert!(app.corrected_seen(message), "the mark was there to go");
+    assert!(marked(&mut app).is_empty());
+    assert!(!app.corrected_seen(message), "a second look clears nothing");
 }
 
 /// The panel's flush carries the same notice, and a flush that applied everything carries none.

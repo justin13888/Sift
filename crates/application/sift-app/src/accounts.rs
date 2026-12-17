@@ -101,6 +101,7 @@ impl App {
                     server: row.server.clone(),
                     fresh_password: None,
                     subjects: BTreeMap::new(),
+                    corrected: std::collections::BTreeSet::new(),
                 },
             );
             self.next_ordinal = self.next_ordinal.max(row.ordinal.get().saturating_add(1));
@@ -668,6 +669,7 @@ impl App {
                 server: None,
                 fresh_password: None,
                 subjects: BTreeMap::new(),
+                corrected: std::collections::BTreeSet::new(),
             },
         );
 

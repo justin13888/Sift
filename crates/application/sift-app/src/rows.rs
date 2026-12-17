@@ -41,6 +41,11 @@ pub struct MessageRow {
     /// The intents standing against this row that the provider has not yet applied — D-51's
     /// overlay, named so a shell can say *why* a row looks the way it does.
     pub pending: Vec<&'static str>,
+    /// D-38's correction (#334): a provider refused one of Sift's own writes to this message,
+    /// and settling the refusal put the row back where the server has it. Held until the
+    /// reader has rendered the message, so a shell can mark the row by a means reduced motion
+    /// does not suppress. A fact, not a string: the shell words the mark (D-56).
+    pub corrected: bool,
 }
 
 /// Read one account's rows, in D-55's order, through the overlay.
@@ -388,9 +393,20 @@ fn read_as<P: rusqlite::Params>(
                 .iter()
                 .map(sift_mutations::intent::Intent::name)
                 .collect(),
+            corrected: account.corrected.contains(&id),
         });
     }
     Ok(out)
+}
+
+impl crate::App {
+    /// The reader has rendered `message`, so the person has looked at it: its D-38 correction
+    /// mark goes (#334). Whether one went, so the caller knows the list has a row to redraw.
+    pub fn corrected_seen(&mut self, message: LocalId) -> bool {
+        self.accounts
+            .values_mut()
+            .any(|account| account.corrected.remove(&message))
+    }
 }
 
 /// The unread state a pending intent asserts, where one does.

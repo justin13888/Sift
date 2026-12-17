@@ -133,16 +133,25 @@ pub unsafe extern "C" fn sift_reader_attention(
         };
         // SAFETY: the caller's obligation.
         let layer = (unsafe { layer(app) }).ok_or(())?;
-        {
+        let seen = {
             let mut session = layer.session.lock().map_err(|_| ())?;
-            session.app_mut().reader_attention(
-                sift_foundation::identity::LocalId::from_u128(message.to_u128()),
-                signal,
-            );
-        }
+            let message = sift_foundation::identity::LocalId::from_u128(message.to_u128());
+            session.app_mut().reader_attention(message, signal);
+            // D-38 (#334): a rendered message has been looked at, so its correction mark goes.
+            matches!(signal, Signal::Rendered) && session.app_mut().corrected_seen(message)
+        };
         // After the session is let go of: the timer reads the wheel through it.
         if matches!(signal, Signal::Rendered | Signal::Focused) {
             crate::layer::hasten_timer(layer);
+        }
+        // The row that lost its mark is redrawn on the next hop, not at the next sync.
+        if seen {
+            crate::layer::post(
+                layer,
+                Task::Deliver {
+                    layer: app as usize,
+                },
+            );
         }
         Ok(())
     })

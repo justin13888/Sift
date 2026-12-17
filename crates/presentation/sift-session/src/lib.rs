@@ -269,6 +269,9 @@ impl Session {
                     c ^= u64::from(r.has_attachments) << 3;
                     c ^= (r.pending.len() as u64) << 4;
                     c ^= u64::from(r.thread_count) << 8;
+                    // Above the thread count's 32 bits: a correction mark coming or going is
+                    // an update to the row (#334).
+                    c ^= u64::from(r.corrected) << 40;
                     c
                 },
             );

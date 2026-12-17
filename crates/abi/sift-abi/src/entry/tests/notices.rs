@@ -83,6 +83,30 @@ fn a_refusal_the_panels_flush_met_reaches_the_shell_as_a_notice() {
         *heard.lock().expect("heard"),
         vec![(account.as_u128(), "archive".to_owned(), 2)]
     );
+
+    // #334: both rows the refusal put back cross the boundary marked, and the one the reader
+    // rendered loses its mark while the other keeps it.
+    let marked = || -> Vec<u128> {
+        let mut session = layer.session.lock().expect("session");
+        let open = session.app_mut().account(name).expect("open");
+        sift_app::rows::message_rows(open, 100)
+            .expect("rows")
+            .iter()
+            .map(super::super::worker::row_of)
+            .filter(|row| row.corrected != 0)
+            .map(|row| row.id.to_u128())
+            .collect()
+    };
+    let mut expected: Vec<u128> = selected.iter().map(|id| id.to_u128()).collect();
+    let mut found = marked();
+    expected.sort_unstable();
+    found.sort_unstable();
+    assert_eq!(found, expected);
+    assert_eq!(
+        unsafe { sift_reader_attention(app, selected[0], SIFT_ATTENTION_RENDERED) },
+        SiftStatus::Ok
+    );
+    assert_eq!(marked(), vec![selected[1].to_u128()]);
     let _ = unsafe { sift_shutdown(app) };
 }
 

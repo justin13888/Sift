@@ -7,7 +7,7 @@ use sift_mutations::queue::Queue;
 use sift_provider::capability::Capabilities;
 use sift_provider::erased::ErasedAdapter;
 use sift_store::account::Account;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// What an account registered as a real mailbox was recorded as **before its kind was**.
 ///
@@ -322,6 +322,16 @@ pub struct OpenAccount {
     /// recognises. A shell would read this from the store; keeping it here keeps the
     /// harness's own printing out of the store's query paths.
     pub subjects: BTreeMap<LocalId, String>,
+    /// D-38's corrected rows: the messages a provider refused one of Sift's own writes to, put
+    /// back where the server has them and not yet looked at (#334).
+    ///
+    /// What [`MessageRow::corrected`](crate::rows::MessageRow::corrected) reads, so the list can
+    /// mark such a row by a means reduced motion does not suppress. A mark goes when the reader
+    /// has rendered the message ([`App::corrected_seen`]). Not persisted: a launch shows the
+    /// list as the server has it, with nothing to reconcile. Bounded by the account's own
+    /// messages, since each entry is one of them and a refusal of the same message again adds
+    /// nothing.
+    pub corrected: BTreeSet<LocalId>,
 }
 
 impl OpenAccount {
