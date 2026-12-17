@@ -382,8 +382,8 @@ pub const SIFT_SETTING_TEXT: u32 = 2;
 pub struct SiftSetting<'a> {
     /// Stable, and never renumbered.
     pub key: SiftStr<'a>,
-    /// Which requirement or decision owns it, so a settings screen can say *why* a thing is
-    /// there and a reviewer can find the argument rather than the value.
+    /// Which requirement or decision owns it, so a reviewer can find the argument rather than
+    /// the value. For the specification only: D-101 keeps identifiers out of the settings window.
     pub owner: SiftStr<'a>,
     /// The shipped default, for flags. Empty for the other kinds, whose defaults are numbers
     /// and lists a screen shows differently anyway.

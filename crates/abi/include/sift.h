@@ -1395,8 +1395,8 @@ typedef struct {
    */
   SiftStr key;
   /**
-   * Which requirement or decision owns it, so a settings screen can say *why* a thing is
-   * there and a reviewer can find the argument rather than the value.
+   * Which requirement or decision owns it, so a reviewer can find the argument rather than
+   * the value. For the specification only: D-101 keeps identifiers out of the settings window.
    */
   SiftStr owner;
   /**
