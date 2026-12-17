@@ -17,3 +17,5 @@ cjk-japanese.html | cjk | constructed
 cjk-chinese-korean.html | cjk | constructed
 rtl-hebrew-arabic.html | rtl | constructed
 plain-text.txt | plain-text | constructed
+no-background-unstyled.html | mailing-list | constructed
+styled-text-no-background.html | transactional | constructed

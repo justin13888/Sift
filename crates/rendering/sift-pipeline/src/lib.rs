@@ -34,6 +34,10 @@
 //! user already meets on malformed mail. Nothing here truncates — `docs/limits.md` gives the
 //! reason, and it is the reason I8 exists.
 
+mod canvas;
+
+pub use canvas::Canvas;
+
 use sift_block::engine::{Authority, Decision};
 use sift_block::origin::Origin;
 use sift_broker::broker::{Broker, Position};
@@ -108,6 +112,9 @@ pub struct Rendered {
     pub stages: Vec<&'static str>,
     /// Whether the dark transform ran, and why not where it did not.
     pub transform: TransformOutcome,
+    /// The page the body is painted on. Light unless the transform ran and the contrast rule
+    /// let it go dark.
+    pub canvas: Canvas,
     /// The text a reader sees, read from the **sanitized** tree — what D-81 indexes at first
     /// fetch. Never the markup: indexing that would index class names, styles and tracking
     /// addresses a sender chose, and match queries about words nobody was shown.
@@ -125,12 +132,19 @@ pub enum TransformOutcome {
     /// half-transformed, which is the same rule the parse limits follow: a document
     /// transformed to the point the cap fell is one whose appearance the sender chose.
     CssRefused,
+    /// The transform ran, every pair it produced is legible on the ground it sits on, and
+    /// the page went dark.
     Ran {
         /// How many declarations the transform replaced.
         overrides: usize,
-        /// Pairs whose contrast could not be repaired. **Surfaced rather than silently
-        /// shipped** — NFR-47 gates on 95% of a corpus, and a transform that quietly gave up
-        /// would make that gate unmeasurable.
+    },
+    /// The transform ran and the contrast rule withheld it: a foreground it produced could
+    /// not be made legible on its own ground or the dark canvas, so the light original is
+    /// shown instead. **Surfaced rather than silently shipped** — NFR-47 gates on 95% of a
+    /// corpus and counts this as a failure, and a transform that quietly gave up would make
+    /// that gate unmeasurable.
+    Withheld {
+        /// Foregrounds whose contrast could not be repaired.
         unrepaired: usize,
     },
 }
@@ -232,14 +246,16 @@ pub fn render(selected: &Selected, context: &mut Context<'_>) -> Result<Rendered
     // over the *sanitized* document rather than the sender's — the cascade resolves against
     // what will actually be rendered.
     let document = sift_sanitize::document::read(&sanitized.html);
-    let (transform, overrides) =
+    let (transform, overrides, canvas) =
         dark_transform(&document, context.dark, context.increased_contrast);
     stages.push("transform");
 
-    // ---- 7. Render. The overrides are appended as a last stylesheet rather than written
-    // into the elements: an author-origin declaration Sift added would be indistinguishable
-    // from one the sender wrote, and FR-33 could not then show what the transform did.
-    let mut html = sanitized.html;
+    // ---- 7. Render. The canvas goes first, so a sender's own page background comes later
+    // and wins. The overrides are appended as a last stylesheet rather than written into the
+    // elements: an author-origin declaration Sift added would be indistinguishable from one
+    // the sender wrote, and FR-33 could not then show what the transform did.
+    let mut html = canvas.stylesheet();
+    html.push_str(&sanitized.html);
     if !overrides.is_empty() {
         html.push_str(&overrides);
     }
@@ -254,6 +270,7 @@ pub fn render(selected: &Selected, context: &mut Context<'_>) -> Result<Rendered
         removals: sanitized.removals,
         stages,
         transform,
+        canvas,
         text: document.searchable_text,
     })
 }
@@ -271,21 +288,31 @@ fn decide(authority: Option<&Authority>, url: &str, source_domain: &str) -> Deci
     }
 }
 
-/// D-27's steps 2 through 5, over the document that will be rendered.
+/// D-27's steps 2 through 5, over the document that will be rendered, and the canvas they
+/// leave it on.
 ///
 /// The seven steps are the decision's, and the ones that live here are the composition:
 /// **honour the sender first and stop** (step 2), build the colour graph from a resolved
 /// cascade rather than from the declarations an element wrote (step 3, and the reason a
 /// cascade was needed at all — `color` is inherited), transform in a perceptual space
 /// (step 4) and repair contrast (step 5, "the step separating usable from
-/// technically-inverted").
+/// technically-inverted") — against the ground each foreground actually sits on, the canvas
+/// included, which is the contrast rule [`canvas`] owns.
 fn dark_transform(
     document: &sift_sanitize::document::Document,
     enabled: bool,
     increased_contrast: bool,
-) -> (TransformOutcome, String) {
+) -> (TransformOutcome, String, Canvas) {
     if !enabled {
-        return (TransformOutcome::NotRequested, String::new());
+        // The system's page for a sender who declared their own dark mode whether or not the
+        // reader asked for dark: the view evaluates their scheme query against the system
+        // either way, and their dark rules expect a dark page under them.
+        let canvas = if sift_sanitize::transform_input_declares_dark_mode_in(&document.stylesheet) {
+            Canvas::System
+        } else {
+            Canvas::Light
+        };
+        return (TransformOutcome::NotRequested, String::new(), canvas);
     }
     // Q-15's assumption: the body view is pinned to a fixed layout width, so the resolved
     // cascade does not depend on a viewport the transform cannot see. It is also D-50's
@@ -295,10 +322,14 @@ fn dark_transform(
     // declaration that did not survive would leave the message untransformed for a reason
     // nothing in it explains.
     if sift_sanitize::transform_input_declares_dark_mode_in(&document.stylesheet) {
-        return (TransformOutcome::SenderDeclaredTheirOwn, String::new());
+        return (
+            TransformOutcome::SenderDeclaredTheirOwn,
+            String::new(),
+            Canvas::System,
+        );
     }
     let Ok(sheet) = sift_css::cascade::Stylesheet::parse(&document.stylesheet, viewport) else {
-        return (TransformOutcome::CssRefused, String::new());
+        return (TransformOutcome::CssRefused, String::new(), Canvas::Light);
     };
     let elements: Vec<CascadeElement> = document
         .elements
@@ -313,20 +344,38 @@ fn dark_transform(
     let computed = sift_css::cascade::resolve(&sheet, &inline, &elements, viewport);
 
     match sift_css::transform::run(&document.stylesheet, true, increased_contrast, &computed) {
-        Err(sift_css::transform::Skipped::SenderDeclaredDarkMode) => {
-            (TransformOutcome::SenderDeclaredTheirOwn, String::new())
-        }
+        Err(sift_css::transform::Skipped::SenderDeclaredDarkMode) => (
+            TransformOutcome::SenderDeclaredTheirOwn,
+            String::new(),
+            Canvas::System,
+        ),
         Err(sift_css::transform::Skipped::NotEnabled) => {
-            (TransformOutcome::NotRequested, String::new())
+            (TransformOutcome::NotRequested, String::new(), Canvas::Light)
         }
         Ok(transformed) => {
-            let css = as_stylesheet(&transformed.overrides, &document.elements);
+            let threshold = sift_css::colour::contrast_threshold(increased_contrast);
+            let adapted = canvas::adapt(
+                &document.elements,
+                &computed,
+                transformed.overrides,
+                threshold,
+            );
+            if adapted.unrepaired > 0 {
+                return (
+                    TransformOutcome::Withheld {
+                        unrepaired: adapted.unrepaired,
+                    },
+                    String::new(),
+                    Canvas::Light,
+                );
+            }
+            let css = as_stylesheet(&adapted.overrides, &document.elements);
             (
                 TransformOutcome::Ran {
-                    overrides: transformed.overrides.len(),
-                    unrepaired: transformed.unrepaired.len(),
+                    overrides: adapted.overrides.len(),
                 },
                 css,
+                adapted.canvas,
             )
         }
     }
@@ -727,7 +776,7 @@ Content-Type: text/html\r\n\
         .unwrap();
         for out in [&ordinary, &raised] {
             assert!(
-                matches!(out.transform, TransformOutcome::Ran { unrepaired: 0, .. }),
+                matches!(out.transform, TransformOutcome::Ran { .. }),
                 "{:?}",
                 out.transform
             );

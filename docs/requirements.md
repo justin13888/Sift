@@ -49,7 +49,7 @@ two homes and one of them would go stale.
 | FR-28 | Synthetic first-party origin derived from authenticated sender identity | [rendering/sender-origin](rendering/sender-origin.md) |
 | FR-29 | Tracking-pixel heuristics independent of filter-list coverage, reasons logged | [rendering/content-blocking](rendering/content-blocking.md) |
 | FR-30 | Link unwrapping with punycode-decoded, bidi-stripped display | [rendering/link-handling](rendering/link-handling.md) |
-| FR-31 | Opt-in, default-off dark transform with per-message and per-sender control | [rendering/dark-mode](rendering/dark-mode.md) |
+| FR-31 | Opt-in, default-off dark transform with per-message and per-sender control; an untransformed body with no background of its own on a light page, and a dark page only where every transformed foreground stays legible | [rendering/dark-mode](rendering/dark-mode.md) |
 | FR-32 | Sender-declared dark mode honoured in preference to the transform | [rendering/dark-mode](rendering/dark-mode.md) |
 | FR-33 | Per-message debug view exposing the full pipeline | [runtime/observability](runtime/observability.md) |
 | FR-34 | Runtime debug panel: memory, caches, wakeups, sync state, queue, network | [runtime/observability](runtime/observability.md) |

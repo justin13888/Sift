@@ -6,12 +6,15 @@
 //! this gate measures the same set NFR-26 and NFR-40 do rather than a set chosen for it. Each
 //! message goes through the shipped pipeline with the transform on — once at the ordinary
 //! threshold, once with the system's increased-contrast preference set — and meets the gate
-//! when the transform ran and left no text-on-background pair unrepaired.
+//! when the transform ran and left no text-on-background pair unrepaired, the pairs on the
+//! dark canvas included.
 //!
 //! What counts, and why:
 //!
-//! - **Ran, nothing unrepaired** — meets it.
-//! - **Ran, something unrepaired** — fails it, and is what the debug view surfaces.
+//! - **Ran** — meets it: the contrast rule let the page go dark, which it does only when
+//!   nothing is left unrepaired.
+//! - **Withheld** — fails it, and is what the debug view surfaces. The contrast rule found a
+//!   pair it could not repair and showed the light original instead.
 //! - **The sender declared their own dark mode** — outside the denominator. FR-32 honours the
 //!   sender first and the transform produces no output to measure; counting it either way
 //!   would score Sift on the sender's palette.
@@ -93,7 +96,7 @@ fn measure(increased_contrast: bool) -> (usize, usize, Vec<String>) {
         });
         match rendered.transform {
             TransformOutcome::SenderDeclaredTheirOwn => {}
-            TransformOutcome::Ran { unrepaired: 0, .. } => {
+            TransformOutcome::Ran { .. } => {
                 measured += 1;
                 met += 1;
             }
