@@ -204,6 +204,11 @@ pub enum State {
     /// Retried past L-17 without success. Terminal until the user acts.
     Expired,
     /// Applied, compensated, or reconciled away. The row is removed.
+    ///
+    /// An intent the provider **applied** leaves the queue still overlaying its message, held
+    /// in [`Queue::confirming`](crate::queue::Queue::confirming) until a delta walked after it
+    /// has written the base (#329). Settled is still the right state for it: nothing will
+    /// issue it again, and nothing about it can still fail.
     Settled,
 }
 
