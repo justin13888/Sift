@@ -12,13 +12,29 @@ fn stale(hand: &Hand) -> (App, sift_foundation::identity::AccountId) {
 
 /// [`stale`], holding `messages` messages.
 fn stale_holding(hand: &Hand, messages: usize) -> (App, sift_foundation::identity::AccountId) {
+    let (app, id, _) = stale_naming(hand, messages);
+    (app, id)
+}
+
+/// [`stale_holding`], and the first of its messages.
+fn stale_naming(
+    hand: &Hand,
+    messages: usize,
+) -> (
+    App,
+    sift_foundation::identity::AccountId,
+    sift_foundation::identity::LocalId,
+) {
     let mut app = App::with_clock(Box::new(hand.clone()));
     app.add_account("work", "rich").unwrap();
     let account = app.account("work").unwrap();
     let id = account.id;
     let store = &account.store.store;
+    let mut first = None;
     for _ in 0..messages {
-        let message = account.ids.next().to_bytes().to_vec();
+        let local = account.ids.next();
+        first.get_or_insert(local);
+        let message = local.to_bytes().to_vec();
         store
             .execute(
                 "INSERT INTO message (id, fallback_digest, digest_rule_version,
@@ -38,7 +54,7 @@ fn stale_holding(hand: &Hand, messages: usize) -> (App, sift_foundation::identit
     store
         .execute("UPDATE text_index SET tokenizer_version = 0", [])
         .unwrap();
-    (app, id)
+    (app, id, first.expect("at least one message"))
 }
 
 /// A hold that, after each of its steps — where a shell action waiting on the lock would get
@@ -87,6 +103,57 @@ fn a_rebuild_lets_go_of_the_application_between_its_steps_and_says_so_until_the_
         messages,
         "the rebuilt index lost messages"
     );
+}
+
+/// A hold that, each time a body request is answered, asks how many accounts a search would
+/// say are rebuilding — so an answer made between the rebuild's steps is told from one made
+/// after its swap.
+struct Reading {
+    app: App,
+    answered_while: Vec<usize>,
+}
+
+impl Locked for Reading {
+    fn with<R>(&mut self, step: impl FnOnce(&mut App) -> R) -> Option<R> {
+        Some(step(&mut self.app))
+    }
+
+    fn answered(&mut self) {
+        let report = self.app.search("cafe", None, 10).unwrap();
+        self.answered_while.push(report.rebuilding_accounts);
+    }
+}
+
+#[test]
+fn a_body_waiting_when_a_rebuild_begins_is_answered_between_its_steps() {
+    // #339: a reader is not kept waiting for the whole rebuild — a request queued before it
+    // starts is served between two of its steps, before the swap.
+    let hand = Hand::default();
+    let messages = 2 * sift_store::text::REBUILD_STEP + 1;
+    let (mut app, id, message) = stale_naming(&hand, messages);
+    assert!(
+        app.request_body(crate::body::Request {
+            ticket: 9,
+            message,
+            kind: crate::body::Kind::Source,
+        }),
+        "the request was not queued for a provider"
+    );
+    let mut lock = Reading {
+        app,
+        answered_while: Vec::new(),
+    };
+    let mut report = TickReport::default();
+    App::perform_held(&mut lock, &Due::Reindex(id), &mut report);
+    assert_eq!(report.reindexed, vec!["work".to_owned()]);
+    assert!(report.failures.is_empty(), "{:?}", report.failures);
+
+    // Answered once, while search still said the index was being rebuilt.
+    assert_eq!(lock.answered_while, vec![1]);
+    assert!(!lock.app.bodies_pending());
+    let answered = lock.app.take_answered();
+    assert_eq!(answered.len(), 1);
+    assert_eq!(answered[0].ticket, 9);
 }
 
 fn says_rebuilding(report: &crate::search::Report) -> bool {
