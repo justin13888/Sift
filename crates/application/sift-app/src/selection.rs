@@ -135,6 +135,9 @@ impl App {
         let sequence = account
             .queue
             .enqueue(intent_id, message, intent.clone(), now);
+        // D-38 (#334): acting on a corrected row is looking at it, and a mark left standing
+        // would outlive a later change that succeeds, wherever the row then lands.
+        account.corrected.remove(&message);
         account
             .store
             .journal

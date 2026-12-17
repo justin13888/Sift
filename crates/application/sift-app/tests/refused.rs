@@ -225,6 +225,22 @@ fn a_write_the_wheels_flush_had_refused_raises_the_reconciliation_notice() {
     assert!(app.corrected_seen(message), "the mark was there to go");
     assert!(marked(&mut app).is_empty());
     assert!(!app.corrected_seen(message), "a second look clears nothing");
+
+    // Acting on a corrected row clears its mark too, so it cannot outlive a later change.
+    let mut report = sift_app::TickReport::default();
+    app.account("mail")
+        .expect("open")
+        .queue
+        .enqueue(2, message, Intent::Archive, 0);
+    app.perform(&sift_app::Due::Flush(id), &mut report);
+    assert_eq!(
+        marked(&mut app),
+        vec![message],
+        "refused again, marked again"
+    );
+    app.enqueue_intent("mail", message, &Intent::Flag, 3, 0)
+        .expect("flagged");
+    assert!(marked(&mut app).is_empty());
 }
 
 /// The panel's flush carries the same notice, and a flush that applied everything carries none.
