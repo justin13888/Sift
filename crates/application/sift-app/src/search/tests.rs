@@ -679,3 +679,4 @@ mod memory;
 mod paging;
 mod reconcile;
 mod server;
+mod walk;

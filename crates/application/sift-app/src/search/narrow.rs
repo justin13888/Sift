@@ -1,0 +1,101 @@
+//! The candidates a structured operator names from an index of its own (#340).
+//!
+//! `is:unread`, `in:` and a folder scope each have an index that lists their messages without
+//! reading one: the unread messages' partial index, and the location table's folder index.
+//! Where one of them names few messages, the search walks D-55's order index for those and no
+//! others, rather than reading a message row per step to ask each one — which, for a rare
+//! combination such as the unread mail of a small folder, meant reading the whole mailbox to
+//! fill a page. Where it names many, it is no help: a common predicate is met early by the
+//! plain walk, so the set is not built at all.
+
+use std::collections::{BTreeSet, HashSet};
+
+use rusqlite::Connection;
+use sift_foundation::identity::LocalId;
+
+/// A source naming more messages than this is too common to be worth listing: the plain walk
+/// meets its rows early. Where the two cost the same depends on the mailbox; this is where
+/// they met at the scale corpus's largest account on the development machine, not the
+/// reference environment (#69) — a hypothesis like every other figure.
+const SELECTIVE: usize = 20_000;
+
+/// Messages, by their identity's bytes.
+pub(super) type Ids = HashSet<[u8; 16]>;
+
+/// What [`narrowed`] found: the messages every selective source names, or `None` where none
+/// is selective — and, per source, whether it was one of them.
+pub(super) struct Narrowed {
+    pub set: Option<Ids>,
+    pub applied: Vec<bool>,
+}
+
+/// An index that lists the messages one operator names.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum Source {
+    /// The unread messages (`is:unread`) — and every message the overlay names, whose read
+    /// state is the user's rather than the store's (D-51).
+    Unread,
+    /// The messages in any of these folders (`in:`, or FR-20's folder scope).
+    Folders(Vec<i64>),
+}
+
+/// The messages every selective source names — [`Narrowed`].
+///
+/// # Errors
+/// The store refused.
+pub(super) fn narrowed(
+    store: &Connection,
+    sources: &[Source],
+    pending: &BTreeSet<LocalId>,
+) -> Result<Narrowed, String> {
+    let mut set: Option<Ids> = None;
+    let mut applied = vec![false; sources.len()];
+    for (source, applied) in sources.iter().zip(&mut applied) {
+        let Some(mut listed) = list(store, source)? else {
+            continue;
+        };
+        *applied = true;
+        if *source == Source::Unread {
+            listed.extend(pending.iter().map(|id| id.to_bytes()));
+        }
+        set = Some(match set {
+            None => listed,
+            Some(so_far) => so_far.intersection(&listed).copied().collect(),
+        });
+    }
+    Ok(Narrowed { set, applied })
+}
+
+/// What `source` names, or `None` where it names more than [`SELECTIVE`].
+fn list(store: &Connection, source: &Source) -> Result<Option<Ids>, String> {
+    // The unread condition is spelled exactly as the partial index states it, which is what
+    // lets the planner use it.
+    let sql = match source {
+        Source::Unread => "SELECT id FROM message WHERE (flags & 1) = 0 LIMIT ?1".to_owned(),
+        // D-83's identities, integers of ours, so literals rather than parameters.
+        Source::Folders(folders) => format!(
+            "SELECT message_id FROM message_location WHERE folder_id IN ({}) LIMIT ?1",
+            folders
+                .iter()
+                .map(i64::to_string)
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
+    };
+    let mut stmt = store.prepare_cached(&sql).map_err(|e| e.to_string())?;
+    let mut rows = stmt
+        .query([i64::try_from(SELECTIVE + 1).unwrap_or(i64::MAX)])
+        .map_err(|e| e.to_string())?;
+    let mut ids = HashSet::new();
+    while let Some(row) = rows.next().map_err(|e| e.to_string())? {
+        let key: Vec<u8> = row.get(0).map_err(|e| e.to_string())?;
+        let id: [u8; 16] = key
+            .try_into()
+            .map_err(|_| "identity is not 16 bytes".to_owned())?;
+        ids.insert(id);
+        if ids.len() > SELECTIVE {
+            return Ok(None);
+        }
+    }
+    Ok(Some(ids))
+}
