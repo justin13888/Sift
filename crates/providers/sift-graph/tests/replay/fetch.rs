@@ -53,6 +53,41 @@ fn a_batch_answered_out_of_order_still_lands_on_the_right_messages() {
 }
 
 #[test]
+fn attachment_presence_comes_with_the_envelope_and_only_a_yes_is_taken() {
+    let mut r = Replay::new();
+    r.on("POST", BATCH, ENVELOPES_1);
+    let g = graph(r);
+    let envelopes = g.fetch_envelopes(&[id("AAMk-m1"), id("AAMk-m2")]).unwrap();
+    for (_, url, _) in &batches_sent(&g)[0] {
+        let fields = sift_graph::schema::selected(url);
+        assert!(
+            fields.iter().any(|f| f == "hasAttachments"),
+            "an envelope fetch did not ask for attachment presence: {url}"
+        );
+    }
+    let m2 = envelopes.iter().find(|e| e.id == id("AAMk-m2")).unwrap();
+    assert_eq!(m2.attachments, Some(true));
+    // The published `false` leaves inline attachments out, so it would overwrite what an open
+    // recorded from the whole structure. It is not taken as an answer.
+    let m1 = envelopes.iter().find(|e| e.id == id("AAMk-m1")).unwrap();
+    assert_eq!(m1.attachments, None);
+    assert!(sift_graph::capabilities().records_attachments_at_ingest());
+}
+
+#[test]
+fn an_answer_that_leaves_attachment_presence_out_has_said_nothing() {
+    let mut r = Replay::new();
+    r.on(
+        "POST",
+        BATCH,
+        &batch_answer(&[(0, 200, serde_json::json!({"id":"AAMk-m1","subject":"s"}))]),
+    );
+    let g = graph(r);
+    let envelopes = g.fetch_envelopes(&[id("AAMk-m1")]).unwrap();
+    assert_eq!(envelopes[0].attachments, None);
+}
+
+#[test]
 fn a_message_that_vanished_between_the_delta_and_the_fetch_is_skipped_not_fatal() {
     let mut r = Replay::new();
     r.on(

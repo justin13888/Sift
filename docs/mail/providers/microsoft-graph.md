@@ -24,7 +24,7 @@ Consumer and organizational accounts share one code path.
 | Maximum mutation batch size | **20 — published.** Mutations travel as the same JSON batch, under the same cap |
 | Snippet source | provider-supplied |
 | Authentication verdict | **per message** — see *Authentication verdict* below |
-| Attachment presence | with the body — the envelope selection does not yet ask for it |
+| Attachment presence | with the envelope — the message resource's own attachment-presence property, asked beside the rest of the envelope. It is taken **only where it says yes**: the published property leaves inline attachments out, while an open counts every part that is not body content, so a *no* is not an answer, and an opened message keeps what its open recorded rather than flipping on each sync. An unopened message whose only attachments are inline reads as having none |
 
 ## Delta
 

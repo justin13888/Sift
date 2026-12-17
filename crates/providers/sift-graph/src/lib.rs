@@ -95,8 +95,9 @@ pub fn capabilities() -> Capabilities {
         request_budget: Magnitude::Unknown,
         snippet_source: SnippetSource::ProviderSupplied,
         authentication_verdict: AuthenticationVerdict::PerMessage,
-        // The envelope select does not ask for it, so presence is known from an open alone.
-        attachment_presence: AttachmentPresence::WithBody,
+        // FR-20: the envelope select asks `hasAttachments`, so ingest records presence for
+        // every message. It reports only a yes — see `wire::message`'s reading of it.
+        attachment_presence: AttachmentPresence::WithEnvelope,
         unrecognised: Vec::new(),
     }
 }

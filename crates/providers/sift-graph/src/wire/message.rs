@@ -61,9 +61,7 @@ pub fn parse_envelope(value: &serde_json::Value) -> Result<Envelope, Refusal> {
         // The published resource carries no size. Zero is "not stated", which is what the
         // interface's advisory field allows; L-13 bounds the transfer regardless.
         size_estimate: 0,
-        // The envelope select does not ask, so the account declares presence known only from
-        // an opened body.
-        attachments: None,
+        attachments: attachment_presence(value),
         // FR-28: read where the resource carries the header block. `ENVELOPE_SELECT` leaves it
         // behind for cost, so an envelope fetch did not ask — which is not a server reporting
         // nothing, and leaves the verdict the open path read (`Adapter::authentication`) where
@@ -74,6 +72,23 @@ pub fn parse_envelope(value: &serde_json::Value) -> Result<Envelope, Refusal> {
             AuthenticationReport::Unasked
         },
     })
+}
+
+/// FR-20: what the resource's `hasAttachments` says about attachment presence — **only where
+/// it says yes**.
+///
+/// The published property leaves inline attachments out, so `false` means "nothing but body
+/// content, or nothing but inline parts", while an open records every part that is not body
+/// content, inline images included. Taking `false` as an answer would let the next envelope
+/// that names an opened message overwrite what its open recorded, and the row would flip
+/// between the two on every sync. So `true` is said and `false` is not: an unopened message
+/// keeps the column's default, which is what `false` would have written, and an opened one
+/// keeps what its open recorded. A property the answer left out says nothing either.
+fn attachment_presence(value: &serde_json::Value) -> Option<bool> {
+    value
+        .get("hasAttachments")
+        .and_then(serde_json::Value::as_bool)
+        .filter(|has| *has)
 }
 
 /// FR-28: the verdict Exchange Online wrote, out of a message resource carrying
