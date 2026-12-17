@@ -346,6 +346,12 @@ impl App {
             {
                 account.queue.retire_confirmed();
             }
+            // D-38 (#334): a corrected message the walk removed has no row left to mark.
+            // Whatever the outcome, because a walk that failed part-way has still removed
+            // what it removed.
+            if let Some(account) = app.by_id(id) {
+                account.prune_corrected();
+            }
             // D-102, after the store step: the walk may have moved mail into Archive or Trash
             // or out of every folder, so the retired marks are recomputed and the body cache
             // is brought back under NFR-14's budget in one batch. Whatever the walk's outcome,

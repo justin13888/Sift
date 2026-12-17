@@ -409,6 +409,31 @@ impl crate::App {
     }
 }
 
+impl OpenAccount {
+    /// Drop the D-38 correction marks of messages the store no longer holds (#334).
+    ///
+    /// A refused message the server later expunged — WRITE-4's delete-forever — is never
+    /// rendered or acted on again, so neither [`crate::App::corrected_seen`] nor an enqueued
+    /// intent would ever clear its mark. Run after a sync walk, which is what removes rows. A
+    /// store that cannot be read keeps the mark: a row shown marked is the safe side.
+    pub(crate) fn prune_corrected(&mut self) {
+        if self.corrected.is_empty() {
+            return;
+        }
+        let store = &self.store.store;
+        self.corrected.retain(|id| {
+            !matches!(
+                store.query_row(
+                    "SELECT 1 FROM message WHERE id = ?1",
+                    rusqlite::params![id.to_bytes().to_vec()],
+                    |_| Ok(()),
+                ),
+                Err(rusqlite::Error::QueryReturnedNoRows)
+            )
+        });
+    }
+}
+
 /// The unread state a pending intent asserts, where one does.
 ///
 /// The **last** such intent wins, because that is the order they will reach the server in and
