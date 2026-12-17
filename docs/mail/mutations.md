@@ -408,6 +408,20 @@ moved, which FR-18 forbids; assuming sent drops a mutation the user watched succ
 [data model](../storage/data-model.md) says the queue exists to prevent. Reconciling is the only state
 that assumes neither.
 
+**How each state is left while the process runs (#335).** No answer leaves an intent Issued: an
+unanswered request moves to Reconciling; a failure the provider calls permanent settles every intent of
+the batch as refused, with D-38's notice; and any other answered failure — a throttle, a transient
+fault, a refused credential — returns the batch to Pending, because the server answered and processed
+none of it. **Reconciling resolves once a sync of the account has completed after the request went
+out:** the walk has read current server state, including any identifier a move changed, and the intent
+returns to Pending to be issued again. Re-issuing is how server state is confirmed rather than a blind
+replay, because every operation an adapter sends sets a value — applying one that already took is a
+no-op. Each outcome is written to the journal in the same step as the settle: an intent the provider
+applied or refused leaves it, and one it still holds carries its new state, so a restart reconciles only
+what was genuinely in flight. Journals written before this was so held every write ever issued as
+Issued; the upgrade drops those rows rather than reconcile the account's whole history, at the cost of
+the one a crash may have left in flight.
+
 **Every intent carries an identifier the client assigned**, which is what makes D-38 implementable: that
 decision's own cost line is *"correlating a server-side state to the intent that failed is the work"*,
 and a queue with no correlation key leaves it to be inferred from message and operation, which is
@@ -435,7 +449,10 @@ for conflicts.
 be issued concurrently and batched; intents against one message are issued **strictly in sequence**, and
 a batch MUST NOT contain two intents for the same message. That is the rule above about order, expressed
 as a constraint on the batcher rather than left for it to discover — which is what that section asks for
-when it says batching must be built around the ordering rule rather than meet it by accident.
+when it says batching must be built around the ordering rule rather than meet it by accident. The
+sequence reaches past one batch: **a message with an intent Issued or Reconciling contributes nothing to
+the next batch**, so a later intent — an undo's compensation, say — never goes out ahead of one whose
+outcome is not yet known.
 
 **A wheel fire's flush drains the queue in back-to-back batches.** Each batch is sized by the
 account's declared mutation batch size, and the next goes out as soon as the last is answered, inside

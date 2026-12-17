@@ -297,9 +297,19 @@ impl Queue {
     ///   are different outcomes.
     /// - **Intents against different messages are unordered**, which is exactly what makes
     ///   batching possible at all.
+    ///
+    /// The first rule reaches past the batch: a message with an intent `Issued` or
+    /// `Reconciling` contributes nothing, because its later intent would otherwise overtake one
+    /// whose outcome is not yet known (#335) — an undo's compensation sent before the archive
+    /// it compensates.
     #[must_use]
     pub fn next_batch(&self, limit: u32) -> Vec<&Queued> {
-        let mut seen = std::collections::BTreeSet::new();
+        let mut seen: std::collections::BTreeSet<LocalId> = self
+            .entries
+            .iter()
+            .filter(|q| matches!(q.state, State::Issued | State::Reconciling))
+            .map(|q| q.message)
+            .collect();
         let mut batch = Vec::new();
         let mut pending: Vec<&Queued> = self
             .entries
@@ -330,6 +340,25 @@ impl Queue {
                 q.state = State::Reconciling;
             }
         }
+    }
+
+    /// Resolve every `Reconciling` intent against the server state a completed sync has read:
+    /// back to `Pending`, so the next flush issues it again (D-85, #335).
+    ///
+    /// Called once a sync of the whole account has walked its delta after the intent went
+    /// unanswered, so the request is re-issued against current server state rather than
+    /// replayed blind: the walk has carried any identifier a move changed, and every operation
+    /// sets a value, so an intent that did apply is asked for again as a no-op. Returns how many
+    /// were resolved.
+    pub fn reconcile(&mut self) -> usize {
+        let mut resolved = 0;
+        for q in &mut self.entries {
+            if q.state == State::Reconciling {
+                q.state = State::Pending;
+                resolved += 1;
+            }
+        }
+        resolved
     }
 
     /// Expire anything past L-17, and retire its overlay.

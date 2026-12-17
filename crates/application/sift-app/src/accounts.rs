@@ -59,6 +59,9 @@ impl App {
 
             let mut queue = Queue::new();
             queue.restore(read_intents(&account.journal)?);
+            // D-85: what was `Issued` when the last run ended went out and was never answered,
+            // so it reconciles — after this run's first completed sync — rather than replaying.
+            queue.recover_after_restart();
 
             // What the account declared when it was last connected, or — for one added before
             // that was stored — the undeclared set, until its first reconnect replaces it.

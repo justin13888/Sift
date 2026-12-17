@@ -151,6 +151,35 @@ fn restart_moves_everything_in_flight_to_reconciling() {
 }
 
 #[test]
+fn a_later_intent_waits_behind_one_whose_outcome_is_not_known() {
+    // #335, D-85's ordering: an undo's compensation issued while the archive it compensates
+    // is still out would apply in whichever order the server chose.
+    for unresolved in [State::Issued, State::Reconciling] {
+        let mut q = Queue::new();
+        q.enqueue(1, msg(1), Intent::Archive, 0);
+        q.set_state(1, unresolved);
+        q.enqueue(2, msg(1), Intent::MoveTo { folder: 7 }, 0);
+        q.enqueue(3, msg(2), Intent::Flag, 0);
+        let ids: Vec<u128> = q.next_batch(10).iter().map(|q| q.id).collect();
+        assert_eq!(ids, vec![3], "{unresolved:?}: the later intent overtook it");
+    }
+}
+
+#[test]
+fn a_reconciled_intent_goes_out_again_ahead_of_what_followed_it() {
+    // D-85: `Reconciling` leaves to `Pending` once server state is established, and the
+    // per-message order then puts it first, so it is re-issued before the later intent is.
+    let mut q = Queue::new();
+    q.enqueue(1, msg(1), Intent::Archive, 0);
+    q.set_state(1, State::Reconciling);
+    q.enqueue(2, msg(1), Intent::MoveTo { folder: 7 }, 0);
+    assert!(q.next_batch(10).is_empty());
+    assert_eq!(q.reconcile(), 1);
+    assert_eq!(q.next_batch(10)[0].id, 1);
+    assert_eq!(q.reconcile(), 0, "nothing was left reconciling");
+}
+
+#[test]
 fn an_intent_expires_on_elapsed_time_rather_than_attempts() {
     // "An intent that failed twice in a week offline and one that failed two hundred
     // times in a minute are not the same situation."
