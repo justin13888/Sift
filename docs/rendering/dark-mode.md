@@ -20,6 +20,41 @@ and per-sender persistence.
 Default-off because the failure mode of transforming is worse than the failure mode of not transforming: a
 mangled brand header is a visible defect, while a light message in a dark window is merely unpleasant.
 
+**Amended: the untransformed body is a light message on a light page, not on the dark window.** As first
+written, "default-off" left a body's page to whatever the view sat on, and in a dark window that was the
+window. Most mail sets dark text and leaves the page to the client, so a sender's dark grey landed on a
+dark ground and the merely-unpleasant failure became an unreadable one. FR-31 now owns the page as well as
+the transform, under the rule below.
+
+### The canvas
+
+**A body that declares no background of its own is shown on a light page** — white ground, black ink,
+light scheme — whenever the transform did not run: not requested, or its styles refused. That is the page
+most mail was written for, so it is the sender's appearance shown faithfully rather than an adaptation.
+The page is stated by the pipeline's render stage, **ahead of** the sender's own styles and at no greater
+weight, so a sender who did declare a page background keeps it.
+
+Where the sender declared their own dark mode (FR-32), the page **follows the system's scheme** instead,
+whether or not the reader asked for dark: the body view evaluates the sender's scheme query against the
+system either way, their dark rules expect a dark page under them and their light rules a light one, and
+honouring them means giving each the page it was written for.
+
+**The page goes dark only where the reader asked for dark and the result stays legible — the contrast
+rule.** When the transform runs, the page becomes the transformed equivalent of the sender's own page
+(white, where they declared none), and every foreground the transform produced is checked against the
+ground it actually sits on: its own background, else its nearest ancestor's, else the page. Each is
+repaired as step 5 repairs a pair. **One foreground that cannot be repaired withholds the whole
+adaptation**, and the reader is shown the light original on the light page. It is the asymmetry above,
+applied one level up: a dark page with an unreadable line on it is a defect Sift made, and the light
+original is merely the message as sent. A withheld transform is surfaced, not silent, and counts against
+NFR-47.
+
+**Rejected: a dark page by default with the sender's text left alone.** It is the defect this amendment
+exists to remove. **Rejected: a dark page by default with the transform applied to every message.** It
+inverts FR-31's default without its opt-in, and FR-31's reason for that default stands. **Rejected:
+withholding only the illegible element.** A page half-transformed around one untransformed line is the
+mangled-header failure arriving in a smaller size.
+
 **FR-32.** Where a sender declares their own dark-mode rules, **honour them and do not transform**. A
 growing minority of senders do this correctly, and fighting them produces worse results than trusting them.
 
@@ -140,7 +175,9 @@ blocks.*
 
 **Metric.** The WCAG 2 contrast ratio between a text-bearing element's resolved foreground and
 background, after step 4 has transformed both and step 5 has repaired the foreground. A message **meets**
-the gate when the transform ran and left no such pair below the threshold. The share is taken over the
+the gate when the transform ran and left no such pair below the threshold — the background being the one
+the text sits on, the page's included, which is what [the canvas](#the-canvas)'s contrast rule checks; a
+message the rule withheld fails it. The share is taken over the
 messages the transform ran on: a message whose sender declared their own dark mode is outside it, because
 FR-32 stops the pass before it produces anything to measure, and counting it either way would score Sift
 on the sender's palette. A message whose styles were refused counts as a failure — the reader asked for
@@ -175,7 +212,10 @@ six, and all six met both thresholds. **That result discriminates nothing yet, a
 none of the six resolves an element carrying both a foreground and a background, so step 5 was presented
 with no pair to repair at either threshold. Elements keep no class names through sanitization, so
 stylesheet rules keyed on them match nothing, and the corpus's declared backgrounds sit on the one message that honours its own dark
-mode. The gate gains evidence as captured messages are admitted beside the constructed ones under
+mode. Two constructed messages were admitted later for [the canvas](#the-canvas) — one with no colours at
+all, one with dark text and no page background — and the transform met both thresholds on both; their
+pairs are text on the page, which the contrast rule now checks, so they are the first corpus pairs step 5
+is actually presented with. The gate gains evidence as captured messages are admitted beside the constructed ones under
 [D-115](../product/reference-environment.md); a failure then is resolved by repairing the transform, not
 by moving either threshold, and never in the run that failed.
 
