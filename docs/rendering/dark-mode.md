@@ -42,7 +42,9 @@ honouring them means giving each the page it was written for.
 **The page goes dark only where the reader asked for dark and the result stays legible — the contrast
 rule.** When the transform runs, the page becomes the transformed equivalent of the sender's own page
 (white, where they declared none), and every foreground the transform produced is checked against the
-ground it actually sits on: its own background, else its nearest ancestor's, else the page. Each is
+ground it actually sits on: its own background, else its nearest ancestor's, else the page. Text that
+sets no colour of its own is no exception: the colour it inherits — an ancestor's, or the page's — is
+checked against every background the transform rewrote beneath it, not only against the page. Each is
 repaired as step 5 repairs a pair. **One foreground that cannot be repaired withholds the whole
 adaptation**, and the reader is shown the light original on the light page. It is the asymmetry above,
 applied one level up: a dark page with an unreadable line on it is a defect Sift made, and the light

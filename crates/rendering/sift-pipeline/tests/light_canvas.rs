@@ -240,3 +240,87 @@ fn a_foreground_illegible_on_its_ancestors_ground_withholds_the_dark_page() {
         out.html
     );
 }
+
+/// The value the appended override stylesheet gives one property of one element handle.
+fn override_for<'a>(out: &'a Rendered, handle: &str, property: &str) -> Option<&'a str> {
+    let selector = format!("=\"{handle}\"]{{{property}:");
+    let at = out.html.find(&selector)? + selector.len();
+    out.html[at..].split(" !important").next()
+}
+
+#[test]
+fn text_that_inherits_its_colour_is_checked_on_the_ancestor_ground_the_transform_darkened() {
+    // The `<p>` sets no colour: it inherits the canvas's. Its ground is not the canvas but
+    // the `<div>`'s background as the transform rewrote it. Where the canvas's light ink on
+    // that ground falls short of the threshold, the pair is either repaired by a colour
+    // written on the `<div>` — which the `<p>` then inherits — or the adaptation is withheld
+    // and the reader gets the light original. Never a dark page with that pair on it
+    // reported as met. `#555555` is the reported case: it transforms to a mid grey nothing
+    // can be made legible on, so it withholds.
+    let (mut ran, mut withheld) = (0, 0);
+    for sender in [
+        "#555555", "#606060", "#6a6a6a", "#777777", "#888888", "#999999",
+    ] {
+        for increased_contrast in [false, true] {
+            check_inherited_pair(sender, increased_contrast, &mut ran, &mut withheld);
+        }
+    }
+    let out = rendered(
+        &html("<div style=\"background-color:#555555\"><p>x</p></div>"),
+        true,
+        false,
+    );
+    assert!(
+        matches!(out.transform, TransformOutcome::Withheld { .. }),
+        "the reported case: {:?}",
+        out.transform
+    );
+    assert!(ran > 0, "no ground exercised the repair");
+    assert!(withheld > 0, "no ground exercised the withhold");
+}
+
+fn check_inherited_pair(sender: &str, increased_contrast: bool, ran: &mut u32, withheld: &mut u32) {
+    let threshold = contrast_threshold(increased_contrast);
+    let body = format!("<div style=\"background-color:{sender}\"><p>x</p></div>");
+    let out = rendered(&html(&body), true, increased_contrast);
+    match out.transform {
+        TransformOutcome::Withheld { unrepaired } => {
+            *withheld += 1;
+            assert!(unrepaired > 0);
+            assert_eq!(out.canvas, Canvas::Light);
+        }
+        TransformOutcome::Ran { .. } => {
+            let Canvas::Dark { foreground, .. } = &out.canvas else {
+                panic!("{sender}: the transform ran on a light page");
+            };
+            let handle = out
+                .html
+                .split("<div ")
+                .nth(1)
+                .and_then(|rest| {
+                    rest.split(&format!("{}=\"", sift_sanitize::sanitize::ELEMENT_HANDLE))
+                        .nth(1)
+                })
+                .and_then(|rest| rest.split('"').next())
+                .expect("the div's handle");
+            let ground = override_for(&out, handle, "background-color")
+                .and_then(parse)
+                .expect("the transform darkened the div's background");
+            let written = override_for(&out, handle, "color");
+            let ink = parse(written.unwrap_or(foreground)).expect("an ink colour");
+            assert!(
+                contrast_ratio(ink, ground) >= threshold,
+                "{sender}: {ink:?} on {ground:?} is below {threshold}: {}",
+                out.html
+            );
+            // Counted as the repair only where the canvas's own ink fell short and a
+            // colour had to be written.
+            let canvas_ink = parse(foreground).expect("a canvas colour");
+            if contrast_ratio(canvas_ink, ground) < threshold {
+                assert!(written.is_some());
+                *ran += 1;
+            }
+        }
+        other => panic!("{sender}: {other:?}"),
+    }
+}

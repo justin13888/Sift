@@ -115,17 +115,35 @@ pub(crate) fn adapt(
         None => unrepaired += 1,
     }
 
+    // Document order, so an ancestor's foreground is final — repaired where it needed it —
+    // before any descendant inherits it.
     for index in 0..elements.len() {
-        // Only foregrounds the transform wrote. One it did not write is the canvas's own,
-        // inherited, and was checked above.
-        let Some(fg) = last(&overrides, index, "color") else {
-            continue;
+        // Two kinds of pair. A foreground the transform wrote sits on the nearest background
+        // at or above it. A foreground the element only inherits — an ancestor's override, or
+        // the canvas's — is checked where the ground under it changes: on an element whose
+        // own background the transform wrote. Below that, until another background or
+        // foreground is written, the pair is the same one and was checked there.
+        let (fg, ground) = match last(&overrides, index, "color") {
+            Some(fg) => (
+                fg,
+                nearest(elements, &overrides, Some(index), "background-color")
+                    .unwrap_or(background),
+            ),
+            None => match last(&overrides, index, "background-color") {
+                Some(own) => (
+                    nearest(elements, &overrides, parent(elements, index), "color")
+                        .unwrap_or(foreground),
+                    own,
+                ),
+                None => continue,
+            },
         };
-        let ground = ground(elements, &overrides, index).unwrap_or(background);
         if contrast_ratio(fg, ground) >= threshold {
             continue;
         }
         match repair_contrast(fg, ground, threshold) {
+            // Written on the element itself, so an inherited foreground repaired here is the
+            // one its descendants inherit in turn.
             Some(repaired) => {
                 overrides.retain(|o| !(o.element == index && o.property == "color"));
                 overrides.push(Override {
@@ -135,7 +153,8 @@ pub(crate) fn adapt(
                 });
             }
             // Counted only where the element is one stage 7 can address. A scaffolding
-            // element's foreground is the canvas's, and was counted above.
+            // element's foreground is the canvas's, and was counted above; its background
+            // is never written, so the ground under it is not the one checked here.
             None if elements[index].attribute(ELEMENT_HANDLE).is_some() => unrepaired += 1,
             None => {}
         }
@@ -151,20 +170,31 @@ pub(crate) fn adapt(
     }
 }
 
-/// The background an element's text is painted on: its own, else its nearest ancestor's —
-/// as the transform left them. `None` is the canvas.
-fn ground(elements: &[Element], overrides: &[Override], from: usize) -> Option<Rgb> {
-    let mut at = Some(from);
+/// The value the transform wrote for `property` on `from` or its nearest ancestor that has
+/// one — the background text is painted on, or the foreground it inherits. `None` is the
+/// canvas's.
+fn nearest(
+    elements: &[Element],
+    overrides: &[Override],
+    from: Option<usize>,
+    property: &str,
+) -> Option<Rgb> {
+    let mut at = from;
     // Bounded by the document's own depth: each step moves to a parent, which the reader
     // assigns from earlier elements only.
     for _ in 0..=elements.len() {
         let index = at?;
-        if let Some(bg) = last(overrides, index, "background-color") {
-            return Some(bg);
+        if let Some(value) = last(overrides, index, property) {
+            return Some(value);
         }
-        at = elements[index].parent.filter(|p| *p < index);
+        at = parent(elements, index);
     }
     None
+}
+
+/// An element's parent, where the reader assigned one from an earlier element.
+fn parent(elements: &[Element], index: usize) -> Option<usize> {
+    elements[index].parent.filter(|p| *p < index)
 }
 
 /// The value the transform last wrote for one property of one element, where it parses and
