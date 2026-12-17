@@ -115,15 +115,21 @@ pub const FETCH_BATCH_SIZE: u32 = 50;
 ///
 /// - Trashing has no batch form: a batch of a thousand trashes would be a thousand round trips
 ///   in sequence on a lent adapter.
-/// - The provider's published quota is six thousand units per user per minute, and a trash
-///   costs twenty: a thousand of them is more than three minutes of the account's budget,
-///   throttled part-way through. Fifty is a sixth of one minute.
+/// - A throttle hands back the whole batch. A flush drains a selection back to back, so the
+///   units it spends do not depend on the batch size; what does is that a rate limit part-way
+///   through returns every intent in the batch to pending, applied ones too, to be issued again
+///   from the first. The provider's published quota is six thousand units per user per minute
+///   and a trash costs twenty: fifty trashes fit in a sixth of a minute, while a thousand are
+///   more than three minutes, so each retry would be throttled again near the same member and
+///   never reach the tail.
 /// - A refused group is asked again one message at a time, so a refused thousand would be
 ///   followed by a thousand single-message calls.
 ///
 /// And since a flush drains its queue in back-to-back batches within one wheel fire, a bigger
-/// batch would not bring the last intent to the server sooner — it would only save one request
-/// in twenty on a bulk label change. Fifty keeps the batch the fetch row's size, which is what
+/// batch would not bring the last intent to the server sooner. On a bulk label change it would
+/// save nineteen requests in twenty — a thousand archives are twenty calls at fifty, one at a
+/// thousand — but those twenty spend a sixth of one minute's quota, which does not outweigh a
+/// trash batch that cannot finish. Fifty keeps the batch the fetch row's size, which is what
 /// every flush already issued.
 ///
 /// [`Adapter::apply`]: sift_provider::adapter::Adapter::apply
@@ -215,8 +221,9 @@ mod tests {
     #[test]
     fn the_mutation_batch_size_is_declared_and_says_it_is_not_the_published_limit() {
         // The label-change call's thousand is carried by the coalesced batch, but trashing has
-        // no batch form and the per-user quota is outrun long before a thousand (#328), so the
-        // row declares less than the provider publishes and says it is a chosen default.
+        // no batch form and a throttled batch of a thousand trashes would be handed back whole
+        // on every retry (#328), so the row declares less than the provider publishes and says
+        // it is a chosen default.
         assert_eq!(capabilities().mutation_batch_size(), MUTATION_BATCH_SIZE);
         assert_eq!(
             capabilities().max_mutation_batch_size,

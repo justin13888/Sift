@@ -69,18 +69,25 @@ with the batch:
 
 - **Trashing has no batch form.** It stays one request per message, so a batch of a thousand
   trashes would be a thousand round trips in sequence on a lent adapter.
-- **The provider's quota is per user, per minute, and a thousand outruns it.** Its published
-  per-user budget is six thousand quota units a minute, a trash costs twenty, and a label-change
-  call costs fifty whatever it names. A thousand trashes would spend more than three minutes of
-  the account's budget in one batch, throttled part-way through; fifty spend a sixth of one.
+- **A throttle hands back the whole batch.** The provider's published per-user budget is six
+  thousand quota units a minute, and a trash costs twenty. Draining a selection costs the same
+  units at any batch size, since a flush sends its batches back to back; what the size decides
+  is what a throttle costs. A rate limit part-way through fails the batch as a whole, and every
+  intent in it — those already applied too — goes back to pending to be issued again from its
+  first member. A batch of fifty trashes is a sixth of a minute's budget and fits inside it; a
+  batch of a thousand is more than three minutes, so every retry would be throttled again at
+  about the same member and the batch would re-trash its head without ever reaching its tail.
 - **The per-message fallback is paid per member.** A refused group of a thousand would be
   followed by a thousand single-message calls.
 
-Against that, a larger batch buys little. A flush drains its queue in back-to-back batches
-within one wheel fire, so it would not bring the last intent to the server sooner, and on a
-bulk label change it would save one call in twenty. Fifty is the size every flush already
-issued. These quota figures are the provider's published ones, read at the time of writing, and
-are hypotheses about the account's experience like every other number here.
+Against that, a larger batch buys a bounded saving. A flush drains its queue in back-to-back
+batches within one wheel fire, so it would not bring the last intent to the server sooner. On a
+bulk label change it would save nineteen calls in twenty — a thousand archives are twenty
+label-change calls at fifty and one at a thousand — which is a thousand quota units against
+fifty, still a sixth of one minute's budget for the whole selection. That saving does not
+outweigh a trash batch that cannot finish. Fifty is the size every flush already issued. These
+quota figures are the provider's published ones, read at the time of writing, and are
+hypotheses about the account's experience like every other number here.
 
 The **request budget** stays unknown, and deliberately. The provider publishes it in quota
 units per user per minute rather than in requests, and the units differ per method — a history
