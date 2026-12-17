@@ -116,7 +116,7 @@ pub fn stamp(conn: &Connection) -> rusqlite::Result<()> {
 
 /// L-44: the most index entries one [`rebuild_step`] re-reads, and so the most work one hold of
 /// the application's lock does for a rebuild.
-pub const REBUILD_STEP: usize = 200;
+pub const REBUILD_STEP: usize = sift_foundation::limits::L44_REBUILD_STEP_ENTRIES as usize;
 
 /// What one [`rebuild_step`] did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
