@@ -102,12 +102,18 @@ final class MessageRowView: NSTableCellView {
         // FR-21: a result only the provider's search found says so, in words, because merging
         // two sources without saying which is which is the mistake the requirement is about.
         if row.fromServer { trailing.append("On server") }
+        // D-38 (#334): a change the provider refused put this row back. Drawn as a symbol and
+        // a word, never as motion or colour alone, so it is the same mark whether or not
+        // *Reduce motion* is on, and it stays until the message has been read in the reader.
+        if row.corrected { trailing.append("↺ Put back") }
         marks.stringValue = trailing.joined(separator: "  ")
 
         // NFR-27. The row is one thing to a screen reader, and it announces what a sighted
-        // reader sees in the order they see it.
+        // reader sees in the order they see it — except D-38's mark, which leads, because it is
+        // the one thing about the row that changed without the person doing it.
         setAccessibilityLabel(
-            "\(row.threadMember ? "In thread. " : "")\(row.unread ? "Unread. " : "")"
+            (row.corrected ? "Put back: the server refused a change. " : "")
+                + "\(row.threadMember ? "In thread. " : "")\(row.unread ? "Unread. " : "")"
                 + "\(row.sender). \(row.subject). \(row.snippet)"
                 + (row.fromServer ? " Found by the server's search." : "")
         )
