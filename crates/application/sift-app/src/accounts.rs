@@ -1,7 +1,7 @@
 //! Opening the installation container, and adding an account to it — by provider, by
 //! password, by OAuth, or as a capability shape in a scratch root.
 
-use crate::writes::read_intents;
+use crate::journal::read_intents;
 use crate::{
     App, Live, OpenAccount, Scratch, authorize, container, settings, shape_named, signin,
     stored_capabilities, takes_password,

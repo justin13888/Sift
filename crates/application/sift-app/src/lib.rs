@@ -40,6 +40,7 @@ pub mod signin;
 mod accounts;
 mod announce;
 mod drain;
+mod journal;
 mod network;
 mod open_account;
 mod pressure;
