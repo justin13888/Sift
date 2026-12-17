@@ -180,6 +180,54 @@ fn a_reconciled_intent_goes_out_again_ahead_of_what_followed_it() {
 }
 
 #[test]
+fn an_intent_a_request_carried_never_coalesces_with_a_later_one() {
+    // #335: a reconciled intent may already have applied, so the server is not where it
+    // started. Collapsing read-then-unread would send nothing, and the unread would be lost.
+    for (first, later) in [
+        (Intent::MarkRead, Intent::MarkUnread),
+        (Intent::MarkRead, Intent::MarkRead),
+        (Intent::Archive, Intent::MoveTo { folder: 7 }),
+    ] {
+        let mut q = Queue::new();
+        q.enqueue(1, msg(1), first.clone(), 0);
+        assert!(q.mark_issued(1));
+        assert_eq!(q.entries()[0].attempts, 1);
+        q.set_state(1, State::Reconciling);
+        assert_eq!(q.reconcile(), 1);
+        assert_eq!(q.enqueue(2, msg(1), later.clone(), 0), 2);
+        let queued: Vec<(u128, Intent)> = q
+            .entries()
+            .iter()
+            .map(|e| (e.id, e.intent.clone()))
+            .collect();
+        assert_eq!(queued, vec![(1, first), (2, later)]);
+        assert_eq!(q.next_batch(10)[0].id, 1, "the earlier one goes out first");
+    }
+}
+
+#[test]
+fn an_intent_restored_with_an_attempt_never_coalesces_either() {
+    // The attempt count is journalled with the Issued marker, so a restart keeps the rule.
+    let mut q = Queue::new();
+    q.restore([Restored {
+        id: 1,
+        undo_group: None,
+        message: msg(1),
+        intent: Intent::Flag,
+        state: State::Pending,
+        attempts: 1,
+        created_millis: 0,
+        sequence: 0,
+    }]);
+    q.enqueue(2, msg(1), Intent::Unflag, 0);
+    assert_eq!(
+        q.len(),
+        2,
+        "the unflag annihilated a flag that may have applied"
+    );
+}
+
+#[test]
 fn an_intent_expires_on_elapsed_time_rather_than_attempts() {
     // "An intent that failed twice in a week offline and one that failed two hundred
     // times in a minute are not the same situation."

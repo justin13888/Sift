@@ -277,7 +277,7 @@ pub fn issue(
         },
     })?;
     for id in &ids {
-        queue.set_state(*id, State::Issued);
+        queue.mark_issued(*id);
     }
     report.issued = ids.len();
     Ok(Issued { report, ids, batch })

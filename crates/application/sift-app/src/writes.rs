@@ -384,7 +384,10 @@ impl App {
             for id in ids {
                 transaction
                     .execute(
-                        "UPDATE intent SET state = 'Issued' WHERE id = ?1",
+                        // The attempt is counted with the marker, so a restart restores an
+                        // intent a request has carried as one, which nothing coalesces with.
+                        "UPDATE intent SET state = 'Issued', attempt_count = attempt_count + 1
+                         WHERE id = ?1",
                         rusqlite::params![id.to_be_bytes().to_vec()],
                     )
                     .map_err(|e| e.to_string())?;

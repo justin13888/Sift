@@ -129,6 +129,59 @@ fn an_unanswered_write_holds_its_message_until_a_sync_reconciles_it() {
     assert_eq!(journalled(&mut app), vec!["Pending"]);
 }
 
+#[test]
+fn a_reconciled_intent_is_not_cancelled_by_a_later_opposite_one() {
+    // The read may have applied before its answer was lost, so an unread enqueued after the
+    // sync must still go out: coalescing the pair away would leave the message read.
+    let (mut app, message, script) = account("sift-reconcile-opposite");
+    enqueue(&mut app, message, &Intent::MarkRead);
+    script.lock().expect("script").fail = Some(Failure::Unknown);
+    app.flush(NAME).expect("flushed");
+    script.lock().expect("script").fail = None;
+    app.sync(NAME, 10).expect("sync");
+    assert_eq!(states(&mut app), vec![State::Pending]);
+
+    enqueue(&mut app, message, &Intent::MarkUnread);
+    assert_eq!(states(&mut app), vec![State::Pending, State::Pending]);
+    let first = app.flush(NAME).expect("flushed");
+    let second = app.flush(NAME).expect("flushed");
+    assert_eq!(first.report.applied + second.report.applied, 2);
+    let sent = script.lock().expect("script").sent.clone();
+    assert_eq!(
+        sent.len(),
+        3,
+        "the read was not re-issued and the unread sent after it"
+    );
+    assert_eq!(sent[0], sent[1], "the reconciled read did not go out first");
+    assert_ne!(sent[1], sent[2]);
+}
+
+#[test]
+fn a_settle_the_journal_refuses_is_the_flushs_error() {
+    let (mut app, message, script) = account("sift-reconcile-refused");
+    enqueue(&mut app, message, &Intent::Flag);
+    app.account(NAME)
+        .expect("open")
+        .store
+        .journal
+        .execute_batch(
+            "CREATE TEMP TRIGGER refuse BEFORE DELETE ON intent
+             BEGIN SELECT RAISE(ABORT, 'scripted refusal'); END;",
+        )
+        .expect("trigger");
+    let flushed = app.flush(NAME).expect("flushed");
+    assert_eq!(flushed.report.applied, 1, "{flushed:?}");
+    let error = flushed.error.expect("the refusal was not reported");
+    assert!(
+        error.contains("the journal refused the settled batch") && error.contains("scripted"),
+        "{error}"
+    );
+    assert_eq!(script.lock().expect("script").sent.len(), 1);
+    // The queue in memory is right; the row left behind is answered at the next open.
+    assert!(states(&mut app).is_empty());
+    assert_eq!(journalled(&mut app), vec!["Issued"]);
+}
+
 impl ErasedAdapter for Scripted {
     fn capabilities(&self) -> &Capabilities {
         self.inner.capabilities()

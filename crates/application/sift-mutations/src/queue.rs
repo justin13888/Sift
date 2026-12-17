@@ -254,11 +254,19 @@ impl Queue {
     ///
     /// Coalescing runs against the last unresolved intent for the same message, because
     /// that is the only one it can be adjacent to at the server.
+    ///
+    /// **Only against one never issued.** An intent back in `Pending` after a request carried
+    /// it — an unanswered one reconciled, or a failed batch an adapter split across requests —
+    /// may already have applied, so the server is not where it started: collapsing it with a
+    /// later opposite intent (read, then unread) would send nothing, and the later gesture
+    /// would be lost whenever the first had taken. Such an intent keeps its place, and the
+    /// later one queues behind it.
     pub fn enqueue(&mut self, id: u128, message: LocalId, intent: Intent, now_millis: u64) -> u128 {
         if let Some(last) = self
             .entries
             .iter()
             .rposition(|q| q.message == message && q.state == State::Pending)
+            .filter(|at| self.entries[*at].attempts == 0)
         {
             match coalesce(&self.entries[last].intent, &intent) {
                 Coalesced::Annihilate => {
@@ -398,6 +406,20 @@ impl Queue {
         for q in &mut self.entries {
             if q.id == id {
                 q.state = State::Quarantined;
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Move an intent to `Issued` and count the attempt — the count is what marks it as one a
+    /// request has carried, which [`enqueue`](Self::enqueue) never coalesces with. Returns
+    /// whether the intent was found.
+    pub fn mark_issued(&mut self, id: u128) -> bool {
+        for q in &mut self.entries {
+            if q.id == id {
+                q.state = State::Issued;
+                q.attempts = q.attempts.saturating_add(1);
                 return true;
             }
         }
