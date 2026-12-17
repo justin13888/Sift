@@ -564,13 +564,7 @@ impl App {
                 Err(why) => report.failures.push((name, why)),
             },
             // Local store work, so a pause, which holds back the provider, does not hold it.
-            // One step, so the lock is held for the whole rebuild: `sift_store::text::rebuild`
-            // says why that is held to the first reading until it is measured or bounded.
-            Due::Reindex(_) => match lock.with(|app| app.reindex(id)).flatten() {
-                Some(Ok(())) => report.reindexed.push(name),
-                Some(Err(why)) => report.failures.push((name, why)),
-                None => {}
-            },
+            Due::Reindex(_) => Self::reindex_held(lock, id, name, report),
             Due::Flush(_) if paused => {}
             // The queue drained, not one batch of it (#317).
             Due::Flush(_) => {
@@ -587,6 +581,32 @@ impl App {
                 if let Some(why) = drained.failure {
                     report.failures.push((name, why));
                 }
+            }
+        }
+    }
+
+    /// D-80's rebuild of `id`'s index to the end, one L-44 step per hold of `lock` (#339).
+    ///
+    /// A shell action waits for at most one step rather than the whole rebuild, and a reader
+    /// waiting on a body is served between steps, as a sync serves one between its pages. A
+    /// failure ends the run where it is; the next fire that reaches the account resumes it.
+    fn reindex_held<L: Locked + ?Sized>(
+        lock: &mut L,
+        id: AccountId,
+        name: String,
+        report: &mut TickReport,
+    ) {
+        use sift_store::text::Rebuild;
+        loop {
+            match lock.with(|app| app.reindex(id)).flatten() {
+                Some(Ok(Rebuild::Stepped { .. })) => {}
+                Some(Ok(Rebuild::Finished { .. })) => return report.reindexed.push(name),
+                Some(Err(why)) => return report.failures.push((name, why)),
+                // Rebuilt already, or no longer open.
+                Some(Ok(Rebuild::Current)) | None => return,
+            }
+            if lock.serves_bodies() && lock.with(|app| app.bodies_pending()).unwrap_or(false) {
+                App::serve_bodies_held(lock, None);
             }
         }
     }

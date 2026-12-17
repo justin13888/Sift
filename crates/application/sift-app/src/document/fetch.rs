@@ -445,13 +445,8 @@ pub fn index_body(
             rusqlite::params![key, has_attachments],
         )
         .map_err(|e| e.to_string())?;
-    let text = store
-        .execute(
-            "UPDATE message_text SET body = ?2, attachments = ?3
-             WHERE rowid = (SELECT docid FROM message_text_key WHERE message_id = ?1)
-               AND (body IS NOT ?2 OR attachments IS NOT ?3)",
-            rusqlite::params![key, body, names],
-        )
-        .map_err(|e| e.to_string())?;
+    // Through the store, which also carries it into a rebuild under way (#339).
+    let text =
+        sift_store::text::write_body(store, &key, &body, &names).map_err(|e| e.to_string())?;
     Ok(presence + text)
 }

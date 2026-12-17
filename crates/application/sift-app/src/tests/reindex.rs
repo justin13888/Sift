@@ -7,31 +7,86 @@ use crate::{Due, TickReport};
 /// One account holding one message, whose index the store records as written by a reading
 /// older than the running one.
 fn stale(hand: &Hand) -> (App, sift_foundation::identity::AccountId) {
+    stale_holding(hand, 1)
+}
+
+/// [`stale`], holding `messages` messages.
+fn stale_holding(hand: &Hand, messages: usize) -> (App, sift_foundation::identity::AccountId) {
     let mut app = App::with_clock(Box::new(hand.clone()));
     app.add_account("work", "rich").unwrap();
     let account = app.account("work").unwrap();
     let id = account.id;
-    let message = account.ids.next();
     let store = &account.store.store;
-    store
-        .execute(
-            "INSERT INTO message (id, fallback_digest, digest_rule_version, received_at_millis,
-                                  sender, recipients, subject, provenance)
-             VALUES (?1, X'00', 1, 1, 'someone@example.test', 'me@example.test',
-                     'Café menu', 'Delivered')",
-            [message.to_bytes().to_vec()],
-        )
-        .unwrap();
-    store
-        .execute(
-            "INSERT INTO message_location (message_id, folder_id) VALUES (?1, 1)",
-            [message.to_bytes().to_vec()],
-        )
-        .unwrap();
+    for _ in 0..messages {
+        let message = account.ids.next().to_bytes().to_vec();
+        store
+            .execute(
+                "INSERT INTO message (id, fallback_digest, digest_rule_version,
+                                      received_at_millis, sender, recipients, subject, provenance)
+                 VALUES (?1, X'00', 1, 1, 'someone@example.test', 'me@example.test',
+                         'Café menu', 'Delivered')",
+                [&message],
+            )
+            .unwrap();
+        store
+            .execute(
+                "INSERT INTO message_location (message_id, folder_id) VALUES (?1, 1)",
+                [&message],
+            )
+            .unwrap();
+    }
     store
         .execute("UPDATE text_index SET tokenizer_version = 0", [])
         .unwrap();
     (app, id)
+}
+
+/// A hold that, after each of its steps — where a shell action waiting on the lock would get
+/// in — asks how many accounts a search would say are rebuilding.
+struct Between {
+    app: App,
+    seen: Vec<usize>,
+}
+
+impl Locked for Between {
+    fn with<R>(&mut self, step: impl FnOnce(&mut App) -> R) -> Option<R> {
+        let r = step(&mut self.app);
+        let report = self.app.search("cafe", None, 10).unwrap();
+        self.seen.push(report.rebuilding_accounts);
+        Some(r)
+    }
+}
+
+#[test]
+fn a_rebuild_lets_go_of_the_application_between_its_steps_and_says_so_until_the_last() {
+    // #339: a shell action waits for one L-44 step, not the whole rebuild. Two whole steps and
+    // a short last one, so the rebuild takes three holds of its own.
+    let hand = Hand::default();
+    let messages = 2 * sift_store::text::REBUILD_STEP + 1;
+    let (app, id) = stale_holding(&hand, messages);
+    let mut lock = Between {
+        app,
+        seen: Vec::new(),
+    };
+    let mut report = TickReport::default();
+    App::perform_held(&mut lock, &Due::Reindex(id), &mut report);
+    assert_eq!(report.reindexed, vec!["work".to_owned()]);
+    assert!(report.failures.is_empty(), "{:?}", report.failures);
+
+    // Let go of between steps, and every search made then said the index was rebuilding —
+    // until the step that swapped the rebuilt one in, after which none does.
+    let between = lock.seen.iter().filter(|&&n| n == 1).count();
+    assert!(between >= 3, "{:?}", lock.seen);
+    assert_eq!(lock.seen.last(), Some(&0), "{:?}", lock.seen);
+    assert_eq!(lock.seen.iter().filter(|&&n| n == 0).count(), 1);
+
+    let limit = u32::try_from(messages).unwrap();
+    let after = lock.app.search("cafe", None, limit).unwrap();
+    assert_eq!(
+        after.hits.len(),
+        messages,
+        "the rebuilt index lost messages"
+    );
 }
 
 fn says_rebuilding(report: &crate::search::Report) -> bool {
