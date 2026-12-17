@@ -303,9 +303,10 @@ impl App {
     /// poll is still armed, and the next fire decides whether to hold the stream again.
     ///
     /// **A stream hung up here is not counted** (#327): its end says nothing about the server,
-    /// so it is neither a failure nor a settlement, and its opening is forgotten so the next
-    /// fire on a usable path opens it again. A change it reported before the hang-up reached it
-    /// still arms the sync, as any ring does.
+    /// so it is not a failure, and its opening is forgotten so the next fire on a usable path
+    /// opens it again. What the server said before the hang-up reached the line still stands:
+    /// a change arms the sync, as any ring does; a stated delay is still a floor (D-87); and a
+    /// settlement still settles.
     pub fn stream_ended(&mut self, rang: Rang) -> bool {
         let id = rang.account;
         let hung = self
@@ -314,12 +315,9 @@ impl App {
             .remove(&id)
             .is_some_and(|line| line.is_hung());
         let now = self.clock.monotonic();
-        if hung {
-            self.streams.opened.remove(&id);
-            return rang.rang() && self.ring(id, now);
-        }
         // A stated delay is a floor under the next opening however the hold is counted below
-        // (D-87); any other outcome clears one an earlier hold left.
+        // (D-87), hung up or not — a hang-up can reach the line after the server answered;
+        // any other outcome clears one an earlier hold left.
         match rang.outcome {
             Err(Failure::Throttled { retry_after_millis }) => {
                 // Saturating, not `after`: the delay is the server's number, and its nanoseconds
@@ -334,6 +332,14 @@ impl App {
             _ => {
                 self.streams.throttled.remove(&id);
             }
+        }
+        if hung {
+            // A severed socket reads as transient, so a settlement here is the server's own.
+            if matches!(rang.outcome, Err(Failure::Permanent)) {
+                self.streams.settled.insert(id);
+            }
+            self.streams.opened.remove(&id);
+            return rang.rang() && self.ring(id, now);
         }
         let lasted = self
             .streams

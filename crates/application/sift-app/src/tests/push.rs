@@ -552,3 +552,46 @@ fn a_hang_up_is_not_counted_as_a_failure() {
     p.hand.advance(poll * 2);
     assert_eq!(hold_all(&mut p.app), [false], "the hang-up was counted");
 }
+
+#[test]
+fn a_hang_up_after_a_throttled_hold_still_honours_the_stated_delay() {
+    // D-87: the server answered before the hang-up reached the line, so its delay stands
+    // even though the opening is forgotten.
+    let poll = sift_foundation::limits::L30_SYNC_POLL;
+    let stated = poll * 5;
+    let millis = u64::try_from(stated.as_millis()).expect("small");
+    let mut p = pushed(
+        PushMechanism::EventStream,
+        Err(Failure::Throttled {
+            retry_after_millis: millis,
+        }),
+    );
+    let opening = p.app.streams_to_open().into_iter().next().expect("opened");
+    let rang = opening.hold();
+    p.app
+        .observe_network(online(sift_net::condition::LinkClass::Wired));
+    assert!(!p.app.stream_ended(rang));
+    assert!(
+        hold_all(&mut p.app).is_empty(),
+        "reopened at once inside the stated delay"
+    );
+    p.hand.advance(stated - poll / 2);
+    assert!(
+        hold_all(&mut p.app).is_empty(),
+        "opened inside the stated delay"
+    );
+    p.hand.advance(poll / 2);
+    assert_eq!(hold_all(&mut p.app), [false]);
+}
+
+#[test]
+fn a_hang_up_after_a_settling_hold_still_settles_it() {
+    let mut p = pushed(PushMechanism::EventStream, Err(Failure::Permanent));
+    let opening = p.app.streams_to_open().into_iter().next().expect("opened");
+    let rang = opening.hold();
+    p.app
+        .observe_network(online(sift_net::condition::LinkClass::Wired));
+    assert!(!p.app.stream_ended(rang));
+    p.hand.advance(sift_foundation::limits::L24_BACKOFF_CAP * 2);
+    assert!(hold_all(&mut p.app).is_empty(), "asked again once settled");
+}
