@@ -127,3 +127,126 @@ fn a_write_in_flight_at_exit_is_reconciled_after_the_next_runs_first_sync() {
     let flushed = app.flush("mail").expect("flushed");
     assert_eq!(flushed.report.issued, 1, "{flushed:?}");
 }
+
+/// What a queue holds, in the order it applies: identifier, message, intent and sequence.
+type Held = Vec<(u128, LocalId, Intent, u64)>;
+
+fn held<'a>(entries: impl IntoIterator<Item = (u128, LocalId, &'a Intent, u64)>) -> Held {
+    let mut out: Held = entries
+        .into_iter()
+        .map(|(id, message, intent, sequence)| (id, message, intent.clone(), sequence))
+        .collect();
+    out.sort_by_key(|(_, message, _, sequence)| (*message, *sequence));
+    out
+}
+
+/// #349: a coalesce is journalled in the step that enqueues it. `Queue::restore` does not
+/// coalesce again, so before this an annihilated pair came back from the next launch as two
+/// intents, and a replaced move came back with the move the user replaced still ahead of it.
+#[test]
+fn a_coalesced_pair_comes_back_from_a_restart_as_the_queue_held_it() {
+    let scratch = Scratch(
+        std::env::temp_dir().join(format!("sift-app-restart-coalesce-{}", std::process::id())),
+    );
+    let root = &scratch.0;
+    let _ = std::fs::remove_dir_all(root);
+    let keys = std::sync::Arc::new(Keys::default());
+
+    let mut app = launch(root, &keys);
+    app.add_replayed_account("mail").expect("added");
+    for _ in 0..3 {
+        app.sync("mail", 10).expect("sync");
+    }
+    let messages: Vec<LocalId> = crate::list_messages(app.account("mail").expect("open"))
+        .expect("list")
+        .iter()
+        .map(|m| m.0)
+        .collect();
+    let tag = || "x".to_owned();
+    // Each pair is one gesture and its successor against one message, and each message's
+    // pairs follow one another — the corpus holds three messages, and a pair coalesces only
+    // against the last intent pending for its message.
+    let pairs = [
+        // Annihilated, every one: the message ends with nothing queued.
+        vec![
+            (Intent::MarkRead, Intent::MarkUnread),
+            (Intent::Flag, Intent::Unflag),
+            (
+                Intent::AddTag { name: tag() },
+                Intent::RemoveTag { name: tag() },
+            ),
+        ],
+        // Replaced, every one: the archive's entry ends carrying the last move.
+        vec![
+            (Intent::Archive, Intent::MoveTo { folder: 1 }),
+            (Intent::MoveTo { folder: 2 }, Intent::MoveTo { folder: 3 }),
+        ],
+        // A repeat replaced, then a report pair kept whole behind it.
+        vec![
+            (Intent::MarkRead, Intent::MarkRead),
+            (Intent::ReportJunk, Intent::ReportNotJunk),
+        ],
+    ];
+    assert!(
+        messages.len() >= pairs.len(),
+        "the corpus holds {}",
+        messages.len()
+    );
+    let mut group = 0;
+    for (message, pairs) in messages.iter().zip(&pairs) {
+        for (earlier, later) in pairs {
+            group += 1;
+            app.enqueue_intent("mail", *message, earlier, group, 0)
+                .expect("enqueued");
+            app.enqueue_intent("mail", *message, later, group, 0)
+                .expect("enqueued");
+        }
+    }
+
+    let account = app.account("mail").expect("open");
+    let queue = held(
+        account
+            .queue
+            .entries()
+            .iter()
+            .map(|q| (q.id, q.message, &q.intent, q.sequence)),
+    );
+    let intents: Vec<(LocalId, Intent, u64)> = queue
+        .iter()
+        .map(|(_, message, intent, sequence)| (*message, intent.clone(), *sequence))
+        .collect();
+    let mut expected = vec![
+        (messages[1], Intent::MoveTo { folder: 3 }, 0),
+        (messages[2], Intent::MarkRead, 0),
+        (messages[2], Intent::ReportJunk, 1),
+        (messages[2], Intent::ReportNotJunk, 2),
+    ];
+    expected.sort_by_key(|(message, _, sequence)| (*message, *sequence));
+    assert_eq!(intents, expected);
+    let restored = crate::journal::read_intents(&account.store.journal).expect("read back");
+    assert!(restored.iter().all(|r| r.state == State::Pending));
+    assert_eq!(
+        held(
+            restored
+                .iter()
+                .map(|r| (r.id, r.message, &r.intent, r.sequence))
+        ),
+        queue,
+        "the journal disagrees with the queue"
+    );
+    drop(app);
+
+    let mut app = launch(root, &keys);
+    let account = app.account("mail").expect("open");
+    assert_eq!(
+        held(
+            account
+                .queue
+                .entries()
+                .iter()
+                .map(|q| (q.id, q.message, &q.intent, q.sequence))
+        ),
+        queue,
+        "the next launch restored something other than what the queue held"
+    );
+}

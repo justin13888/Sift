@@ -603,12 +603,11 @@ mod tests {
             .expect("move");
         assert_eq!(gesture.enqueued.len(), 1);
         session.undo_last(2_000).expect("undo");
+        // The undo replaced the move it compensates before either flushed (D-86, #349), so
+        // the one row left carries the undo's destination.
         assert_eq!(
             journaled(&mut session),
-            [
-                ("move-to".to_owned(), Some("2".to_owned())),
-                ("move-to".to_owned(), Some("1".to_owned())),
-            ]
+            [("move-to".to_owned(), Some("1".to_owned()))]
         );
     }
 
@@ -657,12 +656,10 @@ mod tests {
             .invoke("message.archive", None, false, 1_000)
             .expect("archive");
         session.undo_last(2_000).expect("undo");
+        // The move back subsumed the unflushed archive (#349).
         assert_eq!(
             journaled(&mut session),
-            [
-                ("archive".to_owned(), None),
-                ("move-to".to_owned(), Some("1".to_owned())),
-            ]
+            [("move-to".to_owned(), Some("1".to_owned()))]
         );
     }
 
@@ -700,8 +697,10 @@ mod tests {
             let moved = session.invoke("message.move-to-folder", Some("1"), false, 1_000);
             moved.expect("move");
             session.undo_last(2_000).expect("undo");
+            // The move back replaced the unflushed move (#349), so it is the only row.
             let journal = journaled(&mut session);
-            assert_eq!(journal[1].1.as_deref(), Some(origin), "{journal:?}");
+            assert_eq!(journal.len(), 1, "{journal:?}");
+            assert_eq!(journal[0].1.as_deref(), Some(origin), "{journal:?}");
         }
     }
 
@@ -763,10 +762,8 @@ mod tests {
         let gesture = session.invoke(unflag, None, false, 2_000).expect("unflag");
         assert_eq!(gesture.intent, Some("unflag"));
         assert_eq!(gesture.enqueued, [id]);
-        assert_eq!(
-            journaled(&mut session),
-            [("flag".to_owned(), None), ("unflag".to_owned(), None)]
-        );
+        // The unflag annihilated the unflushed flag, and the journal follows (#349).
+        assert!(journaled(&mut session).is_empty());
         assert!(!session.action_available(unflag), "the row reads unflagged");
     }
 

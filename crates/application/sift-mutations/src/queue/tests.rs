@@ -80,8 +80,31 @@ fn an_undo_inside_one_flush_interval_costs_nothing() {
     // nothing.
     let mut q = Queue::new();
     q.enqueue(1, msg(1), Intent::MarkRead, 0);
-    q.enqueue(2, msg(1), Intent::MarkUnread, 0);
+    assert_eq!(
+        q.enqueue(2, msg(1), Intent::MarkUnread, 0),
+        Enqueued::Annihilated { earlier: 1 }
+    );
     assert!(q.is_empty(), "the pair survived to become two round trips");
+}
+
+#[test]
+fn enqueue_reports_what_it_did_for_the_journal_to_follow() {
+    // #349: the journal rewrites or removes what a coalesce changed, so it needs the outcome,
+    // and a kept intent's sequence rather than its identifier.
+    let mut q = Queue::new();
+    assert_eq!(
+        q.enqueue(5, msg(1), Intent::Archive, 0),
+        Enqueued::Kept { id: 5, sequence: 0 }
+    );
+    assert_eq!(
+        q.enqueue(6, msg(1), Intent::MoveTo { folder: 7 }, 0),
+        Enqueued::Replaced { survivor: 5 }
+    );
+    assert_eq!(q.entries()[0].intent, Intent::MoveTo { folder: 7 });
+    assert_eq!(
+        q.enqueue(7, msg(1), Intent::Flag, 0),
+        Enqueued::Kept { id: 7, sequence: 1 }
+    );
 }
 
 #[test]
@@ -194,7 +217,10 @@ fn an_intent_a_request_carried_never_coalesces_with_a_later_one() {
         assert_eq!(q.entries()[0].attempts, 1);
         q.set_state(1, State::Reconciling);
         assert_eq!(q.reconcile(), 1);
-        assert_eq!(q.enqueue(2, msg(1), later.clone(), 0), 2);
+        assert_eq!(
+            q.enqueue(2, msg(1), later.clone(), 0),
+            Enqueued::Kept { id: 2, sequence: 1 }
+        );
         let queued: Vec<(u128, Intent)> = q
             .entries()
             .iter()

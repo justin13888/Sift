@@ -191,6 +191,19 @@ pub struct Restored {
     pub sequence: u64,
 }
 
+/// What [`Queue::enqueue`] did with an intent — what the journal has to do to agree with it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Enqueued {
+    /// Queued as an entry of its own, under the identifier it was given, at this per-message
+    /// sequence.
+    Kept { id: u128, sequence: u64 },
+    /// It cancelled the pending intent `earlier`, and neither is queued.
+    Annihilated { earlier: u128 },
+    /// It replaced the pending intent `survivor`, which now carries it and keeps its
+    /// identifier and sequence.
+    Replaced { survivor: u128 },
+}
+
 /// The durable queue, in memory. Persistence is the journal's.
 #[derive(Debug, Default)]
 pub struct Queue {
@@ -261,7 +274,17 @@ impl Queue {
     /// later opposite intent (read, then unread) would send nothing, and the later gesture
     /// would be lost whenever the first had taken. Such an intent keeps its place, and the
     /// later one queues behind it.
-    pub fn enqueue(&mut self, id: u128, message: LocalId, intent: Intent, now_millis: u64) -> u128 {
+    ///
+    /// Returns what became of the intent, so the journal can be made to agree in the same step
+    /// (#349): a coalesce rewrites or removes an entry already journalled, and
+    /// [`restore`](Self::restore) deliberately does not coalesce again.
+    pub fn enqueue(
+        &mut self,
+        id: u128,
+        message: LocalId,
+        intent: Intent,
+        now_millis: u64,
+    ) -> Enqueued {
         if let Some(last) = self
             .entries
             .iter()
@@ -270,12 +293,14 @@ impl Queue {
         {
             match coalesce(&self.entries[last].intent, &intent) {
                 Coalesced::Annihilate => {
-                    self.entries.remove(last);
-                    return id;
+                    let earlier = self.entries.remove(last).id;
+                    return Enqueued::Annihilated { earlier };
                 }
                 Coalesced::LaterWins => {
                     self.entries[last].intent = intent;
-                    return self.entries[last].id;
+                    return Enqueued::Replaced {
+                        survivor: self.entries[last].id,
+                    };
                 }
                 Coalesced::Keep => {}
             }
@@ -293,7 +318,7 @@ impl Queue {
             created_millis: now_millis,
             sequence,
         });
-        id
+        Enqueued::Kept { id, sequence }
     }
 
     /// The next batch to issue.
