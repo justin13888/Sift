@@ -90,32 +90,22 @@ final class SettingsWindow: NSWindowController {
         let all = (0..<rows.len).map { ptr[$0] }
         let accounts = Account.all(app: app)
 
+        let key = { (row: SiftSetting) in SiftText.string(row.key) }
+        let scoped = { (row: SiftSetting) in row.account_scoped != 0 }
+
         for topic in SettingsTopic.allCases {
             guard let pane = panes[topic] else { continue }
-            let installation = all.filter {
-                $0.account_scoped == 0 && SettingsTopic.of(SiftText.string($0.key)) == topic
-            }
-            let perAccount = all.filter {
-                $0.account_scoped != 0 && SettingsTopic.of(SiftText.string($0.key)) == topic
-            }
+            let split = topic.partition(all, key: key, accountScoped: scoped)
             switch topic {
-            case .network: fillNetwork(pane, rows: installation)
-            case .accounts: fillAccounts(pane, rows: perAccount, accounts: accounts)
+            case .network: fillNetwork(pane, rows: split.installation)
+            case .accounts: fillAccounts(pane, rows: split.perAccount, accounts: accounts)
             default:
-                if !installation.isEmpty {
-                    let form = pane.section()
-                    for row in installation { add(row, account: nil, to: form) }
-                }
-                // **One group per account, rather than one group for the idea of an account.**
-                // These go with the account when it is removed, so a single "Each account"
-                // list would be showing one account's values under a heading that claims to
-                // speak for all of them — and there is nothing it could write them to.
-                if !perAccount.isEmpty {
-                    for account in accounts {
-                        let form = pane.section(
-                            account.name, note: "These go with this account when you remove it.")
-                        for row in perAccount { add(row, account: account.name, to: form) }
-                    }
+                // The grouping is `SettingsTopic.groups`'s, and tested there (#344).
+                for group in topic.groups(all, accounts: accounts, key: key, accountScoped: scoped) {
+                    let form = group.owner.map {
+                        pane.section($0.name, note: "These go with this account when you remove it.")
+                    } ?? pane.section()
+                    for row in group.rows { add(row, account: group.owner?.name, to: form) }
                 }
             }
         }
@@ -124,35 +114,37 @@ final class SettingsWindow: NSWindowController {
     /// Add one setting's row to a form: a checkbox for a flag, a labelled field for a value,
     /// and a count for a list that is security state.
     ///
-    /// **Every control carries its words for VoiceOver.** A checkbox's title is its name; a
-    /// field or a count sits beside a label that is a separate view, so it is named too.
+    /// **Every control carries its words for VoiceOver.** Which control and which words are
+    /// `SettingsControl`'s, and tested there (#344); this builds the view it describes.
     func add(_ row: SiftSetting, account: String?, to form: NSGridView) {
         let key = SiftText.string(row.key)
         let words = SettingsTopic.words(key)
         // `sift_settings` reports the installation table. An account row's value is that
         // account's, so it is read per account rather than repeated from one of them.
         let value = account.map { held(key, of: $0) } ?? SiftText.string(row.value)
+        let control = SettingsControl.of(
+            key: key, value: value, flag: row.kind == UInt32(SIFT_SETTING_FLAG),
+            securityState: row.security_state != 0)
 
-        if row.security_state != 0 {
+        switch control {
+        case .record(let text, let label):
             // Shown as a record, and revoked where the decision was made. Not edited here.
-            let count = value.isEmpty ? 0 : value.split(separator: ",").count
-            let record = NSTextField(
-                labelWithString: count == 0 ? "Nothing recorded" : "\(count) recorded")
+            let record = NSTextField(labelWithString: text)
             record.textColor = .secondaryLabelColor
-            record.setAccessibilityLabel("\(words): \(record.stringValue)")
+            record.setAccessibilityLabel(label)
             form.addRow(label: words, control: record)
-        } else if row.kind == UInt32(SIFT_SETTING_FLAG) {
+        case .toggle(let title, let on):
             let toggle = NSButton(
-                checkboxWithTitle: words, target: self, action: #selector(toggled(_:)))
-            toggle.state = (value == "true") ? .on : .off
+                checkboxWithTitle: title, target: self, action: #selector(toggled(_:)))
+            toggle.state = on ? .on : .off
             edits[ObjectIdentifier(toggle)] = (account, key)
             form.addRow(control: toggle)
-        } else {
+        case .field(let value, let label):
             let field = NSTextField(string: value)
             field.target = self
             field.action = #selector(edited(_:))
             field.widthAnchor.constraint(equalToConstant: 180).isActive = true
-            field.setAccessibilityLabel(words)
+            field.setAccessibilityLabel(label)
             edits[ObjectIdentifier(field)] = (account, key)
             form.addRow(label: words, control: field)
         }
