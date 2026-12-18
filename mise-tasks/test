@@ -13,6 +13,21 @@
 # leak by looking in the wrong place. The directory is removed on the way out whatever happened,
 # so the gate itself leaves nothing behind either.
 #
+# #343. Only the test binaries see that TMPDIR — cargo starts each through a runner that sets
+# it — and cargo, rustc, and any compiler wrapper keep the caller's. A wrapper such as sccache
+# starts a server on first use that outlives this task; started under the scratch directory, it
+# kept that directory as its own after the task removed it, and every later compile failed.
+# The runner is keyed `cfg(all())` so that it applies to whatever target is built, including
+# a CARGO_BUILD_TARGET cross-build. Doctests are covered too: since cargo 1.89 rustdoc runs
+# each doctest through the target's runner.
+#
+# A runner the caller configures for a specific triple (`CARGO_TARGET_<TRIPLE>_RUNNER`, or
+# `target.<triple>.runner` in a cargo config) takes precedence over this one, and the tests
+# would then run with the caller's TMPDIR while the check below inspected an empty directory.
+# So the runner leaves a marker as it starts each binary, and a run that never left one fails
+# rather than pass having checked nothing. (A second `target.'cfg(..)'.runner` in a config
+# makes cargo itself refuse to run.) `--no-run` starts no binary, so it is not checked.
+#
 # Arguments are passed through to `cargo test`.
 set -euo pipefail
 
@@ -21,7 +36,21 @@ cd "${MISE_PROJECT_ROOT:-$(git rev-parse --show-toplevel)}"
 scratch=$(mktemp -d "${TMPDIR:-/tmp}/sift-test-run.XXXXXX")
 trap 'rm -rf "$scratch"' EXIT
 
-TMPDIR="$scratch" cargo test --workspace "$@"
+# cargo appends the test binary and its arguments, which reach the script as "$@"; the scratch
+# directory is its $0. The marker's name is outside the `sift-*` pattern the check looks for.
+runner='touch "$0/.runner-started" && TMPDIR="$0" exec "$@"'
+cargo test --config "target.'cfg(all())'.runner = [\"sh\", \"-c\", '$runner', \"$scratch\"]" --workspace "$@"
+
+no_run=false
+for arg in "$@"; do
+    [[ "$arg" == "--" ]] && break
+    [[ "$arg" == "--no-run" ]] && no_run=true
+done
+if [[ "$no_run" == false && ! -e "$scratch/.runner-started" ]]; then
+    echo "test: no test binary was started through this task's runner, so the scratch-directory check (#137) would check nothing" >&2
+    echo "test: a CARGO_TARGET_<TRIPLE>_RUNNER variable or a target.<triple>.runner config takes precedence over it; unset it" >&2
+    exit 1
+fi
 
 leaked=$(find "$scratch" -mindepth 1 -maxdepth 1 -name 'sift-*' | sort)
 if [[ -n "$leaked" ]]; then
