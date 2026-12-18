@@ -43,7 +43,7 @@ pub use adapter::{Gmail, GmailError};
 use sift_provider::capability::{
     ArchiveSemantics, AttachmentPresence, AuthenticationVerdict, Capabilities, DeltaMechanism,
     IdStability, JunkReporting, LocationCardinality, Magnitude, MagnitudeSource, PushMechanism,
-    ServerSearch, SnippetSource, TagSupport, ThreadOperations, TrashSemantics,
+    ServerSearch, SnippetSource, TagHierarchy, TagSupport, ThreadOperations, TrashSemantics,
 };
 
 /// What a Gmail account declares.
@@ -54,6 +54,9 @@ pub fn capabilities() -> Capabilities {
         // User labels are tags. System labels are Locations, **except those another axis has
         // already claimed** — see `label::system_axis`.
         tag_support: TagSupport::ReadWrite,
+        // A user label named `Parent/Child` is nested beneath `Parent` in the provider's own
+        // clients, and the provider writes that nesting into the name, nowhere else (#341).
+        tag_hierarchy: TagHierarchy::Separated(label::HIERARCHY_SEPARATOR),
         archive: ArchiveSemantics::RemoveFromInbox,
         trash: TrashSemantics::MoveToTrash,
         // False, and the reason is the scope rather than the protocol. See `oauth`.
@@ -164,6 +167,9 @@ mod tests {
         assert_eq!(c.delta, DeltaMechanism::HistoryCursor);
         assert_eq!(c.location_cardinality, LocationCardinality::OneOrMore);
         assert_eq!(c.id_stability, IdStability::StableGlobally);
+        // #341: user labels nest by `/`, so `Work/Clients` sits beneath `Work`.
+        assert_eq!(c.tag_hierarchy, TagHierarchy::Separated('/'));
+        assert_eq!(c.tag_hierarchy.path("Work/Clients"), ["Work", "Clients"]);
     }
 
     #[test]

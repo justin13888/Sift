@@ -458,8 +458,11 @@ final class MessageListViewController: NSViewController {
     /// Register the observation. **Anchored, not a range** — D-18.
     ///
     /// `folder` narrows an account's list to one of its folders, and zero is the whole account
-    /// (#196).
-    func observe(app: OpaquePointer, account: SiftId, folder: Int64 = 0, window: UInt32 = 500) {
+    /// (#196). `tag` lists the account's messages carrying it instead (#341).
+    func observe(
+        app: OpaquePointer, account: SiftId, folder: Int64 = 0, tag: String? = nil,
+        window: UInt32 = 500
+    ) {
         self.app = app
         cancel()
         everyHitSelected = false
@@ -471,27 +474,23 @@ final class MessageListViewController: NSViewController {
         // hands it straight back, and cancellation in `cancel()` is what guarantees no
         // delivery outlives the controller.
         let context = Unmanaged.passUnretained(self).toOpaque()
-        let status = sift_observe_messages(
-            UnsafeMutablePointer(app),
-            account,
-            folder,
-            window,
-            { context, _, _, rows in
-                guard let context else { return }
-                let me = Unmanaged<MessageListViewController>
-                    .fromOpaque(context).takeUnretainedValue()
-                // **Receive, record, return.** Calling back into the layer from here is what
-                // D-48 forbids; anything this triggers happens on the next turn of the loop.
-                var copied: [MessageRow] = []
-                if let ptr = rows.ptr, rows.len > 0 {
-                    copied.reserveCapacity(rows.len)
-                    for i in 0..<rows.len { copied.append(MessageRow(ptr[i])) }
+        let deliver: SiftRowsCallback = { context, _, _, rows in
+            guard let context else { return }
+            let me = Unmanaged<MessageListViewController>.fromOpaque(context).takeUnretainedValue()
+            // **Receive, record, return.** Calling back into the layer from here is what
+            // D-48 forbids; anything this triggers happens on the next turn of the loop.
+            me.received(rows.ptr.map { ptr in (0..<rows.len).map { MessageRow(ptr[$0]) } } ?? [])
+        }
+        let status =
+            if let tag {
+                SiftText.withBytes(tag) { ptr, len in
+                    sift_observe_tag(
+                        UnsafeMutablePointer(app), account, ptr, len, window, deliver, context, &handle)
                 }
-                me.received(copied)
-            },
-            context,
-            &handle
-        )
+            } else {
+                sift_observe_messages(
+                    UnsafeMutablePointer(app), account, folder, window, deliver, context, &handle)
+            }
         if status == Ok { observation = handle }
 
         // **The rows on screen belong to the observation just cancelled (#249).** The layer's

@@ -11,6 +11,7 @@ mod saved;
 mod search;
 mod sign_in;
 mod streams;
+mod tags;
 mod timer;
 
 use super::*;

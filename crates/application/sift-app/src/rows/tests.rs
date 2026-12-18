@@ -337,3 +337,97 @@ fn an_archive_that_is_a_move_takes_a_member_out_of_the_bin() {
     assert_eq!(rows[0].pending, ["archive"]);
     assert!(is_thread(account, reply).expect("read"));
 }
+
+#[test]
+fn a_tag_lists_what_carries_it_outside_the_bin_through_the_overlay() {
+    // #341: a tag spans folders, leaves out the bin, and follows the person's own gestures.
+    use sift_mutations::intent::Intent;
+    let mut app = App::new();
+    let (first, reply) = binned(&mut app, "Trash");
+    let alone = LocalId::from_u128(3);
+    let account = app.account("mail").expect("open");
+    for name in ["Work", "Work/Clients"] {
+        account
+            .store
+            .store
+            .execute(
+                "INSERT INTO tag (name) VALUES (?1)",
+                [sift_foundation::normalize::for_display(name).as_str()],
+            )
+            .expect("tag");
+    }
+    for (message, name) in [
+        (first, "Work"),
+        (reply, "Work"),
+        (alone, "Work"),
+        (alone, "Work/Clients"),
+    ] {
+        account
+            .store
+            .store
+            .execute(
+                "INSERT INTO message_tag (message_id, tag_id) SELECT ?1, id FROM tag WHERE name = ?2",
+                rusqlite::params![
+                    message.to_bytes().to_vec(),
+                    sift_foundation::normalize::for_display(name).as_str()
+                ],
+            )
+            .expect("message tag");
+    }
+    let listed = |account: &OpenAccount, tag: &str| -> Vec<LocalId> {
+        tag_rows(account, tag, 50)
+            .expect("rows")
+            .into_iter()
+            .map(|r| r.id)
+            .collect()
+    };
+    // Newest first, and the message in the Trash is not listed.
+    assert_eq!(listed(account, "Work"), [reply, alone]);
+    // A tag is its whole name: the parent does not list its child's messages, nor the reverse.
+    assert_eq!(listed(account, "Work/Clients"), [alone]);
+    assert!(listed(account, "Nobody").is_empty());
+
+    account.queue.enqueue(
+        1,
+        alone,
+        Intent::RemoveTag {
+            name: "Work".into(),
+        },
+        0,
+    );
+    assert_eq!(
+        listed(account, "Work"),
+        [reply],
+        "a removal hides the row at once"
+    );
+    assert_eq!(
+        listed(account, "Work/Clients"),
+        [alone],
+        "and only from that tag"
+    );
+    account.queue.enqueue(
+        2,
+        alone,
+        Intent::AddTag {
+            name: "Work".into(),
+        },
+        1,
+    );
+    assert_eq!(
+        listed(account, "Work"),
+        [reply, alone],
+        "the last tag intent decides"
+    );
+    account.queue.enqueue(3, reply, Intent::Archive, 2);
+    assert_eq!(
+        listed(account, "Work"),
+        [reply, alone],
+        "an archived message keeps its tag"
+    );
+    account.queue.enqueue(4, reply, Intent::DeleteToTrash, 3);
+    assert_eq!(
+        listed(account, "Work"),
+        [alone],
+        "one going to the Trash leaves at once"
+    );
+}

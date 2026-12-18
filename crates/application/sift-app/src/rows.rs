@@ -96,6 +96,52 @@ pub fn folder_rows(
     )
 }
 
+/// The rows of the messages carrying one tag, in D-55's order — the list a shell draws when a
+/// tag is selected (#341). `tag` is the name a gesture takes, without NFR-54's isolation.
+///
+/// **A tag spans folders, except the bin.** A tag says what a message is about rather than
+/// where it is, so an archived message carrying it is listed; one in Trash or Spam is not,
+/// for the reason a thread leaves those out ([`thread_rows`]). The overlay applies the same
+/// rule (D-51): a message whose last pending placement takes it to Trash or Spam is absent at
+/// once, and one being archived or moved stays, marked pending, because once that settles it
+/// still carries the tag. A message whose last pending tag intent for this tag removes it is
+/// absent at once. One being given the tag appears once the provider has applied it and sync
+/// has recorded it, as a message moved into a folder does in [`folder_rows`].
+///
+/// # Errors
+/// The store could not be read.
+pub fn tag_rows(account: &OpenAccount, tag: &str, limit: u32) -> Result<Vec<MessageRow>, String> {
+    use sift_mutations::intent::Intent;
+    let stored = sift_foundation::normalize::for_display(tag);
+    let mut rows = read_as(
+        account,
+        &format!(
+            "{COLUMNS}
+             WHERE EXISTS (SELECT 1 FROM message_tag mt JOIN tag t ON t.id = mt.tag_id
+                           WHERE mt.message_id = m.id AND t.name = ?2)
+               AND NOT {IN_THE_BIN}
+             ORDER BY m.received_at_millis DESC, m.id DESC
+             LIMIT ?1"
+        ),
+        rusqlite::params![i64::from(limit), stored.as_str()],
+        View::Thread,
+    )?;
+    let overlay = account.queue.overlay();
+    rows.retain(|row| {
+        let last = overlay
+            .for_message(row.id)
+            .iter()
+            .rev()
+            .find_map(|i| match i {
+                Intent::AddTag { name } if name == tag => Some(true),
+                Intent::RemoveTag { name } if name == tag => Some(false),
+                _ => None,
+            });
+        last != Some(false)
+    });
+    Ok(rows)
+}
+
 /// One row, by identity, read exactly as the list reads it — FR-23's activation.
 ///
 /// **Through the overlay like every other read.** A notification the user acts on after

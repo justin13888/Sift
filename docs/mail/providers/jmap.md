@@ -14,6 +14,7 @@ rather than being derived from an awkward case and generalized upward.
 |---|---|
 | Location cardinality | one or more — natively many-to-many mailbox membership |
 | Tag support | read-write — keywords |
+| Tag hierarchy | flat — a keyword is an atom |
 | Archive semantics | remove inbox from mailbox membership |
 | Trash semantics | set mailbox membership to trash |
 | Permanent delete | supported |

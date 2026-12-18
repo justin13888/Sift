@@ -217,6 +217,11 @@ pub(crate) struct Layer {
     /// one table for both calls, replaced by each.
     pub(crate) tag_rows: Mutex<Vec<crate::entry::SiftTag<'static>>>,
     pub(crate) tag_names: Mutex<Vec<sift_session::Tag>>,
+    /// One account's tag tree as last listed (#341), and the text it borrows — replaced by
+    /// each call, apart from the tag table so a sheet's offer and the sidebar never free each
+    /// other's rows.
+    pub(crate) tag_tree_rows: Mutex<Vec<crate::entry::SiftTagNode<'static>>>,
+    pub(crate) tag_tree: Mutex<Vec<sift_session::TagNode>>,
     /// The saved searches as last listed (FR-44), and each one's name and query, paired for
     /// the reason the account list's are — replaced by each call.
     pub(crate) saved_rows: Mutex<Vec<crate::entry::SiftSavedSearch<'static>>>,

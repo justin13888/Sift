@@ -219,6 +219,8 @@ pub unsafe extern "C" fn sift_initialize(
                 folder_names: std::sync::Mutex::new(Vec::new()),
                 tag_rows: std::sync::Mutex::new(Vec::new()),
                 tag_names: std::sync::Mutex::new(Vec::new()),
+                tag_tree_rows: std::sync::Mutex::new(Vec::new()),
+                tag_tree: std::sync::Mutex::new(Vec::new()),
                 saved_rows: std::sync::Mutex::new(Vec::new()),
                 saved_text: std::sync::Mutex::new(Vec::new()),
                 query_operators: std::sync::Mutex::new((Vec::new(), Vec::new())),

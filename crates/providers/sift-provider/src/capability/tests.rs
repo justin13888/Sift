@@ -16,6 +16,7 @@ mod declared {
         Capabilities {
             location_cardinality: LocationCardinality::OneOrMore,
             tag_support: TagSupport::ReadWrite,
+            tag_hierarchy: crate::capability::TagHierarchy::Flat,
             archive: ArchiveSemantics::RemoveFromInbox,
             trash: TrashSemantics::MoveToTrash,
             permanent_delete: true,
@@ -39,6 +40,7 @@ mod declared {
         Capabilities {
             location_cardinality: LocationCardinality::ExactlyOne,
             tag_support: TagSupport::ReadWrite,
+            tag_hierarchy: crate::capability::TagHierarchy::Flat,
             archive: ArchiveSemantics::MoveToSpecialUse,
             trash: TrashSemantics::MoveToTrash,
             permanent_delete: true,
@@ -67,6 +69,7 @@ mod declared {
         Capabilities {
             location_cardinality: LocationCardinality::OneOrMore,
             tag_support: TagSupport::ReadWrite,
+            tag_hierarchy: crate::capability::TagHierarchy::Separated('/'),
             archive: ArchiveSemantics::RemoveFromInbox,
             trash: TrashSemantics::MoveToTrash,
             permanent_delete: true,
@@ -95,6 +98,7 @@ mod declared {
         Capabilities {
             location_cardinality: LocationCardinality::ExactlyOne,
             tag_support: TagSupport::None,
+            tag_hierarchy: crate::capability::TagHierarchy::Flat,
             archive: ArchiveSemantics::MoveToSpecialUse,
             trash: TrashSemantics::FlagAndExpunge,
             permanent_delete: true,
@@ -430,4 +434,21 @@ fn server_search_is_declared_per_operator_and_absent_means_not_asked() {
     // A selection spanning two accounts can delegate what both can.
     let both = ServerSearch::ALL.intersection(graph);
     assert_eq!(both, graph);
+}
+
+#[test]
+fn a_tag_nests_only_by_the_separator_its_account_declares() {
+    // #341: the nesting is the adapter's declaration, so the same name is one path on a
+    // flat account and two levels on one that declares `/`.
+    assert_eq!(TagHierarchy::Flat.path("Work/Clients"), ["Work/Clients"]);
+    let slash = TagHierarchy::Separated('/');
+    assert_eq!(slash.path("Work/Clients/Acme"), ["Work", "Clients", "Acme"]);
+    assert_eq!(slash.path("Receipts"), ["Receipts"]);
+    // An empty segment is kept, so `a//b` and `a/b` stay two tags.
+    assert_eq!(slash.path("a//b"), ["a", "", "b"]);
+    assert_eq!(
+        TagHierarchy::Separated('.').path("Work/Clients"),
+        ["Work/Clients"]
+    );
+    assert_eq!(declared::jmap().tag_hierarchy, TagHierarchy::Flat);
 }

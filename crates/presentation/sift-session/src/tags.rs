@@ -12,6 +12,7 @@
 use sift_app::OpenAccount;
 use sift_foundation::identity::LocalId;
 use sift_mutations::intent::Intent;
+use sift_provider::capability::TagHierarchy;
 
 use crate::Session;
 
@@ -85,6 +86,97 @@ impl Session {
         );
         Ok(ordered(names))
     }
+
+    /// [`Self::account_tags`], as the tree a sidebar draws (#341): walked depth first, each
+    /// tag followed by the tags nested beneath it, siblings in [`ordered`]'s order.
+    ///
+    /// **Nested by the separator the account's adapter declares**, never by one assumed here:
+    /// an account whose tags are a flat set lists every tag at the top, whatever its name
+    /// holds. A tag nested beneath a name no message carries brings that name with it, as a
+    /// row that is there for the shape of the tree, so `Work/Clients` alone is still drawn
+    /// beneath `Work`.
+    ///
+    /// # Errors
+    /// There is no such account, or its store could not be read.
+    pub fn account_tag_tree(&self, account: &str) -> Result<Vec<TagNode>, String> {
+        let hierarchy = self
+            .app()
+            .accounts()
+            .find(|(name, _)| *name == account)
+            .map(|(_, open)| open.capabilities.tag_hierarchy)
+            .ok_or_else(|| format!("no account `{account}`"))?;
+        let mut root = Branch::default();
+        for tag in self.account_tags(account)? {
+            let mut at = &mut root;
+            for segment in hierarchy.path(&tag.value) {
+                let index = match at.children.iter().position(|(s, _)| s == segment) {
+                    Some(index) => index,
+                    None => {
+                        at.children.push((segment.to_owned(), Branch::default()));
+                        at.children.len() - 1
+                    }
+                };
+                at = &mut at.children[index].1;
+            }
+            at.carried = true;
+        }
+        let separator = match hierarchy {
+            TagHierarchy::Separated(c) => c.to_string(),
+            TagHierarchy::Flat => String::new(),
+        };
+        let mut out = Vec::new();
+        root.walk("", &separator, 0, &mut out);
+        Ok(out)
+    }
+}
+
+/// One level of the tag tree being built: the segments beneath it, and whether a message
+/// carries the tag the path to it names.
+#[derive(Default)]
+struct Branch {
+    children: Vec<(String, Branch)>,
+    carried: bool,
+}
+
+impl Branch {
+    fn walk(mut self, prefix: &str, separator: &str, depth: u32, out: &mut Vec<TagNode>) {
+        self.children.sort_by(|(a, _), (b, _)| {
+            a.to_lowercase()
+                .cmp(&b.to_lowercase())
+                .then_with(|| a.cmp(b))
+        });
+        for (segment, branch) in self.children {
+            let value = if depth == 0 {
+                segment.clone()
+            } else {
+                format!("{prefix}{separator}{segment}")
+            };
+            out.push(TagNode {
+                name: sift_foundation::normalize::for_display(&segment)
+                    .as_str()
+                    .to_owned(),
+                value: value.clone(),
+                depth,
+                carried: branch.carried,
+            });
+            branch.walk(&value, separator, depth + 1, out);
+        }
+    }
+}
+
+/// One row of an account's tag tree (#341).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TagNode {
+    /// The row's own segment of the name, as native chrome may draw it: normalized and
+    /// isolated under NFR-54, like [`Tag::name`].
+    pub name: String,
+    /// The whole name, as a gesture and a tag's observation take it. Never drawn.
+    pub value: String,
+    /// How deep it sits: zero at the top. The parent is the nearest row before it one level up.
+    pub depth: u32,
+    /// Whether a message carries this tag. A row that is not carried is there only because a
+    /// tag nested beneath it is, and holds no messages of its own.
+    pub carried: bool,
 }
 
 /// One message's tags: what the store last heard from the provider, with the pending tag
@@ -241,6 +333,119 @@ mod tests {
             values(s.account_tags("a")),
             ["Invoices", "receipts", "Travel", "travel"]
         );
+    }
+
+    /// Give `message` each of `names`, as ingest would.
+    fn tag(s: &mut Session, message: LocalId, names: &[&str]) {
+        let account = s.app_mut().account("a").expect("open");
+        for name in names {
+            account
+                .store
+                .store
+                .execute("INSERT INTO tag (name) VALUES (?1)", [stored(name)])
+                .expect("tag");
+            account
+                .store
+                .store
+                .execute(
+                    "INSERT INTO message_tag (message_id, tag_id)
+                     SELECT ?1, id FROM tag WHERE name = ?2",
+                    rusqlite::params![message.to_bytes().to_vec(), stored(name)],
+                )
+                .expect("message tag");
+        }
+    }
+
+    #[test]
+    fn the_tag_tree_nests_by_the_declared_separator_and_draws_missing_parents() {
+        // #341. The fixture's account declares `/`: `Clients/Acme` sits beneath `Clients`,
+        // which no message carries and is drawn for the shape of the tree. `Work.old` is one
+        // tag, because `.` is not what this account nests by.
+        let (mut s, first, _) = tagged();
+        tag(&mut s, first, &["Clients/Acme", "Clients/beta", "Work.old"]);
+        let tree: Vec<(String, u32, bool)> = s
+            .account_tag_tree("a")
+            .expect("tree")
+            .into_iter()
+            .map(|n| (n.value, n.depth, n.carried))
+            .collect();
+        let row = |v: &str, d, c| (v.to_owned(), d, c);
+        assert_eq!(
+            tree,
+            [
+                row("Clients", 0, false),
+                row("Clients/Acme", 1, true),
+                row("Clients/beta", 1, true),
+                row("receipts", 0, true),
+                row("Travel", 0, true),
+                row("travel", 0, true),
+                row("Work.old", 0, true),
+            ]
+        );
+        // The drawn name is the row's own segment, isolated.
+        let names: Vec<String> = s
+            .account_tag_tree("a")
+            .expect("tree")
+            .into_iter()
+            .map(|n| n.name)
+            .collect();
+        assert_eq!(names[1], stored("Acme"));
+        assert!(s.account_tag_tree("nobody").is_err());
+
+        // An account that declares no nesting draws every tag at the top, whole.
+        s.app_mut()
+            .account("a")
+            .expect("open")
+            .capabilities
+            .tag_hierarchy = sift_provider::capability::TagHierarchy::Flat;
+        let flat: Vec<(String, u32)> = s
+            .account_tag_tree("a")
+            .expect("tree")
+            .into_iter()
+            .map(|n| (n.value, n.depth))
+            .collect();
+        assert_eq!(flat[0], ("Clients/Acme".to_owned(), 0));
+        assert!(flat.iter().all(|(_, depth)| *depth == 0));
+        assert_eq!(flat.len(), 6);
+    }
+
+    #[test]
+    fn a_rows_parent_is_the_nearest_row_before_it_one_level_up() {
+        // #341. The macOS sidebar rebuilds the tree from depth alone (`tags(_:in:)`): it
+        // takes a row's parent to be the nearest row before it one level up, and selects a
+        // row by its whole value. Rebuild it that way here and every row must land beneath
+        // the tag its value nests it in, at most one level below the row before it.
+        let (mut s, first, _) = tagged();
+        tag(
+            &mut s,
+            first,
+            &["A/B/C", "A/D", "E/F/G", "/lead", "A/B/C/H"],
+        );
+        let tree = s.account_tag_tree("a").expect("tree");
+        let mut path: Vec<&crate::TagNode> = Vec::new();
+        for node in &tree {
+            let depth = usize::try_from(node.depth).expect("depth");
+            assert!(depth <= path.len(), "{} skips a level", node.value);
+            path.truncate(depth);
+            match path.last() {
+                Some(parent) => assert_eq!(
+                    node.value.rsplit_once('/').map(|(head, _)| head),
+                    Some(parent.value.as_str()),
+                    "{} drawn beneath {}",
+                    node.value,
+                    parent.value
+                ),
+                None => assert!(!node.value.contains('/') || node.value.starts_with('/')),
+            }
+            path.push(node);
+        }
+        let values: Vec<&str> = tree.iter().map(|n| n.value.as_str()).collect();
+        for whole in ["A/B/C", "A/D", "E/F/G", "/lead", "A/B/C/H"] {
+            assert!(
+                values.contains(&whole),
+                "{whole} is selectable by its value"
+            );
+        }
     }
 
     #[test]
