@@ -3,6 +3,7 @@
 
 use crate::{App, OpenAccount, rows};
 use sift_foundation::identity::LocalId;
+use sift_mutations::queue::Enqueued;
 use sift_provider::capability::{
     ArchiveSemantics, AttachmentPresence, AuthenticationVerdict, Capabilities, DeltaMechanism,
     IdStability, JunkReporting, LocationCardinality, Magnitude, PushMechanism, ServerSearch,
@@ -132,12 +133,47 @@ impl App {
     ) -> Result<(), String> {
         let intent_id = self.next_intent_id();
         let account = self.account(owner)?;
-        let sequence = account
+        let enqueued = account
             .queue
             .enqueue(intent_id, message, intent.clone(), now);
         // D-38 (#334): acting on a corrected row is looking at it, and a mark left standing
         // would outlive a later change that succeeds, wherever the row then lands.
         account.corrected.remove(&message);
+        let refused = |e: rusqlite::Error| format!("the journal refused `{}`: {e}", intent.name());
+        // #349: a coalesce changed an entry the journal already holds, and a restart restores
+        // without coalescing again — so the row follows the queue here, or the next launch
+        // sends the pair D-86 collapsed, or the move the user replaced.
+        let sequence = match enqueued {
+            Enqueued::Kept { sequence, .. } => sequence,
+            Enqueued::Annihilated { earlier } => {
+                account
+                    .store
+                    .journal
+                    .execute(
+                        "DELETE FROM intent WHERE id = ?1",
+                        [earlier.to_be_bytes().to_vec()],
+                    )
+                    .map_err(refused)?;
+                return Ok(());
+            }
+            Enqueued::Replaced { survivor } => {
+                account
+                    .store
+                    .journal
+                    .execute(
+                        "UPDATE intent SET operation = ?2, parameter = ?3, undo_group = ?4
+                         WHERE id = ?1",
+                        rusqlite::params![
+                            survivor.to_be_bytes().to_vec(),
+                            intent.name(),
+                            intent.parameter(),
+                            undo_group.to_be_bytes().to_vec(),
+                        ],
+                    )
+                    .map_err(refused)?;
+                return Ok(());
+            }
+        };
         account
             .store
             .journal
@@ -162,7 +198,7 @@ impl App {
                     intent.parameter(),
                 ],
             )
-            .map_err(|e| format!("the journal refused `{}`: {e}", intent.name()))?;
+            .map_err(refused)?;
         Ok(())
     }
 
