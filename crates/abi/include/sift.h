@@ -2003,6 +2003,49 @@ typedef struct {
 } SiftRows_SiftTag;
 
 /**
+ * One row of an account's tag tree, as a sidebar draws it (#341).
+ */
+typedef struct {
+  /**
+   * The row's own part of the name, below its parent's: normalized and isolated under
+   * NFR-54, like [`SiftTag`]'s `name`.
+   */
+  SiftStr name;
+  /**
+   * The whole name, as [`sift_observe_tag`] and a tag gesture take it. **Never drawn.**
+   */
+  SiftStr value;
+  /**
+   * How deep it sits: zero at the top. Its parent is the nearest row before it one level
+   * up.
+   */
+  uint32_t depth;
+  /**
+   * Nonzero where a message carries this tag. Zero where the row is there only because a
+   * tag nested beneath it is: it holds no messages of its own, and is not somewhere to go.
+   */
+  uint8_t carried;
+} SiftTagNode;
+
+/**
+ * A contiguous, borrowed array of fixed-layout records.
+ *
+ * The alternative — an opaque row handle with a per-field accessor — was excluded
+ * arithmetically rather than on taste. FR-6's list row carries about ten fields, and
+ * NFR-6 requires 60 fps with **zero dropped frames over a 10,000-row fling**. That is a
+ * hundred thousand boundary crossings per fling, against one delivery.
+ *
+ * # Safety
+ *
+ * Borrowed for the duration of the delivery. Each record's text fields are [`SiftStr`]
+ * pointing into layer-owned storage with the same lifetime.
+ */
+typedef struct {
+  const SiftTagNode *ptr;
+  size_t len;
+} SiftRows_SiftTagNode;
+
+/**
  * One saved search, as a shell draws it as a smart folder — FR-44.
  */
 typedef struct {
@@ -3497,6 +3540,48 @@ SiftStatus sift_selection_tags(SiftApp *app, SiftRows_SiftTag *out);
  * `app` and `out` must be valid.
  */
 SiftStatus sift_account_tags(SiftApp *app, SiftId account, SiftRows_SiftTag *out);
+
+/**
+ * FR-37's tags of one account, as a tree — #341.
+ *
+ * [`sift_account_tags`]'s tags, walked depth first: each followed by the tags nested beneath
+ * it, siblings ordered by name without regard to case. **Nested by the separator the
+ * account's adapter declares**, and listed flat where it declares none, so a shell assumes
+ * no separator of its own. A tag nested beneath a name no message carries brings a row for
+ * that name, with `carried` zero.
+ *
+ * The rows are borrowed like every other row array here. Their text lives in the layer until
+ * the next call to this replaces it. An account this installation does not hold is an error.
+ *
+ * # Safety
+ * `app` and `out` must be valid.
+ */
+SiftStatus sift_account_tag_tree(SiftApp *app, SiftId account, SiftRows_SiftTagNode *out);
+
+/**
+ * Observe the messages of one account carrying one tag — D-18, scoped as #341 asks.
+ *
+ * [`sift_observe_messages`] in every respect but the scope: the same callback, the same
+ * windowed deliveries, the same synchronous [`sift_cancel_observation`], and the same rule
+ * that a new observation starts empty. `tag` is a row's `value` from
+ * [`sift_account_tag_tree`], as UTF-8. The list is the account's messages carrying exactly
+ * that tag, newest first, leaving out those in Trash or Spam, read through the pending
+ * overlay. A tag nested beneath it is a tag of its own and is not included.
+ *
+ * The zero anchor is an error: a tag means something only within one account. Removing the
+ * account cancels the observation, as it cancels every one anchored on it.
+ *
+ * # Safety
+ * `app` and `out` must be valid; `tag` must point to `tag_len` bytes.
+ */
+SiftStatus sift_observe_tag(SiftApp *app,
+                            SiftId account,
+                            const uint8_t *tag,
+                            size_t tag_len,
+                            uint32_t count,
+                            SiftRowsCallback callback,
+                            void *context,
+                            SiftObservation *out);
 
 /**
  * D-40 — the junk-reporting capability over the current selection (#313).
