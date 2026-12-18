@@ -151,3 +151,39 @@ targets:
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
     scheme:
       gatherCoverageData: false
+
+  # #342 — the shell's logic that needs no window, tested without one. The bundle compiles the
+  # sources it tests directly rather than hosting them in `Sift.app`: a hosted test launches the
+  # application, which opens the real container and the core with it, and a unit test must
+  # touch neither. So only files that import Foundation alone are listed here, and the bundle
+  # links nothing but XCTest — no `-lsift_abi`, no `CSift`.
+  #
+  # Signed ad hoc, with no team, no entitlements and no hardened runtime: it is loaded by the
+  # test runner on the machine that built it and is never shipped, so none of D-45's posture
+  # applies, and a machine with no identity (CI first) can run it.
+  SiftShellTests:
+    type: bundle.unit-test
+    platform: macOS
+    sources:
+      - path: Tests/SiftShellTests
+      - path: Sources/SiftShell/SidebarModel.swift
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: net.justinchung.sift.tests
+        PRODUCT_NAME: SiftShellTests
+        GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_FILE: ""
+        OTHER_LDFLAGS: ""
+        LIBRARY_SEARCH_PATHS: ""
+        SWIFT_INCLUDE_PATHS: ""
+        # The XCTest the toolchain ships is built for a newer floor than D-46's; the bundle
+        # never ships, so it takes XCTest's floor rather than linking below it.
+        MACOSX_DEPLOYMENT_TARGET: "14.0"
+        CODE_SIGN_ENTITLEMENTS: ""
+        CODE_SIGN_STYLE: Manual
+        CODE_SIGN_IDENTITY: "-"
+        DEVELOPMENT_TEAM: ""
+        ENABLE_HARDENED_RUNTIME: NO
+    scheme:
+      testTargets: [SiftShellTests]
+      gatherCoverageData: false
