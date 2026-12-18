@@ -117,6 +117,60 @@ fn with_a_window_open_loading_once_actually_fetches() {
     assert!(loaded > 0, "consent was given and nothing loaded");
 }
 
+/// Issue #345: FR-29's heuristics read an image's declared size and style, and stage 5 bound
+/// every position with them empty — so once a sender was allowed, a 1×1 or `display:none`
+/// image loaded unless a filter rule named its host. The fixture's banner is the falsifier: a
+/// heuristic that withheld everything would pass the first two assertions.
+#[test]
+fn after_consent_a_pixel_and_a_hidden_image_are_still_withheld_as_trackers() {
+    use sift_broker::broker::{Answer, Reason};
+
+    let mut app = App::new();
+    app.set_window_present(true);
+    let id = a_message_with_remote_content(&mut app);
+    app.allow_remote_content_once(id);
+    let document = app.open_document(id, false, false).expect("re-opened");
+
+    for (address_written, sign) in [
+        (
+            "https://tracker.test/pixel.gif",
+            "tracking-pixel dimensions",
+        ),
+        ("https://tracker.test/hidden.gif", "hidden by style"),
+    ] {
+        let withheld = document
+            .withheld
+            .iter()
+            .find(|w| w.displayed.contains(address_written))
+            .unwrap_or_else(|| {
+                panic!(
+                    "{address_written} was not withheld: {:?}",
+                    document.withheld
+                )
+            });
+        assert_eq!(withheld.rule, format!("it looks like a tracker: {sign}"));
+        let position = (0..document.fetching_positions)
+            .find(|&i| {
+                matches!(
+                    app.resolve_resource(&address(&document.token, i), None),
+                    Answer::Blocked(Reason::Heuristic(ref f)) if f.iter().any(|f| f.reason.name() == sign)
+                )
+            });
+        assert!(
+            position.is_some(),
+            "no request for {address_written} answered the heuristic"
+        );
+    }
+    assert!(
+        !document
+            .withheld
+            .iter()
+            .any(|w| w.displayed.contains("example.test/banner.png")),
+        "an ordinary image was withheld after consent: {:?}",
+        document.withheld
+    );
+}
+
 #[test]
 fn with_no_window_every_fetch_is_refused_and_the_reason_names_the_shed() {
     // NFR-42: no window means no body view and so no caller, and the engine is not held.
