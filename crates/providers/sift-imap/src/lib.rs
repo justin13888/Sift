@@ -30,7 +30,7 @@
 use sift_provider::capability::{
     ArchiveSemantics, AttachmentPresence, AuthenticationVerdict, Capabilities, DeltaMechanism,
     IdStability, JunkReporting, LocationCardinality, Magnitude, MagnitudeSource, Probed,
-    PushMechanism, SnippetSource, TagSupport, ThreadOperations, TrashSemantics,
+    PushMechanism, SnippetSource, TagHierarchy, TagSupport, ThreadOperations, TrashSemantics,
 };
 
 /// How many messages one fetch names, and how many intents one mutation batch carries — Q-9's
@@ -78,6 +78,8 @@ pub fn capabilities_from(advertised: &Advertised) -> Capabilities {
             // affordance for an empty set.
             TagSupport::None
         },
+        // Keywords are atoms: nothing in the protocol nests one beneath another.
+        tag_hierarchy: TagHierarchy::Flat,
         archive: ArchiveSemantics::MoveToSpecialUse,
         trash: TrashSemantics::MoveToTrash,
         permanent_delete: true,

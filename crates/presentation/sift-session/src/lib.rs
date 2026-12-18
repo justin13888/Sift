@@ -24,7 +24,7 @@
 
 pub mod gesture;
 mod tags;
-pub use tags::Tag;
+pub use tags::{Tag, TagNode};
 
 use std::collections::BTreeMap;
 
@@ -46,7 +46,7 @@ pub struct Generation(pub u64);
 /// An observation is **anchored on what it is looking at**, not on an integer range: a shell
 /// holding a range would have to recompute it on every notification, which is the polling
 /// D-18 rejected wearing different clothes.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Watching {
     /// One account's message list, or every account's merged, windowed to `limit`.
     ///
@@ -56,6 +56,14 @@ pub enum Watching {
     Messages {
         account: Option<AccountId>,
         folder: Option<i64>,
+        limit: u32,
+    },
+    /// The messages of one account carrying one tag, windowed to `limit` (#341). `tag` is the
+    /// name a gesture takes. A tag means something only within its account, so there is no
+    /// unified form.
+    Tagged {
+        account: AccountId,
+        tag: String,
         limit: u32,
     },
 }
@@ -206,8 +214,9 @@ impl Session {
         let anchored: Vec<ObservationId> = self
             .observations
             .iter()
-            .filter(|(_, r)| {
-                matches!(r.watching, Watching::Messages { account: Some(a), .. } if a == gone)
+            .filter(|(_, r)| match r.watching {
+                Watching::Messages { account, .. } => account == Some(gone),
+                Watching::Tagged { account, .. } => account == gone,
             })
             .map(|(id, _)| ObservationId(*id))
             .collect();
@@ -241,12 +250,17 @@ impl Session {
             let Some(registration) = self.observations.get(&id) else {
                 continue;
             };
-            let fresh = match registration.watching {
+            let fresh = match &registration.watching {
                 Watching::Messages {
                     account,
                     folder,
                     limit,
-                } => self.project_messages(account, folder, limit)?,
+                } => self.project_messages(*account, *folder, *limit)?,
+                Watching::Tagged {
+                    account,
+                    tag,
+                    limit,
+                } => self.project_tagged(*account, tag, *limit)?,
             };
 
             let Some(registration) = self.observations.get_mut(&id) else {
@@ -320,6 +334,20 @@ impl Session {
         });
         merged.truncate(limit as usize);
         Ok(merged)
+    }
+
+    /// The rows one tag's observation is looking at (#341): the account's messages carrying
+    /// it, in the same order. An account no longer held lists nothing.
+    fn project_tagged(
+        &self,
+        account: AccountId,
+        tag: &str,
+        limit: u32,
+    ) -> Result<Vec<MessageRow>, String> {
+        match self.app.accounts().find(|(_, open)| open.id == account) {
+            Some((_, open)) => sift_app::rows::tag_rows(open, tag, limit),
+            None => Ok(Vec::new()),
+        }
     }
 }
 
@@ -461,5 +489,25 @@ mod tests {
             s.poll().expect("poll").is_empty(),
             "a quiet poll produced a delivery, so the list would repaint on every signal"
         );
+    }
+
+    #[test]
+    fn a_tags_observation_is_anchored_on_its_account_and_goes_with_it() {
+        // #341: a tag list is one account's, so removing the account cancels it.
+        let mut s = session();
+        s.app_mut().add_account("a", "rich").expect("account");
+        let id = s.app_mut().account("a").expect("open").id;
+        let tagged = s.observe(Watching::Tagged {
+            account: id,
+            tag: "Work".into(),
+            limit: 50,
+        });
+        assert!(
+            s.poll().expect("poll").is_empty(),
+            "nothing carries the tag"
+        );
+        let (_, cancelled) = s.begin_forget("a").expect("forget");
+        assert_eq!(cancelled, [tagged]);
+        assert_eq!(s.live(), 0);
     }
 }

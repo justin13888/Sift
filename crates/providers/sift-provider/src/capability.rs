@@ -61,6 +61,34 @@ pub enum TagSupport {
     ReadWrite,
 }
 
+/// How a tag's name says where it sits among the account's tags (#341).
+///
+/// **Declared by the adapter, never assumed above it.** A provider whose tags nest spells the
+/// nesting into the name with a separator, and only the adapter knows which character that is
+/// or whether there is one at all. A shell that split every name on `/` would nest one
+/// provider's tags correctly and break another's names apart.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TagHierarchy {
+    /// Tags are a flat set. A separator-looking character in a name is part of the name.
+    Flat,
+    /// A tag named `a<sep>b` sits beneath a tag named `a`.
+    Separated(char),
+}
+
+impl TagHierarchy {
+    /// The path from the top of the hierarchy down to `name`, one segment per level. A flat
+    /// set has one level, so every name is its own path. An empty segment (a separator at the
+    /// start or end, or two together) is kept rather than dropped, so two names that differ
+    /// only there are not drawn as one tag.
+    #[must_use]
+    pub fn path(self, name: &str) -> Vec<&str> {
+        match self {
+            Self::Flat => vec![name],
+            Self::Separated(separator) => name.split(separator).collect(),
+        }
+    }
+}
+
 /// What archiving means on this account.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ArchiveSemantics {
@@ -403,6 +431,8 @@ pub struct Unrecognised {
 pub struct Capabilities {
     pub location_cardinality: LocationCardinality,
     pub tag_support: TagSupport,
+    /// Whether, and by what, a tag's name nests it beneath another (#341).
+    pub tag_hierarchy: TagHierarchy,
     pub archive: ArchiveSemantics,
     pub trash: TrashSemantics,
     pub permanent_delete: bool,

@@ -12,6 +12,10 @@
 
 use sift_provider::adapter::{RemoteFolder, RemoteFolderId, SpecialUse};
 
+/// What nests one user label beneath another (#341): a label named `Parent/Child` sits
+/// beneath `Parent`. The provider has no parent field; the name is the whole of it.
+pub const HIERARCHY_SEPARATOR: char = '/';
+
 /// Which axis a label lands on — D-12.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Axis {
