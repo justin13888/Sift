@@ -113,7 +113,7 @@ final class SidebarViewController: NSViewController {
         var key: String {
             if saved != 0 { return "saved/\(saved)" }
             if tagsHeading { return "\(account.key)/tags" }
-            if !tag.isEmpty { return "\(account.key)/tag/\(tag)" }
+            if !tag.isEmpty { return SidebarCollapse.tagKey(tag, account: account.key) }
             return isFolder ? "\(account.key)/\(folder)" : account.key
         }
 
@@ -243,6 +243,12 @@ final class SidebarViewController: NSViewController {
             }
             roots.append(node)
         }
+        // A removed account's tags, and a deleted tag, are not remembered past the listing that
+        // no longer has them. Without a layer nothing was listed, so nothing is forgotten.
+        if app != nil {
+            let all = SidebarTags.walk(roots, children: \.children)
+            collapsed.forgetTags(except: Set(all.filter { !$0.tag.isEmpty }.map(\.key)))
+        }
         redraw(holding: previous)
     }
 
@@ -278,15 +284,12 @@ final class SidebarViewController: NSViewController {
         let heading = Node(
             title: "Tags", symbol: "tag", account: account, folder: 0, condition: nil,
             structural: true, tagsHeading: true)
-        var path: [Node] = [heading]
-        for row in rows {
-            let node = Node(
+        let nodes = rows.map { row in
+            (depth: row.depth, row: Node(
                 title: row.name, symbol: "tag", account: account, folder: 0, condition: nil,
-                structural: !row.carried, tag: row.value)
-            path.removeLast(max(0, path.count - 1 - row.depth))
-            path.last?.children.append(node)
-            path.append(node)
+                structural: !row.carried, tag: row.value))
         }
+        SidebarTags.nest(nodes, under: heading) { $0.children.append($1) }
         return heading
     }
 
@@ -395,10 +398,12 @@ final class SidebarViewController: NSViewController {
         for account in roots where account.isAccount {
             // A tag a sync brought or took away changes the tree's shape: a reload's job (#341).
             let tags = TagNode.all(app: app, account: account.account)
-            func drawnTags(_ nodes: [Node]) -> [String] {
-                nodes.flatMap { ($0.tag.isEmpty ? [] : ["\($0.tag)\($0.structural)"]) + drawnTags($0.children) }
-            }
-            guard tags.map({ "\($0.value)\(!$0.carried)" }) == drawnTags(account.children) else {
+            let drawn = SidebarTags.walk(account.children, children: \.children)
+                .filter { !$0.tag.isEmpty }.map { (value: $0.tag, structural: $0.structural) }
+            guard
+                !SidebarTags.changed(
+                    listed: tags.map { (value: $0.value, carried: $0.carried) }, drawn: drawn)
+            else {
                 reload(app: app)
                 return
             }

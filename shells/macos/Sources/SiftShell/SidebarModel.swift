@@ -1,12 +1,14 @@
+import CryptoKit
 import Foundation
 
 // The sidebar's decisions that do not need a window (#342): what is remembered as collapsed,
-// what the filter keeps, where a step lands, and when a count refresh runs. They live here,
-// apart from `SidebarViewController`, so the `SiftShellTests` bundle can compile this file
-// alone and test them without AppKit, the core library, or a running application.
+// what the filter keeps, where a step lands, when a count refresh runs, and how an account's
+// tags nest (#341). They live here, apart from `SidebarViewController`, so the `SiftShellTests`
+// bundle can compile this file alone and test them without AppKit, the core library, or a
+// running application.
 //
-// Foundation only, and nothing here reads or writes anything outside itself: the controller
-// hands in the rows, the stored list and the clock, and acts on what comes back.
+// Foundation and CryptoKit only, and nothing here reads or writes anything outside itself: the
+// controller hands in the rows, the stored list and the clock, and acts on what comes back.
 
 /// What a person collapsed in the sidebar, by row key, and the rule for when it changes (#285).
 ///
@@ -37,6 +39,59 @@ struct SidebarCollapse {
     /// was for when the filter is cleared.
     func isOpen(_ key: String, filtering: Bool) -> Bool {
         filtering || !keys.contains(key)
+    }
+
+    /// A tag row's key (#341). A tag's name is mail-derived, which D-22 keeps in the account's
+    /// encrypted store, and the remembered list is a plaintext preference that outlives an
+    /// account's removal (FR-4): so the key is a digest of the name salted by the account
+    /// (`account`, the account row's own key), never the name.
+    static func tagKey(_ tag: String, account: String) -> String {
+        let digest = SHA256.hash(data: Data("\(account)\u{0}\(tag)".utf8))
+        return "\(account)/tag#" + digest.prefix(12).map { String(format: "%02x", $0) }.joined()
+    }
+
+    /// Whether `key` is a tag row's: the digest form, or the name an earlier build wrote.
+    static func isTagKey(_ key: String) -> Bool {
+        key.contains("/tag#") || key.contains("/tag/")
+    }
+
+    /// Forget every remembered tag row not in `live`, the tag keys of every row now listed: a
+    /// removed account's, a deleted tag's, and any an earlier build wrote by name. Saves only
+    /// where something was forgotten.
+    mutating func forgetTags(except live: Set<String>) {
+        let stale = keys.filter { Self.isTagKey($0) && !live.contains($0) }
+        guard !stale.isEmpty else { return }
+        keys.subtract(stale)
+        save(keys.sorted())
+    }
+}
+
+/// An account's tags as the sidebar nests them (#341).
+enum SidebarTags {
+    /// Hang each of `rows` beneath `root`, as the layer lists them: depth first, so a row's
+    /// parent is the nearest row before it one level up. A row deeper than that (which the
+    /// layer never lists) hangs beneath the deepest row there is rather than being dropped.
+    static func nest<Row>(_ rows: [(depth: Int, row: Row)], under root: Row, adopt: (Row, Row) -> Void) {
+        var path = [root]
+        for (depth, row) in rows {
+            path.removeLast(max(0, path.count - 1 - max(0, depth)))
+            if let parent = path.last { adopt(parent, row) }
+            path.append(row)
+        }
+    }
+
+    /// Whether the tags drawn differ in shape from the tags listed: a tag added or taken away,
+    /// moved, or become carried or no longer carried. Either side is the depth-first walk;
+    /// `drawn` pairs each tag row's value with whether it is drawn only for the tree's shape.
+    static func changed(
+        listed: [(value: String, carried: Bool)], drawn: [(value: String, structural: Bool)]
+    ) -> Bool {
+        !listed.elementsEqual(drawn) { $0.value == $1.value && $0.carried != $1.structural }
+    }
+
+    /// `nodes` and everything beneath them, each before its children.
+    static func walk<Row>(_ nodes: [Row], children: (Row) -> [Row]) -> [Row] {
+        nodes.flatMap { [$0] + walk(children($0), children: children) }
     }
 }
 
