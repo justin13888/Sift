@@ -195,8 +195,6 @@ fn a_refresh_uses_the_client_of_the_accounts_own_kind() {
     );
 }
 
-/// `search` reads the whole mailbox, not the newest [`SEARCH_SHOWN`] messages, so a message
-/// older than that is still found — and so still recordable.
 /// D-51 (#329): a harness flush hands the applied archive to the confirming set, and the
 /// harness's own sync, which walks the delta after it, retires the set as `App::sync` does.
 #[test]
@@ -226,6 +224,8 @@ fn a_harness_sync_retires_what_a_harness_flush_applied() {
     assert_eq!(confirming(&mut session), 0, "the harness sync left it");
 }
 
+/// `search` reads the whole mailbox, not the newest [`SEARCH_SHOWN`] messages, so a message
+/// older than that is still found — and so still recordable.
 #[test]
 fn search_finds_a_message_older_than_the_shown_results() {
     let mut session = Session::new(App::new());
