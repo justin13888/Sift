@@ -1,4 +1,9 @@
-import AppKit
+import Foundation
+
+// Foundation only (#344), so the `SiftShellTests` bundle compiles this file alone and tests the
+// tab mapping, the grouping inside a tab and the words each control carries, with no window,
+// no core library and no running application. `SettingsWindow` hands in the rows and the
+// accounts and builds the controls from what comes back.
 
 /// D-101's tabs, in the order the settings window shows them.
 ///
@@ -81,6 +86,76 @@ enum SettingsTopic: Int, CaseIterable {
         case "render.sender-allowlist": return "Senders whose images you chose to load"
         case "render.sender-dark-choices": return "Senders whose own styling you chose to keep"
         default: return key
+        }
+    }
+
+    /// This tab's rows, split by D-101's scope: the installation's, and those each account
+    /// holds. Rows assigned to another tab are in neither.
+    func partition<Row>(
+        _ rows: [Row], key: (Row) -> String, accountScoped: (Row) -> Bool
+    ) -> (installation: [Row], perAccount: [Row]) {
+        let mine = rows.filter { SettingsTopic.of(key($0)) == self }
+        return (mine.filter { !accountScoped($0) }, mine.filter(accountScoped))
+    }
+
+    /// The groups a General, Reading or Privacy tab shows, in order: the installation's
+    /// settings first, if it has any, then **one group per account** holding every
+    /// account-scoped setting, in the accounts' order.
+    ///
+    /// One group per account rather than one for the idea of an account, because these go
+    /// with the account when it is removed: a single "Each account" list would show one
+    /// account's values under a heading claiming to speak for all of them. No accounts, or no
+    /// account-scoped setting in this tab, means no account groups.
+    ///
+    /// Accounts and Network are drawn by their own code: Accounts always shows one group per
+    /// account, with its removal; Network shows the installation's rows under the network it
+    /// is on.
+    func groups<Row, Owner>(
+        _ rows: [Row], accounts: [Owner], key: (Row) -> String, accountScoped: (Row) -> Bool
+    ) -> [SettingsGroup<Row, Owner>] {
+        let (installation, perAccount) = partition(rows, key: key, accountScoped: accountScoped)
+        var out: [SettingsGroup<Row, Owner>] = []
+        if !installation.isEmpty { out.append(SettingsGroup(owner: nil, rows: installation)) }
+        if !perAccount.isEmpty {
+            out += accounts.map { SettingsGroup(owner: $0, rows: perAccount) }
+        }
+        return out
+    }
+}
+
+/// One group of rows in a tab: the installation's when `owner` is `nil`, otherwise that
+/// account's, headed by its name.
+struct SettingsGroup<Row, Owner> {
+    let owner: Owner?
+    let rows: [Row]
+}
+
+/// The control one setting is shown as, and the words it carries for VoiceOver.
+///
+/// D-101: every control carries its label for a screen reader. A checkbox's title is its name;
+/// a field or a record sits beside a label that is a separate view, so it is named too.
+enum SettingsControl: Equatable {
+    /// A per-sender list, which is security state: shown as a count, not edited here.
+    case record(text: String, label: String)
+    case toggle(title: String, on: Bool)
+    case field(value: String, label: String)
+
+    static func of(key: String, value: String, flag: Bool, securityState: Bool) -> SettingsControl {
+        let words = SettingsTopic.words(key)
+        if securityState {
+            let count = value.isEmpty ? 0 : value.split(separator: ",").count
+            let text = count == 0 ? "Nothing recorded" : "\(count) recorded"
+            return .record(text: text, label: "\(words): \(text)")
+        }
+        if flag { return .toggle(title: words, on: value == "true") }
+        return .field(value: value, label: words)
+    }
+
+    /// What VoiceOver reads for the control.
+    var accessibilityLabel: String {
+        switch self {
+        case .record(_, let label), .field(_, let label): return label
+        case .toggle(let title, _): return title
         }
     }
 }
