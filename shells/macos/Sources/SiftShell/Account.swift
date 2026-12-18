@@ -417,6 +417,37 @@ struct Tag: Equatable {
     }
 }
 
+/// One row of an account's tag tree, copied out of the layer's borrowed record (#341).
+///
+/// The layer nests the tags by the separator the account declares, so this side splits no
+/// name: `name` is the row's own part, drawn, and `value` is the whole tag, never drawn, which
+/// is what the tag's list observes.
+struct TagNode: Equatable {
+    let name: String
+    let value: String
+    /// How deep it sits: zero at the top. Its parent is the nearest row before it one level up.
+    let depth: Int
+    /// Whether a message carries it. A row that is not carried is drawn for the tree's shape.
+    let carried: Bool
+
+    init(_ raw: SiftTagNode) {
+        name = SiftText.string(raw.name)
+        value = SiftText.string(raw.value)
+        depth = Int(raw.depth)
+        carried = raw.carried != 0
+    }
+
+    /// One account's tags as a tree walked depth first, siblings by name.
+    static func all(app: OpaquePointer?, account: SiftId) -> [TagNode] {
+        guard let app else { return [] }
+        var rows = SiftRows_SiftTagNode()
+        guard sift_account_tag_tree(UnsafeMutablePointer(app), account, &rows) == Ok,
+            let ptr = rows.ptr
+        else { return [] }
+        return (0..<rows.len).map { TagNode(ptr[$0]) }
+    }
+}
+
 /// One folder of one account, copied out of the layer's borrowed record (#196).
 ///
 /// The identity is D-83's local one, so it means something only beside the account it was

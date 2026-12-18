@@ -49,6 +49,7 @@ show one message a user asked for by name is the wrong response to that gesture.
 | Surface | Where | Notes |
 |---|---|---|
 | Account and folder sidebar, message list, reader | main window | FR-6; the thread reader is [D-54](../rendering/webview-isolation.md)'s native rows over one body view |
+| Tags — FR-37's, by account | the sidebar, beneath each account's folders | Nested by the separator the account's adapter declares ([provider model](../mail/provider-model.md)), and flat where it declares none; a name only a nested tag implies is drawn for the tree's shape and is not a destination. Selecting a tag lists the account's messages carrying it, outside Trash and Spam. Collapse state and the sidebar's filter cover these rows as they cover folders |
 | Search, with FR-20 operators and FR-21 source labels | main window | Replaces the list's contents rather than opening anything |
 | Smart folders — FR-44's saved searches, with their counts | the sidebar, above the accounts | Selecting one runs its query in the search field, as typing it would; renamed, edited, reordered and removed from the row, and saved from the search in front of the user |
 | Attachment list, save, and warned open | within the reader | FR-10; the save destination is the platform's own chooser, and NFR-53's final path is shown |

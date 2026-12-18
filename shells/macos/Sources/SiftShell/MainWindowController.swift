@@ -23,6 +23,8 @@ final class MainWindowController: NSObject, NSWindowDelegate {
     private(set) var account: SiftId = .zero
     /// One of that account's folders, or zero for the whole account (#196).
     private(set) var folder: Int64 = 0
+    /// One of that account's tags, or `nil` where the list is not a tag's (#341).
+    private(set) var tag: String?
     /// The account this window is showing, or D-4's zero identity for every account merged —
     /// what `app.remove-account` offers first, because it is the one the person is looking at.
     var shownAccount: SiftId { account }
@@ -155,7 +157,7 @@ final class MainWindowController: NSObject, NSWindowDelegate {
             // Back to what the sidebar is showing, not to the unified inbox — clearing a
             // search inside one account and landing in every account is a retarget the user
             // did not ask for.
-            self.list.observe(app: self.app, account: self.account, folder: self.folder)
+            self.list.observe(app: self.app, account: self.account, folder: self.folder, tag: self.tag)
         }
 
         // The annunciator and the undo toast are window chrome, not panes: they sit over the
@@ -246,19 +248,21 @@ final class MainWindowController: NSObject, NSWindowDelegate {
 
         // D-4's unified inbox is the zero anchor: every account, merged on one comparator.
         list.observe(app: app, account: .zero)
-        sidebar.onSelect = { [weak self] account, folder in
+        sidebar.onSelect = { [weak self] account, folder, tag in
             // Leaving a smart folder for the place the list already shows is still a move: the
             // smart folder's results are what is on screen.
             guard let self,
-                self.savedShown != nil || !(account.same(as: self.account) && folder == self.folder)
+                self.savedShown != nil
+                    || !(account.same(as: self.account) && folder == self.folder && tag == self.tag)
             else { return }
             let sameAccount = account.same(as: self.account)
             self.account = account
             self.folder = folder
+            self.tag = tag
             // The window's clear, not the list's: a search that could not run has a strip to
             // take down and no results for the list to drop.
             self.clearSearch()
-            self.list.observe(app: self.app, account: account, folder: folder)
+            self.list.observe(app: self.app, account: account, folder: folder, tag: tag)
             // A folder of the account already shown fetches nothing new: the walk is per
             // account, and this one has had its walk.
             if !sameAccount { self.fetchOnce(matching: account) }

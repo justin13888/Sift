@@ -12,6 +12,10 @@ import CSift
 /// user's by name. An account or a folder with folders beneath it collapses, and what is
 /// collapsed is remembered across launches. A filter field above the tree narrows it to the
 /// folders whose names match, for an account with more folders than fit.
+///
+/// Beneath an account's folders are its tags (#341), nested as the layer nests them — by the
+/// separator the account declares, never one this side assumes — and selecting one lists the
+/// messages carrying it. Collapse and the filter cover them as they cover folders.
 final class SidebarViewController: NSViewController {
     private let outline = NSOutlineView()
     private let scroll = NSScrollView()
@@ -31,14 +35,15 @@ final class SidebarViewController: NSViewController {
     /// The application the rows were last read from — what an account popover's remedy acts on.
     private var app: OpaquePointer?
 
-    /// Told which account, and which of its folders, to show — D-4's zero identity is every
-    /// account merged, and folder zero is the whole account.
-    var onSelect: ((SiftId, Int64) -> Void)?
+    /// Told which account, and which of its folders or tags, to show — D-4's zero identity is
+    /// every account merged, folder zero is the whole account, and a tag is `nil` but on a tag
+    /// row (#341).
+    var onSelect: ((SiftId, Int64, String?) -> Void)?
     /// Told which smart folder (FR-44) was chosen, so the window runs its query.
     var onSelectSaved: ((SavedSearch) -> Void)?
 
-    /// What a row is the place of: an account, one of its folders, or a smart folder.
-    private typealias Place = (account: SiftId, folder: Int64, saved: Int64)
+    /// What a row is the place of: an account, one of its folders or tags, or a smart folder.
+    private typealias Place = (account: SiftId, folder: Int64, saved: Int64, tag: String)
 
     /// One sidebar row. A class, because the outline keys its rows by identity.
     private final class Node {
@@ -68,14 +73,20 @@ final class SidebarViewController: NSViewController {
         let saved: Int64
         /// The smart folder as last listed, with its count — `nil` on every other row.
         var search: SavedSearch?
+        /// The whole tag a tag row lists (#341), as the layer named it; empty on every other row.
+        let tag: String
+        /// The heading an account's tags sit under (#341).
+        let tagsHeading: Bool
         var children: [Node] = []
 
         init(
             title: String, symbol: String, account: SiftId, folder: Int64,
             condition: SiftCondition?, status: AccountStatus? = nil, record: Account? = nil,
             unread: Int = 0, structural: Bool = false, saved: Int64 = 0,
-            search: SavedSearch? = nil
+            search: SavedSearch? = nil, tag: String = "", tagsHeading: Bool = false
         ) {
+            self.tag = tag
+            self.tagsHeading = tagsHeading
             self.title = title
             self.symbol = symbol
             self.account = account
@@ -90,16 +101,23 @@ final class SidebarViewController: NSViewController {
         }
 
         var isFolder: Bool { folder != 0 }
-        var isUnified: Bool { !isFolder && saved == 0 && account.same(as: .zero) }
-        var isAccount: Bool { !isFolder && saved == 0 && !account.same(as: .zero) }
-        var place: Place { (account, folder, saved) }
-        /// What collapse state is remembered by: the account, and the folder within it.
+        /// A row of the account's tags, the heading they sit under included.
+        var isTagRow: Bool { !tag.isEmpty || tagsHeading }
+        private var isPlainAccountRow: Bool { !isFolder && !isTagRow && saved == 0 }
+        var isUnified: Bool { isPlainAccountRow && account.same(as: .zero) }
+        var isAccount: Bool { isPlainAccountRow && !account.same(as: .zero) }
+        var place: Place { (account, folder, saved, tagsHeading ? "\u{0}" : tag) }
+        /// What collapse state is remembered by: the account, and the folder or tag within it.
         var key: String {
-            saved != 0 ? "saved/\(saved)" : isFolder ? "\(account.key)/\(folder)" : account.key
+            if saved != 0 { return "saved/\(saved)" }
+            if tagsHeading { return "\(account.key)/tags" }
+            if !tag.isEmpty { return "\(account.key)/tag/\(tag)" }
+            return isFolder ? "\(account.key)/\(folder)" : account.key
         }
 
         func at(_ other: Place) -> Bool {
             account.same(as: other.account) && folder == other.folder && saved == other.saved
+                && place.tag == other.tag
         }
 
         /// This row with only the descendants `query` keeps, or `nil` where none match. A row
@@ -111,7 +129,8 @@ final class SidebarViewController: NSViewController {
             let copy = Node(
                 title: title, symbol: symbol, account: account, folder: folder,
                 condition: condition, status: status, record: record, unread: unread,
-                structural: structural, saved: saved, search: search)
+                structural: structural, saved: saved, search: search, tag: tag,
+                tagsHeading: tagsHeading)
             copy.children = kept
             return copy
         }
@@ -127,7 +146,7 @@ final class SidebarViewController: NSViewController {
         outline.dataSource = self
         outline.delegate = self
         outline.selectionHighlightStyle = .sourceList
-        outline.setAccessibilityLabel("Accounts and folders")
+        outline.setAccessibilityLabel("Accounts, folders and tags")
         // FR-4's removal, on the row it removes — the place a person looks for it. Built when it
         // opens, because what it offers depends on which row was clicked, and the unified row
         // is not an account and has nothing to remove.
@@ -147,8 +166,8 @@ final class SidebarViewController: NSViewController {
 
         // #285: narrows a large tree to the folders whose names match. Escape clears it, as in
         // every search field on the platform.
-        filterField.placeholderString = "Filter Folders"
-        filterField.setAccessibilityLabel("Filter folders")
+        filterField.placeholderString = "Filter Folders and Tags"
+        filterField.setAccessibilityLabel("Filter folders and tags")
         filterField.sendsSearchStringImmediately = true
         filterField.target = self
         filterField.action = #selector(filterChanged(_:))
@@ -213,6 +232,9 @@ final class SidebarViewController: NSViewController {
                 condition: account.condition, status: AccountStatus.of(account, now: now),
                 record: account)
             node.children = Self.tree(of: Folder.all(app: app, account: account.id), in: account.id)
+            if let tags = Self.tags(TagNode.all(app: app, account: account.id), in: account.id) {
+                node.children.append(tags)
+            }
             roots.append(node)
         }
         redraw(holding: previous)
@@ -240,6 +262,26 @@ final class SidebarViewController: NSViewController {
             }
         }
         return top
+    }
+
+    /// An account's tags as a heading with the tree beneath it (#341), or `nil` where it has
+    /// none. The layer lists them depth first, so a row's parent is the nearest one before it
+    /// a level up. A row no message carries is drawn for the shape and is not a destination.
+    private static func tags(_ rows: [TagNode], in account: SiftId) -> Node? {
+        guard !rows.isEmpty else { return nil }
+        let heading = Node(
+            title: "Tags", symbol: "tag", account: account, folder: 0, condition: nil,
+            structural: true, tagsHeading: true)
+        var path: [Node] = [heading]
+        for row in rows {
+            let node = Node(
+                title: row.name, symbol: "tag", account: account, folder: 0, condition: nil,
+                structural: !row.carried, tag: row.value)
+            path.removeLast(max(0, path.count - 1 - row.depth))
+            path.last?.children.append(node)
+            path.append(node)
+        }
+        return heading
     }
 
     /// Draw `roots` through the filter, expand what is not collapsed, and select `previous`
@@ -286,7 +328,7 @@ final class SidebarViewController: NSViewController {
 
     /// What the list is showing, as the sidebar last told it — held apart from the outline's
     /// selection, which a filter can hide.
-    private var current: Place = (.zero, 0, 0)
+    private var current: Place = (.zero, 0, 0, "")
 
     /// Redraw each account's status line in place (#250) — the account's condition, or what is
     /// said beside it, changed.
@@ -350,6 +392,15 @@ final class SidebarViewController: NSViewController {
             reloadRow(of: node)
         }
         for account in roots where account.isAccount {
+            // A tag a sync brought or took away changes the tree's shape: a reload's job (#341).
+            let tags = TagNode.all(app: app, account: account.account)
+            func drawnTags(_ nodes: [Node]) -> [String] {
+                nodes.flatMap { ($0.tag.isEmpty ? [] : ["\($0.tag)\($0.structural)"]) + drawnTags($0.children) }
+            }
+            guard tags.map({ "\($0.value)\(!$0.carried)" }) == drawnTags(account.children) else {
+                reload(app: app)
+                return
+            }
             let counts = Dictionary(
                 Folder.all(app: app, account: account.account).map { ($0.id, $0.unread) },
                 uniquingKeysWith: { first, _ in first })
@@ -460,7 +511,7 @@ final class SidebarViewController: NSViewController {
         guard let row = row(where: { $0.isUnified }) else {
             // Filtered away: the filter is cleared, since the unified inbox is always a place.
             filterField.stringValue = ""
-            redraw(holding: (.zero, 0, 0))
+            redraw(holding: (.zero, 0, 0, ""))
             return
         }
         outline.selectRowIndexes([row], byExtendingSelection: false)
@@ -601,7 +652,7 @@ extension SidebarViewController: NSOutlineViewDataSource, NSOutlineViewDelegate 
         if let search = node.search {
             onSelectSaved?(search)
         } else {
-            onSelect?(node.account, node.folder)
+            onSelect?(node.account, node.folder, node.tag.isEmpty ? nil : node.tag)
         }
     }
 
@@ -640,6 +691,8 @@ extension SidebarViewController: NSOutlineViewDataSource, NSOutlineViewDelegate 
         }
         var spoken = node.title
         if node.unread > 0 { spoken += ", \(node.unread) unread" }
+        // A tag says what it is, so a row read aloud is not mistaken for a folder (#341).
+        if !node.tag.isEmpty { spoken += node.structural ? ", tag group" : ", tag" }
         if let search = node.search {
             // A smart folder says what it is and what it searches, so a row read aloud is not
             // mistaken for a folder the provider holds.
