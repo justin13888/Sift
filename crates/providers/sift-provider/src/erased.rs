@@ -390,6 +390,7 @@ mod tests {
         Capabilities {
             location_cardinality: LocationCardinality::OneOrMore,
             tag_support: TagSupport::ReadWrite,
+            tag_hierarchy: crate::capability::TagHierarchy::Flat,
             archive: ArchiveSemantics::RemoveFromInbox,
             trash: TrashSemantics::MoveToTrash,
             permanent_delete: false,

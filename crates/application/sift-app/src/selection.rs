@@ -6,7 +6,7 @@ use sift_foundation::identity::LocalId;
 use sift_provider::capability::{
     ArchiveSemantics, AttachmentPresence, AuthenticationVerdict, Capabilities, DeltaMechanism,
     IdStability, JunkReporting, LocationCardinality, Magnitude, PushMechanism, ServerSearch,
-    SnippetSource, TagSupport, ThreadOperations, TrashSemantics,
+    SnippetSource, TagHierarchy, TagSupport, ThreadOperations, TrashSemantics,
 };
 use sift_store::account::Account;
 
@@ -219,6 +219,13 @@ fn intersect(a: &Capabilities, b: &Capabilities) -> Capabilities {
             (TagSupport::None, _) | (_, TagSupport::None) => TagSupport::None,
             _ => TagSupport::ReadOnly,
         },
+        // Only a hierarchy both declare: a name nested by one account's separator is a
+        // flat name on an account that declares none.
+        tag_hierarchy: if a.tag_hierarchy == b.tag_hierarchy {
+            a.tag_hierarchy
+        } else {
+            TagHierarchy::Flat
+        },
         archive: a.archive,
         trash: a.trash,
         permanent_delete: a.permanent_delete && b.permanent_delete,
@@ -289,6 +296,8 @@ pub(crate) fn shape_named(shape: &str) -> Result<Capabilities, String> {
     let base = Capabilities {
         location_cardinality: LocationCardinality::OneOrMore,
         tag_support: TagSupport::ReadWrite,
+        // Tags nest by a separator, so a shell drawing the tag tree has one to draw (#341).
+        tag_hierarchy: TagHierarchy::Separated('/'),
         archive: ArchiveSemantics::RemoveFromInbox,
         trash: TrashSemantics::MoveToTrash,
         permanent_delete: true,
@@ -314,6 +323,7 @@ pub(crate) fn shape_named(shape: &str) -> Result<Capabilities, String> {
         "minimal" => Capabilities {
             location_cardinality: LocationCardinality::ExactlyOne,
             tag_support: TagSupport::None,
+            tag_hierarchy: TagHierarchy::Flat,
             archive: ArchiveSemantics::MoveToSpecialUse,
             trash: TrashSemantics::FlagAndExpunge,
             thread_operations: ThreadOperations::ClientFanOut,

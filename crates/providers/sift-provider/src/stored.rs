@@ -25,7 +25,8 @@
 use crate::capability::{
     ArchiveSemantics, AttachmentPresence, AuthenticationVerdict, Capabilities, DeltaMechanism,
     IdStability, JunkReporting, LocationCardinality, Magnitude, MagnitudeSource, PushMechanism,
-    ServerSearch, SnippetSource, TagSupport, ThreadOperations, TrashSemantics, Unrecognised,
+    ServerSearch, SnippetSource, TagHierarchy, TagSupport, ThreadOperations, TrashSemantics,
+    Unrecognised,
 };
 
 /// The first line of a stored set, and its version.
@@ -184,6 +185,27 @@ fn search_flag<'a>(search: &'a mut ServerSearch, flag: &str) -> Option<&'a mut b
     })
 }
 
+/// `flat`, or `separated:` and the one character that nests a tag (#341). A separator that
+/// would break the line form is written as `flat`: the account loses the nesting, never the
+/// rest of its set. No adapter declares one.
+fn hierarchy(h: TagHierarchy) -> String {
+    match h {
+        TagHierarchy::Separated(c) if !c.is_control() => format!("separated:{c}"),
+        TagHierarchy::Flat | TagHierarchy::Separated(_) => "flat".to_owned(),
+    }
+}
+
+fn parse_hierarchy(text: &str) -> Option<TagHierarchy> {
+    if text == "flat" {
+        return Some(TagHierarchy::Flat);
+    }
+    let mut chars = text.strip_prefix("separated:")?.chars();
+    match (chars.next(), chars.next()) {
+        (Some(c), None) if !c.is_control() => Some(TagHierarchy::Separated(c)),
+        _ => None,
+    }
+}
+
 fn magnitude(m: Magnitude) -> String {
     match m {
         Magnitude::Unknown => "unknown".to_owned(),
@@ -227,6 +249,7 @@ impl Capabilities {
         Self {
             location_cardinality: LocationCardinality::ExactlyOne,
             tag_support: TagSupport::None,
+            tag_hierarchy: TagHierarchy::Flat,
             archive: ArchiveSemantics::MoveToSpecialUse,
             trash: TrashSemantics::MoveToTrash,
             permanent_delete: false,
@@ -264,6 +287,7 @@ impl Capabilities {
             "{HEADER}\n\
              location_cardinality={}\n\
              tag_support={}\n\
+             tag_hierarchy={}\n\
              archive={}\n\
              trash={}\n\
              permanent_delete={}\n\
@@ -281,6 +305,7 @@ impl Capabilities {
              attachment_presence={}\n",
             self.location_cardinality.spelling(),
             self.tag_support.spelling(),
+            hierarchy(self.tag_hierarchy),
             self.archive.spelling(),
             self.trash.spelling(),
             self.permanent_delete,
@@ -324,6 +349,9 @@ impl Capabilities {
             let known = match row {
                 "location_cardinality" => set(&mut caps.location_cardinality, value),
                 "tag_support" => set(&mut caps.tag_support, value),
+                "tag_hierarchy" => parse_hierarchy(value)
+                    .map(|h| caps.tag_hierarchy = h)
+                    .is_some(),
                 "archive" => set(&mut caps.archive, value),
                 "trash" => set(&mut caps.trash, value),
                 "permanent_delete" => value.parse().map(|v| caps.permanent_delete = v).is_ok(),
@@ -387,6 +415,7 @@ mod tests {
         Capabilities {
             location_cardinality: LocationCardinality::OneOrMore,
             tag_support: TagSupport::ReadWrite,
+            tag_hierarchy: TagHierarchy::Separated('/'),
             archive: ArchiveSemantics::RemoveFromInbox,
             trash: TrashSemantics::FlagAndExpunge,
             permanent_delete: true,
@@ -450,6 +479,31 @@ mod tests {
         distinct::<AuthenticationVerdict>();
         distinct::<AttachmentPresence>();
         distinct::<MagnitudeSource>();
+    }
+
+    #[test]
+    fn a_tag_hierarchy_reads_back_and_a_malformed_one_is_kept_unread() {
+        for separator in ['/', '.', '=', ':', '\u{2215}'] {
+            let mut caps = Capabilities::undeclared();
+            caps.tag_hierarchy = TagHierarchy::Separated(separator);
+            assert_eq!(
+                Capabilities::decode(&caps.encode()),
+                Some(caps),
+                "{separator:?}"
+            );
+        }
+        // A line break cannot be written, so it is written as no nesting at all.
+        let mut caps = Capabilities::undeclared();
+        caps.tag_hierarchy = TagHierarchy::Separated('\n');
+        let read = Capabilities::decode(&caps.encode()).expect("a set");
+        assert_eq!(read.tag_hierarchy, TagHierarchy::Flat);
+        // Rule 2: a value this build cannot read leaves the row flat and is kept.
+        for value in ["separated:", "separated://", "nested-somehow"] {
+            let text = format!("{HEADER}\ntag_hierarchy={value}\n");
+            let caps = Capabilities::decode(&text).expect("a set");
+            assert_eq!(caps.tag_hierarchy, TagHierarchy::Flat, "{value}");
+            assert_eq!(caps.unrecognised.len(), 1, "{value}");
+        }
     }
 
     #[test]

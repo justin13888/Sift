@@ -56,6 +56,7 @@ pub fn capabilities() -> Capabilities {
     Capabilities {
         location_cardinality: LocationCardinality::ExactlyOne,
         tag_support: TagSupport::ReadWrite,
+        tag_hierarchy: sift_provider::capability::TagHierarchy::Flat,
         archive: ArchiveSemantics::MoveToSpecialUse,
         trash: TrashSemantics::MoveToTrash,
         permanent_delete: true,

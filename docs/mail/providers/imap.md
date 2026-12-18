@@ -20,6 +20,7 @@ has gone away is surfaced under NFR-29 below, like every other degradation on th
 |---|---|
 | Location cardinality | exactly one — folders |
 | Tag support | read-write **only if** the server advertises that it accepts arbitrary keywords; otherwise none |
+| Tag hierarchy | flat — a keyword is an atom |
 | Archive semantics | move to the archive special-use folder |
 | Trash semantics | move to trash, or set deleted and expunge, depending on the server |
 | Permanent delete | supported — set deleted and expunge |
