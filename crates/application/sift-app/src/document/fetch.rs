@@ -92,14 +92,6 @@ pub(crate) const fn fetches_on_demand(tier: sift_net::tier::Tier) -> bool {
 /// A fetch the broker granted, validated and on its way to the body view.
 pub type ResourceStream = sift_broker::stream::Stream<Remote>;
 
-/// Fetch what a grant allows, and validate it before a byte is handed over.
-///
-/// **Blocking**, and called with nothing held: the slot wait, the connection, and the header
-/// all happen here, so the caller runs it off the engine's thread and outside the session.
-/// The deadline starts now, which is the moment the grant is carried away from the broker.
-///
-/// # Errors
-/// The blocked or unavailable answer the request gets instead of the bytes.
 /// Where a message's body is asked for: its account, by label and by identity, its remote
 /// identifier, and whether FR-28's verdict is to be read with it.
 #[derive(Debug, Clone)]
@@ -202,6 +194,14 @@ pub(crate) fn fetch_source(
     Ok(String::from_utf8_lossy(&bytes).into_owned())
 }
 
+/// Fetch what a grant allows, and validate it before a byte is handed over.
+///
+/// **Blocking**, and called with nothing held: the slot wait, the connection, and the header
+/// all happen here, so the caller runs it off the engine's thread and outside the session.
+/// The deadline starts now, which is the moment the grant is carried away from the broker.
+///
+/// # Errors
+/// The blocked or unavailable answer the request gets instead of the bytes.
 pub fn fetch_resource(grant: Grant) -> Result<ResourceStream, Answer> {
     sift_broker::stream::open(
         grant,
@@ -347,6 +347,17 @@ pub(super) fn remote_target(url: &str) -> Option<(String, String)> {
     Some((host, target))
 }
 
+/// Whether `account` declares FR-28's per-message read — asked of the adapter it holds where
+/// it holds one, because that is the declaration the read would go to, and of the capabilities
+/// it was opened with while a job has the adapter out.
+pub(super) fn declares_verdict_read(account: &crate::OpenAccount) -> bool {
+    account
+        .adapter
+        .as_ref()
+        .map_or(&account.capabilities, |adapter| adapter.capabilities())
+        .reads_verdict_per_message()
+}
+
 /// D-11's priority order over one message's stored FR-28 row.
 ///
 /// - **Priority 1:** a passing signature's domain, as stored.
@@ -360,17 +371,6 @@ pub(super) fn remote_target(url: &str) -> Option<(String, String)> {
 ///   row at all, is null — the strictest answer.
 ///
 /// No row, an unreadable one, or a domain that is blank is null.
-/// Whether `account` declares FR-28's per-message read — asked of the adapter it holds where
-/// it holds one, because that is the declaration the read would go to, and of the capabilities
-/// it was opened with while a job has the adapter out.
-pub(super) fn declares_verdict_read(account: &crate::OpenAccount) -> bool {
-    account
-        .adapter
-        .as_ref()
-        .map_or(&account.capabilities, |adapter| adapter.capabilities())
-        .reads_verdict_per_message()
-}
-
 pub(super) fn stored_origin(
     account: &crate::OpenAccount,
     id: LocalId,
