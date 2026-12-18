@@ -5,15 +5,18 @@ use super::*;
 /// One account's leading messages that satisfy every term, in D-79's order, with its features
 /// of each.
 ///
-/// Terms are conjunctive, which is what a person means by typing two of them. The text terms
-/// are one query against the account's full-text index; the structured operators are
-/// predicates on the same rows, in the same statement, so nothing is cut before they apply.
+/// Terms are conjunctive, which is what a person means by typing two of them. The structured
+/// operators are predicates on the rows the text terms match, applied before the cut, so
+/// nothing is cut before they apply.
 ///
 /// # Bounded per keystroke (NFR-5)
 ///
-/// The order, the field credit and the cut are all the statement's, so the rows that leave the
-/// store are at most `limit` plus the messages the overlay has an opinion about — never the
+/// The order, the field credit and the cut are applied in the store, so the rows that leave
+/// it are at most `limit` plus the messages the overlay has an opinion about — never the
 /// whole mailbox, which is what a one-letter prefix or a bare `is:unread` would otherwise read.
+/// A text query, and an operator query whose operators name few messages, are read without a
+/// message row per match (#340) — see [`super::ranked`] and [`super::narrow`]; the rest, and a
+/// provider's short list, are one statement.
 /// That count is exact rather than generous: the merged order's first `limit` visible rows
 /// from this account are its first `limit` rows here, except for rows the overlay hides or
 /// re-reads, and every one of those is a message the overlay names.
@@ -59,6 +62,12 @@ pub(super) fn matching(
 
     let mut clauses: Vec<String> = Vec::new();
     let mut values: Vec<rusqlite::types::Value> = Vec::new();
+    // The operators that name their messages from an index of their own (#340).
+    let mut sources: Vec<narrow::Source> = Vec::new();
+    // Per clause: how many of `values` it binds, and the source above that names exactly the
+    // messages it admits, where one does — so a walk over that source's messages need not ask
+    // it again.
+    let mut shape: Vec<(usize, Option<usize>)> = Vec::new();
     // Our identities, not the user's text, so literals rather than parameters — as above.
     if let Some(only) = only {
         if only.is_empty() {
@@ -68,10 +77,13 @@ pub(super) fn matching(
             "m.id IN ({})",
             only.iter().map(literal).collect::<Vec<_>>().join(", ")
         ));
+        shape.push((0, None));
     }
     // FR-20's folder scope (#196). D-83's local identity, an integer of ours, so a literal
     // like the identities above rather than a parameter.
     if let Some(folder) = folder {
+        shape.push((0, Some(sources.len())));
+        sources.push(narrow::Source::Folders(vec![folder]));
         clauses.push(format!(
             "EXISTS (SELECT 1 FROM message_location l
                      WHERE l.message_id = m.id AND l.folder_id = {folder})"
@@ -82,32 +94,51 @@ pub(super) fn matching(
             Term::Before(millis) => {
                 clauses.push("m.received_at_millis < ?".to_owned());
                 values.push(millis_value(*millis));
+                shape.push((1, None));
             }
             Term::After(millis) => {
                 clauses.push("m.received_at_millis > ?".to_owned());
                 values.push(millis_value(*millis));
+                shape.push((1, None));
             }
             Term::HasAttachment(want) => {
                 clauses.push("m.has_attachments = ?".to_owned());
                 values.push(i64::from(*want).into());
+                shape.push((1, None));
             }
             // FR-5: a folder is matched on its semantic use *or* its display name. The
             // semantic one means the same thing in every locale.
+            //
+            // The folders are named first, from the account's handful of them, so the clause
+            // is a probe of the location key rather than a join per row — and a name no folder
+            // has, which is every keystroke of `in:` before the name is finished, answers
+            // nothing without walking the mailbox to find so (#340).
             Term::Location(name) => {
-                clauses.push(
-                    "EXISTS (SELECT 1 FROM message_location l JOIN folder f ON f.id = l.folder_id
-                             WHERE l.message_id = m.id
-                               AND (lower(f.special_use) = lower(?)
-                                    OR lower(f.display_name) = lower(?)))"
-                        .to_owned(),
-                );
-                values.push(name.clone().into());
-                values.push(name.clone().into());
+                let folders = located(&account.store.store, name)?;
+                if folders.is_empty() {
+                    return Ok(Vec::new());
+                }
+                let list = folders
+                    .iter()
+                    .map(i64::to_string)
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                clauses.push(format!(
+                    "EXISTS (SELECT 1 FROM message_location l
+                             WHERE l.message_id = m.id AND l.folder_id IN ({list}))"
+                ));
+                shape.push((0, Some(sources.len())));
+                sources.push(narrow::Source::Folders(folders));
             }
             // Read state is the overlay's as much as the server's. The server's answer is
             // asked here, and a message the overlay names is let through whatever the server
             // says, so the row the user sees decides it — see `seen_as_asked`.
             Term::Unread(want) => {
+                // The unread messages and the overlay's, exactly what the clause admits.
+                shape.push((1, want.then_some(sources.len())));
+                if *want {
+                    sources.push(narrow::Source::Unread);
+                }
                 clauses.push(format!(
                     "(((m.flags & {read}) = 0) = ? OR m.id IN ({pending_literals}))",
                     read = sift_store::flags::READ
@@ -169,6 +200,65 @@ pub(super) fn matching(
         clauses.push("(m.received_at_millis, m.id) < (?, ?)".to_owned());
         values.push(millis_value(place.received_millis));
         values.push(place.message.to_bytes().to_vec().into());
+        shape.push((2, None));
+    }
+
+    // A text query's rows are read from the index's own lists rather than by joining every
+    // match to its message (#340) — see `ranked`. A provider's identities are a short list
+    // already, and stay one statement.
+    let terms = u32::try_from(scopes.len()).unwrap_or(u32::MAX);
+    if only.is_none() {
+        let store = &account.store.store;
+        let narrow::Narrowed {
+            set: narrowed,
+            applied,
+        } = narrow::narrowed(store, &sources, &pending)?;
+        let predicates = ranked::Predicates {
+            clauses: &clauses,
+            values: &values,
+        };
+        // What a walk over the narrowed messages must still ask: every clause no applied
+        // source already answers.
+        let (mut kept, mut bound) = (Vec::new(), Vec::new());
+        let mut at = 0;
+        for (clause, &(arity, source)) in clauses.iter().zip(&shape) {
+            if !source.is_some_and(|s| applied[s]) {
+                kept.push(clause.clone());
+                bound.extend_from_slice(&values[at..at + arity]);
+            }
+            at += arity;
+        }
+        let asked = ranked::Predicates {
+            clauses: &kept,
+            values: &bound,
+        };
+        if scopes.is_empty() {
+            // A structured query whose operators name few messages walks the order index for
+            // those; one that names many is met early by the statement below.
+            if let Some(narrowed) = &narrowed {
+                return ranked::listed(store, &asked, narrowed, cut, after);
+            }
+        } else {
+            let mut found = ranked::ranked(
+                store,
+                &scopes,
+                relevance,
+                &predicates,
+                &ranked::Narrowing {
+                    set: narrowed.as_ref(),
+                    asked: &asked,
+                },
+                cut,
+                after,
+            )?;
+            for (_, features) in &mut found {
+                features.matched_phrase = phrase;
+                // Conjunctive: every text term is present in every message returned.
+                features.terms_present = terms;
+                features.terms_total = terms;
+            }
+            return Ok(found);
+        }
     }
 
     let filter = |sql: &mut String, first: &str| {
@@ -222,7 +312,6 @@ pub(super) fn matching(
     credit_values.append(&mut after_values);
     credit_values.push(cut.into());
 
-    let terms = u32::try_from(scopes.len()).unwrap_or(u32::MAX);
     let store = &account.store.store;
     let mut stmt = store.prepare(&sql).map_err(|e| e.to_string())?;
     let rows = stmt
@@ -255,6 +344,21 @@ pub(super) fn matching(
         ));
     }
     Ok(found)
+}
+
+/// The folders `name` names in this account — FR-5's semantic use or display name — as a list
+/// of D-83's local identities. Empty where none does.
+fn located(store: &rusqlite::Connection, name: &str) -> Result<Vec<i64>, String> {
+    let mut stmt = store
+        .prepare_cached(
+            "SELECT id FROM folder
+             WHERE lower(special_use) = lower(?1) OR lower(display_name) = lower(?1)",
+        )
+        .map_err(|e| e.to_string())?;
+    stmt.query_map([name], |r| r.get::<_, i64>(0))
+        .map_err(|e| e.to_string())?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| e.to_string())
 }
 
 fn millis_value(millis: u64) -> rusqlite::types::Value {
