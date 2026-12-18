@@ -25,13 +25,15 @@ final class SidebarViewController: NSViewController {
     /// What is drawn: `roots`, or the part of them the filter keeps.
     private var shown: [Node] = []
     /// The rows a person collapsed, by `Node.key`, kept across launches.
-    private var collapsed = Set(UserDefaults.standard.stringArray(forKey: collapsedKey) ?? [])
+    private var collapsed = SidebarCollapse(
+        stored: UserDefaults.standard.stringArray(forKey: collapsedKey),
+        save: { UserDefaults.standard.set($0, forKey: collapsedKey) })
     private static let collapsedKey = "SidebarCollapsed"
     /// Set while the sidebar itself expands rows or moves the selection, so neither is taken for
     /// something a person did.
     private var restoring = false
-    /// The pending coalesced count refresh, if one is scheduled.
-    private var countsPending = false
+    /// The coalesced count refresh: one a second at most.
+    private let countRefresh = Coalescer(delay: 1)
     /// The application the rows were last read from — what an account popover's remedy acts on.
     private var app: OpaquePointer?
 
@@ -123,9 +125,13 @@ final class SidebarViewController: NSViewController {
         /// This row with only the descendants `query` keeps, or `nil` where none match. A row
         /// whose own title matches keeps everything beneath it.
         func pruned(to query: String) -> Node? {
-            if !isUnified, title.localizedCaseInsensitiveContains(query) { return self }
-            let kept = children.compactMap { $0.pruned(to: query) }
-            guard !kept.isEmpty else { return nil }
+            SidebarModel.pruned(
+                self, to: query, title: \.title, matchable: { !$0.isUnified }, children: \.children,
+                rebuilt: { $0.copy(keeping: $1) })
+        }
+
+        /// This row drawn with `kept` beneath it in place of its own children.
+        func copy(keeping kept: [Node]) -> Node {
             let copy = Node(
                 title: title, symbol: symbol, account: account, folder: folder,
                 condition: condition, status: status, record: record, unread: unread,
@@ -296,7 +302,7 @@ final class SidebarViewController: NSViewController {
         // one nobody can see; what a person collapsed is left as it was for afterwards.
         func expand(_ nodes: [Node]) {
             for node in nodes where !node.children.isEmpty {
-                guard !query.isEmpty || !collapsed.contains(node.key) else { continue }
+                guard collapsed.isOpen(node.key, filtering: !query.isEmpty) else { continue }
                 outline.expandItem(node)
                 expand(node.children)
             }
@@ -371,12 +377,7 @@ final class SidebarViewController: NSViewController {
     /// a count needs. This is the only place a smart folder is counted (D-130): a gesture or a
     /// wheel fire's sync asks, and nothing asks on a timer of its own.
     func countsMayHaveChanged(app: OpaquePointer?) {
-        guard !countsPending else { return }
-        countsPending = true
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in
-            self?.countsPending = false
-            self?.refreshCounts(app: app)
-        }
+        countRefresh.request { [weak self] in self?.refreshCounts(app: app) }
     }
 
     private func refreshCounts(app: OpaquePointer?) {
@@ -474,12 +475,11 @@ final class SidebarViewController: NSViewController {
         let accounts = (0..<outline.numberOfRows).filter {
             node(at: $0).map { $0.isUnified || $0.isAccount } ?? false
         }
-        guard accounts.count > 1 else { return }
-        let current = outline.selectedRow < 0 ? 0 : outline.selectedRow
         // From a folder row, "here" is the account it belongs to.
-        let owner = accounts.last { $0 <= current } ?? 0
-        let position = accounts.firstIndex(of: owner) ?? 0
-        let next = accounts[(position + delta + accounts.count) % accounts.count]
+        guard
+            let next = SidebarModel.accountStep(
+                accounts: accounts, selected: outline.selectedRow, delta: delta)
+        else { return }
         select(next)
     }
 
@@ -493,12 +493,10 @@ final class SidebarViewController: NSViewController {
     /// there to show, and so is anything inside a collapsed row.
     func stepFolder(by delta: Int) {
         let stops = (0..<outline.numberOfRows).filter { node(at: $0)?.structural == false }
-        guard stops.count > 1 else { return }
-        let here = outline.selectedRow
-        let position =
-            stops.firstIndex(of: here)
-            ?? (delta > 0 ? (stops.lastIndex { $0 < here } ?? -1) : (stops.firstIndex { $0 > here } ?? stops.count))
-        select(stops[(position + delta + stops.count) % stops.count])
+        guard
+            let next = SidebarModel.folderStep(stops: stops, selected: outline.selectedRow, delta: delta)
+        else { return }
+        select(next)
     }
 
     private func select(_ row: Int) {
@@ -523,11 +521,10 @@ final class SidebarViewController: NSViewController {
 
     /// Remember what a person collapsed or opened, but not what the sidebar did itself.
     private func remember(_ notification: Notification, collapsed isCollapsed: Bool) {
-        guard !restoring, filterField.stringValue.isEmpty,
-            let node = notification.userInfo?["NSObject"] as? Node
-        else { return }
-        if isCollapsed { collapsed.insert(node.key) } else { collapsed.remove(node.key) }
-        UserDefaults.standard.set(collapsed.sorted(), forKey: Self.collapsedKey)
+        guard let node = notification.userInfo?["NSObject"] as? Node else { return }
+        collapsed.record(
+            node.key, collapsed: isCollapsed, restoring: restoring,
+            filtering: !filterField.stringValue.isEmpty)
     }
 }
 
