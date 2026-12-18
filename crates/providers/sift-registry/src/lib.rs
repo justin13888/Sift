@@ -662,6 +662,8 @@ mod tests {
         assert!(!uses.contains(&SpecialUse::Spam), "{uses:?}");
         // The folders themselves are still there, by name.
         assert_eq!(folders.len(), 7);
+        // #330: and the account declares that it has nowhere to archive to.
+        assert!(!adapter.capabilities().offers_archive());
     }
 
     #[test]

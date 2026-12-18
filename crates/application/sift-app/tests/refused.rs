@@ -192,11 +192,13 @@ fn a_write_the_wheels_flush_had_refused_raises_the_reconciliation_notice() {
             .collect()
     };
     let message = *listed(&mut app).first().expect("a message");
-    // Archive on an account with no archive mailbox is refused by the adapter (#310).
+    // A junk report on an account with no junk mailbox is refused by the adapter (#313).
+    // Archive there no longer reaches it: the account declares none, so the flush holds it
+    // back rather than sending it (#330).
     app.account("mail")
         .expect("open")
         .queue
-        .enqueue(1, message, Intent::Archive, 0);
+        .enqueue(1, message, Intent::ReportJunk, 0);
     let before = condition(&mut app);
 
     let mut report = sift_app::TickReport::default();
@@ -204,7 +206,7 @@ fn a_write_the_wheels_flush_had_refused_raises_the_reconciliation_notice() {
 
     assert_eq!(
         report.notices,
-        vec![State::reconciliation_notice(id, "archive", 1)],
+        vec![State::reconciliation_notice(id, "report-junk", 1)],
         "{report:?}"
     );
     assert!(listed(&mut app).contains(&message), "the row is not back");
@@ -231,7 +233,7 @@ fn a_write_the_wheels_flush_had_refused_raises_the_reconciliation_notice() {
     app.account("mail")
         .expect("open")
         .queue
-        .enqueue(2, message, Intent::Archive, 0);
+        .enqueue(2, message, Intent::ReportJunk, 0);
     app.perform(&sift_app::Due::Flush(id), &mut report);
     assert_eq!(
         marked(&mut app),

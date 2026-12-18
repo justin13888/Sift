@@ -1,20 +1,21 @@
 //! The adapter itself: the contract's responsibilities over one transport, to one origin.
 
 use base64::Engine as _;
-use core::cell::{OnceCell, RefCell};
+use core::cell::RefCell;
 use serde_json::Value;
 use sift_foundation::limits::{L26_BACKFILL_PAGE, L32_SERVER_SEARCH_HITS, L36_RAW_SOURCE_BYTES};
 use sift_provider::adapter::{
     Adapter, Change, Cursor, Delta, Envelope, Failure, MutationOutcome, Operation, PartDescriptor,
     Provenance, Reason, RemoteFolder, RemoteFolderId, RemoteMessageId, SearchTerm, WireMutation,
 };
-use sift_provider::capability::{Capabilities, Magnitude, MagnitudeSource};
+use sift_provider::capability::Capabilities;
 use sift_provider::transport::{Request, Response, Transport, TransportError};
 
 use crate::wire::{self, Answers, Mailbox, Origin, Refusal, Session};
 
 mod cursor;
 mod error;
+mod refined;
 mod watch;
 
 pub use cursor::Position;
@@ -35,11 +36,9 @@ pub struct Jmap<T: Transport> {
     password: RefCell<String>,
     session: RefCell<Option<Session>>,
     mailboxes: RefCell<Vec<Mailbox>>,
-    /// The table [`crate::capabilities`] declares, which is what is planned against until the
-    /// session has been read.
-    declared: Capabilities,
-    /// The table as the session refined it. Set once, from the first session read.
-    discovered: OnceCell<Capabilities>,
+    /// The table [`crate::capabilities`] declares, as the session and the mailbox list refine
+    /// it.
+    capabilities: refined::Refined,
 }
 
 impl<T: Transport> core::fmt::Debug for Jmap<T> {
@@ -68,8 +67,7 @@ impl<T: Transport> Jmap<T> {
             password: RefCell::new(password.to_owned()),
             session: RefCell::new(None),
             mailboxes: RefCell::new(Vec::new()),
-            declared: crate::capabilities(),
-            discovered: OnceCell::new(),
+            capabilities: refined::Refined::new(crate::capabilities()),
         }
     }
 
@@ -145,29 +143,9 @@ impl<T: Transport> Jmap<T> {
             return Ok(session.clone());
         }
         let session = self.discover()?;
-        let _ = self.discovered.set(self.refine(&session));
+        self.capabilities.session(&session);
         *self.session.borrow_mut() = Some(session.clone());
         Ok(session)
-    }
-
-    /// The declared table, refined by what the session advertises.
-    ///
-    /// JMAP is the one provider whose limits are **fetched rather than assumed**: the session
-    /// states how many objects one call may get and how many it may set, and Q-9's two batch
-    /// rows are those two numbers: a fetch is one get, and a mutation batch is one set.
-    fn refine(&self, session: &Session) -> Capabilities {
-        let mut table = self.declared.clone();
-        // The server states them, in the protocol's own terms, for this account — which is
-        // the claim `Published` makes, rather than a number somebody chose.
-        table.max_fetch_batch_size = Magnitude::Known {
-            value: session.max_objects_in_get,
-            source: MagnitudeSource::Published,
-        };
-        table.max_mutation_batch_size = Magnitude::Known {
-            value: session.max_objects_in_set,
-            source: MagnitudeSource::Published,
-        };
-        table
     }
 
     /// `calls`, answered — in one request, or in as many as the session's
@@ -223,6 +201,7 @@ impl<T: Transport> Jmap<T> {
         let account = self.session()?.account;
         let answers = self.call(&[wire::mailboxes_call(&account)])?;
         let mailboxes = wire::parse_mailboxes(answers.of("m", "Mailbox/get")?);
+        self.capabilities.mailboxes(&mailboxes);
         self.mailboxes.borrow_mut().clone_from(&mailboxes);
         Ok(mailboxes)
     }
@@ -496,7 +475,7 @@ impl<T: Transport> Adapter for Jmap<T> {
     type Error = JmapError;
 
     fn capabilities(&self) -> &Capabilities {
-        self.discovered.get().unwrap_or(&self.declared)
+        self.capabilities.current()
     }
 
     fn enumerate_folders(&self) -> Result<Vec<RemoteFolder>, Self::Error> {

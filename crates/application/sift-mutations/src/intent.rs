@@ -109,6 +109,7 @@ impl Intent {
                 !matches!(caps.junk_reporting, JunkReporting::None)
             }
             Self::PermanentlyDelete => caps.permanent_delete,
+            Self::Archive => caps.offers_archive(),
             _ => true,
         }
     }
@@ -416,6 +417,11 @@ mod tests {
         let no_junk = caps(TagSupport::ReadWrite, JunkReporting::None);
         assert!(!Intent::ReportJunk.permitted_by(&no_junk));
         assert!(!Intent::ReportNotJunk.permitted_by(&no_junk));
+
+        // #330: nowhere to archive to.
+        let mut no_archive = caps(TagSupport::ReadWrite, JunkReporting::NativeReport);
+        no_archive.archive = ArchiveSemantics::None;
+        assert!(!Intent::Archive.permitted_by(&no_archive));
 
         let full = caps(TagSupport::ReadWrite, JunkReporting::NativeReport);
         for i in all() {

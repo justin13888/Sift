@@ -74,6 +74,7 @@ impl Spelled for ArchiveSemantics {
     const SPELLINGS: &'static [(Self, &'static str)] = &[
         (Self::RemoveFromInbox, "remove-from-inbox"),
         (Self::MoveToSpecialUse, "move-to-special-use"),
+        (Self::None, "none"),
     ];
 }
 

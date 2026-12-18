@@ -232,6 +232,28 @@ fn archive_with_no_archive_mailbox_is_refused_without_emptying_a_membership() {
 }
 
 #[test]
+fn an_account_with_no_archive_mailbox_declares_no_archive_once_it_has_read_the_list() {
+    // #330 and D-98: the mailbox list refines the declared table, so the intent the patch
+    // would refuse is absent rather than offered — and only on the account that lacks one.
+    for (mailboxes, archive) in [
+        (
+            serde_json::from_slice::<Value>(MAILBOXES).unwrap()["response"].clone(),
+            ArchiveSemantics::RemoveFromInbox,
+        ),
+        (mailboxes_without_roles(), ArchiveSemantics::None),
+    ] {
+        let mut r = discovered();
+        constructed(&mut r, &[wire::mailboxes_call(ACCOUNT)], mailboxes);
+        let j = jmap(r);
+        assert!(j.capabilities().offers_archive(), "before the list");
+        j.enumerate_folders().unwrap();
+        assert_eq!(j.capabilities().archive, archive);
+        // The session's own refinement survives the mailbox list's.
+        assert_ne!(j.capabilities().max_mutation_batch_size, Magnitude::Unknown);
+    }
+}
+
+#[test]
 fn a_junk_report_with_no_junk_mailbox_is_refused_without_a_request() {
     // #313: the keywords alone would leave the message in the inbox it was reported from, and
     // the row would come back once the report settled. With nowhere to move it, nothing is

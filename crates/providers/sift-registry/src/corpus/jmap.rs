@@ -26,6 +26,9 @@ const API: &str = "/jmap/";
 /// The message the corpus's writes are about: the delta's one arrival, newest in the inbox.
 const ARRIVAL: &str = "uaaaaaf";
 
+/// The reply the delta finds moved to the archive mailbox.
+const ARCHIVED: &str = "eaaaaac";
+
 /// The recorded account, with `inbox`, `archive`, `trash` and `junk` role mailboxes.
 ///
 /// It answers what adding and keeping an account asks, in the order it asks it: session
@@ -33,7 +36,8 @@ const ARRIVAL: &str = "uaaaaaf";
 /// and two changes, and then quiet. The writes it answers are `Email/set`s on [`ARRIVAL`],
 /// constructed beside the recordings: archived by role, put back in the inbox, which is what
 /// undoing the archive asks for, marked read and unread, moved to the trash, destroyed,
-/// moved to `Projects`, reported as junk and as not junk, and unflagged.
+/// moved to `Projects`, reported as junk and as not junk, and unflagged — and the archive of
+/// the reply the delta reports archived.
 #[must_use]
 pub fn jmap() -> Replay {
     let mut r = discovery();
@@ -69,6 +73,14 @@ pub fn jmap() -> Replay {
     );
     // FR-13's unflag of the arrival, which arrives flagged (#314).
     set(&mut r, json!({ "keywords/$flagged": null }), "sbs");
+    // The archive of the reply the recorded delta reports in the archive mailbox (#330): a
+    // session that archives it after the walk and syncs again meets a delta that agrees.
+    set_on(
+        &mut r,
+        ARCHIVED,
+        json!({ "mailboxIds/a": null, "mailboxIds/h": true }),
+        "sbt",
+    );
     r
 }
 
@@ -185,8 +197,14 @@ fn mail(r: &mut Replay) {
 /// An `Email/set` patching [`ARRIVAL`] with exactly `patch`, applied in full, moving the state
 /// to `state`.
 fn set(r: &mut Replay, patch: Value, state: &str) {
+    set_on(r, ARRIVAL, patch, state);
+}
+
+/// An `Email/set` patching `message` with exactly `patch`, applied in full, moving the state
+/// to `state`.
+fn set_on(r: &mut Replay, message: &str, patch: Value, state: &str) {
     let mut update = serde_json::Map::new();
-    update.insert(ARRIVAL.to_owned(), patch);
+    update.insert(message.to_owned(), patch);
     let request: Value = serde_json::from_slice(&wire::request_body(&[wire::set_call(
         ACCOUNT,
         &update,
@@ -197,7 +215,7 @@ fn set(r: &mut Replay, patch: Value, state: &str) {
         "request": request,
         "response": { "methodResponses": [["Email/set", {
             "accountId": ACCOUNT, "oldState": "sba", "newState": state,
-            "updated": { ARRIVAL: null },
+            "updated": { message: null },
         }, "u"]], "sessionState": "12a06551" },
     });
     recorded(r, &bytes(&fixture));
