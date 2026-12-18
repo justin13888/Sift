@@ -16,16 +16,21 @@ fn mutation(id: &str, operation: Operation) -> WireMutation {
 
 fn modifying() -> Replay {
     let mut r = account();
-    r.respond(
-        "POST",
-        &wire::batch_modify_target(),
-        Response {
-            status: 204,
-            headers: vec![],
-            body: vec![],
-        },
-    );
+    let answered = || Response {
+        status: 204,
+        headers: vec![],
+        body: vec![],
+    };
+    r.respond("POST", &wire::batch_modify_target(), answered());
+    for n in 0..8 {
+        r.respond("POST", &single(&format!("m{n}")), answered());
+    }
     r
+}
+
+/// The single-message label change for `id` (#346).
+fn single(id: &str) -> String {
+    wire::modify_target(&RemoteMessageId(id.into()))
 }
 
 fn sent_body(g: &Gmail<Replay>, target: &str) -> serde_json::Value {
@@ -42,10 +47,25 @@ fn sent_body(g: &Gmail<Replay>, target: &str) -> serde_json::Value {
 fn archiving_is_removing_the_inbox_label_and_nothing_else() {
     let g = gmail(modifying());
     g.apply(&[mutation("m1", Operation::Archive)]).unwrap();
-    let body = sent_body(&g, &wire::batch_modify_target());
+    let body = sent_body(&g, &single("m1"));
     assert_eq!(body["removeLabelIds"], serde_json::json!(["INBOX"]));
     assert_eq!(body["addLabelIds"], serde_json::json!([]));
-    assert_eq!(body["ids"], serde_json::json!(["m1"]));
+    // The message is named by the path, not the body.
+    assert_eq!(body.get("ids"), None);
+}
+
+#[test]
+fn a_lone_label_change_is_the_single_message_call_and_never_the_batched_one() {
+    // #346: the provider charges the batched call fifty quota units whatever it names and the
+    // single-message call five. A lone archive or read toggle is the common case.
+    let g = gmail(modifying());
+    g.apply(&[mutation("m1", Operation::SetRead(true))])
+        .unwrap();
+    assert_eq!(replay_of(&g).count_of("POST", &single("m1")), 1);
+    assert_eq!(
+        replay_of(&g).count_of("POST", &wire::batch_modify_target()),
+        0
+    );
 }
 
 #[test]
@@ -58,7 +78,7 @@ fn a_move_leaves_the_system_locations_and_never_touches_a_classification() {
         Operation::MoveTo(RemoteFolderId("TRASH".into())),
     )])
     .unwrap();
-    let body = sent_body(&g, &wire::batch_modify_target());
+    let body = sent_body(&g, &single("m1"));
     assert_eq!(body["addLabelIds"], serde_json::json!(["TRASH"]));
     assert_eq!(body["removeLabelIds"], serde_json::json!(["INBOX", "SPAM"]));
 }
@@ -73,7 +93,7 @@ fn a_move_of_a_message_carrying_a_user_label_keeps_the_label() {
         Operation::MoveTo(RemoteFolderId("CATEGORY_UPDATES".into())),
     )])
     .unwrap();
-    let body = sent_body(&g, &wire::batch_modify_target());
+    let body = sent_body(&g, &single("m1"));
     assert_eq!(body["addLabelIds"], serde_json::json!(["CATEGORY_UPDATES"]));
     let removed = body["removeLabelIds"].as_array().unwrap();
     assert!(
@@ -95,7 +115,7 @@ fn removing_a_tag_by_the_name_an_envelope_reported_sends_its_identifier() {
         g.apply(&[mutation("m1", Operation::RemoveTag(name.into()))])
             .unwrap();
         assert_eq!(
-            sent_body(&g, &wire::batch_modify_target())["removeLabelIds"],
+            sent_body(&g, &single("m1"))["removeLabelIds"],
             serde_json::json!([id]),
             "{name}"
         );
@@ -106,14 +126,14 @@ fn removing_a_tag_by_the_name_an_envelope_reported_sends_its_identifier() {
 fn reporting_junk_and_reporting_not_junk_are_opposites_rather_than_the_same_call_twice() {
     let g = gmail(modifying());
     g.apply(&[mutation("m1", Operation::ReportJunk)]).unwrap();
-    let junk = sent_body(&g, &wire::batch_modify_target());
+    let junk = sent_body(&g, &single("m1"));
     assert_eq!(junk["addLabelIds"], serde_json::json!(["SPAM"]));
     assert_eq!(junk["removeLabelIds"], serde_json::json!(["INBOX"]));
 
     let g = gmail(modifying());
     g.apply(&[mutation("m1", Operation::ReportNotJunk)])
         .unwrap();
-    let not_junk = sent_body(&g, &wire::batch_modify_target());
+    let not_junk = sent_body(&g, &single("m1"));
     assert_eq!(not_junk["addLabelIds"], serde_json::json!(["INBOX"]));
     assert_eq!(not_junk["removeLabelIds"], serde_json::json!(["SPAM"]));
 }
@@ -124,7 +144,7 @@ fn the_read_axis_is_the_presence_of_a_label_so_marking_read_removes_one() {
     g.apply(&[mutation("m1", Operation::SetRead(true))])
         .unwrap();
     assert_eq!(
-        sent_body(&g, &wire::batch_modify_target())["removeLabelIds"],
+        sent_body(&g, &single("m1"))["removeLabelIds"],
         serde_json::json!(["UNREAD"])
     );
 }
@@ -208,10 +228,11 @@ fn removing_a_tag_the_message_never_had_succeeds_without_asking_the_server() {
         outcome,
         vec![sift_provider::adapter::MutationOutcome::Applied]
     );
-    assert_eq!(
-        replay_of(&g).count_of("POST", &wire::batch_modify_target()),
-        0
-    );
+    let posts: Vec<String> = wire_log(&g)
+        .into_iter()
+        .filter(|c| c.starts_with("POST "))
+        .collect();
+    assert!(posts.is_empty(), "a label change went out: {posts:?}");
 }
 
 #[test]
@@ -219,7 +240,7 @@ fn a_mutation_against_a_message_that_is_gone_is_settled_rather_than_retried_fore
     let mut r = account();
     r.respond(
         "POST",
-        &wire::batch_modify_target(),
+        &single("m1"),
         Response {
             status: 404,
             headers: vec![],
@@ -254,6 +275,25 @@ fn modify_bodies(g: &Gmail<Replay>) -> Vec<serde_json::Value> {
         .zip(&replay.bodies)
         .filter(|(e, _)| e.target == wire::batch_modify_target())
         .map(|(_, b)| serde_json::from_slice(b).expect("the body was not JSON"))
+        .collect()
+}
+
+/// Every single-message label change the adapter sent, in order, as the message the path
+/// names and the body.
+fn single_bodies(g: &Gmail<Replay>) -> Vec<(String, serde_json::Value)> {
+    let replay = replay_of(g);
+    let prefix = format!("{}/messages/", wire::USER);
+    replay
+        .performed
+        .iter()
+        .zip(&replay.bodies)
+        .filter_map(|(e, b)| {
+            let id = e.target.strip_prefix(&prefix)?.strip_suffix("/modify")?;
+            Some((
+                id.to_owned(),
+                serde_json::from_slice(b).expect("the body was not JSON"),
+            ))
+        })
         .collect()
 }
 
@@ -317,8 +357,15 @@ fn a_mixed_batch_is_one_call_per_distinct_label_change_and_trash_stays_per_messa
         [
             (json!(["m0", "m2", "m5"]), json!([]), json!(["INBOX"])),
             (json!(["m1", "m4"]), json!([]), json!(["UNREAD"])),
-            (json!(["m3"]), json!(["STARRED"]), json!([])),
         ]
+    );
+    // The change only one message makes is the single-message call (#346).
+    assert_eq!(
+        single_bodies(&g),
+        [(
+            "m3".to_owned(),
+            json!({"addLabelIds": ["STARRED"], "removeLabelIds": []})
+        )]
     );
     for id in ["m6", "m7"] {
         assert_eq!(
@@ -333,8 +380,9 @@ fn a_refused_call_is_asked_again_per_message_so_only_the_gone_one_is_refused() {
     // D-85's per-intent outcome: the provider refuses a call naming three when one of them is
     // gone, and the other two must not settle as refused with it.
     let mut r = account();
-    for code in [404, 204, 404, 204] {
-        r.respond("POST", &wire::batch_modify_target(), status(code, b""));
+    r.respond("POST", &wire::batch_modify_target(), status(404, b""));
+    for (id, code) in [("m1", 204), ("m2", 404), ("m3", 204)] {
+        r.respond("POST", &single(id), status(code, b""));
     }
     let g = gmail(r);
     let outcomes = g
@@ -350,15 +398,10 @@ fn a_refused_call_is_asked_again_per_message_so_only_the_gone_one_is_refused() {
         .into_iter()
         .map(|b| b["ids"].clone())
         .collect();
-    assert_eq!(
-        ids,
-        [
-            serde_json::json!(["m1", "m2", "m3"]),
-            serde_json::json!(["m1"]),
-            serde_json::json!(["m2"]),
-            serde_json::json!(["m3"]),
-        ]
-    );
+    assert_eq!(ids, [serde_json::json!(["m1", "m2", "m3"])]);
+    // #346: each call of the fan-out is the single-message call, at a tenth of the units.
+    let fanned: Vec<String> = single_bodies(&g).into_iter().map(|(id, _)| id).collect();
+    assert_eq!(fanned, ["m1", "m2", "m3"]);
 }
 
 #[test]
@@ -412,7 +455,7 @@ fn every_intent_makes_exactly_the_request_it_should_and_no_other() {
         (
             "archive",
             Operation::Archive,
-            &["POST /gmail/v1/users/me/messages/batchModify"],
+            &["POST /gmail/v1/users/me/messages/m1/modify"],
         ),
         (
             "delete-to-trash",
@@ -426,47 +469,47 @@ fn every_intent_makes_exactly_the_request_it_should_and_no_other() {
         (
             "move-to",
             Operation::MoveTo(RemoteFolderId("Label_11".into())),
-            &["POST /gmail/v1/users/me/messages/batchModify"],
+            &["POST /gmail/v1/users/me/messages/m1/modify"],
         ),
         (
             "mark-read",
             Operation::SetRead(true),
-            &["POST /gmail/v1/users/me/messages/batchModify"],
+            &["POST /gmail/v1/users/me/messages/m1/modify"],
         ),
         (
             "mark-unread",
             Operation::SetRead(false),
-            &["POST /gmail/v1/users/me/messages/batchModify"],
+            &["POST /gmail/v1/users/me/messages/m1/modify"],
         ),
         (
             "flag",
             Operation::SetFlagged(true),
-            &["POST /gmail/v1/users/me/messages/batchModify"],
+            &["POST /gmail/v1/users/me/messages/m1/modify"],
         ),
         (
             "unflag",
             Operation::SetFlagged(false),
-            &["POST /gmail/v1/users/me/messages/batchModify"],
+            &["POST /gmail/v1/users/me/messages/m1/modify"],
         ),
         (
             "add-tag",
             Operation::AddTag("Receipts".into()),
-            &["POST /gmail/v1/users/me/messages/batchModify"],
+            &["POST /gmail/v1/users/me/messages/m1/modify"],
         ),
         (
             "remove-tag",
             Operation::RemoveTag("Receipts".into()),
-            &["POST /gmail/v1/users/me/messages/batchModify"],
+            &["POST /gmail/v1/users/me/messages/m1/modify"],
         ),
         (
             "report-junk",
             Operation::ReportJunk,
-            &["POST /gmail/v1/users/me/messages/batchModify"],
+            &["POST /gmail/v1/users/me/messages/m1/modify"],
         ),
         (
             "report-not-junk",
             Operation::ReportNotJunk,
-            &["POST /gmail/v1/users/me/messages/batchModify"],
+            &["POST /gmail/v1/users/me/messages/m1/modify"],
         ),
     ];
 

@@ -86,6 +86,12 @@ pub fn gmail_bulk(throttled: bool) -> Replay {
     }
     for n in 1..=BULK {
         let id = gmail_id(n);
+        // A label change that names one message is the single-message call (#346).
+        r.respond(
+            "POST",
+            &wire::modify_target(&RemoteMessageId(id.clone())),
+            answered(204),
+        );
         r.respond(
             "POST",
             &wire::trash_target(&RemoteMessageId(id.clone())),

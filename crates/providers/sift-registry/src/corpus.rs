@@ -179,17 +179,20 @@ fn gmail_over(tagged: bool, refusing: bool, vanished: bool) -> Replay {
         )
         .as_bytes(),
     );
-    // Mutations. A label change answers 204, and trashing answers with the message.
-    r.respond(
-        "POST",
-        &wire::batch_modify_target(),
-        Response {
-            status: if refusing { 404 } else { 204 },
-            headers: vec![],
-            body: vec![],
-        },
-    );
+    // Mutations. A label change answers 204, whether it names several messages or one, and
+    // trashing answers with the message.
+    let label_change = Response {
+        status: if refusing { 404 } else { 204 },
+        headers: vec![],
+        body: vec![],
+    };
+    r.respond("POST", &wire::batch_modify_target(), label_change.clone());
     for id in ["m1", "m2", "m3", "m4"] {
+        r.respond(
+            "POST",
+            &wire::modify_target(&RemoteMessageId(id.into())),
+            label_change.clone(),
+        );
         r.respond(
             "POST",
             &wire::trash_target(&RemoteMessageId(id.into())),
