@@ -284,6 +284,8 @@ fn structure(id: &str) -> String {
     } else {
         "<style>p{color:#383838;background-color:#ffffff}</style>\
          <p>Hello from a fixture. <img src=\"https://tracker.test/pixel.gif\" width=\"1\" height=\"1\"> \
+         <img src=\"https://tracker.test/hidden.gif\" style=\"display:none\"> \
+         <img src=\"https://example.test/banner.png\" width=\"600\" height=\"120\" alt=\"Our banner\"> \
          <a href=\"https://example.test/read\">read more</a></p>"
     };
     let encoded = sift_provider::oauth::base64url(html.as_bytes());

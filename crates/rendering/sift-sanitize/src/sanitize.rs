@@ -57,6 +57,27 @@ pub struct FetchingPosition {
     /// The address as the sender wrote it. **Never fetched from here**; it exists so the
     /// broker can decide and the debug view can show what was asked for.
     pub original: String,
+    /// The fetching element's own `width` and `height`, as the sender declared them — FR-29's
+    /// tracking-pixel dimensions. `None` where the attribute is absent or does not begin with
+    /// a non-negative integer, so an unparseable value is never read as small.
+    pub width: Option<u32>,
+    pub height: Option<u32>,
+    /// The element's `style` and `alt` as the sender wrote them, before `filter_style` saw
+    /// the style: a declaration that hides the element is evidence whether or not the
+    /// filtered sheet keeps it. Bounded as every attribute value is, by the input's own size.
+    pub style: Option<String>,
+    pub alt: Option<String>,
+}
+
+/// The leading non-negative integer of a dimension attribute — `"1"`, `" 1px"` and `"1.5"`
+/// all declare one, as the HTML dimension parser reads them. A value that overflows is
+/// absent rather than clamped: an enormous declaration is not a pixel.
+fn dimension(value: &str) -> Option<u32> {
+    let value = value.trim_start_matches(|c: char| c.is_ascii_whitespace());
+    let end = value
+        .find(|c: char| !c.is_ascii_digit())
+        .unwrap_or(value.len());
+    value[..end].parse().ok()
 }
 
 /// The result of the pass.
@@ -566,6 +587,16 @@ fn filter_attributes(
         return Err(SanitizeError::TooManyAttributes);
     }
 
+    // FR-29's heuristics read the fetching element's declared size, style and alt, which may
+    // stand before or after its fetching attribute — so they are read off the whole element,
+    // and only for an element that has a fetching position.
+    let declared = |wanted: &str| {
+        attrs
+            .iter()
+            .find(|a| str::eq_ignore_ascii_case(&a.name.local, wanted))
+            .map(|a| a.value.to_string())
+    };
+
     let mut kept: Vec<html5ever::Attribute> = Vec::new();
     for attr in attrs.iter() {
         let name = attr.name.local.to_string().to_ascii_lowercase();
@@ -600,6 +631,10 @@ fn filter_attributes(
                 element: tag.to_owned(),
                 attribute: name.clone(),
                 original: value.clone(),
+                width: declared("width").as_deref().and_then(dimension),
+                height: declared("height").as_deref().and_then(dimension),
+                style: declared("style"),
+                alt: declared("alt"),
             });
             internal_address(index)
         } else if name == "href" {
@@ -709,3 +744,36 @@ pub fn check_parse_stability(html: &str) -> Result<bool, SanitizeError> {
 
 #[cfg(test)]
 mod invariants;
+
+#[cfg(test)]
+mod declared {
+    use super::*;
+
+    #[test]
+    fn a_fetching_position_carries_its_elements_declared_size_style_and_alt() {
+        // The size and style stand on either side of the fetching attribute.
+        let out = sanitize(
+            "<img width=\" 1px\" src=\"https://t.test/p.gif\" height=\"1\" \
+             style=\"display: none\" alt=\"\"><img src=\"https://t.test/q.gif\" width=\"wide\">",
+        )
+        .expect("within bounds");
+        let (pixel, other) = (&out.positions[0], &out.positions[1]);
+        assert_eq!((pixel.width, pixel.height), (Some(1), Some(1)));
+        assert_eq!(pixel.style.as_deref(), Some("display: none"));
+        assert_eq!(pixel.alt.as_deref(), Some(""));
+        assert_eq!(
+            (other.width, other.height),
+            (None, None),
+            "unparseable is absent"
+        );
+        assert_eq!((other.style.as_deref(), other.alt.as_deref()), (None, None));
+    }
+
+    #[test]
+    fn a_dimension_is_its_leading_integer_and_an_overflow_is_absent() {
+        assert_eq!(dimension("600"), Some(600));
+        assert_eq!(dimension("1.5"), Some(1));
+        assert_eq!(dimension("-1"), None);
+        assert_eq!(dimension("99999999999"), None);
+    }
+}

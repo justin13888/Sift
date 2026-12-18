@@ -228,11 +228,12 @@ pub fn render(selected: &Selected, context: &mut Context<'_>) -> Result<Rendered
         .map(|p| Position {
             url: p.original.clone(),
             declared_length: None,
-            declared_width: None,
-            declared_height: None,
+            declared_width: p.width,
+            declared_height: p.height,
             declared_pixels: None,
-            style: None,
-            alt: None,
+            style: p.style.clone(),
+            alt: p.alt.clone(),
+            // Not known without layout; FR-29's other three heuristics carry this case.
             in_zero_height_container: false,
             request_type: "image".to_owned(),
         })
