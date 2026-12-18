@@ -76,17 +76,11 @@ pub fn examine(candidate: &Candidate<'_>, origin: &Origin) -> Vec<Finding> {
         });
     }
 
-    if let Some(style) = candidate.style {
-        let s = style.to_ascii_lowercase().replace(' ', "");
-        for marker in ["display:none", "visibility:hidden", "opacity:0"] {
-            if s.contains(marker) {
-                findings.push(Finding {
-                    reason: Reason::HiddenByStyle,
-                    evidence: marker.to_owned(),
-                });
-                break;
-            }
-        }
+    if let Some(marker) = candidate.style.and_then(hiding_declaration) {
+        findings.push(Finding {
+            reason: Reason::HiddenByStyle,
+            evidence: marker,
+        });
     }
 
     // A first-party image from an attested sender is not exempt from the dimension checks —
@@ -109,6 +103,32 @@ pub fn examine(candidate: &Candidate<'_>, origin: &Origin) -> Vec<Finding> {
     }
 
     findings
+}
+
+/// The first declaration in an inline style that hides the element, as `property:value`.
+///
+/// Matched per declaration on the whole value rather than by substring, because the style is
+/// the sender's: a substring `opacity:0` would also match `opacity:0.5`, withholding a
+/// half-transparent image after consent as hidden. Opacity counts only when its value is zero
+/// in any spelling (`0`, `0.0`, `0%`).
+fn hiding_declaration(style: &str) -> Option<String> {
+    style.split(';').find_map(|declaration| {
+        let (property, value) = declaration.split_once(':')?;
+        let property = property.trim().to_ascii_lowercase();
+        let value = value.trim().to_ascii_lowercase();
+        let value = value.strip_suffix("!important").unwrap_or(&value).trim();
+        let hides = match property.as_str() {
+            "display" => value == "none",
+            "visibility" => value == "hidden",
+            "opacity" => value
+                .strip_suffix('%')
+                .unwrap_or(value)
+                .parse::<f64>()
+                .is_ok_and(|v| v == 0.0),
+            _ => false,
+        };
+        hides.then(|| format!("{property}:{value}"))
+    })
 }
 
 /// The longest path or query segment that looks like an opaque per-recipient identifier.
@@ -168,7 +188,14 @@ mod tests {
 
     #[test]
     fn hidden_by_style_is_caught_however_it_is_hidden() {
-        for style in ["display:none", "visibility: hidden", "opacity:0"] {
+        for style in [
+            "display:none",
+            "visibility: hidden",
+            "opacity:0",
+            "opacity: 0.0",
+            "OPACITY:0%",
+            "width:1px; display: none !important",
+        ] {
             let c = Candidate {
                 url: "https://t.test/x",
                 style: Some(style),
@@ -178,6 +205,30 @@ mod tests {
             assert!(
                 f.iter().any(|f| f.reason == Reason::HiddenByStyle),
                 "{style} was not caught"
+            );
+        }
+    }
+
+    #[test]
+    fn a_partly_transparent_or_visible_image_is_not_hidden() {
+        // The style is the sender's, so a substring match would withhold these after consent.
+        for style in [
+            "opacity:0.5",
+            "opacity: 0.05",
+            "opacity:05%",
+            "display:block",
+            "visibility:visible",
+            "max-width:100%; opacity:0.9",
+        ] {
+            let c = Candidate {
+                url: "https://t.test/x",
+                style: Some(style),
+                ..Candidate::default()
+            };
+            let f = examine(&c, &Origin::Null);
+            assert!(
+                f.iter().all(|f| f.reason != Reason::HiddenByStyle),
+                "{style} was flagged: {f:?}"
             );
         }
     }
