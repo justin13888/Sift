@@ -410,6 +410,45 @@ mod tests {
     }
 
     #[test]
+    fn a_rows_parent_is_the_nearest_row_before_it_one_level_up() {
+        // #341. The macOS sidebar rebuilds the tree from depth alone (`tags(_:in:)`): it
+        // takes a row's parent to be the nearest row before it one level up, and selects a
+        // row by its whole value. Rebuild it that way here and every row must land beneath
+        // the tag its value nests it in, at most one level below the row before it.
+        let (mut s, first, _) = tagged();
+        tag(
+            &mut s,
+            first,
+            &["A/B/C", "A/D", "E/F/G", "/lead", "A/B/C/H"],
+        );
+        let tree = s.account_tag_tree("a").expect("tree");
+        let mut path: Vec<&crate::TagNode> = Vec::new();
+        for node in &tree {
+            let depth = usize::try_from(node.depth).expect("depth");
+            assert!(depth <= path.len(), "{} skips a level", node.value);
+            path.truncate(depth);
+            match path.last() {
+                Some(parent) => assert_eq!(
+                    node.value.rsplit_once('/').map(|(head, _)| head),
+                    Some(parent.value.as_str()),
+                    "{} drawn beneath {}",
+                    node.value,
+                    parent.value
+                ),
+                None => assert!(!node.value.contains('/') || node.value.starts_with('/')),
+            }
+            path.push(node);
+        }
+        let values: Vec<&str> = tree.iter().map(|n| n.value.as_str()).collect();
+        for whole in ["A/B/C", "A/D", "E/F/G", "/lead", "A/B/C/H"] {
+            assert!(
+                values.contains(&whole),
+                "{whole} is selectable by its value"
+            );
+        }
+    }
+
+    #[test]
     fn an_account_offers_only_the_tags_a_message_carries() {
         let (s, _, _) = tagged();
         assert_eq!(
