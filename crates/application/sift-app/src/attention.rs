@@ -163,10 +163,10 @@ impl App {
         let undo_group = self.next_intent_id();
         let now = self.clock.wall_millis();
         // Logged rather than propagated: the fire is shared with every account's work, and a
-        // journal that refused this row has refused nothing the user did. The intent is
-        // already on the queue, so the overlay shows the message read and the flush still
-        // issues it; what the refusal costs is durability, since a restart before that flush
-        // forgets the mark. NFR-55's line names the account and the refusal, never the message.
+        // journal that refused this row has refused nothing the user did. A refused row
+        // leaves nothing on the queue (FR-14, #351), so the message stays unread until it is
+        // next read, which arms the dwell again. NFR-55's line names the account and the
+        // refusal, never the message.
         if self
             .enqueue_intent(&owner, message, &Intent::MarkRead, undo_group, now)
             .is_err()

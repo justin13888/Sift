@@ -225,7 +225,8 @@ fn a_dwell_the_journal_refuses_is_logged_by_account_and_refusal() {
         "no line for the refusal:\n{text}"
     );
     assert!(text.lines().all(|l| line_is_permitted(&format!("{l}\n"))));
-    // Queued before the journal was asked, so the overlay still answers and the flush still
-    // issues it: what the refusal cost is the restart that would have kept it.
-    assert_eq!(queued(&mut app, message), ["mark-read"]);
+    // FR-14 (#351): the journal is asked first, so a refused row queues nothing — no overlay
+    // shows the message read, and no flush sends a mark the next launch would not remember.
+    assert!(queued(&mut app, message).is_empty());
+    assert!(unread(&app, message));
 }
