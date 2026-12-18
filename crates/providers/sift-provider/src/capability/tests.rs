@@ -228,6 +228,18 @@ fn junk_reporting_is_absent_rather_than_approximated() {
 }
 
 #[test]
+fn archive_is_absent_where_there_is_nowhere_to_archive_to() {
+    // #330 and D-98: an account with no archive location declares that, and the intent is
+    // absent rather than offered and refused. Every declared table offers it.
+    for (name, declared) in declared::all() {
+        assert!(declared.offers_archive(), "{name}");
+    }
+    let mut none = declared::jmap();
+    none.archive = ArchiveSemantics::None;
+    assert!(!none.offers_archive());
+}
+
+#[test]
 fn the_one_provider_whose_identifiers_do_not_survive_a_move_is_visible_as_a_capability() {
     // "The single most important fact about this adapter" is a capability rather than a
     // provider name, which is what lets the sync engine ask about it without knowing

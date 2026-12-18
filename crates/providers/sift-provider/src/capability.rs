@@ -96,6 +96,10 @@ pub enum ArchiveSemantics {
     RemoveFromInbox,
     /// Move it to the archive special-use folder.
     MoveToSpecialUse,
+    /// The account has nowhere to archive to, so the archive intent is **absent** rather than
+    /// offered and refused (D-98) — a provider on which a message must stay in at least one
+    /// location, whose account has no archive location (#330).
+    None,
 }
 
 /// What deleting to trash means on this account.
@@ -506,6 +510,13 @@ impl Capabilities {
     pub const fn tagging_is_really_moving(&self) -> bool {
         matches!(self.location_cardinality, LocationCardinality::ExactlyOne)
             && matches!(self.tag_support, TagSupport::None)
+    }
+
+    /// Whether the archive intent exists on this account at all (#330). Absent, not offered
+    /// and then refused, where there is nowhere to archive to.
+    #[must_use]
+    pub const fn offers_archive(&self) -> bool {
+        !matches!(self.archive, ArchiveSemantics::None)
     }
 
     /// Whether a junk **report** affordance exists, as opposed to a move.

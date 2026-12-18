@@ -262,7 +262,13 @@ fn intersect(a: &Capabilities, b: &Capabilities) -> Capabilities {
         } else {
             TagHierarchy::Flat
         },
-        archive: a.archive,
+        // Absent on either is absent on both (#330): offered, it would be refused for that
+        // account's half of the selection.
+        archive: if b.offers_archive() {
+            a.archive
+        } else {
+            b.archive
+        },
         trash: a.trash,
         permanent_delete: a.permanent_delete && b.permanent_delete,
         thread_operations: if a.thread_operations == b.thread_operations {
@@ -474,5 +480,17 @@ mod tests {
         assert!(!intersect(&envelope, &body).records_attachments_at_ingest());
         assert!(!intersect(&body, &envelope).records_attachments_at_ingest());
         assert!(!intersect(&body, &body).records_attachments_at_ingest());
+    }
+
+    #[test]
+    fn a_selection_offers_archive_only_where_every_account_does() {
+        // #330 under D-99: an account with nowhere to archive to takes archive away from the
+        // whole selection, whichever side it is on.
+        let archives = shape_named("rich").unwrap();
+        let mut nowhere = archives.clone();
+        nowhere.archive = ArchiveSemantics::None;
+        assert!(intersect(&archives, &archives).offers_archive());
+        assert!(!intersect(&archives, &nowhere).offers_archive());
+        assert!(!intersect(&nowhere, &archives).offers_archive());
     }
 }
