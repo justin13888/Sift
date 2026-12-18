@@ -15,7 +15,7 @@ rather than being derived from an awkward case and generalized upward.
 | Location cardinality | one or more — natively many-to-many mailbox membership |
 | Tag support | read-write — keywords |
 | Tag hierarchy | flat — a keyword is an atom |
-| Archive semantics | remove inbox from mailbox membership |
+| Archive semantics | remove inbox from mailbox membership; **none**, refined from the mailbox list, on an account with no mailbox in the archive role — see Mutations |
 | Trash semantics | set mailbox membership to trash |
 | Permanent delete | supported |
 | Thread operations | native |
@@ -87,8 +87,11 @@ fail every queued intent whenever any message in the account changed. Archive re
 the archive mailbox, because a message must remain in at least one mailbox. An account with no mailbox in
 the archive role has nowhere to land the message, so archive there is refused without a request, as
 delete-to-trash is on an account with no trash mailbox: the message stays in the inbox, and no patch that
-could leave it in no mailbox is ever sent (#310). Offering no archive on such an account at all, as D-98
-would have it, needs a declared capability the session's mailboxes refine, and is not yet built.
+could leave it in no mailbox is ever sent (#310). Nor is archive offered there: each mailbox list the
+adapter reads refines the declared archive semantics to *none* while no mailbox carries the archive role,
+and back once one does, so D-98 leaves the action out of the palette rather than offering one that is
+refused (#330). Until the first mailbox list has been read, the declared row is in force, as the batch
+rows are until the session has been.
 
 A junk report is the standard junk keyword, with its not-junk opposite cleared, together with a move to
 the mailbox in the junk role; reporting not-junk is the reverse, with a move to the inbox. The keyword is
@@ -97,7 +100,7 @@ junk role has nowhere to move the message, and a report that left it in the inbo
 would hide the row only until the report settled and then bring it back. So a junk report there is refused
 without a request, as archive is: the keywords are not sent alone, the row returns to the list once the
 refusal settles, and nothing on the server changes (#313). Offering no junk report on such an account at
-all needs the same mailbox-refined capability archive does.
+all needs the same refinement from the mailbox list that archive has, and is not yet built (#332).
 
 A tag is a keyword, and a tag name the protocol cannot carry as a keyword is refused rather than
 rewritten.

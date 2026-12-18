@@ -22,7 +22,7 @@ This is the only way the abstraction survives contact with a fifth provider.
 | Location cardinality | exactly one; one or more | Whether a message can be in several locations at once. Drives move-versus-add affordances |
 | Tag support | none; read-only; read-write (limits are L-15 in [limits](../limits.md)) | Whether tags exist and whether they can be edited |
 | Tag hierarchy | flat; nested by a declared separator character | Whether a tag's name places it beneath another tag, and by which character. The sidebar's tag tree nests only by what the account declares, so no layer above the adapter assumes a separator — see [ui-surface](../architecture/ui-surface.md). An account that declares none, or whose stored set predates the row, draws its tags flat |
-| Archive semantics | remove from inbox; move to special-use folder | How the archive intent is realised |
+| Archive semantics | remove from inbox; move to special-use folder; none | How the archive intent is realised, and whether it is offered at all. *None* is an account with nowhere to archive to: archive is absent from it rather than offered and refused ([D-98](../architecture/ui-surface.md)), and a selection spanning accounts offers archive only where every account does. An adapter may refine this row from the account's own folder list, as one whose archive needs an archive folder the account lacks does |
 | Trash semantics | move to trash; flag and expunge | How the delete intent is realised |
 | Permanent delete | supported or not | Whether the permanent-delete intent is offered at all — see [mutations](mutations.md), which owns its confirmation and no-undo rules |
 | Thread operations | native; client fan-out | Whether a thread-level intent is one call or N — see [mutations](mutations.md) |
