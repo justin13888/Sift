@@ -147,6 +147,13 @@ pub fn batch_modify_target() -> String {
     format!("{USER}/messages/batchModify")
 }
 
+/// The single-message label change. It costs a tenth of the batched call's quota units, so a
+/// change naming one message goes here rather than to [`batch_modify_target`] (#346).
+#[must_use]
+pub fn modify_target(id: &RemoteMessageId) -> String {
+    format!("{USER}/messages/{}/modify", encode(&id.0))
+}
+
 #[must_use]
 pub fn trash_target(id: &RemoteMessageId) -> String {
     format!("{USER}/messages/{}/trash", encode(&id.0))

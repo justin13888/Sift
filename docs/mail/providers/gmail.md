@@ -53,6 +53,12 @@ now has a fetch row and a mutation row, so the thousand has somewhere to go — 
 declared **mutation** value. The adapter sends a batch's mutations that make the same label
 change as **one** label-change call, so a batch of fifty archives is one request.
 
+**A label change that names one message uses the single-message call.** The provider's published
+quota table charges the batched call fifty units whatever it names and the single-message call
+five, so the batched form pays for itself only from the second message. A lone archive or read
+toggle — the common case — and each call of the per-message fallback below go as the
+single-message call; two or more messages making the same change stay one batched call.
+
 **What the label-change call answers when one of its messages is gone is not published.** The
 provider documents one status for the whole call and says nothing about an identifier that no
 longer names a message. The adapter therefore holds for either answer rather than relying on

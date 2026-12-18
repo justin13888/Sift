@@ -506,6 +506,20 @@ fn a_label_change_states_both_directions_in_one_request() {
 }
 
 #[test]
+fn a_single_message_label_change_names_the_message_in_its_path_and_not_its_body() {
+    assert_eq!(
+        modify_target(&RemoteMessageId("18f/2c".into())),
+        "/gmail/v1/users/me/messages/18f%2F2c/modify"
+    );
+    let value: serde_json::Value =
+        serde_json::from_slice(&modify_body(&["Label_9".into()], &["INBOX".into()])).unwrap();
+    assert_eq!(
+        value,
+        serde_json::json!({"addLabelIds": ["Label_9"], "removeLabelIds": ["INBOX"]})
+    );
+}
+
+#[test]
 fn base64url_bodies_decode_with_or_without_the_padding_the_provider_omits() {
     assert_eq!(decode_base64url("PGI-aGk8L2I-").unwrap(), b"<b>hi</b>");
     assert_eq!(decode_base64url("aGk=").unwrap(), b"hi");

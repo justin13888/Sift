@@ -16,8 +16,9 @@ impl<T: Transport> Gmail<T> {
     ///
     /// **One request per distinct label change, not one per message.** A batch of fifty
     /// archives is one call naming fifty identifiers, which is what the provider's request
-    /// budget asks of a client. A batch is never two intents for one message, so the order the
-    /// groups go out in is not an order anything depends on.
+    /// budget asks of a client; a group of one goes as the single-message call, which the
+    /// provider charges a tenth as much. A batch is never two intents for one message, so the
+    /// order the groups go out in is not an order anything depends on.
     ///
     /// Trashing has no batch form and stays one request per message. Permanent deletion stays
     /// no request at all.
@@ -97,16 +98,29 @@ impl<T: Transport> Gmail<T> {
     }
 
     /// One label-change call: `change` on every message `ids` names.
+    ///
+    /// **A change naming one message goes as the single-message call** (#346). The provider's
+    /// published quota table charges the batched call fifty units whatever it names and the
+    /// single-message call five, so a lone archive or read toggle — the common case — and each
+    /// call of a refused group's per-message fan-out cost a tenth of what the batched form would.
+    /// Two or more identifiers stay one batched call, which is cheaper from the second message on.
     fn modify(
         &self,
         ids: &[RemoteMessageId],
         change: &LabelChange,
     ) -> Result<MutationOutcome, GmailError> {
-        let response = self.post(
-            &wire::batch_modify_target(),
-            "application/json",
-            &wire::batch_modify_body(ids, &change.add, &change.remove),
-        )?;
+        let response = match ids {
+            [one] => self.post(
+                &wire::modify_target(one),
+                "application/json",
+                &wire::modify_body(&change.add, &change.remove),
+            )?,
+            _ => self.post(
+                &wire::batch_modify_target(),
+                "application/json",
+                &wire::batch_modify_body(ids, &change.add, &change.remove),
+            )?,
+        };
         outcome_of(response.status, &response.body)
     }
 }

@@ -110,3 +110,14 @@ pub fn batch_modify_body(ids: &[RemoteMessageId], add: &[String], remove: &[Stri
     });
     serde_json::to_vec(&value).unwrap_or_default()
 }
+
+/// The body of a single-message label change: the batched body without the identifiers,
+/// which the path carries instead.
+#[must_use]
+pub fn modify_body(add: &[String], remove: &[String]) -> Vec<u8> {
+    let value = serde_json::json!({
+        "addLabelIds": add,
+        "removeLabelIds": remove,
+    });
+    serde_json::to_vec(&value).unwrap_or_default()
+}
