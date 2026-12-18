@@ -250,3 +250,60 @@ fn a_coalesced_pair_comes_back_from_a_restart_as_the_queue_held_it() {
         "the next launch restored something other than what the queue held"
     );
 }
+
+/// #351: identifiers drawn after a restart start past every one the journal holds — pending or
+/// settled, intent or undo group. Before this every launch counted from one, so the first
+/// intent of a relaunch took the identifier of a pending one restored from the last run: the
+/// journal refused its row, and the queue held two entries under one identifier.
+#[test]
+fn a_relaunch_draws_identifiers_past_every_one_the_journal_holds() {
+    let scratch =
+        Scratch(std::env::temp_dir().join(format!("sift-app-restart-seed-{}", std::process::id())));
+    let root = &scratch.0;
+    let _ = std::fs::remove_dir_all(root);
+    let keys = std::sync::Arc::new(Keys::default());
+
+    let mut app = launch(root, &keys);
+    app.add_replayed_account("mail").expect("added");
+    for _ in 0..3 {
+        app.sync("mail", 10).expect("sync");
+    }
+    let messages: Vec<LocalId> = crate::list_messages(app.account("mail").expect("open"))
+        .expect("list")
+        .iter()
+        .map(|m| m.0)
+        .collect();
+    assert!(messages.len() >= 3, "the corpus holds {}", messages.len());
+    // Writes stay off, so both wait in the journal for the next launch. The second is settled
+    // by hand: `read_intents` does not restore it, and its undo group is the highest held.
+    app.enqueue_intent("mail", messages[0], &Intent::Flag, 5, 0)
+        .expect("enqueued");
+    app.enqueue_intent("mail", messages[1], &Intent::Flag, 9, 0)
+        .expect("enqueued");
+    let settled = app
+        .account("mail")
+        .expect("open")
+        .store
+        .journal
+        .execute(
+            "UPDATE intent SET state = 'Settled' WHERE id = ?1",
+            [2u128.to_be_bytes().to_vec()],
+        )
+        .expect("settled");
+    assert_eq!(settled, 1);
+    drop(app);
+
+    let mut app = launch(root, &keys);
+    app.enqueue_intent("mail", messages[2], &Intent::Flag, 10, 0)
+        .expect("the relaunch's first intent was refused by the journal");
+    let account = app.account("mail").expect("open");
+    let ids: Vec<u128> = account.queue.entries().iter().map(|q| q.id).collect();
+    assert_eq!(ids.len(), 2, "{ids:?}");
+    // One counter draws both, so the first drawn after the relaunch clears the settled row's
+    // undo group as well as every intent identifier.
+    assert!(
+        ids[1] > 9,
+        "the relaunch drew {}, which the journal can already hold",
+        ids[1]
+    );
+}
