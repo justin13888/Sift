@@ -250,3 +250,154 @@ fn a_coalesced_pair_comes_back_from_a_restart_as_the_queue_held_it() {
         "the next launch restored something other than what the queue held"
     );
 }
+
+/// #351: identifiers drawn after a restart start past every one the journal holds — pending or
+/// settled, intent or undo group. Before this every launch counted from one, so the first
+/// intent of a relaunch took the identifier of a pending one restored from the last run: the
+/// journal refused its row, and the queue held two entries under one identifier.
+#[test]
+fn a_relaunch_draws_identifiers_past_every_one_the_journal_holds() {
+    let scratch =
+        Scratch(std::env::temp_dir().join(format!("sift-app-restart-seed-{}", std::process::id())));
+    let root = &scratch.0;
+    let _ = std::fs::remove_dir_all(root);
+    let keys = std::sync::Arc::new(Keys::default());
+
+    let mut app = launch(root, &keys);
+    app.add_replayed_account("mail").expect("added");
+    for _ in 0..3 {
+        app.sync("mail", 10).expect("sync");
+    }
+    let messages: Vec<LocalId> = crate::list_messages(app.account("mail").expect("open"))
+        .expect("list")
+        .iter()
+        .map(|m| m.0)
+        .collect();
+    assert!(messages.len() >= 3, "the corpus holds {}", messages.len());
+    // Writes stay off, so both wait in the journal for the next launch. The second is settled
+    // by hand: `read_intents` does not restore it, and its undo group is the highest held.
+    app.enqueue_intent("mail", messages[0], &Intent::Flag, 5, 0)
+        .expect("enqueued");
+    app.enqueue_intent("mail", messages[1], &Intent::Flag, 9, 0)
+        .expect("enqueued");
+    let settled = app
+        .account("mail")
+        .expect("open")
+        .store
+        .journal
+        .execute(
+            "UPDATE intent SET state = 'Settled' WHERE id = ?1",
+            [2u128.to_be_bytes().to_vec()],
+        )
+        .expect("settled");
+    assert_eq!(settled, 1);
+    drop(app);
+
+    let mut app = launch(root, &keys);
+    app.enqueue_intent("mail", messages[2], &Intent::Flag, 10, 0)
+        .expect("the relaunch's first intent was refused by the journal");
+    let account = app.account("mail").expect("open");
+    let ids: Vec<u128> = account.queue.entries().iter().map(|q| q.id).collect();
+    assert_eq!(ids.len(), 2, "{ids:?}");
+    // One counter draws both, so the first drawn after the relaunch clears the settled row's
+    // undo group as well as every intent identifier.
+    assert!(
+        ids[1] > 9,
+        "the relaunch drew {}, which the journal can already hold",
+        ids[1]
+    );
+}
+
+/// #351, FR-14: a row the journal refuses leaves the queue as it was — for an intent kept on
+/// its own, for one that would annihilate a pending intent, and for one that would replace it.
+/// Before this the queue took the intent first, so a refusal left it applying and sending a
+/// gesture reported refused that the next launch would not restore; the next launch then
+/// agrees with this one only because nothing was queued without its row.
+#[test]
+fn a_refused_journal_row_leaves_the_queue_as_it_was() {
+    let scratch = Scratch(
+        std::env::temp_dir().join(format!("sift-app-restart-refused-{}", std::process::id())),
+    );
+    let root = &scratch.0;
+    let _ = std::fs::remove_dir_all(root);
+    let keys = std::sync::Arc::new(Keys::default());
+
+    let mut app = launch(root, &keys);
+    app.add_replayed_account("mail").expect("added");
+    for _ in 0..3 {
+        app.sync("mail", 10).expect("sync");
+    }
+    let messages: Vec<LocalId> = crate::list_messages(app.account("mail").expect("open"))
+        .expect("list")
+        .iter()
+        .map(|m| m.0)
+        .collect();
+    assert!(messages.len() >= 2, "the corpus holds {}", messages.len());
+    // A refusal the journal makes for its own reasons — a full disk, an I/O error — stood in
+    // for by a trigger on the one statement each case writes.
+    let refuse = |app: &mut App, statement: &str| {
+        let journal = &app.account("mail").expect("open").store.journal;
+        journal
+            .execute_batch(&format!(
+                "DROP TRIGGER IF EXISTS temp.refuse;
+                 CREATE TEMP TRIGGER refuse BEFORE {statement} ON intent
+                 BEGIN SELECT RAISE(ABORT, 'refused'); END;"
+            ))
+            .expect("trigger");
+    };
+    let snapshot = |app: &mut App| {
+        let account = app.account("mail").expect("open");
+        held(
+            account
+                .queue
+                .entries()
+                .iter()
+                .map(|q| (q.id, q.message, &q.intent, q.sequence)),
+        )
+    };
+
+    // Kept: nothing was queued, and the sequence it would have taken is still free.
+    refuse(&mut app, "INSERT");
+    app.enqueue_intent("mail", messages[0], &Intent::MarkRead, 1, 0)
+        .expect_err("the journal refused the row");
+    assert_eq!(snapshot(&mut app), vec![], "a refused intent was queued");
+
+    // Annihilated and replaced: the pending intent the refused one would have changed stays.
+    refuse(&mut app, "UPDATE");
+    app.enqueue_intent("mail", messages[0], &Intent::MarkRead, 2, 0)
+        .expect("enqueued");
+    app.enqueue_intent("mail", messages[1], &Intent::Archive, 3, 0)
+        .expect("enqueued");
+    let before = snapshot(&mut app);
+    assert!(
+        before.iter().all(|(_, _, _, sequence)| *sequence == 0),
+        "a refused intent spent a sequence: {before:?}"
+    );
+    app.enqueue_intent("mail", messages[1], &Intent::MoveTo { folder: 1 }, 4, 0)
+        .expect_err("the journal refused the replacement");
+    assert_eq!(
+        snapshot(&mut app),
+        before,
+        "a refused replacement changed the queue"
+    );
+    refuse(&mut app, "DELETE");
+    app.enqueue_intent("mail", messages[0], &Intent::MarkUnread, 5, 0)
+        .expect_err("the journal refused the annihilation");
+    assert_eq!(
+        snapshot(&mut app),
+        before,
+        "a refused annihilation changed the queue"
+    );
+
+    let account = app.account("mail").expect("open");
+    let restored = crate::journal::read_intents(&account.store.journal).expect("read back");
+    assert_eq!(
+        held(
+            restored
+                .iter()
+                .map(|r| (r.id, r.message, &r.intent, r.sequence))
+        ),
+        before,
+        "the journal disagrees with the queue"
+    );
+}

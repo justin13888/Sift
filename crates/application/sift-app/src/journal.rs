@@ -106,6 +106,35 @@ pub(crate) fn read_intents(
     Ok(out)
 }
 
+/// The highest identifier a journal holds, as an intent or as an undo group — what the
+/// application's counter must start past (#351).
+///
+/// **Every row, settled ones included.** A settled row is not restored, but it is still a row,
+/// and an identifier it holds is one the `intent.id` key would refuse a second time. Read in
+/// Rust rather than as SQL's `max`, which orders blobs by their bytes and so is right only for
+/// as long as every row was written at full width.
+///
+/// # Errors
+/// The journal refused the read.
+pub(crate) fn highest_identifier(journal: &rusqlite::Connection) -> Result<u128, String> {
+    let mut statement = journal
+        .prepare("SELECT id, undo_group FROM intent")
+        .map_err(|e| e.to_string())?;
+    let rows = statement
+        .query_map([], |r| {
+            Ok((r.get::<_, Vec<u8>>(0)?, r.get::<_, Option<Vec<u8>>>(1)?))
+        })
+        .map_err(|e| e.to_string())?;
+    let mut highest = 0;
+    for row in rows {
+        let (id, group) = row.map_err(|e| e.to_string())?;
+        highest = highest
+            .max(be_u128(&id))
+            .max(group.as_deref().map_or(0, be_u128));
+    }
+    Ok(highest)
+}
+
 fn be_u128(bytes: &[u8]) -> u128 {
     let mut out = [0u8; 16];
     let n = bytes.len().min(16);

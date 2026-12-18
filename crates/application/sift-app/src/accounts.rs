@@ -59,6 +59,12 @@ impl App {
 
             let mut queue = Queue::new();
             queue.restore(read_intents(&account.journal)?);
+            // #351: the counter starts at zero in every launch, and the journal is the only
+            // record of what earlier launches drew. Left there, the first intent of a relaunch
+            // takes a restored one's identifier and the journal refuses its row.
+            self.next_intent = self
+                .next_intent
+                .max(crate::journal::highest_identifier(&account.journal)?);
             // D-85: what was `Issued` when the last run ended went out and was never answered,
             // so it reconciles — after this run's first completed sync — rather than replaying.
             queue.recover_after_restart();

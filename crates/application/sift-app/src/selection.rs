@@ -115,9 +115,11 @@ impl App {
 
     /// Put one intent on `owner`'s queue and in its journal, under `undo_group` — FR-13.
     ///
-    /// Queue then journal, D-74's order for the store: the journal row is what survives a
-    /// restart, so an intent the journal refused is reported rather than left to vanish. The
-    /// write-permission gate is not consulted here and must not be: it holds at the flush
+    /// Journal then queue, FR-14's order: the intent is durable before it is applied, and the
+    /// queue in memory is what applies it — the overlay is drawn from it and the flush sends
+    /// it. So a row the journal refused is reported and leaves the queue as it was (#351),
+    /// rather than applying and sending a gesture reported refused that no restart remembers.
+    /// The write-permission gate is not consulted here and must not be: it holds at the flush
     /// ([`App::may_issue`]), so an intent queued while writes are off waits rather than being
     /// lost.
     ///
@@ -133,51 +135,13 @@ impl App {
     ) -> Result<(), String> {
         let intent_id = self.next_intent_id();
         let account = self.account(owner)?;
-        let enqueued = account
-            .queue
-            .enqueue(intent_id, message, intent.clone(), now);
-        // D-38 (#334): acting on a corrected row is looking at it, and a mark left standing
-        // would outlive a later change that succeeds, wherever the row then lands.
-        account.corrected.remove(&message);
+        let enqueued = account.queue.preview(intent_id, message, intent);
         let refused = |e: rusqlite::Error| format!("the journal refused `{}`: {e}", intent.name());
-        // #349: a coalesce changed an entry the journal already holds, and a restart restores
+        // #349: a coalesce changes an entry the journal already holds, and a restart restores
         // without coalescing again — so the row follows the queue here, or the next launch
         // sends the pair D-86 collapsed, or the move the user replaced.
-        let sequence = match enqueued {
-            Enqueued::Kept { sequence, .. } => sequence,
-            Enqueued::Annihilated { earlier } => {
-                account
-                    .store
-                    .journal
-                    .execute(
-                        "DELETE FROM intent WHERE id = ?1",
-                        [earlier.to_be_bytes().to_vec()],
-                    )
-                    .map_err(refused)?;
-                return Ok(());
-            }
-            Enqueued::Replaced { survivor } => {
-                account
-                    .store
-                    .journal
-                    .execute(
-                        "UPDATE intent SET operation = ?2, parameter = ?3, undo_group = ?4
-                         WHERE id = ?1",
-                        rusqlite::params![
-                            survivor.to_be_bytes().to_vec(),
-                            intent.name(),
-                            intent.parameter(),
-                            undo_group.to_be_bytes().to_vec(),
-                        ],
-                    )
-                    .map_err(refused)?;
-                return Ok(());
-            }
-        };
-        account
-            .store
-            .journal
-            .execute(
+        match enqueued {
+            Enqueued::Kept { sequence, .. } => account.store.journal.execute(
                 "INSERT INTO intent (id, undo_group, message_id, operation, parameter,
                                      intent_version, state, created_millis,
                                      per_message_seq, expires_millis)
@@ -197,8 +161,30 @@ impl App {
                     // nowhere to go, which NFR-48 can only quarantine.
                     intent.parameter(),
                 ],
-            )
-            .map_err(refused)?;
+            ),
+            Enqueued::Annihilated { earlier } => account.store.journal.execute(
+                "DELETE FROM intent WHERE id = ?1",
+                [earlier.to_be_bytes().to_vec()],
+            ),
+            Enqueued::Replaced { survivor } => account.store.journal.execute(
+                "UPDATE intent SET operation = ?2, parameter = ?3, undo_group = ?4
+                 WHERE id = ?1",
+                rusqlite::params![
+                    survivor.to_be_bytes().to_vec(),
+                    intent.name(),
+                    intent.parameter(),
+                    undo_group.to_be_bytes().to_vec(),
+                ],
+            ),
+        }
+        .map_err(refused)?;
+        let applied = account
+            .queue
+            .enqueue(intent_id, message, intent.clone(), now);
+        debug_assert_eq!(applied, enqueued, "the queue did other than it previewed");
+        // D-38 (#334): acting on a corrected row is looking at it, and a mark left standing
+        // would outlive a later change that succeeds, wherever the row then lands.
+        account.corrected.remove(&message);
         Ok(())
     }
 

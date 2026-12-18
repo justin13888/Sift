@@ -277,7 +277,8 @@ impl Queue {
     ///
     /// Returns what became of the intent, so the journal can be made to agree in the same step
     /// (#349): a coalesce rewrites or removes an entry already journalled, and
-    /// [`restore`](Self::restore) deliberately does not coalesce again.
+    /// [`restore`](Self::restore) deliberately does not coalesce again. What it returns is
+    /// exactly what [`preview`](Self::preview) said it would.
     pub fn enqueue(
         &mut self,
         id: u128,
@@ -285,40 +286,69 @@ impl Queue {
         intent: Intent,
         now_millis: u64,
     ) -> Enqueued {
+        let (outcome, at) = self.decide(id, message, &intent);
+        // `at` is `Some` exactly when the intent coalesced: it is the entry that did.
+        match outcome {
+            Enqueued::Annihilated { .. } => {
+                if let Some(at) = at {
+                    self.entries.remove(at);
+                }
+            }
+            Enqueued::Replaced { .. } => {
+                if let Some(at) = at {
+                    self.entries[at].intent = intent;
+                }
+            }
+            Enqueued::Kept { id, sequence } => {
+                self.next_sequence.insert(message, sequence + 1);
+                self.entries.push(Queued {
+                    id,
+                    undo_group: None,
+                    message,
+                    intent,
+                    state: State::Pending,
+                    attempts: 0,
+                    created_millis: now_millis,
+                    sequence,
+                });
+            }
+        }
+        outcome
+    }
+
+    /// What [`enqueue`](Self::enqueue) would do with this intent, changing nothing (#351).
+    ///
+    /// **So the journal can go first.** FR-14 has an intent durably enqueued before it is
+    /// applied locally, and the queue in memory is what applies it — the overlay is drawn from
+    /// it, and the flush sends it. A caller that enqueued first had nothing to take back when
+    /// the journal then refused the row, and was left applying and sending a gesture it had
+    /// reported refused, which no restart would remember. Asking first means a refusal leaves
+    /// the queue exactly as it was.
+    #[must_use]
+    pub fn preview(&self, id: u128, message: LocalId, intent: &Intent) -> Enqueued {
+        self.decide(id, message, intent).0
+    }
+
+    /// The one decision [`preview`](Self::preview) reports and [`enqueue`](Self::enqueue)
+    /// applies, with the position of the entry a coalesce changes.
+    fn decide(&self, id: u128, message: LocalId, intent: &Intent) -> (Enqueued, Option<usize>) {
         if let Some(last) = self
             .entries
             .iter()
             .rposition(|q| q.message == message && q.state == State::Pending)
             .filter(|at| self.entries[*at].attempts == 0)
         {
-            match coalesce(&self.entries[last].intent, &intent) {
-                Coalesced::Annihilate => {
-                    let earlier = self.entries.remove(last).id;
-                    return Enqueued::Annihilated { earlier };
-                }
+            let earlier = self.entries[last].id;
+            match coalesce(&self.entries[last].intent, intent) {
+                Coalesced::Annihilate => return (Enqueued::Annihilated { earlier }, Some(last)),
                 Coalesced::LaterWins => {
-                    self.entries[last].intent = intent;
-                    return Enqueued::Replaced {
-                        survivor: self.entries[last].id,
-                    };
+                    return (Enqueued::Replaced { survivor: earlier }, Some(last));
                 }
                 Coalesced::Keep => {}
             }
         }
-        let seq = self.next_sequence.entry(message).or_insert(0);
-        let sequence = *seq;
-        *seq += 1;
-        self.entries.push(Queued {
-            id,
-            undo_group: None,
-            message,
-            intent,
-            state: State::Pending,
-            attempts: 0,
-            created_millis: now_millis,
-            sequence,
-        });
-        Enqueued::Kept { id, sequence }
+        let sequence = self.next_sequence.get(&message).copied().unwrap_or(0);
+        (Enqueued::Kept { id, sequence }, None)
     }
 
     /// The next batch to issue.
