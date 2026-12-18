@@ -142,6 +142,17 @@ are read when it reaches them. The second index and how far it has reached are i
 rebuild resumes across a quit, and one begun for a reading that is no longer the running one is begun
 again. The live index answers every query until the swap, with the rebuilding caveat above.
 
+**Rejected (#350): prefix indexes of one and two characters.** Without them the engine answers a one- or
+two-character prefix by merging every term under it, and those keystrokes were the most expensive NFR-5's
+harness typed. Built at the full scale corpus and counted in sealed blocks read per keystroke, which does
+not depend on the disk, the prefix indexes about halved the pure one- and two-character keystrokes. They
+left the 95th percentile almost where it was, because the keystrokes just below them, operators combined
+with words across every account, cost nearly as much and gain nothing. They also grew the account files by
+about a fifth, which the envelope and index budget ([L-20](../limits.md)) would pay in envelopes kept. A
+reading on the reference environment that shows short prefixes breaching NFR-5 on their own reopens this;
+it is a store migration and the stepped rebuild above, since the declaration is fixed when the table is
+created.
+
 **The ranking function is stated where it is used, not here.** Within one account the index's own scoring
 orders results; across accounts D-79 above ranks on corpus-independent features, and that boundary is
 where the choice of scoring function stops mattering.
