@@ -230,6 +230,10 @@ pub(super) fn sync(app: &mut App, args: &[&str]) -> Output {
     let account = app.account(&name)?;
     let account_id = account.id;
     account.adapter = Some(adapter);
+    // D-127, as `App::sync` does: the walk may have refined what the adapter declares — an
+    // account whose mailbox list has nowhere to archive to (#330) — and the job is where
+    // that is adopted.
+    account.adopt_declared();
     let report = outcome.map_err(|e| e.to_string())?;
     // D-51 (#329), as `App::sync` does: the delta walked, so applied intents' overlays go.
     account.queue.retire_confirmed();

@@ -33,6 +33,61 @@ fn a_triage_gesture_leaves_the_list_before_any_round_trip() {
     );
 }
 
+/// FR-13, FR-14 and NFR-7 over a replayed account of `corpus` (#330): the archive hides the
+/// reply before any round trip, the flush settles it, and the next sync — whose recorded delta
+/// reports the reply gone from the inbox, as the server that applied the archive would — does
+/// not bring it back.
+fn an_archive_stays_hidden_after_the_next_sync(corpus: &str) {
+    const REPLY: &str = "Re: A receipt";
+    let add = format!("account add-replayed mail {corpus}");
+    let out = session(&[
+        add.as_str(),
+        "window open",
+        "sync mail",
+        "account writes mail on",
+        "list mail",
+        // Newest first under D-55: the newsletter, then the reply.
+        "select #2",
+        "do message.archive",
+        "list mail",
+        "flush mail",
+        "sync mail",
+        "list mail",
+        "queue mail",
+    ]);
+    let (before, hidden) = out
+        .split_once("optimistic: yes, before any round trip")
+        .unwrap_or_else(|| panic!("{out}"));
+    assert!(before.contains(REPLY), "{out}");
+    let (hidden, settled) = hidden
+        .split_once(" issued: ")
+        .unwrap_or_else(|| panic!("{out}"));
+    assert!(!hidden.contains(REPLY), "{out}");
+    assert!(
+        settled.starts_with("1 applied, 0 refused"),
+        "the flush did not settle it:\n{out}"
+    );
+    let (_, synced) = settled
+        .split_once(" inserted, ")
+        .unwrap_or_else(|| panic!("{out}"));
+    assert!(synced.contains("Something new"), "{out}");
+    assert!(
+        !synced.contains(REPLY),
+        "the next sync brought it back:\n{out}"
+    );
+    assert!(out.contains("(queue empty)"), "{out}");
+}
+
+#[test]
+fn a_gmail_archive_stays_hidden_after_the_next_sync() {
+    an_archive_stays_hidden_after_the_next_sync("gmail");
+}
+
+#[test]
+fn a_jmap_archive_stays_hidden_after_the_next_sync() {
+    an_archive_stays_hidden_after_the_next_sync("jmap");
+}
+
 #[test]
 fn the_same_action_is_offered_on_one_account_and_absent_on_another() {
     // D-12's binding rule, observable from outside: the interface changes shape because the

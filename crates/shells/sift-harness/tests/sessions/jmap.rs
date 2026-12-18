@@ -235,6 +235,49 @@ fn a_junk_report_with_no_junk_mailbox_is_refused_and_the_row_comes_back() {
 }
 
 #[test]
+fn archive_is_not_offered_on_an_account_with_no_archive_mailbox() {
+    // #330 and D-98: the mailbox list leaves nowhere to archive to, so the account declares
+    // no archive and the action is absent rather than offered and then refused — on this
+    // account only, and still after a restart reads the declaration back from the store.
+    let offered = |corpus: &str| {
+        let add = format!("account add-replayed mail {corpus}");
+        session(&[
+            add.as_str(),
+            "window open",
+            "sync mail",
+            "account writes mail on",
+            "select #1",
+            "actions",
+            "do message.archive",
+            "list mail",
+            "queue mail",
+            "restart mail",
+            "select #1",
+            "actions",
+        ])
+    };
+    let out = offered("jmap-without-roles");
+    assert!(!out.contains("  message.archive\n"), "{out}");
+    assert!(
+        out.contains("`message.archive` is not available: the account's declared capabilities"),
+        "{out}"
+    );
+    assert!(!out.contains("optimistic: yes"), "{out}");
+    assert!(out.contains("Re: A receipt"), "{out}");
+    assert!(out.contains("(queue empty)"), "{out}");
+    // Everything else the selection had is still there.
+    assert_eq!(
+        out.matches("  message.delete-to-trash\n").count(),
+        2,
+        "{out}"
+    );
+
+    let out = offered("jmap");
+    assert_eq!(out.matches("  message.archive\n").count(), 2, "{out}");
+    assert!(out.contains("archive enqueued"), "{out}");
+}
+
+#[test]
 fn the_variant_without_roles_is_selectable_and_lists_no_archive_or_junk_role() {
     let out = session(&[
         "account add-replayed mail jmap-without-roles",

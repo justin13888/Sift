@@ -348,7 +348,7 @@ impl OpenAccount {
     /// A write that fails leaves the declaration in force for this run and the stored set as
     /// it was. The next reconnect tries again, and nothing here is worth failing the job
     /// that has just ended for.
-    pub(crate) fn adopt_declared(&mut self) {
+    pub fn adopt_declared(&mut self) {
         let Some(adapter) = self.adapter.as_ref() else {
             return;
         };
