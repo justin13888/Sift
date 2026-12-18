@@ -13,6 +13,14 @@
 # leak by looking in the wrong place. The directory is removed on the way out whatever happened,
 # so the gate itself leaves nothing behind either.
 #
+# #343. Only the test binaries see that TMPDIR — cargo starts each through a runner that sets
+# it — and cargo, rustc, and any compiler wrapper keep the caller's. A wrapper such as sccache
+# starts a server on first use that outlives this task; started under the scratch directory, it
+# kept that directory as its own after the task removed it, and every later compile failed.
+# The runner is keyed `cfg(all())` so that it applies to whatever target is built, including
+# a CARGO_BUILD_TARGET cross-build. Doctests are run by rustdoc, not through the runner, so
+# they see the caller's TMPDIR and are outside this check; none makes a directory.
+#
 # Arguments are passed through to `cargo test`.
 set -euo pipefail
 
@@ -21,7 +29,7 @@ cd "${MISE_PROJECT_ROOT:-$(git rev-parse --show-toplevel)}"
 scratch=$(mktemp -d "${TMPDIR:-/tmp}/sift-test-run.XXXXXX")
 trap 'rm -rf "$scratch"' EXIT
 
-TMPDIR="$scratch" cargo test --workspace "$@"
+cargo test --config "target.'cfg(all())'.runner = [\"env\", \"TMPDIR=$scratch\"]" --workspace "$@"
 
 leaked=$(find "$scratch" -mindepth 1 -maxdepth 1 -name 'sift-*' | sort)
 if [[ -n "$leaked" ]]; then
