@@ -107,9 +107,11 @@ without a request, as archive is: the keywords are not sent alone, the row retur
 refusal settles, and nothing on the server changes (#313). Nor is a report offered there: each mailbox list
 the adapter reads refines the declared junk reporting to *none* while no mailbox carries the junk role, and
 back once one does, exactly as archive is refined, so report-junk and report-not-junk are both absent rather
-than offered and refused (#332). Not-junk goes with it because D-40's row governs the pair, and an account
-with no junk mailbox has no reported message to take back out of one. The refusal stays as the guard for
-a report queued before the first mailbox list was read.
+than offered and refused (#332). Not-junk goes with it although its own patch needs no junk mailbox, and
+a message there can still carry the junk keyword — reported before the role was removed, or marked by a
+server filter: D-40 declares the pair through one capability row, so the declaration cannot offer one
+without the other, and such a message is taken back out of junk in another client until a mailbox holds
+the role again. The refusal stays as the guard for a report queued before the first mailbox list was read.
 
 A tag is a keyword, and a tag name the protocol cannot carry as a keyword is refused rather than
 rewritten.
