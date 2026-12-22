@@ -73,17 +73,28 @@ extension ReaderViewController {
             unsubscribeDestination = nil
             links = []
             // The previous message's token dies now, before the next document exists (D-90).
-            body.clear()
+            liveBody?.clear()
             openToken = nil
         }
-        // Retained for the request, and released by the one answer the layer guarantees it.
-        let context = Unmanaged.passRetained(self).toOpaque()
+        // The relay is retained for the request and released by the one answer the layer
+        // guarantees it — never the reader itself (#98, see `ReaderRelay`).
+        relay.app = app
+        let context = Unmanaged.passRetained(relay).toOpaque()
         var ticket: UInt64 = 0
         let status = sift_request_document(
             UnsafeMutablePointer(app), row.id, dark ? 1 : 0, contrast ? 1 : 0,
             { context, ticket, status, retryAfter, document in
                 guard let context else { return }
-                let me = Unmanaged<ReaderViewController>.fromOpaque(context).takeRetainedValue()
+                let relay = Unmanaged<ReaderRelay>.fromOpaque(context).takeRetainedValue()
+                guard let me = relay.reader else {
+                    // Nobody is left to draw it, so no token outlives the answer.
+                    if let document {
+                        ReaderViewController.close(
+                            token: ReaderViewController.string(document.pointee.token),
+                            app: relay.app)
+                    }
+                    return
+                }
                 // **Receive, record, return** — D-48. The document's strings are copied here.
                 me.documentArrived(
                     ticket: ticket, status: status, retryAfter: retryAfter,
@@ -91,7 +102,7 @@ extension ReaderViewController {
             },
             context, &ticket)
         guard status == Ok else {
-            Unmanaged<ReaderViewController>.fromOpaque(context).release()
+            Unmanaged<ReaderRelay>.fromOpaque(context).release()
             pendingTicket = nil
             showFailure("This message could not be displayed.")
             return
@@ -124,7 +135,10 @@ extension ReaderViewController {
         ticket: UInt64, status: SiftStatus, retryAfter: UInt64, document: Opened?
     ) {
         guard ticket == pendingTicket, let row = showing, let app = openApp else {
-            if let document { ReaderViewController.close(token: document.token, app: openApp) }
+            // `show(nil)` clears `openApp`, so the layer the request went to is the relay's.
+            if let document {
+                ReaderViewController.close(token: document.token, app: openApp ?? relay.app)
+            }
             return
         }
         pendingTicket = nil
@@ -146,13 +160,15 @@ extension ReaderViewController {
     /// Ask what the sender's verdict, read behind a body drawn from the cache, changes (#269).
     /// The layer already queued the read; this asks to hear its answer.
     private func requestVerdict(_ document: Opened, app: OpaquePointer) {
-        let context = Unmanaged.passRetained(self).toOpaque()
+        relay.app = app
+        let context = Unmanaged.passRetained(relay).toOpaque()
         var ticket: UInt64 = 0
         let status = sift_request_verdict(
             UnsafeMutablePointer(app), document.message,
             { context, ticket, status, _, reconsidered in
                 guard let context else { return }
-                let me = Unmanaged<ReaderViewController>.fromOpaque(context).takeRetainedValue()
+                let relay = Unmanaged<ReaderRelay>.fromOpaque(context).takeRetainedValue()
+                guard let me = relay.reader else { return }
                 // Receive, record, return — D-48.
                 let answer = status == Ok ? reconsidered.map { $0.pointee } : nil
                 me.verdictArrived(
@@ -162,7 +178,7 @@ extension ReaderViewController {
             },
             context, &ticket)
         guard status == Ok else {
-            Unmanaged<ReaderViewController>.fromOpaque(context).release()
+            Unmanaged<ReaderRelay>.fromOpaque(context).release()
             verdictTicket = nil
             return
         }

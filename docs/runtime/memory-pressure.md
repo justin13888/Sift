@@ -106,6 +106,19 @@ What cannot be returned is **toolkit residue** — whatever AppKit or GTK4 keeps
 initialized. That residue is the honest floor, and it is why L3's target is stated as a composition
 rather than a number.
 
+**On macOS, what L3 leaves of the body view is the platform's, and only that.** The body view is made
+for the first message a window shows and torn down L-18 after it last showed one, so a window open with
+nothing selected holds no engine content process, and NFR-9's state exists in the shell rather than only
+in this document. At L3 the windows go, the last body view goes with them, and the content process exits.
+A window object that the toolkit keeps after its close is emptied of its content as it closes, so the
+toolkit's hold on it keeps nothing of Sift's. Two things outlive L3 and are **recorded as toolkit residue
+rather than chased**: the engine's GPU process, which the engine starts for the first web view and which
+outlived L3 in every measured launch, and that empty window object. Both are counted in the floor; neither
+is something a tier can release. What either costs is a hypothesis left to Q-12 to derive with the rest of
+the floor, not a figure this section states. The empty window is recorded as **one** window: what keeps it
+after its close is not yet identified, and whether repeated close and reopen leaves one per cycle is
+unmeasured (#360). A window that accumulates is a leak, not residue.
+
 If the operating system needs more than L3 can give, it will terminate the process, and Sift MUST be
 correct across that — the store and the mutation queue are crash-consistent under NFR-16 in
 [mutations](../mail/mutations.md), so termination costs a repaint and nothing else.

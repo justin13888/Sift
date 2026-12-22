@@ -358,7 +358,13 @@ final class ApplicationShell: NSObject, NSApplicationDelegate, NSMenuDelegate {
         // release — while `Broker::shed` had just revoked their tokens, so every image in them
         // would fail with nothing able to say why. A standalone reader is the window kind
         // whose entire content is a body view, which makes it the one L3 most needs to go.
-        for reader in standaloneReaders { reader.close() }
+        // Emptied as well as closed: AppKit keeps a closed window object past its close, and
+        // that window's content is this reader's body view (#98, as `windowWillClose` on the
+        // main window).
+        for reader in standaloneReaders {
+            reader.close()
+            reader.window?.contentViewController = nil
+        }
         standaloneReaders.removeAll()
     }
 

@@ -1,6 +1,25 @@
 import AppKit
 import CSift
 
+/// The context a reader's body, source and verdict requests hand the layer (#98).
+///
+/// **The layer holds it, and it holds the reader weakly.** A request is answered exactly once,
+/// but not necessarily soon: a verdict or a body queued behind an account waits for whatever
+/// has that account. Retaining the reader itself for that wait made the layer an owner of the
+/// reader and of its body view, so L3 closed the window and the WebKit content process lived
+/// on until some later answer let go. An answer that arrives for a reader nobody holds is
+/// dropped, and a document in it closed.
+final class ReaderRelay {
+    weak var reader: ReaderViewController?
+    /// The layer the last request went to, so a document answered after the reader went can
+    /// still be closed.
+    var app: OpaquePointer?
+
+    init(_ reader: ReaderViewController) {
+        self.reader = reader
+    }
+}
+
 /// D-97's reader: the envelope in native chrome, the body in its own hardened document.
 ///
 /// **The chrome is native and the body is not, and that split is the security boundary.** The
@@ -23,7 +42,32 @@ final class ReaderViewController: NSViewController {
     let blockedBar = BlockedContentBar(frame: .zero)
     let attachments = AttachmentBar(frame: .zero)
     private let empty = NSTextField(labelWithString: "No message selected")
-    let body = BodyView(frame: .zero)
+    /// D-3's body view, **made for the first message shown, and torn down L-18 after the
+    /// reader last showed one** (#98).
+    ///
+    /// Its web view is a WebKit content process outside this one, the largest single
+    /// allocation a window has, and NFR-9's state — a window open with no reader visible — is
+    /// stated without it. A body view made with the reader would be resident before anything
+    /// was selected, so that state could never occur. NFR-46 tears it down after L-18 with no
+    /// reader visible rather than at once, because D-90 reuses it across messages: a folder
+    /// change empties the reader for a moment and fills it again, and that must not respawn a
+    /// content process.
+    private(set) var liveBody: BodyView?
+    /// The body view, made now where there is none, and kept from any teardown pending. Only a
+    /// path that is about to show a message reads this; a path that only hides or clears reads
+    /// `liveBody`.
+    var body: BodyView {
+        idleTeardown?.cancel()
+        idleTeardown = nil
+        return liveBody ?? makeBody()
+    }
+    /// The teardown L-18 schedules once the reader shows nothing.
+    private var idleTeardown: DispatchWorkItem?
+    /// L-18, in seconds — `sift_foundation::limits::L18_BODY_VIEW_IDLE`. The register and this
+    /// line change together.
+    static let bodyViewIdle: TimeInterval = 30
+    /// The band the body sits in, so it can be put back in its place when it is made again.
+    private let column = NSStackView()
     /// FR-9's plain-text view, in place of the body when asked for. **A native text view, never
     /// the body view**: the text crosses the boundary as inert text and is drawn as text, so it
     /// reaches no engine, runs nothing and fetches nothing — N-1 and the no-script rule hold
@@ -42,6 +86,11 @@ final class ReaderViewController: NSViewController {
     /// the document can be revoked between the render and the click. A dangling read is not a
     /// risk worth taking to save four strings.
     var links: [Link] = []
+
+    /// What the layer holds while one of this reader's requests is out (#98). One per reader,
+    /// so the layer's supersession — keyed on the context — still sees every request from
+    /// this reader as one asker.
+    lazy var relay = ReaderRelay(self)
 
     /// One navigation target, as FR-30 requires it be shown.
     struct Link {
@@ -131,18 +180,17 @@ final class ReaderViewController: NSViewController {
         // in the middle, and every control is outside it.
         blockedBar.translatesAutoresizingMaskIntoConstraints = false
         attachments.translatesAutoresizingMaskIntoConstraints = false
-        body.translatesAutoresizingMaskIntoConstraints = false
 
-        let column = NSStackView(views: [
-            header, blockedBar, findBar, sealedNotice, body, plainScroll, attachments,
-        ])
+        // The body goes between the sealed notice and the text view when it is made.
         column.orientation = .vertical
+        for band in [header, blockedBar, findBar, sealedNotice, plainScroll, attachments] {
+            column.addArrangedSubview(band)
+        }
         column.alignment = .leading
         column.spacing = 0
         column.translatesAutoresizingMaskIntoConstraints = false
         column.setHuggingPriority(.defaultLow, for: .vertical)
         // The body takes what is left; the bars take what they need.
-        column.setVisibilityPriority(.mustHold, for: body)
         column.setVisibilityPriority(.mustHold, for: plainScroll)
 
         let container = NSView()
@@ -164,18 +212,11 @@ final class ReaderViewController: NSViewController {
             sealedNotice.leadingAnchor.constraint(equalTo: column.leadingAnchor, constant: 24),
             sealedNotice.trailingAnchor.constraint(equalTo: column.trailingAnchor, constant: -24),
             attachments.widthAnchor.constraint(equalTo: column.widthAnchor),
-            body.widthAnchor.constraint(equalTo: column.widthAnchor),
             plainScroll.widthAnchor.constraint(equalTo: column.widthAnchor),
             empty.centerXAnchor.constraint(equalTo: container.centerXAnchor),
             empty.centerYAnchor.constraint(equalTo: container.centerYAnchor),
         ])
 
-        // FR-30: a link is never followed to find out where it goes — following a wrapper is
-        // itself the tracking event. The destination shown is the one the document declared.
-        body.onLink = { [weak self] url in self?.confirmOpen(url) }
-        // D-52 (#261): the body finished loading the whole document — the start of the dwell,
-        // where this is the message's readable body and the person chose it.
-        body.onRendered = { [weak self] token in self?.bodyRendered(token: token) }
         // The dwell runs only while this window is key: losing it pauses, regaining resumes.
         NotificationCenter.default.addObserver(
             self, selector: #selector(windowKeyChanged),
@@ -202,7 +243,21 @@ final class ReaderViewController: NSViewController {
     /// The empty state, which is a *stated* one rather than a blank pane — a blank pane is
     /// indistinguishable from something that failed to draw.
     private func showNothing() {
-        body.clear()
+        // The document goes now (D-90: its token dies with the navigation away from it); the
+        // view goes after L-18 unless a message is shown first.
+        if let liveBody {
+            liveBody.clear()
+            liveBody.isHidden = true
+            if idleTeardown == nil {
+                let teardown = DispatchWorkItem { [weak self] in
+                    self?.idleTeardown = nil
+                    self?.tearDownBody()
+                }
+                idleTeardown = teardown
+                DispatchQueue.main.asyncAfter(
+                    deadline: .now() + ReaderViewController.bodyViewIdle, execute: teardown)
+            }
+        }
         subject.isHidden = true
         sender.isHidden = true
         received.isHidden = true
@@ -211,11 +266,41 @@ final class ReaderViewController: NSViewController {
         unsubscribe.isHidden = true
         blockedBar.isHidden = true
         attachments.clear()
-        body.isHidden = true
         hidePlainText()
         empty.isHidden = false
         links = []
         closeFindBar()
+    }
+
+    /// Make the body view and put it in its place in the band — on the way to showing a message.
+    private func makeBody() -> BodyView {
+        _ = view
+        let made = BodyView(frame: .zero)
+        made.translatesAutoresizingMaskIntoConstraints = false
+        // FR-30: a link is never followed to find out where it goes — following a wrapper is
+        // itself the tracking event. The destination shown is the one the document declared.
+        made.onLink = { [weak self] url in self?.confirmOpen(url) }
+        // D-52 (#261): the body finished loading the whole document — the start of the dwell,
+        // where this is the message's readable body and the person chose it.
+        made.onRendered = { [weak self] token in self?.bodyRendered(token: token) }
+        // Chrome, then what was withheld, then the body, then what is attached.
+        let place = column.arrangedSubviews.firstIndex(of: plainScroll) ?? column.arrangedSubviews.count
+        column.insertArrangedSubview(made, at: place)
+        // The body takes what is left; the bars take what they need.
+        column.setVisibilityPriority(.mustHold, for: made)
+        made.widthAnchor.constraint(equalTo: column.widthAnchor).isActive = true
+        liveBody = made
+        return made
+    }
+
+    /// Tear the body view down, revoking its document's token first (D-90). Its web view goes
+    /// with it, and the WebKit content process with the last web view.
+    private func tearDownBody() {
+        guard let gone = liveBody else { return }
+        liveBody = nil
+        gone.closeCurrent()
+        column.removeArrangedSubview(gone)
+        gone.removeFromSuperview()
     }
 
     /// Where the keyboard was before the find bar took it, so closing the bar returns it there.
@@ -439,7 +524,7 @@ final class ReaderViewController: NSViewController {
         attachments.clear()
         unsubscribe.isHidden = true
         unsubscribeDestination = nil
-        body.clear()
+        liveBody?.clear()
         links = []
         // Cleared with the document it named. Nothing can reach the consent buttons while the
         // bar is hidden, so this is not the only guard — but a field that outlives its token is

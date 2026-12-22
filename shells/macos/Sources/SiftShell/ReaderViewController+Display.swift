@@ -60,7 +60,7 @@ extension ReaderViewController {
     /// The text view in place of the body, holding `text` and named for what it holds.
     func showText(_ text: String, label: String) {
         sourceShown = nil
-        body.isHidden = true
+        liveBody?.isHidden = true
         plainText.string = text
         plainText.setAccessibilityLabel(label)
         plainScroll.isHidden = false
@@ -102,20 +102,22 @@ extension ReaderViewController {
 
     /// Ask for `row`'s whole source — D-126, through the same queue as the body (#258).
     func requestSource(_ row: MessageRow, app: OpaquePointer) {
-        let context = Unmanaged.passRetained(self).toOpaque()
+        relay.app = app
+        let context = Unmanaged.passRetained(relay).toOpaque()
         var ticket: UInt64 = 0
         let status = sift_request_source(
             UnsafeMutablePointer(app), row.id,
             { context, ticket, status, _, source in
                 guard let context else { return }
-                let me = Unmanaged<ReaderViewController>.fromOpaque(context).takeRetainedValue()
+                let relay = Unmanaged<ReaderRelay>.fromOpaque(context).takeRetainedValue()
+                guard let me = relay.reader else { return }
                 // Copied out at once: the text is the callback's alone (D-66).
                 me.sourceArrived(
                     ticket: ticket, source: status == Ok ? ReaderViewController.string(source) : nil)
             },
             context, &ticket)
         guard status == Ok else {
-            Unmanaged<ReaderViewController>.fromOpaque(context).release()
+            Unmanaged<ReaderRelay>.fromOpaque(context).release()
             sourceTicket = nil
             sourceArrived(ticket: 0, source: nil)
             return
