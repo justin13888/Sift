@@ -73,7 +73,13 @@ final class ReaderViewController: NSViewController {
     enum BodyClosure {
         /// L2 in memory pressure: the window is on screen, and the person asks for it back.
         case memory
+        /// NFR-46: the window was off screen for L-18, and coming back shows it again.
+        case offScreen
     }
+    /// The teardown L-18 schedules once the window leaves the screen with a body view in it.
+    /// Its own item rather than `idleTeardown`, because showing a message cancels that one and
+    /// a message shown in a minimized window is still not visible.
+    private var offScreenTeardown: DispatchWorkItem?
     /// L-18, in seconds — `sift_foundation::limits::L18_BODY_VIEW_IDLE`. The register and this
     /// line change together.
     static let bodyViewIdle: TimeInterval = 30
@@ -241,6 +247,14 @@ final class ReaderViewController: NSViewController {
         NotificationCenter.default.addObserver(
             self, selector: #selector(windowKeyChanged),
             name: NSWindow.didResignKeyNotification, object: nil)
+        // NFR-46 — off screen in D-90's sense is minimized or hidden, and AppKit announces both.
+        for name in [
+            NSWindow.didMiniaturizeNotification, NSWindow.didDeminiaturizeNotification,
+            NSApplication.didHideNotification, NSApplication.didUnhideNotification,
+        ] {
+            NotificationCenter.default.addObserver(
+                self, selector: #selector(screenPresenceChanged), name: name, object: nil)
+        }
         // The UI shell: the system's increased-contrast preference raises the threshold the
         // transform repairs toward, and it can change while a message is open. Posted on the
         // workspace's own centre rather than the default one. Selector-based, so the centre
@@ -307,7 +321,46 @@ final class ReaderViewController: NSViewController {
         column.setVisibilityPriority(.mustHold, for: made)
         made.widthAnchor.constraint(equalTo: column.widthAnchor).isActive = true
         liveBody = made
+        // A message shown while the window is off screen — a sync moving the selection under a
+        // minimized window — is still a body nobody can see, so L-18 counts for it too.
+        armOffScreenTeardown()
         return made
+    }
+
+    /// Whether this reader is off screen in D-90's sense: its window minimized, or the whole
+    /// application hidden. **Not occlusion** — D-90 rejects that, because a window drag would
+    /// tear the body view down and make it again.
+    var isOffScreen: Bool {
+        NSApp.isHidden || view.window?.isMiniaturized == true
+    }
+
+    /// The window was minimized or restored, or the application hidden or shown (#359).
+    ///
+    /// Leaving the screen arms L-18's one-shot teardown; coming back cancels it, and shows the
+    /// message again where the teardown already ran. Notifications rather than a poll, which
+    /// would be a wakeup counted against NFR-11 for a state AppKit already announces.
+    @objc func screenPresenceChanged(_ notification: Notification) {
+        if let window = notification.object as? NSWindow, window !== view.window { return }
+        if isOffScreen {
+            armOffScreenTeardown()
+            return
+        }
+        offScreenTeardown?.cancel()
+        offScreenTeardown = nil
+        if closedBody == .offScreen, let row = showing { render(row, app: openApp) }
+    }
+
+    /// Arm L-18's teardown for a body view off screen, once.
+    private func armOffScreenTeardown() {
+        guard offScreenTeardown == nil, liveBody != nil, isOffScreen else { return }
+        let teardown = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            self.offScreenTeardown = nil
+            if self.isOffScreen { self.closeBody(.offScreen) }
+        }
+        offScreenTeardown = teardown
+        DispatchQueue.main.asyncAfter(
+            deadline: .now() + ReaderViewController.bodyViewIdle, execute: teardown)
     }
 
     /// Tear the body view down, revoking its document's token first (D-90). Its web view goes
@@ -350,6 +403,11 @@ final class ReaderViewController: NSViewController {
         unsubscribe.isHidden = true
         unsubscribeDestination = nil
         closeFindBar()
+        // Off screen nobody can read a notice, and coming back shows the message again at once.
+        guard reason == .memory else {
+            failure.isHidden = true
+            return
+        }
         // A stated absence, never a blank pane — and said aloud, quietly, because the person
         // did not cause it and the keyboard is elsewhere (NFR-27).
         let words = "This message was closed to free memory."

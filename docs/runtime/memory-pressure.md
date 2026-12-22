@@ -117,7 +117,9 @@ initialized. That residue is the honest floor, and it is why L3's target is stat
 rather than a number.
 
 **On macOS, what L3 leaves of the body view is the platform's, and only that.** The body view is made
-for the first message a window shows and torn down L-18 after it last showed one, so a window open with
+for the first message a window shows and torn down L-18 after it last showed one, or L-18 after its window
+left the screen — minimized, or the application hidden — with the message shown again when it comes
+back, so a window open with
 nothing selected holds no engine content process, and NFR-9's state exists in the shell rather than only
 in this document. At L3 the windows go, the last body view goes with them, and the content process exits.
 A window object that the toolkit keeps after its close is emptied of its content as it closes, so the
