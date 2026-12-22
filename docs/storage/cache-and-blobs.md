@@ -523,7 +523,9 @@ it claims to describe. The backfill stops writing at the budget rather than writ
 newest-first walk that has reached it can only find mail older than everything held, which is exactly what
 eviction would take first. Everything else that adds mail — a delivery, a recovery, a server-search hit
 taken in — is evicted oldest-first, in a batch after the account's sync, under D-102's exceptions and its
-low-water mark.
+low-water mark. The budget has a floor, [L-20](../limits.md)'s eighth: eviction runs down to whatever is
+configured and an evicted message comes back only by being searched for, so a mistaken small value is
+refused rather than allowed to empty an account's local history.
 
 **What this costs the user is legibility, and it is owed to them.** An account whose oldest envelopes have
 been evicted is no longer complete, and local search over it no longer covers everything the provider

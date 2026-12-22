@@ -51,12 +51,15 @@ impl App {
         })
     }
 
-    /// NFR-52's budget, per account, as configured. A negative value is read as zero.
+    /// NFR-52's budget, per account, as configured. Never under L-20's floor: a value stored
+    /// under it — by a build that did not refuse one, or past the settings surface — is read
+    /// as the floor rather than evicting nearly everything ([`crate::settings::admit`]).
     pub(crate) fn envelope_budget(&self) -> u64 {
-        match self.setting(crate::settings::ENVELOPE_BUDGET) {
+        let configured = match self.setting(crate::settings::ENVELOPE_BUDGET) {
             Ok(crate::settings::Value::Number(n)) => n.max(0).unsigned_abs(),
             _ => sift_foundation::limits::L20_ENVELOPE_INDEX_BUDGET,
-        }
+        };
+        configured.max(sift_foundation::limits::L20_ENVELOPE_INDEX_BUDGET_FLOOR)
     }
 
     /// NFR-52's pass over one account, as its sync's store step runs it.
@@ -121,6 +124,32 @@ mod tests {
         assert!(report.is_bounded() && report.within_budget());
         assert_eq!(report.evictions, 0, "the sync's own pass had nothing to do");
         assert!(app.envelope_report("nobody").is_none());
+    }
+
+    #[test]
+    fn a_budget_under_the_floor_is_refused_and_the_floor_is_kept() {
+        use sift_foundation::limits::{L20_ENVELOPE_INDEX_BUDGET, L20_ENVELOPE_INDEX_BUDGET_FLOOR};
+        // A setting lives in a container.
+        let scratch = std::env::temp_dir().join(format!(
+            "sift-envelope-floor-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let _ = std::fs::remove_dir_all(&scratch);
+        let mut app = App::new();
+        app.credentials = crate::Credentials(std::sync::Arc::new(crate::tests::Keys::default()));
+        app.open_container(&scratch).expect("container");
+
+        let key = crate::settings::ENVELOPE_BUDGET;
+        for mistaken in ["0", "-5", "512"] {
+            assert!(app.set_setting(key, mistaken).is_err(), "{mistaken} stored");
+            assert_eq!(app.envelope_budget(), L20_ENVELOPE_INDEX_BUDGET);
+        }
+        let floor = L20_ENVELOPE_INDEX_BUDGET_FLOOR.to_string();
+        app.set_setting(key, &floor).expect("the floor is a budget");
+        assert_eq!(app.envelope_budget(), L20_ENVELOPE_INDEX_BUDGET_FLOOR);
+        drop(app);
+        let _ = std::fs::remove_dir_all(&scratch);
     }
 
     #[test]

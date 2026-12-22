@@ -179,6 +179,31 @@ pub fn by_key(key: &str) -> Option<&'static Setting> {
 /// The key NFR-52's envelope-and-index budget is stored under, in bytes.
 pub const ENVELOPE_BUDGET: &str = "index.envelope-budget-bytes";
 
+/// Refuse a value a setting's type can hold and its meaning cannot.
+///
+/// One today: NFR-52's budget under L-20's floor
+/// ([`sift_foundation::limits::L20_ENVELOPE_INDEX_BUDGET_FLOOR`]), because eviction runs down to
+/// whatever is set and a mistaken small value would empty every account's local history at its
+/// next sync, which raising it again does not undo.
+///
+/// # Errors
+/// The value is out of the setting's range, said in words a settings surface can show.
+pub fn admit(key: &str, value: &Value) -> Result<(), String> {
+    let floor = sift_foundation::limits::L20_ENVELOPE_INDEX_BUDGET_FLOOR;
+    match value {
+        Value::Number(n)
+            if key == ENVELOPE_BUDGET && u64::try_from(*n).is_ok_and(|n| n >= floor) =>
+        {
+            Ok(())
+        }
+        Value::Number(_) if key == ENVELOPE_BUDGET => Err(format!(
+            "the envelope budget cannot be under {} MB: a smaller one would evict most local mail",
+            floor / (1024 * 1024)
+        )),
+        _ => Ok(()),
+    }
+}
+
 /// The key FR-23's per-folder rules are stored under.
 pub const FOLDER_RULES: &str = "notify.per-folder-rules";
 
@@ -362,6 +387,26 @@ mod tests {
             SETTINGS.iter().filter(|s| s.owner == "NFR-52").count(),
             1,
             "one setting bounds envelopes and their index"
+        );
+    }
+
+    /// A budget that would empty local history by mistake is refused; L-20's floor and
+    /// anything above it is not (#290).
+    #[test]
+    fn an_envelope_budget_under_the_floor_is_refused() {
+        let floor =
+            i64::try_from(sift_foundation::limits::L20_ENVELOPE_INDEX_BUDGET_FLOOR).expect("fits");
+        for refused in [0, -1, 1, 50_000, floor - 1] {
+            let said = admit(ENVELOPE_BUDGET, &Value::Number(refused)).expect_err("admitted");
+            assert!(said.contains("128 MB"), "{said}");
+        }
+        for admitted in [floor, floor + 1, i64::MAX] {
+            assert_eq!(admit(ENVELOPE_BUDGET, &Value::Number(admitted)), Ok(()));
+        }
+        assert_eq!(
+            admit("network.data-cap-bytes", &Value::Number(0)),
+            Ok(()),
+            "the floor is the budget's alone"
         );
     }
 

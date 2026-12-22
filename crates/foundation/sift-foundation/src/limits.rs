@@ -196,6 +196,15 @@ pub const L15_TAG_NAME_CHARS: u64 = 256;
 /// default describe the same product rather than two.
 pub const L20_ENVELOPE_INDEX_BUDGET: u64 = GIB;
 
+/// The least envelope and index budget a setting may hold — an eighth of L-20, part of L-20.
+///
+/// NFR-52's pass evicts down to whatever the setting says, and an evicted message comes back
+/// only through FR-21's server search. A mistaken small value — a zero, or megabytes typed as
+/// bytes — would empty an account's local history at its next sync, so a value under this is
+/// refused when it is set and read as this where one was stored anyway. Roughly 65,000
+/// messages at L-20's two kilobytes apiece.
+pub const L20_ENVELOPE_INDEX_BUDGET_FLOOR: u64 = L20_ENVELOPE_INDEX_BUDGET / 8;
+
 /// L-25 · Characters in a header-derived display value.
 ///
 /// Over display names, subjects, folder and tag names and attachment names. Chosen as the
