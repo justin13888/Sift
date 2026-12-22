@@ -10,7 +10,7 @@ import XCTest
 private let assigned: [(key: String, tab: SettingsTopic)] = [
     ("cache.budget-bytes", .general),
     ("cache.budget-days", .general),
-    ("index.envelope-budget", .general),
+    ("index.envelope-budget-bytes", .general),
     ("notify.quiet-mode", .general),
     ("notify.new-mail-in-inbox", .general),
     ("debug.message-view", .general),
