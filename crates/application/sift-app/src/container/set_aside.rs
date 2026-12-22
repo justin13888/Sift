@@ -30,7 +30,8 @@ pub enum SetAsideRefused {
     /// There is no registry to set aside.
     NoRegistry,
     /// The container could not be listed, or a rename failed — every rename already made was
-    /// undone. The text names paths, so it is never logged.
+    /// undone, or the text says which could not be. The text names paths, so it is never
+    /// logged.
     Io(String),
 }
 
@@ -47,7 +48,8 @@ pub fn registry_can_be_set_aside(root: &Path) -> bool {
 ///
 /// **Never deletes, and never overwrites.** A name already taken refuses rather than replace
 /// what holds it, and a rename that fails puts back the ones made before it, so the registry
-/// is either wholly set aside or where it was.
+/// is either wholly set aside or where it was — unless putting one back fails as well, and
+/// then the error names each file still under its set-aside name.
 ///
 /// # Errors
 /// An account's files are in the container, there is no registry, or the filesystem refused.
@@ -81,15 +83,36 @@ pub fn set_aside_registry(root: &Path, now: SystemTime) -> Result<PathBuf, SetAs
         )));
     }
 
-    for (done, (from, to)) in moves.iter().enumerate() {
-        if let Err(e) = std::fs::rename(from, to) {
-            for (back_from, back_to) in moves[..done].iter().rev() {
-                let _ = std::fs::rename(back_to, back_from);
-            }
-            return Err(SetAsideRefused::Io(format!("{}: {e}", from.display())));
-        }
-    }
+    move_all(&moves, |from, to| std::fs::rename(from, to))?;
     Ok(aside)
+}
+
+/// Make every move in order with `rename`. A move that fails puts back the ones before it, in
+/// reverse; an undo that fails too is named in the error, which then says the folder is left
+/// partly set aside rather than claim it is where it was.
+fn move_all(
+    moves: &[(PathBuf, PathBuf)],
+    mut rename: impl FnMut(&Path, &Path) -> std::io::Result<()>,
+) -> Result<(), SetAsideRefused> {
+    for (done, (from, to)) in moves.iter().enumerate() {
+        let Err(e) = rename(from, to) else { continue };
+        let stranded: Vec<String> = moves[..done]
+            .iter()
+            .rev()
+            .filter_map(|(back_to, back_from)| {
+                rename(back_from, back_to)
+                    .err()
+                    .map(|undo| format!("{} ({undo})", back_from.display()))
+            })
+            .collect();
+        let mut text = format!("{}: {e}", from.display());
+        if !stranded.is_empty() {
+            text.push_str("; left partly set aside, still moved: ");
+            text.push_str(&stranded.join(", "));
+        }
+        return Err(SetAsideRefused::Io(text));
+    }
+    Ok(())
 }
 
 /// Whether anything in `root` belongs to an account: a file named for an identity, or one an
@@ -233,6 +256,71 @@ mod tests {
             )
             .expect("kept"),
             b"earlier"
+        );
+    }
+
+    /// The moves [`set_aside_registry`] makes for a registry with a log and a shared-memory file,
+    /// siblings first.
+    fn three_moves(root: &Root) -> Vec<(PathBuf, PathBuf)> {
+        root.write(REGISTRY, b"not a registry");
+        root.write("installation.registry-wal", b"its log");
+        root.write("installation.registry-shm", b"shared");
+        let aside = root.0.join("installation.registry.unreadable-1766300000");
+        let registry = root.0.join(REGISTRY);
+        ["-wal", "-shm", ""]
+            .iter()
+            .map(|s| (with_suffix(&registry, s), with_suffix(&aside, s)))
+            .collect()
+    }
+
+    #[test]
+    fn a_rename_that_fails_after_its_siblings_moved_puts_every_name_back() {
+        let root = Root::new("rollback");
+        let moves = three_moves(&root);
+        let before = root.names();
+        let refused = move_all(&moves, |from, to| {
+            if from == root.0.join(REGISTRY) {
+                return Err(std::io::Error::other("refused"));
+            }
+            std::fs::rename(from, to)
+        });
+        let Err(SetAsideRefused::Io(text)) = refused else {
+            panic!("{refused:?}");
+        };
+        assert!(!text.contains("partly"), "{text}");
+        assert_eq!(root.names(), before);
+        assert_eq!(
+            std::fs::read(root.0.join("installation.registry-wal")).expect("back"),
+            b"its log"
+        );
+    }
+
+    #[test]
+    fn an_undo_that_fails_is_named_rather_than_claimed_undone() {
+        let root = Root::new("stranded");
+        let moves = three_moves(&root);
+        let wal_aside = root
+            .0
+            .join("installation.registry.unreadable-1766300000-wal");
+        let refused = move_all(&moves, |from, to| {
+            if from == root.0.join(REGISTRY) || from == wal_aside {
+                return Err(std::io::Error::other("refused"));
+            }
+            std::fs::rename(from, to)
+        });
+        let Err(SetAsideRefused::Io(text)) = refused else {
+            panic!("{refused:?}");
+        };
+        assert!(text.contains("left partly set aside"), "{text}");
+        assert!(text.contains(&wal_aside.display().to_string()), "{text}");
+        assert!(!text.contains("-shm"), "{text}");
+        assert_eq!(
+            root.names(),
+            [
+                "installation.registry",
+                "installation.registry-shm",
+                "installation.registry.unreadable-1766300000-wal",
+            ]
         );
     }
 
