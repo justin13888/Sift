@@ -136,9 +136,9 @@ extension ReaderViewController {
     ) {
         guard ticket == pendingTicket, let row = showing, let app = openApp else {
             // `show(nil)` clears `openApp`, so the layer the request went to is the relay's.
-            if let document {
-                ReaderViewController.close(token: document.token, app: openApp ?? relay.app)
-            }
+            StaleAnswer.close(
+                token: document?.token, openApp: openApp, relayApp: relay.app,
+                using: ReaderViewController.close)
             return
         }
         pendingTicket = nil
