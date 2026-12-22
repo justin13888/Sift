@@ -91,7 +91,9 @@ could leave it in no mailbox is ever sent (#310). Nor is archive offered there: 
 adapter reads refines the declared archive semantics to *none* while no mailbox carries the archive role,
 and back once one does, so D-98 leaves the action out of the palette rather than offering one that is
 refused (#330). Until the first mailbox list has been read, the declared row is in force, as the batch
-rows are until the session has been.
+rows are until the session has been. A reconnect therefore does not replace a restored account's stored
+set until the adapter has read both, so archive does not come back between launch and the first sync
+(D-127, #354).
 
 A junk report is the standard junk keyword, with its not-junk opposite cleared, together with a move to
 the mailbox in the junk role; reporting not-junk is the reverse, with a move to the inbox. The keyword is

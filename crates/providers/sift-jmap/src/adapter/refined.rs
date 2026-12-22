@@ -19,8 +19,9 @@ pub(super) struct Refined {
     by_session: OnceCell<Capabilities>,
     /// The same, on an account with no mailbox in the archive role.
     without_archive: OnceCell<Capabilities>,
-    /// Whether the latest mailbox list had no mailbox in the archive role.
-    archive_absent: Cell<bool>,
+    /// Whether the latest mailbox list had no mailbox in the archive role, or `None` before
+    /// the first one has been read.
+    archive_absent: Cell<Option<bool>>,
 }
 
 impl Refined {
@@ -29,14 +30,20 @@ impl Refined {
             declared,
             by_session: OnceCell::new(),
             without_archive: OnceCell::new(),
-            archive_absent: Cell::new(false),
+            archive_absent: Cell::new(None),
         }
+    }
+
+    /// Whether both refinements have been made: the session and a mailbox list have been
+    /// read. Until then [`Self::current`] still holds a row of the declared table (#354).
+    pub(super) fn is_refined(&self) -> bool {
+        self.by_session.get().is_some() && self.archive_absent.get().is_some()
     }
 
     /// The table in force.
     pub(super) fn current(&self) -> &Capabilities {
         let by_session = self.by_session.get().unwrap_or(&self.declared);
-        if self.archive_absent.get() {
+        if self.archive_absent.get() == Some(true) {
             self.without_archive
                 .get_or_init(|| without_archive(by_session))
         } else {
@@ -52,11 +59,11 @@ impl Refined {
     /// Refine by the mailbox list just read: archive is absent while no mailbox carries the
     /// archive role, and back once one does.
     pub(super) fn mailboxes(&self, mailboxes: &[Mailbox]) {
-        self.archive_absent.set(!mailboxes.iter().any(|m| {
+        self.archive_absent.set(Some(!mailboxes.iter().any(|m| {
             m.role
                 .as_deref()
                 .is_some_and(|r| r.eq_ignore_ascii_case("archive"))
-        }));
+        })));
     }
 }
 

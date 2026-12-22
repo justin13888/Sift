@@ -345,6 +345,12 @@ impl OpenAccount {
     /// return is one comparison. An account with no adapter — a capability shape, or one not
     /// yet reconnected — keeps what it has.
     ///
+    /// **An adapter that has not yet refined its table keeps what the account has** (#354).
+    /// A reconnect builds an adapter that has read nothing from its server, and its bare table
+    /// would undo what an earlier one refined — archive back on an account with nowhere to
+    /// archive to, until the first sync refined it away again. The end of that sync adopts.
+    /// The undeclared set is the exception: there is no refinement in it to keep.
+    ///
     /// A write that fails leaves the declaration in force for this run and the stored set as
     /// it was. The next reconnect tries again, and nothing here is worth failing the job
     /// that has just ended for.
@@ -353,6 +359,9 @@ impl OpenAccount {
             return;
         };
         if *adapter.capabilities() == self.capabilities {
+            return;
+        }
+        if !adapter.capabilities_refined() && self.capabilities != Capabilities::undeclared() {
             return;
         }
         let mut declared = adapter.capabilities().clone();

@@ -246,7 +246,13 @@ fn an_account_with_no_archive_mailbox_declares_no_archive_once_it_has_read_the_l
         constructed(&mut r, &[wire::mailboxes_call(ACCOUNT)], mailboxes);
         let j = jmap(r);
         assert!(j.capabilities().offers_archive(), "before the list");
+        // #354: the archive row is still the declared one until the list has been read, even
+        // once the session has refined the batch rows.
+        assert!(!j.capabilities_refined(), "before the session");
+        j.session().unwrap();
+        assert!(!j.capabilities_refined(), "before the list");
         j.enumerate_folders().unwrap();
+        assert!(j.capabilities_refined(), "after the list");
         assert_eq!(j.capabilities().archive, archive);
         // The session's own refinement survives the mailbox list's.
         assert_ne!(j.capabilities().max_mutation_batch_size, Magnitude::Unknown);

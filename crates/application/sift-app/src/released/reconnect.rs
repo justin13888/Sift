@@ -18,6 +18,9 @@ enum How {
         descriptor: &'static sift_registry::Descriptor,
         server: container::Server,
         store: Credentials,
+        /// The constructor the sign-in builds its adapter with, so a reconnect builds the
+        /// same one — the register's outside a test, a replay in one.
+        connect: crate::signin::ServerConnect,
     },
     /// A token account: D-88's refresh, its single-flight slot already claimed.
     Token {
@@ -58,13 +61,15 @@ impl Reconnecting {
                 descriptor,
                 server,
                 store,
+                connect,
             } => {
                 // The store `add_password_account` wrote it to: a password is not a token, so
                 // the broker has no part in it.
                 let adapter = match store.read(id, sift_credentials::store::Item::Password) {
-                    Ok(password) => descriptor
-                        .connect_to_server(&server.address, &server.username, &password)
-                        .map_err(|why| unreached(Skip::Connect, why)),
+                    Ok(password) => {
+                        connect(descriptor, &server.address, &server.username, &password)
+                            .map_err(|why| unreached(Skip::Connect, why))
+                    }
                     // FR-2's prompt is what asks for it, and it is raised by this state: without
                     // it the account could only be removed.
                     Err(sift_credentials::store::StoreError::NotFound) => Err(unreached(
@@ -285,6 +290,7 @@ impl App {
                 descriptor,
                 server,
                 store: self.credentials.clone(),
+                connect: self.server_connect.clone(),
             }));
         }
         // The local question first, so a build with no client never reaches the credential
