@@ -52,6 +52,9 @@ fn an_envelope_fetch_asks_for_metadata_and_never_for_a_whole_message() {
     assert!(sent.contains("format=metadata"), "{sent}");
     assert!(!sent.contains("format=full"), "{sent}");
     assert!(!sent.contains("format=raw"), "{sent}");
+    // #289: Cc beside To, so `to:` finds a message one was copied on locally.
+    assert!(sent.contains("metadataHeaders=To"), "{sent}");
+    assert!(sent.contains("metadataHeaders=Cc"), "{sent}");
 }
 
 #[test]

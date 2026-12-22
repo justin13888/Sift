@@ -24,6 +24,7 @@
             "subject",
             "from",
             "to",
+            "cc",
             "preview",
             "hasAttachment",
             "header:Authentication-Results:asText:all"
@@ -80,6 +81,12 @@
               ]
             },
             {
+              "cc": [
+                {
+                  "email": "friend@example.test",
+                  "name": "A Friend"
+                }
+              ],
               "from": [
                 {
                   "email": "someone@example.test",

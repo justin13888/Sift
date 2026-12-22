@@ -26,6 +26,7 @@ mod hold;
 mod moves;
 mod pages;
 mod provenance;
+mod recipients;
 mod removal;
 mod search;
 mod threads;

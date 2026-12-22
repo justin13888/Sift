@@ -23,6 +23,7 @@
             "subject",
             "from",
             "to",
+            "cc",
             "preview",
             "hasAttachment",
             "header:Authentication-Results:asText:all"

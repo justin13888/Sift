@@ -42,14 +42,16 @@ pub const USER: &str = "/gmail/v1/users/me";
 
 /// The headers an envelope fetch asks for, and the whole of it.
 ///
-/// Each one is needed by something named: the first four by the list row, the next three by
-/// D-44 — whose corroborating digest is over the originator address, the origination date,
-/// the normalized subject and the reference chain — and the last by FR-28, which reads the
-/// verdict the account's server wrote at delivery.
+/// Each one is needed by something named: the first five by the list row and FR-20's
+/// operators, whose `to:` asks about `To` and `Cc` together (#289); the next three by D-44,
+/// whose corroborating digest is over the originator address, the origination date, the
+/// normalized subject and the reference chain; and the last by FR-28, which reads the verdict
+/// the account's server wrote at delivery.
 pub const ENVELOPE_HEADERS: &[&str] = &[
     "Subject",
     "From",
     "To",
+    "Cc",
     "Date",
     "Message-ID",
     "References",

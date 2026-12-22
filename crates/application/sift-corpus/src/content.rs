@@ -128,14 +128,18 @@ impl Writer {
         };
 
         let correspondent = self.correspondent();
-        let (from, to) = if sent {
-            (self.address.clone(), vec![correspondent])
+        // The second recipient is a copy, as it usually is in mail: Cc indexes as recipient
+        // text beside To (#289), so the corpus's index cost is the same either way.
+        let (from, to, cc) = if sent {
+            (self.address.clone(), vec![correspondent], Vec::new())
         } else {
-            let mut to = vec![self.address.clone()];
-            if self.rng.chance(20) {
-                to.push(self.correspondent());
-            }
-            (correspondent, to)
+            let to = vec![self.address.clone()];
+            let cc = if self.rng.chance(20) {
+                vec![self.correspondent()]
+            } else {
+                Vec::new()
+            };
+            (correspondent, to, cc)
         };
 
         // Skewed toward the recent: a square of a uniform draw puts most mail in the last
@@ -165,6 +169,7 @@ impl Writer {
             subject: Some(subject),
             from: Some(from),
             to,
+            cc,
             received_at_millis: received,
             origination_date_millis: Some(origination),
             snippet: Some(self.snippet()),

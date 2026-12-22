@@ -18,6 +18,8 @@ pub const ENVELOPE_PROPERTIES: &[&str] = &[
     "subject",
     "from",
     "to",
+    // FR-20's recipient operator covers everyone the message was visibly sent to (#289).
+    "cc",
     "preview",
     // FR-20's `has:attachment`, recorded at ingest so it is answered offline.
     "hasAttachment",
@@ -109,6 +111,7 @@ pub fn parse_envelope(email: &Value, server: &str) -> Result<Envelope, Refusal> 
         subject: text(email, "subject"),
         from,
         to: addresses("to"),
+        cc: addresses("cc"),
         // The server's own received time; D-55 orders on this and never on the sender's.
         received_at_millis: millis("receivedAt").unwrap_or(0),
         origination_date_millis: millis("sentAt"),

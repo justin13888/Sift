@@ -285,6 +285,7 @@ const MESSAGE: &[u8] = br#"{
             {"name":"Subject","value":"A subject"},
             {"name":"From","value":"Someone <SOMEONE@Example.TEST>"},
             {"name":"To","value":"a@x.test, b@y.test"},
+            {"name":"Cc","value":"Copied <C@Z.test>"},
             {"name":"Date","value":"Mon, 31 Aug 2026 12:34:56 +0000"},
             {"name":"Message-ID","value":"<abc@example.test>"},
             {"name":"References","value":"<one@x.test> <two@x.test>"},
@@ -300,6 +301,8 @@ fn a_message_resource_becomes_an_envelope() {
     assert_eq!(e.subject.as_deref(), Some("A subject"));
     assert_eq!(e.from.as_deref(), Some("someone@example.test"));
     assert_eq!(e.to, vec!["a@x.test".to_owned(), "b@y.test".to_owned()]);
+    assert_eq!(e.cc, vec!["c@z.test".to_owned()]);
+    assert!(ENVELOPE_HEADERS.contains(&"Cc"));
     assert_eq!(e.internet_message_id.as_deref(), Some("<abc@example.test>"));
     assert_eq!(e.snippet.as_deref(), Some("a snippet"));
     assert_eq!(e.size_estimate, 4096);

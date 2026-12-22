@@ -573,7 +573,7 @@ fn index_bytes(e: &sift_provider::adapter::Envelope) -> u64 {
     let doc = Document::at_ingest(
         e.subject.as_deref().unwrap_or(""),
         e.from.as_deref().unwrap_or(""),
-        &e.to.join(", "),
+        &e.recipient_text(),
         &[],
     );
     [&doc.subject, &doc.sender, &doc.recipients]
