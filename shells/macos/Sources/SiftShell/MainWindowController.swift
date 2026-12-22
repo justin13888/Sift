@@ -78,6 +78,11 @@ final class MainWindowController: NSObject, NSWindowDelegate {
         // FR-25 again, from the other side: the window owns nothing, so releasing it when it
         // closes would free a controller the close handler is still running inside.
         window.isReleasedWhenClosed = false
+        // **Not restorable (#360).** Nothing restores it: it has no restoration class, and
+        // the application shell opens the main window itself at launch. A restorable window is
+        // still tracked by AppKit's state restoration past its close, so the flag only kept
+        // one more holder of a closed window and bought nothing.
+        window.isRestorable = false
 
         let sidebarItem = NSSplitViewItem(sidebarWithViewController: sidebar)
         sidebarItem.minimumThickness = 180

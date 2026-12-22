@@ -56,6 +56,12 @@ final class ApplicationShell: NSObject, NSApplicationDelegate, NSMenuDelegate {
         // FR-23: the notification centre's delegate, set before launch finishes, because a
         // notification that launched the process is delivered to the delegate present by then.
         NewMailNotifier.shared.install()
+        // **No automatic window tabbing (#360).** D-97 has three window kinds and a tab is not
+        // one of them, so nothing here merges windows into tabs. Left on, every window joins a
+        // tab group AppKit owns, which is one more holder of a window past its close, and the
+        // Window menu grows tab items for a feature Sift does not have. Off before the first
+        // window and the first menu, which is when AppKit reads it.
+        NSWindow.allowsAutomaticWindowTabbing = false
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
