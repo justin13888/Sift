@@ -135,7 +135,10 @@ extension ReaderViewController {
         ticket: UInt64, status: SiftStatus, retryAfter: UInt64, document: Opened?
     ) {
         guard ticket == pendingTicket, let row = showing, let app = openApp else {
-            if let document { ReaderViewController.close(token: document.token, app: openApp) }
+            // `show(nil)` clears `openApp`, so the layer the request went to is the relay's.
+            if let document {
+                ReaderViewController.close(token: document.token, app: openApp ?? relay.app)
+            }
             return
         }
         pendingTicket = nil
