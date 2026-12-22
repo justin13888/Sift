@@ -1,7 +1,7 @@
 import AppKit
 import CSift
 
-// MARK: - D-67's nine host callbacks
+// MARK: - D-67's ten host callbacks
 //
 // Registered once, at initialization. Not scoped to any view, not cancellable, and they
 // survive the destruction of every window — which is the whole reason they exist rather than
@@ -81,6 +81,11 @@ func hostCallbacks() -> SiftHostCallbacks {
                 ApplicationShell.shared.raiseReconciliationNotice(
                     account: account, intent: what, count: count)
             }
+        },
+        destroy_every_body_view: { _ in
+            // L2 — the tenth (#359). Every window stays; every body view goes, and the WebKit
+            // content process with the last of them, which is what L2 exists to reclaim.
+            DispatchQueue.main.async { ApplicationShell.shared.destroyBodyViews() }
         }
     )
 }

@@ -132,13 +132,19 @@ pub unsafe extern "C" fn sift_memory_pressure(
 
             // Outside the session lock, because it calls into the shell and a shell destroying
             // its windows will call back — which is the self-deadlock the sink lock had.
-            if let Some(transition) = transition
-                && transition.to == sift_governor::Tier::L3
-            {
-                // L3 destroys every window and every window shell's view hierarchy, and leaves
-                // the application shell that owns the always-on surface. Removing that too
-                // would make a resident process the user can only kill.
-                (layer.host.destroy_every_window)(layer.host.context);
+            if let Some(transition) = transition {
+                use sift_subsystem::Subsystem;
+                if transition.sheds.contains(&Subsystem::Shell) {
+                    // L3 destroys every window and every window shell's view hierarchy, and
+                    // leaves the application shell that owns the always-on surface. Removing
+                    // that too would make a resident process the user can only kill.
+                    (layer.host.destroy_every_window)(layer.host.context);
+                } else if transition.sheds.contains(&Subsystem::Bodyview) {
+                    // L2 keeps the windows and destroys the body views in them (#359). Keyed on
+                    // the governor's own list, so only a climb issues it: a step down sheds
+                    // nothing, and a climb into L3 takes the body views with their windows.
+                    (layer.host.destroy_every_body_view)(layer.host.context);
+                }
             }
             Ok(tier_ordinal(tier))
         })

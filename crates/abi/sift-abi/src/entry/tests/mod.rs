@@ -6,6 +6,7 @@ mod lifecycle;
 mod network;
 mod notices;
 mod on_the_hop;
+mod pressure;
 mod reader;
 mod saved;
 mod search;
@@ -57,6 +58,7 @@ fn callbacks() -> SiftHostCallbacks {
         new_mail: noop_new_mail,
         account_returned: noop_account,
         reconciliation_notice: noop_notice,
+        destroy_every_body_view: noop,
     }
 }
 

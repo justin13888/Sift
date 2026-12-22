@@ -122,25 +122,24 @@ impl App {
 
     /// Release what a tier says to release, for the caches this layer owns.
     ///
-    /// The window destruction L3 also requires is not here and cannot be: only a shell owns a
-    /// window. The boundary issues that one as a host callback.
+    /// The window destruction L3 requires and the body-view destruction L2 requires are not
+    /// here and cannot be: only a shell owns a window or a body view. The boundary issues each
+    /// as a host callback.
     fn shed(&mut self, transition: &sift_governor::Transition) {
-        // **Tokens are revoked only where the views holding them are actually destroyed**,
-        // which today is L3 and only L3. D-67's callback set is closed and contains nothing
-        // that can destroy a body view, so at L2 the window and the reader stay on
-        // screen — and revoking there would leave a live document whose every resource
-        // request answers `Revoked`, whose "Load images" button fails, and whose reason the
-        // shell has no way to state. FR-33 requires the reason be given; a dead view that
-        // says nothing is worse than a cache that was not released.
+        // **Tokens are revoked here only at L3**, where every view holding one is destroyed.
+        // L2's body views go on the shell's next turn, through D-67's tenth callback (#359),
+        // and each closes its own document as it goes — so the token dies with its view, and
+        // a reader that keeps its envelope says why its body went. Revoking here instead would
+        // leave, until that turn, a live document whose every resource request answers
+        // `Revoked` and whose "Load images" button fails with no reason the shell can state.
         //
         // L2's *release database memory* and *shrink the search index cache* are one release:
         // the index's pages are in each account's page cache (L-42), so giving that back gives
         // back both. Keyed on the governor's own list, so only a climb releases — a step down
         // sheds nothing — and L3 arriving after L2 releases again, which is the cache's floor.
         //
-        // L2's other targets — the body view and parsed-MIME — are not held by this layer yet.
-        // That is stated rather than hidden: the tier is real and those releases are
-        // outstanding.
+        // L2's last target, parsed-MIME, is not held by this layer yet. That is stated rather
+        // than hidden: the tier is real and that release is outstanding.
         if transition.sheds.contains(&Subsystem::Store) {
             self.release_database_memory();
         }

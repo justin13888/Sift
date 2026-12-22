@@ -600,6 +600,11 @@ final class MainWindowController: NSObject, NSWindowDelegate {
         reader.accountReturned(account)
     }
 
+    /// L2 — this window's body view goes now, and the window stays (#359).
+    func closeBodyForMemory() {
+        reader.closeBody(.memory)
+    }
+
     /// D-38 — the provider refused a write, and its rows are back (#316). Drawn in every
     /// window, whatever account it shows: the row may have come back into any of them.
     func showReconciliationNotice(_ notice: ReconciliationNotice) {

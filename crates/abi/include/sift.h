@@ -511,7 +511,7 @@ typedef struct {
 } SiftRows_SiftMessageRow;
 
 /**
- * The nine callbacks the shell registers, once, at initialization.
+ * The ten callbacks the shell registers, once, at initialization.
  *
  * Every field is required. There is no "optional callback": a shell that cannot destroy
  * its windows cannot honour L3, and a shell that cannot raise re-authentication has an
@@ -635,6 +635,20 @@ typedef struct {
    * open to draw it, and it cannot be recomputed once the intent has settled.
    */
   void (*reconciliation_notice)(HostContext, SiftId account, SiftStr intent, uint32_t count);
+  /**
+   * **Destroy every body view** — L2 in memory pressure (#359).
+   *
+   * Every window stays open; every body view goes, its document closed first and its
+   * engine content process with the last of them — the largest single allocation a window
+   * has, which is what L2 exists to reclaim. A reader that was showing a message keeps its
+   * envelope and says the body was closed to free memory; the next message shown makes a
+   * body view again, as the first one after a window opens does.
+   *
+   * Issued where the governor's own list sheds the body view and keeps the windows — a
+   * climb into L2. A climb into L3 issues [`Self::destroy_every_window`] alone, because the
+   * body views go with their windows. Never awaited, for L3's reason.
+   */
+  void (*destroy_every_body_view)(HostContext);
 } SiftHostCallbacks;
 
 /**

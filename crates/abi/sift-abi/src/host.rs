@@ -1,7 +1,7 @@
 //! D-67 — the boundary's second direction.
 //!
-//! Everything else on this boundary is the shell asking and the layer answering. These nine
-//! are the layer reaching the shell **on its own initiative**, and they exist because nine
+//! Everything else on this boundary is the shell asking and the layer answering. These ten
+//! are the layer reaching the shell **on its own initiative**, and they exist because ten
 //! requirements need something to happen when no view asked for it.
 //!
 //! # What makes them different from an observation
@@ -11,7 +11,7 @@
 //! any view, it is not cancellable, and it survives the destruction of every window.
 //!
 //! That last property is the whole point. Sift is resident with no window open, and four
-//! of the nine *must* work in exactly that state: the re-authentication prompt (FR-2 —
+//! of the ten *must* work in exactly that state: the re-authentication prompt (FR-2 —
 //! "the one condition that MUST reach the user with no window open"), the restart prompt
 //! when the bundle is replaced (FR-26), a quarantined intent needing attention, and new mail
 //! (FR-23), which exists *for* the case where nobody is looking. A window-scoped mechanism
@@ -23,11 +23,12 @@
 //!
 //! # The set is closed
 //!
-//! **A tenth host callback is an amendment to D-67's table**, not an addition to this
+//! **An eleventh host callback is an amendment to D-67's table**, not an addition to this
 //! struct — the seventh, new mail, was made exactly that way (#53), and the eighth, an
-//! account back from a job (#233), after it, and the ninth, a write the provider refused
-//! (#316). D-67 records its own weakness here — nine entries is enough that one general event
-//! channel with an identified payload would be a smaller surface than nine signatures — and
+//! account back from a job (#233), after it, the ninth, a write the provider refused (#316),
+//! and the tenth, L2's body-view teardown (#359). D-67 records its own weakness here — ten
+//! entries is enough that one general event channel with an identified payload would be a
+//! smaller surface than ten signatures — and
 //! the reason to keep them separate is that a general channel makes the table impossible to
 //! enumerate, which is what "closed" was for.
 //!
@@ -45,7 +46,7 @@ use core::ffi::c_void;
 /// callback. The layer never dereferences it.
 pub type HostContext = *mut c_void;
 
-/// The nine callbacks the shell registers, once, at initialization.
+/// The ten callbacks the shell registers, once, at initialization.
 ///
 /// Every field is required. There is no "optional callback": a shell that cannot destroy
 /// its windows cannot honour L3, and a shell that cannot raise re-authentication has an
@@ -165,6 +166,19 @@ pub struct SiftHostCallbacks {
     /// open to draw it, and it cannot be recomputed once the intent has settled.
     pub reconciliation_notice:
         extern "C" fn(HostContext, account: SiftId, intent: SiftStr<'_>, count: u32),
+
+    /// **Destroy every body view** — L2 in memory pressure (#359).
+    ///
+    /// Every window stays open; every body view goes, its document closed first and its
+    /// engine content process with the last of them — the largest single allocation a window
+    /// has, which is what L2 exists to reclaim. A reader that was showing a message keeps its
+    /// envelope and says the body was closed to free memory; the next message shown makes a
+    /// body view again, as the first one after a window opens does.
+    ///
+    /// Issued where the governor's own list sheds the body view and keeps the windows — a
+    /// climb into L2. A climb into L3 issues [`Self::destroy_every_window`] alone, because the
+    /// body views go with their windows. Never awaited, for L3's reason.
+    pub destroy_every_body_view: extern "C" fn(HostContext),
 }
 
 impl core::fmt::Debug for SiftHostCallbacks {
@@ -186,6 +200,7 @@ pub const HOST_CALLBACKS: &[(&str, &str)] = &[
     ("new_mail", "FR-23"),
     ("account_returned", "D-122"),
     ("reconciliation_notice", "D-38"),
+    ("destroy_every_body_view", "L2 in memory pressure"),
 ];
 
 #[cfg(test)]
@@ -194,10 +209,10 @@ mod tests {
     use sift_foundation::condition::AccountCondition;
 
     #[test]
-    fn the_table_holds_nine_entries() {
-        // "A tenth host callback is an amendment to this table." Growing the struct
+    fn the_table_holds_ten_entries() {
+        // "An eleventh host callback is an amendment to this table." Growing the struct
         // without amending D-67 is the change this notices.
-        assert_eq!(HOST_CALLBACKS.len(), 9);
+        assert_eq!(HOST_CALLBACKS.len(), 10);
     }
 
     #[test]
