@@ -1,25 +1,14 @@
 import AppKit
 import CSift
 
-/// D-97's reader: the envelope in native chrome, the body in its own hardened document.
-///
-/// **The chrome is native and the body is not, and that split is the security boundary.** The
-/// blocked-content count, the sender, the date and every affordance are drawn here, where a
-/// sender cannot reach them. D-3's body view holds only what the message said, in a document
-/// with no network capability, no script and no persistent storage.
-///
-/// A control drawn *inside* the body would be one a sender could counterfeit — which is why
-/// the resource broker requires every affordance be native, and why "12 images not loaded" is
-/// a label in this file rather than markup in that one.
 /// The context a reader's body, source and verdict requests hand the layer (#98).
 ///
 /// **The layer holds it, and it holds the reader weakly.** A request is answered exactly once,
 /// but not necessarily soon: a verdict or a body queued behind an account waits for whatever
 /// has that account. Retaining the reader itself for that wait made the layer an owner of the
-/// whole window — the reader holds the body view, the body view's web view keeps its window,
-/// and the window keeps every pane — so L3 closed the window and its WebKit content process
-/// lived on until some later answer let go. A window that closes is gone when it closes; an
-/// answer that arrives for a reader nobody holds is dropped, and a document in it closed.
+/// reader and of its body view, so L3 closed the window and the WebKit content process lived
+/// on until some later answer let go. An answer that arrives for a reader nobody holds is
+/// dropped, and a document in it closed.
 final class ReaderRelay {
     weak var reader: ReaderViewController?
     /// The layer the last request went to, so a document answered after the reader went can
@@ -31,6 +20,16 @@ final class ReaderRelay {
     }
 }
 
+/// D-97's reader: the envelope in native chrome, the body in its own hardened document.
+///
+/// **The chrome is native and the body is not, and that split is the security boundary.** The
+/// blocked-content count, the sender, the date and every affordance are drawn here, where a
+/// sender cannot reach them. D-3's body view holds only what the message said, in a document
+/// with no network capability, no script and no persistent storage.
+///
+/// A control drawn *inside* the body would be one a sender could counterfeit — which is why
+/// the resource broker requires every affordance be native, and why "12 images not loaded" is
+/// a label in this file rather than markup in that one.
 final class ReaderViewController: NSViewController {
     private let sender = NSTextField(labelWithString: "")
     private let subject = NSTextField(labelWithString: "")
@@ -43,17 +42,30 @@ final class ReaderViewController: NSViewController {
     let blockedBar = BlockedContentBar(frame: .zero)
     let attachments = AttachmentBar(frame: .zero)
     private let empty = NSTextField(labelWithString: "No message selected")
-    /// D-3's body view, **made for the first message shown and torn down when none is** (#98).
+    /// D-3's body view, **made for the first message shown, and torn down L-18 after the
+    /// reader last showed one** (#98).
     ///
     /// Its web view is a WebKit content process outside this one, the largest single
     /// allocation a window has, and NFR-9's state — a window open with no reader visible — is
     /// stated without it. A body view made with the reader would be resident before anything
-    /// was selected, so that state could never occur; NFR-46 asks for it torn down when
-    /// unused, and with no message on screen it is unused.
+    /// was selected, so that state could never occur. NFR-46 tears it down after L-18 with no
+    /// reader visible rather than at once, because D-90 reuses it across messages: a folder
+    /// change empties the reader for a moment and fills it again, and that must not respawn a
+    /// content process.
     private(set) var liveBody: BodyView?
-    /// The body view, made now where there is none. Only a path that is about to show a
-    /// message reads this; a path that only hides or clears reads `liveBody`.
-    var body: BodyView { liveBody ?? makeBody() }
+    /// The body view, made now where there is none, and kept from any teardown pending. Only a
+    /// path that is about to show a message reads this; a path that only hides or clears reads
+    /// `liveBody`.
+    var body: BodyView {
+        idleTeardown?.cancel()
+        idleTeardown = nil
+        return liveBody ?? makeBody()
+    }
+    /// The teardown L-18 schedules once the reader shows nothing.
+    private var idleTeardown: DispatchWorkItem?
+    /// L-18, in seconds — `sift_foundation::limits::L18_BODY_VIEW_IDLE`. The register and this
+    /// line change together.
+    static let bodyViewIdle: TimeInterval = 30
     /// The band the body sits in, so it can be put back in its place when it is made again.
     private let column = NSStackView()
     /// FR-9's plain-text view, in place of the body when asked for. **A native text view, never
@@ -231,7 +243,21 @@ final class ReaderViewController: NSViewController {
     /// The empty state, which is a *stated* one rather than a blank pane — a blank pane is
     /// indistinguishable from something that failed to draw.
     private func showNothing() {
-        tearDownBody()
+        // The document goes now (D-90: its token dies with the navigation away from it); the
+        // view goes after L-18 unless a message is shown first.
+        if let liveBody {
+            liveBody.clear()
+            liveBody.isHidden = true
+            if idleTeardown == nil {
+                let teardown = DispatchWorkItem { [weak self] in
+                    self?.idleTeardown = nil
+                    self?.tearDownBody()
+                }
+                idleTeardown = teardown
+                DispatchQueue.main.asyncAfter(
+                    deadline: .now() + ReaderViewController.bodyViewIdle, execute: teardown)
+            }
+        }
         subject.isHidden = true
         sender.isHidden = true
         received.isHidden = true
