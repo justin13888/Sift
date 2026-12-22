@@ -177,7 +177,7 @@ fn a_write_the_wheels_flush_had_refused_raises_the_reconciliation_notice() {
     use sift_mutations::intent::Intent;
 
     let mut app = App::new();
-    let adapter = sift_app::authorize::replayed_from("jmap-without-roles").expect("a variant");
+    let adapter = sift_app::authorize::replayed_from("jmap-refusing").expect("a variant");
     let id = app
         .add_account_of_kind("mail", adapter, "jmap")
         .expect("added");
@@ -191,14 +191,14 @@ fn a_write_the_wheels_flush_had_refused_raises_the_reconciliation_notice() {
             .map(|(id, _)| id)
             .collect()
     };
-    let message = *listed(&mut app).first().expect("a message");
-    // A junk report on an account with no junk mailbox is refused by the adapter (#313).
-    // Archive there no longer reaches it: the account declares none, so the flush holds it
-    // back rather than sending it (#330).
+    let message = arrival(&mut app);
+    // The server answers the archive of the delta's arrival as forbidden. A role-less account
+    // no longer reaches its adapter with either write it used to refuse: it declares neither
+    // archive (#330) nor junk reporting (#332), so the flush holds both back.
     app.account("mail")
         .expect("open")
         .queue
-        .enqueue(1, message, Intent::ReportJunk, 0);
+        .enqueue(1, message, Intent::Archive, 0);
     let before = condition(&mut app);
 
     let mut report = sift_app::TickReport::default();
@@ -206,7 +206,7 @@ fn a_write_the_wheels_flush_had_refused_raises_the_reconciliation_notice() {
 
     assert_eq!(
         report.notices,
-        vec![State::reconciliation_notice(id, "report-junk", 1)],
+        vec![State::reconciliation_notice(id, "archive", 1)],
         "{report:?}"
     );
     assert!(listed(&mut app).contains(&message), "the row is not back");
@@ -233,7 +233,7 @@ fn a_write_the_wheels_flush_had_refused_raises_the_reconciliation_notice() {
     app.account("mail")
         .expect("open")
         .queue
-        .enqueue(2, message, Intent::ReportJunk, 0);
+        .enqueue(2, message, Intent::Archive, 0);
     app.perform(&sift_app::Due::Flush(id), &mut report);
     assert_eq!(
         marked(&mut app),
@@ -282,30 +282,42 @@ fn a_flush_carries_a_notice_only_for_what_was_refused() {
     use sift_mutations::intent::Intent;
 
     let mut app = App::new();
-    let adapter = sift_app::authorize::replayed_from("jmap-without-roles").expect("a variant");
+    let adapter = sift_app::authorize::replayed_from("jmap-refusing").expect("a variant");
     let id = app
         .add_account_of_kind("mail", adapter, "jmap")
         .expect("added");
     app.sync("mail", 1).expect("the walk");
+    app.sync("mail", 1).expect("the delta");
     app.set_writes_enabled("mail", true).expect("authorized");
     let flushed = app.flush("mail").expect("an empty flush");
     assert!(flushed.notices.is_empty(), "{flushed:?}");
 
-    let listed = sift_app::list_messages(app.account("mail").expect("open")).expect("list");
-    let queue = &mut app.account("mail").expect("open").queue;
-    for (n, (message, _)) in listed.iter().take(2).enumerate() {
-        queue.enqueue(n as u128 + 1, *message, Intent::ReportJunk, 0);
-    }
+    // The server refuses the archive of the delta's arrival, and only that write.
+    let message = arrival(&mut app);
+    app.account("mail")
+        .expect("open")
+        .queue
+        .enqueue(1, message, Intent::Archive, 0);
     let flushed = app.flush("mail").expect("flushed");
-    assert_eq!(flushed.report.refused, 2, "{flushed:?}");
+    assert_eq!(flushed.report.refused, 1, "{flushed:?}");
     assert_eq!(
         flushed.notices,
         vec![sift_foundation::state::State::reconciliation_notice(
-            id,
-            "report-junk",
-            2
+            id, "archive", 1
         )]
     );
+}
+
+/// The message the replayed JMAP account's delta brought in, whose archive `jmap-refusing`'s
+/// server answers as forbidden.
+fn arrival(app: &mut App) -> sift_foundation::identity::LocalId {
+    let listed = sift_app::list_messages(app.account("mail").expect("open")).expect("list");
+    listed
+        .iter()
+        // Matched within the isolates the stored subject is wrapped in.
+        .find(|(_, subject)| subject.contains("Something new"))
+        .map(|(id, _)| *id)
+        .unwrap_or_else(|| panic!("no arrival in {listed:?}"))
 }
 
 #[test]

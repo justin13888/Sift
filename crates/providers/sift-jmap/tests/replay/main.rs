@@ -21,7 +21,9 @@ use sift_provider::adapter::{
     Adapter, Change, Cursor, Failure, MethodError, MutationOutcome, Operation, Provenance, Reason,
     RemoteFolderId, RemoteMessageId, SearchTerm, SpecialUse, WireMutation,
 };
-use sift_provider::capability::{ArchiveSemantics, Magnitude, MagnitudeSource, PushMechanism};
+use sift_provider::capability::{
+    ArchiveSemantics, JunkReporting, Magnitude, MagnitudeSource, PushMechanism,
+};
 use sift_provider::transport::{Replay, Response, Stage, TransportError};
 
 mod account;

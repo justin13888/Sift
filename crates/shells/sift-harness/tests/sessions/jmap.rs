@@ -232,36 +232,49 @@ fn undoing_a_jmap_junk_report_reports_not_junk() {
 }
 
 #[test]
-fn a_junk_report_with_no_junk_mailbox_is_refused_and_the_row_comes_back() {
-    // #313: on an account with no junk mailbox a report has nowhere to move the message, so
-    // the adapter refuses it without a request — the corpus answers no write at all — and the
-    // row the overlay hid is listed again once the refusal settles.
-    let out = session(&[
-        "account add-replayed mail jmap-without-roles",
-        "window open",
-        "sync mail",
-        "sync mail",
-        "account writes mail on",
-        "select #1",
-        "do message.report-junk",
-        "list mail",
-        "flush mail",
-        "list mail",
-        "queue mail",
-    ]);
-    let (_, hidden) = out
-        .split_once("optimistic: yes")
-        .unwrap_or_else(|| panic!("{out}"));
-    let (hidden, settled) = hidden
-        .split_once(" issued: ")
-        .unwrap_or_else(|| panic!("{out}"));
-    assert!(!hidden.contains("Something new"), "{out}");
+fn report_junk_is_not_offered_on_an_account_with_no_junk_mailbox() {
+    // #332, FR-39 and D-98: a report has nowhere to move the message on an account with no
+    // junk mailbox, which the adapter would refuse (#313), so the mailbox list refines the
+    // account to no junk reporting and both of D-40's affordances are absent rather than
+    // offered and refused — on this account only, and still after a restart reads the
+    // declaration back from the store.
+    let offered = |corpus: &str| {
+        let add = format!("account add-replayed mail {corpus}");
+        session(&[
+            add.as_str(),
+            "window open",
+            "sync mail",
+            "account writes mail on",
+            "select #1",
+            "actions",
+            "do message.report-junk",
+            "list mail",
+            "queue mail",
+            "restart mail",
+            "select #1",
+            "actions",
+        ])
+    };
+    let out = offered("jmap-without-roles");
+    assert!(!out.contains("  message.report-junk\n"), "{out}");
+    assert!(!out.contains("  message.report-not-junk\n"), "{out}");
     assert!(
-        out.contains("1 issued: 0 applied, 1 refused"),
-        "the report was sent:\n{out}"
+        out.contains("`message.report-junk` is not available: the account's declared capabilities"),
+        "{out}"
     );
-    assert!(settled.contains("Something new"), "{out}");
+    assert!(!out.contains("optimistic: yes"), "{out}");
+    assert!(out.contains("Re: A receipt"), "{out}");
     assert!(out.contains("(queue empty)"), "{out}");
+    // Everything else the selection had is still there.
+    assert_eq!(
+        out.matches("  message.delete-to-trash\n").count(),
+        2,
+        "{out}"
+    );
+
+    let out = offered("jmap");
+    assert_eq!(out.matches("  message.report-junk\n").count(), 2, "{out}");
+    assert!(out.contains("report-junk enqueued"), "{out}");
 }
 
 #[test]

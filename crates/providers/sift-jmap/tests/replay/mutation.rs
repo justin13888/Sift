@@ -260,6 +260,48 @@ fn an_account_with_no_archive_mailbox_declares_no_archive_once_it_has_read_the_l
 }
 
 #[test]
+fn an_account_with_no_junk_mailbox_declares_no_junk_reporting_once_it_has_read_the_list() {
+    // #332, FR-39 and D-98: as archive is, junk reporting is refined from the mailbox list, so
+    // the report the patch would refuse is absent rather than offered — and each role's
+    // absence takes away only its own intent.
+    for (lacking, archive, junk) in [
+        (
+            &[][..],
+            ArchiveSemantics::RemoveFromInbox,
+            JunkReporting::NativeReport,
+        ),
+        (
+            &["junk"][..],
+            ArchiveSemantics::RemoveFromInbox,
+            JunkReporting::None,
+        ),
+        (
+            &["archive"][..],
+            ArchiveSemantics::None,
+            JunkReporting::NativeReport,
+        ),
+        (
+            &["archive", "junk"][..],
+            ArchiveSemantics::None,
+            JunkReporting::None,
+        ),
+    ] {
+        let mut r = discovered();
+        constructed(
+            &mut r,
+            &[wire::mailboxes_call(ACCOUNT)],
+            mailboxes_without(lacking),
+        );
+        let j = jmap(r);
+        assert!(j.capabilities().offers_junk_report(), "before the list");
+        j.enumerate_folders().unwrap();
+        assert_eq!(j.capabilities().archive, archive, "{lacking:?}");
+        assert_eq!(j.capabilities().junk_reporting, junk, "{lacking:?}");
+        assert_ne!(j.capabilities().max_mutation_batch_size, Magnitude::Unknown);
+    }
+}
+
+#[test]
 fn a_junk_report_with_no_junk_mailbox_is_refused_without_a_request() {
     // #313: the keywords alone would leave the message in the inbox it was reported from, and
     // the row would come back once the report settled. With nowhere to move it, nothing is

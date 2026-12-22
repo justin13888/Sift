@@ -26,7 +26,7 @@ This is the only way the abstraction survives contact with a fifth provider.
 | Trash semantics | move to trash; flag and expunge | How the delete intent is realised |
 | Permanent delete | supported or not | Whether the permanent-delete intent is offered at all — see [mutations](mutations.md), which owns its confirmation and no-undo rules |
 | Thread operations | native; client fan-out | Whether a thread-level intent is one call or N — see [mutations](mutations.md) |
-| Junk reporting | native report; folder move only; none | Whether report-junk and report-not-junk are offered — see [D-40](mutations.md) |
+| Junk reporting | native report; folder move only; none | Whether report-junk and report-not-junk are offered — see [D-40](mutations.md). An adapter may refine this row to *none* from the account's own folder list, as one whose report needs a junk folder the account lacks does: the pair is then absent rather than offered and refused ([D-98](../architecture/ui-surface.md)) |
 | Delta mechanism | monotonic history cursor; OData delta link; JMAP changes; QRESYNC; full scan | How [sync](sync-engine.md) discovers change |
 | Push mechanism | event stream; IDLE; NOTIFY; poll only | How sync learns that change exists |
 | ID stability | stable globally; stable per folder; unstable on move | Whether a remote identifier may be used as a join key |

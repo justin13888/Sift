@@ -19,7 +19,7 @@ rather than being derived from an awkward case and generalized upward.
 | Trash semantics | set mailbox membership to trash |
 | Permanent delete | supported |
 | Thread operations | native |
-| Junk reporting | native report — the standard junk and not-junk keywords |
+| Junk reporting | native report — the standard junk and not-junk keywords; **none**, refined from the mailbox list, on an account with no mailbox in the junk role — see Mutations |
 | Delta mechanism | changes query |
 | Push mechanism | **event stream**, held beside the poll — see below (D-123) |
 | ID stability | stable globally |
@@ -104,8 +104,12 @@ what trains the server, and the move is what the person sees happen. An account 
 junk role has nowhere to move the message, and a report that left it in the inbox it was reported from
 would hide the row only until the report settled and then bring it back. So a junk report there is refused
 without a request, as archive is: the keywords are not sent alone, the row returns to the list once the
-refusal settles, and nothing on the server changes (#313). Offering no junk report on such an account at
-all needs the same refinement from the mailbox list that archive has, and is not yet built (#332).
+refusal settles, and nothing on the server changes (#313). Nor is a report offered there: each mailbox list
+the adapter reads refines the declared junk reporting to *none* while no mailbox carries the junk role, and
+back once one does, exactly as archive is refined, so report-junk and report-not-junk are both absent rather
+than offered and refused (#332). Not-junk goes with it because D-40's row governs the pair, and an account
+with no junk mailbox has no reported message to take back out of one. The refusal stays as the guard for
+a report queued before the first mailbox list was read.
 
 A tag is a keyword, and a tag name the protocol cannot carry as a keyword is refused rather than
 rewritten.
