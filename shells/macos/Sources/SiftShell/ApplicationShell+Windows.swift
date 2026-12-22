@@ -345,7 +345,11 @@ extension ApplicationShell {
         return root.path
     }
 
-    func present(startupFailure status: SiftStatus) {
+    /// The startup alert. Names what refused where the layer said (#231), and returns whether
+    /// the person chose to set the registry aside, which is offered only where the layer said
+    /// that loses nothing.
+    @discardableResult
+    func present(startupFailure status: SiftStatus, refused: SiftOpenRefused? = nil) -> Bool {
         // This alert is the only thing Sift puts on screen on this path, and an accessory
         // application has no dock icon and no switcher entry — so a modal it runs can sit
         // behind whatever is frontmost with no ordinary way to reach it. Becoming regular and
@@ -358,10 +362,46 @@ extension ApplicationShell {
         // D-56: the layer returns identified states and **this shell supplies every word**.
         // No user-visible string crosses the boundary, which is what makes NFR-51's locale
         // awareness and the second shell possible without the layer knowing a language.
+        let reason = refused.flatMap { status == Panicked ? nil : Self.refusalText($0.reason) }
         alert.messageText = status == Panicked
             ? "Sift could not start, and the failure was not one it anticipated."
-            : "Sift could not start."
-        alert.informativeText = "No mail has been changed or lost."
-        alert.runModal()
+            : reason ?? "Sift could not start."
+        let setAside = reason != nil && refused?.can_set_aside == 1
+            && refused?.reason == SiftOpenRefusal(SiftOpenRefusal_REGISTRY)
+        var informative = reason == nil
+            ? "No mail has been changed or lost."
+            : "Sift could not start. No mail has been changed or lost."
+        if setAside {
+            informative += " No account\u{2019}s mail is stored beside the file, so Sift can"
+                + " set it aside and start with no accounts. The file is renamed and kept in"
+                + " Sift\u{2019}s folder, not deleted."
+            alert.addButton(withTitle: "Set Aside and Start")
+            alert.addButton(withTitle: "Not Now")
+        } else if refused?.reason == SiftOpenRefusal(SiftOpenRefusal_REGISTRY) {
+            informative += " Accounts\u{2019} mail is stored beside it, so Sift leaves"
+                + " everything where it is."
+        }
+        alert.informativeText = informative
+        return alert.runModal() == .alertFirstButtonReturn && setAside
+    }
+
+    /// What refused the open, in the shell's words (D-56). `nil` for none the layer named.
+    private static func refusalText(_ reason: SiftOpenRefusal) -> String? {
+        switch reason {
+        case SiftOpenRefusal(SiftOpenRefusal_ROOT):
+            return "Sift could not make its folder."
+        case SiftOpenRefusal(SiftOpenRefusal_CREDENTIAL_STORE):
+            return "Sift could not read its key from your keychain."
+        case SiftOpenRefusal(SiftOpenRefusal_REGISTRY):
+            return "Sift could not open the file that records your accounts."
+        case SiftOpenRefusal(SiftOpenRefusal_ACCOUNT_KEY):
+            return "Sift could not read an account\u{2019}s key from your keychain."
+        case SiftOpenRefusal(SiftOpenRefusal_ACCOUNT_STORE):
+            return "Sift could not open an account\u{2019}s stored mail."
+        case SiftOpenRefusal(SiftOpenRefusal_JOURNAL):
+            return "Sift could not read an account\u{2019}s waiting changes."
+        default:
+            return nil
+        }
     }
 }
