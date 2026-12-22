@@ -112,6 +112,12 @@ fn every_way_of_reading_a_tier_keeps_the_defined_order() {
             "invoice is:read",
             expected(&facts, true, |f| invoice(f) && !f.unread),
         ),
+        // #353: the subject tier narrows to a handful and is looked up; the sender tier
+        // after it stays large and is walked for.
+        (
+            "invoice in:archive",
+            expected(&facts, true, |f| invoice(f) && f.archived),
+        ),
         (
             "invoice in:archive is:unread",
             expected(&facts, true, |f| invoice(f) && f.archived && f.unread),
