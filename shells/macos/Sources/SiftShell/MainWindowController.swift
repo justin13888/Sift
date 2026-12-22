@@ -78,6 +78,8 @@ final class MainWindowController: NSObject, NSWindowDelegate {
         // FR-25 again, from the other side: the window owns nothing, so releasing it when it
         // closes would free a controller the close handler is still running inside.
         window.isReleasedWhenClosed = false
+        // **Not restorable (#360)**; the reason is in `WindowHolders`.
+        WindowHolders.applyToMainWindow(window)
 
         let sidebarItem = NSSplitViewItem(sidebarWithViewController: sidebar)
         sidebarItem.minimumThickness = 180

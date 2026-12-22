@@ -129,7 +129,10 @@ outlived L3 in every measured launch, and that empty window object. Both are cou
 is something a tier can release. What either costs is a hypothesis left to Q-12 to derive with the rest of
 the floor, not a figure this section states. The empty window is recorded as **one** window: what keeps it
 after its close is not yet identified, and whether repeated close and reopen leaves one per cycle is
-unmeasured (#360). A window that accumulates is a leak, not residue.
+unmeasured (#360). Two toolkit holders a static reading could rule out without a feature to lose are off:
+windows do not join automatic tab groups, which D-97's window kinds do not include, and the main window
+is not restorable, since nothing restores it. Whether either was the holder is unmeasured. A window that
+accumulates is a leak, not residue.
 
 If the operating system needs more than L3 can give, it will terminate the process, and Sift MUST be
 correct across that — the store and the mutation queue are crash-consistent under NFR-16 in

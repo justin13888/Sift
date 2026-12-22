@@ -56,6 +56,9 @@ final class ApplicationShell: NSObject, NSApplicationDelegate, NSMenuDelegate {
         // FR-23: the notification centre's delegate, set before launch finishes, because a
         // notification that launched the process is delivered to the delegate present by then.
         NewMailNotifier.shared.install()
+        // **No automatic window tabbing (#360)**, off before the first window and the first
+        // menu, which is when AppKit reads it; the reason is in `WindowHolders`.
+        WindowHolders.applyToApplication()
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
