@@ -195,6 +195,57 @@ fn a_reconcile_spares_a_row_the_caller_names_as_spared() {
 }
 
 #[test]
+fn sparing_one_row_on_a_remote_id_does_not_shield_another_on_the_same_id() {
+    // #336: the remote-id index is not unique, so one identifier can name two unplaced rows.
+    // Whichever of the two is spared, the other still goes — a settle that looked at only the
+    // first row the identifier names would keep both in one of these two orders.
+    for spare in 0..2 {
+        let s = Scratch::new(&format!("locationless-shared-{spare}"));
+        let mut account = s.open();
+        ingest::reconcile_folders(&account.store, &[inbox()]).unwrap();
+        let ids = ids();
+        let mut first = envelope("m1", "first", 100);
+        first.folders = vec![];
+        let mut second = envelope("m2", "second", 200);
+        second.folders = vec![];
+        let found = ingest::ingest_found(&mut account.store, &[first, second], &ids).unwrap();
+        // Ingest keys on the remote id, so the second row on one id is made here directly.
+        account
+            .store
+            .execute(
+                "UPDATE message SET remote_id = 'm1' WHERE remote_id = 'm2'",
+                [],
+            )
+            .unwrap();
+        let listed = ingest::locationless(&account.store).unwrap();
+        assert_eq!(listed, vec![RemoteMessageId("m1".into()); 2]);
+
+        let spared = found[spare].1;
+        let removed = ingest::reconcile_locationless(
+            &mut account.store,
+            &[RemoteMessageId("m1".into())],
+            &[],
+            &[spared],
+            &ids,
+        )
+        .unwrap();
+        assert_eq!(
+            removed, 1,
+            "sparing row {spare} shielded the other row on its remote id"
+        );
+        let remaining: Vec<u8> = account
+            .store
+            .query_row("SELECT id FROM message", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(
+            remaining,
+            spared.to_bytes().to_vec(),
+            "the spared row went and the unspared one was kept"
+        );
+    }
+}
+
+#[test]
 fn a_retired_folders_message_keeps_its_location_and_is_not_listed() {
     // D-83 leaves a retired folder's messages to NFR-52's budget, not to a special path; D-129
     // lists only rows with no location at all, so retirement puts nothing on its list.
