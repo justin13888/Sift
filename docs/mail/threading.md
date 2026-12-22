@@ -60,6 +60,16 @@ about a conversation, not a computed property of the messages currently held**, 
 applies here as it does everywhere else: a wrongly merged thread is a display defect, a wrongly split one
 loses a conversation the user was following.
 
+**What a held message's next envelope does.** A message is placed again each time its envelope is
+seen, and the same rule holds there. An envelope that names no conversation is no evidence against the
+thread the message is in, so the message stays in it; a message with no thread yet is a thread of its own.
+A message whose thread names no conversation, or holds no other message, is the link to the conversation
+its envelope now names: the two threads merge, the older identity surviving, or the thread takes that
+conversation if nobody holds it. **One exception is FR-11's, not a computed split:** a provider that
+reports one message of a conversation other messages still share as belonging to another conversation
+has moved it, and the message follows — the provider's grouping is the one the user has already seen.
+The thread it left keeps its identity and its other messages.
+
 **What it costs:** merges are visible, and a user watching a thread appear beside another and then absorb
 it will find it odd. The alternative is finding two threads and never learning they were one.
 

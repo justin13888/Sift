@@ -149,3 +149,151 @@ fn eviction_retires_its_thread_and_a_later_arrival_does_not_collide() {
         1
     );
 }
+
+fn in_conversation(id: &str, conversation: &str, received: u64) -> Envelope {
+    let mut envelope = envelope(id, id, received);
+    envelope.thread_id = Some(conversation.into());
+    envelope
+}
+
+/// A message's thread: its identity, its conversation, and the count it keeps.
+fn thread_of(account: &Account, remote: &str) -> (Vec<u8>, Option<String>, i64) {
+    account
+        .store
+        .query_row(
+            "SELECT t.id, t.remote_thread_id, t.message_count
+             FROM message m JOIN thread t ON t.id = m.thread_id WHERE m.remote_id = ?1",
+            [remote],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .unwrap()
+}
+
+fn local_of(account: &Account, remote: &str) -> Vec<u8> {
+    account
+        .store
+        .query_row(
+            "SELECT id FROM message WHERE remote_id = ?1",
+            [remote],
+            |r| r.get(0),
+        )
+        .unwrap()
+}
+
+#[test]
+fn a_held_message_seen_with_no_conversation_stays_in_the_thread_it_shares() {
+    // D-103: a thread never splits. An envelope that names no conversation is no evidence
+    // against the one the message is in.
+    let s = Scratch::new("thread-less-stays");
+    let mut account = s.open();
+    let ids = ids();
+    ingest::ingest_found(
+        &mut account.store,
+        &[
+            in_conversation("m1", "conversation", 100),
+            in_conversation("m2", "conversation", 200),
+        ],
+        &ids,
+    )
+    .unwrap();
+    let (before, _, _) = thread_of(&account, "m2");
+
+    ingest::ingest_found(&mut account.store, &[thread_less("m2", "two", 300)], &ids).unwrap();
+
+    assert_eq!(
+        count(&account, "SELECT count(*) FROM thread"),
+        1,
+        "the thread split"
+    );
+    let (after, remote, held) = thread_of(&account, "m2");
+    assert_eq!(after, before);
+    assert_eq!(remote.as_deref(), Some("conversation"));
+    assert_eq!(held, 2);
+}
+
+#[test]
+fn a_thread_less_message_joining_a_newer_conversation_keeps_its_older_identity() {
+    // D-103's merge: the older identity survives, and takes the conversation and its messages.
+    let s = Scratch::new("thread-less-older-survives");
+    let mut account = s.open();
+    let ids = ids();
+    ingest::ingest_found(&mut account.store, &[thread_less("m1", "one", 100)], &ids).unwrap();
+    ingest::ingest_found(
+        &mut account.store,
+        &[in_conversation("m2", "conversation", 200)],
+        &ids,
+    )
+    .unwrap();
+    let older = local_of(&account, "m1");
+    assert!(older < local_of(&account, "m2"));
+
+    ingest::ingest_found(
+        &mut account.store,
+        &[in_conversation("m1", "conversation", 100)],
+        &ids,
+    )
+    .unwrap();
+
+    assert_eq!(count(&account, "SELECT count(*) FROM thread"), 1);
+    for remote in ["m1", "m2"] {
+        let (thread, conversation, held) = thread_of(&account, remote);
+        assert_eq!(thread, older, "the newer identity survived the merge");
+        assert_eq!(conversation.as_deref(), Some("conversation"));
+        assert_eq!(held, 2);
+    }
+}
+
+#[test]
+fn a_message_alone_in_its_conversation_carries_its_thread_into_a_new_one() {
+    // The provider moved the only message of a conversation to one nobody holds: the same
+    // thread, now recorded under the new conversation.
+    let s = Scratch::new("conversation-renamed");
+    let mut account = s.open();
+    let ids = ids();
+    ingest::ingest_found(&mut account.store, &[in_conversation("m1", "a", 100)], &ids).unwrap();
+    let (before, _, _) = thread_of(&account, "m1");
+
+    ingest::ingest_found(&mut account.store, &[in_conversation("m1", "b", 100)], &ids).unwrap();
+
+    assert_eq!(count(&account, "SELECT count(*) FROM thread"), 1);
+    let (after, remote, held) = thread_of(&account, "m1");
+    assert_eq!(after, before);
+    assert_eq!(
+        remote.as_deref(),
+        Some("b"),
+        "the new conversation was not recorded"
+    );
+    assert_eq!(held, 1);
+}
+
+#[test]
+fn a_message_moved_out_of_a_shared_conversation_gets_a_thread_under_a_new_identity() {
+    // m1 started the conversation, so its own identity names the thread m2 still holds. Moved
+    // by the provider to a conversation nobody holds, it cannot reuse that identity.
+    let s = Scratch::new("conversation-moved");
+    let mut account = s.open();
+    let ids = ids();
+    ingest::ingest_found(
+        &mut account.store,
+        &[
+            in_conversation("m1", "a", 100),
+            in_conversation("m2", "a", 200),
+        ],
+        &ids,
+    )
+    .unwrap();
+    let (shared, _, _) = thread_of(&account, "m2");
+    assert_eq!(shared, local_of(&account, "m1"));
+
+    ingest::ingest_found(&mut account.store, &[in_conversation("m1", "b", 100)], &ids).unwrap();
+
+    assert_eq!(count(&account, "SELECT count(*) FROM thread"), 2);
+    assert_eq!(
+        thread_of(&account, "m2"),
+        (shared.clone(), Some("a".into()), 1)
+    );
+    let (moved, remote, held) = thread_of(&account, "m1");
+    assert_ne!(moved, shared);
+    assert_eq!(remote.as_deref(), Some("b"));
+    assert_eq!(held, 1);
+}
