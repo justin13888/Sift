@@ -47,6 +47,80 @@ fn a_thread_is_joined_on_the_providers_conversation_and_keeps_one_identity() {
 }
 
 #[test]
+fn a_held_message_seen_again_in_its_thread_is_not_counted_twice() {
+    // D-102: a thread's count is of the messages it holds. A refetch after a flag change and
+    // a search hit both bring back an envelope for a message the thread already counts (#362).
+    let s = Scratch::new("thread-count-reseen");
+    let mut account = s.open();
+    ingest::reconcile_folders(&account.store, &[inbox()]).unwrap();
+    let folder = ingest::folder_local_id(&account.store, &RemoteFolderId("INBOX".into())).unwrap();
+    let in_c = |remote: &str, at: u64| {
+        let mut e = envelope(remote, remote, at);
+        e.thread_id = Some("c".into());
+        e
+    };
+    let count = |account: &Account| -> i64 {
+        account
+            .store
+            .query_row(
+                "SELECT message_count FROM thread WHERE remote_thread_id = 'c'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap()
+    };
+
+    ingest::apply_page(
+        &mut account.store,
+        folder,
+        &page(vec![present("m1", Provenance::Delivered)], "c1", false).unwrap(),
+        &[in_c("m1", 100)],
+        &ids(),
+    )
+    .unwrap();
+    assert_eq!(count(&account), 1);
+
+    ingest::ingest_found(&mut account.store, &[in_c("m1", 100)], &ids()).unwrap();
+    assert_eq!(
+        count(&account),
+        1,
+        "a search hit counted a held message again"
+    );
+
+    ingest::apply_page(
+        &mut account.store,
+        folder,
+        &page(
+            vec![Change::FlagsChanged {
+                id: RemoteMessageId("m1".into()),
+            }],
+            "c2",
+            false,
+        )
+        .unwrap(),
+        &[in_c("m1", 100)],
+        &ids(),
+    )
+    .unwrap();
+    assert_eq!(
+        count(&account),
+        1,
+        "a flag change counted a held message again"
+    );
+
+    // A message new to the thread still counts, and seeing either again adds nothing.
+    ingest::ingest_found(&mut account.store, &[in_c("m2", 200)], &ids()).unwrap();
+    assert_eq!(count(&account), 2);
+    ingest::ingest_found(
+        &mut account.store,
+        &[in_c("m1", 100), in_c("m2", 200)],
+        &ids(),
+    )
+    .unwrap();
+    assert_eq!(count(&account), 2);
+}
+
+#[test]
 fn a_subject_is_normalized_once_before_it_is_stored() {
     // NFR-54, and the coupling D-81 requires: the store's copy and the index's copy come
     // from the same call rather than from two.

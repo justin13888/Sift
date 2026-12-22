@@ -62,12 +62,17 @@ pub(super) fn place(
     match (named, current) {
         (Some(named), Some(current)) if merges => merge(tx, current, named, remote, received),
         (Some(named), _) => {
+            // D-102 counts the messages a thread holds, so only a message new to it adds one:
+            // a held message seen again in the thread it is already in — a flag change, a
+            // search hit, a refetch — is already counted (#362). The thread a moved message
+            // left gives its one back in `leave`.
+            let joins = i64::from(current != Some(named));
             tx.execute(
                 "UPDATE thread SET
                     last_activity_millis = max(last_activity_millis, ?2),
-                    message_count = message_count + 1
+                    message_count = message_count + ?3
                  WHERE id = ?1",
-                params![named.to_bytes().to_vec(), received],
+                params![named.to_bytes().to_vec(), received, joins],
             )?;
             Ok(named)
         }
