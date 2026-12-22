@@ -29,6 +29,12 @@ const ARRIVAL: &str = "uaaaaaf";
 /// The reply the delta finds moved to the archive mailbox.
 const ARCHIVED: &str = "eaaaaac";
 
+/// The newsletter the delta reports updated and still in the inbox: flagged, and untagged.
+const UPDATED: &str = "maaaaad";
+
+/// The tag the walk finds on [`UPDATED`] and the delta finds removed.
+const NEWSLETTERS: &str = "Newsletters";
+
 /// The recorded account, with `inbox`, `archive`, `trash` and `junk` role mailboxes.
 ///
 /// It answers what adding and keeping an account asks, in the order it asks it: session
@@ -158,34 +164,44 @@ fn discovery() -> Replay {
 /// structure.
 ///
 /// The envelope fetches are re-keyed on the request the application makes, which is not the
-/// one the recordings were made with: it asks **in identifier order**, and after the delta
-/// only for the message it does not already hold. Each answer is cut to what was asked.
+/// one the recordings were made with: it asks for what it does not hold **in identifier
+/// order**, then for what it holds and the delta changed (#331). Each answer is cut to what was
+/// asked.
 fn mail(r: &mut Replay) {
     for fixture in [WALK, CHANGES_ARRIVAL, CHANGES_QUIET, STRUCTURE] {
         recorded(r, fixture);
     }
+    // The walk finds the newsletter tagged, and the delta's refetch finds it flagged and the
+    // tag gone: a keyword set and one removed in another client, which the delta has to bring
+    // in (#331). The tag is constructed; the flag is the recording's own.
+    let mut walked = parsed(ENVELOPES);
+    if let Some(list) = walked["response"]["methodResponses"][0][1]["list"].as_array_mut() {
+        for envelope in list.iter_mut().filter(|e| e["id"] == UPDATED) {
+            envelope["keywords"][NEWSLETTERS] = json!(true);
+        }
+    }
     // The third is the mail held once the delta has settled, asked for again by an account
-    // that begins recording attachment presence with it already held (#288): the walk's and
-    // the arrival's envelopes, as one answer.
+    // that begins recording attachment presence with it already held (#288): the walk's
+    // envelopes, each the arrival's answer replaces where it has one.
     let arrival = parsed(ENVELOPES_ARRIVAL);
     let mut held = parsed(ENVELOPES);
     if let (Some(list), Some(arrived)) = (
         held["response"]["methodResponses"][0][1]["list"].as_array_mut(),
         arrival["response"]["methodResponses"][0][1]["list"].as_array(),
     ) {
+        list.retain(|e| !arrived.iter().any(|a| a["id"] == e["id"]));
         list.extend(arrived.iter().cloned());
     }
     for (mut fixture, ids) in [
-        (parsed(ENVELOPES), &["eaaaaab", "eaaaaac", "maaaaad"][..]),
-        (arrival, &[ARRIVAL][..]),
-        (held, &["eaaaaab", "maaaaad", ARRIVAL][..]),
+        (walked, &["eaaaaab", "eaaaaac", UPDATED][..]),
+        (arrival, &[ARRIVAL, UPDATED][..]),
+        (held, &["eaaaaab", UPDATED, ARRIVAL][..]),
     ] {
         fixture["request"]["methodCalls"][0][1]["ids"] = json!(ids);
         if let Some(list) = fixture["response"]["methodResponses"][0][1]["list"].as_array_mut() {
             list.retain(|envelope| envelope["id"].as_str().is_some_and(|id| ids.contains(&id)));
             // The arrival is delivered flagged, so there is a message the server flagged to
-            // unflag (#314). The recording flags the newsletter, in an update the delta does
-            // not refetch (#331).
+            // unflag (#314).
             for envelope in list.iter_mut().filter(|e| e["id"] == ARRIVAL) {
                 envelope["keywords"]["$flagged"] = json!(true);
             }

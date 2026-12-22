@@ -54,6 +54,36 @@ fn a_jmap_account_syncs_its_walk_and_then_its_delta() {
 }
 
 #[test]
+fn a_jmap_delta_brings_a_held_message_s_flag_and_removed_tag_into_the_store() {
+    // #331: the delta reports the newsletter updated and still in the inbox. It is held, so
+    // only a refetch brings in what another client changed — flagged, and its tag removed.
+    let out = session(&[
+        "account add-replayed mail jmap",
+        "window open",
+        "sync mail",
+        "list mail",
+        "select #1",
+        "tags",
+        "sync mail",
+        "list mail",
+        "select #2",
+        "tags",
+        "row mail",
+    ]);
+    let (walked, delta) = out
+        .split_once("1 inserted, 1 updated, 1 removed")
+        .unwrap_or_else(|| panic!("{out}"));
+    assert!(walked.contains("tag  \u{2068}Newsletters\u{2069}"), "{out}");
+    assert!(delta.contains("-- 0 tag(s)"), "{out}");
+    let newsletter = delta
+        .lines()
+        .find(|l| l.contains("subject=\u{2068}A newsletter\u{2069}"))
+        .unwrap_or_else(|| panic!("{out}"));
+    assert!(newsletter.contains("flagged=true"), "{out}");
+    assert!(newsletter.contains("unread=false"), "{out}");
+}
+
+#[test]
 fn a_jmap_archive_is_flushed_applied_and_undone() {
     let mut cmds = jmap();
     cmds.extend([
