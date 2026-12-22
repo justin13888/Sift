@@ -282,28 +282,28 @@ fn a_flush_carries_a_notice_only_for_what_was_refused() {
     use sift_mutations::intent::Intent;
 
     let mut app = App::new();
-    let adapter = sift_app::authorize::replayed_from("jmap-refusing").expect("a variant");
+    // Every label change `gmail-refusing`'s server is sent is answered as not found, so both
+    // archives below are refused, and the notice adds them up as one intent's count.
+    let adapter = sift_app::authorize::replayed_from("gmail-refusing").expect("a variant");
     let id = app
-        .add_account_of_kind("mail", adapter, "jmap")
+        .add_account_of_kind("mail", adapter, "gmail")
         .expect("added");
     app.sync("mail", 1).expect("the walk");
-    app.sync("mail", 1).expect("the delta");
     app.set_writes_enabled("mail", true).expect("authorized");
     let flushed = app.flush("mail").expect("an empty flush");
     assert!(flushed.notices.is_empty(), "{flushed:?}");
 
-    // The server refuses the archive of the delta's arrival, and only that write.
-    let message = arrival(&mut app);
-    app.account("mail")
-        .expect("open")
-        .queue
-        .enqueue(1, message, Intent::Archive, 0);
+    let listed = sift_app::list_messages(app.account("mail").expect("open")).expect("list");
+    let queue = &mut app.account("mail").expect("open").queue;
+    for (n, (message, _)) in listed.iter().take(2).enumerate() {
+        queue.enqueue(n as u128 + 1, *message, Intent::Archive, 0);
+    }
     let flushed = app.flush("mail").expect("flushed");
-    assert_eq!(flushed.report.refused, 1, "{flushed:?}");
+    assert_eq!(flushed.report.refused, 2, "{flushed:?}");
     assert_eq!(
         flushed.notices,
         vec![sift_foundation::state::State::reconciliation_notice(
-            id, "archive", 1
+            id, "archive", 2
         )]
     );
 }
