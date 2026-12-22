@@ -336,13 +336,19 @@ impl<T: Transport> Jmap<T> {
             provenance: Provenance::Delivered,
         }));
         // An update that leaves a message here may have moved it here, so it is re-read as
-        // present — discovered, never delivered, because a move is not a delivery. One that
-        // leaves it elsewhere is a removal from this folder, which is a no-op where it was never
-        // in it.
-        out.extend(updated_in.into_iter().map(|id| Change::Present {
-            id: RemoteMessageId(id),
-            provenance: Provenance::Discovered,
-        }));
+        // present — discovered, never delivered, because a move is not a delivery. The changes
+        // never say what an update touched, so it may as well have changed the message's
+        // keywords here — read, flagged, tagged — and it is a state change too, which is what
+        // has a message already held asked about again (#331). One that leaves it elsewhere is
+        // a removal from this folder, which is a no-op where it was never in it.
+        for id in updated_in {
+            let id = RemoteMessageId(id);
+            out.push(Change::Present {
+                id: id.clone(),
+                provenance: Provenance::Discovered,
+            });
+            out.push(Change::FlagsChanged { id });
+        }
         out.extend(
             updated_out
                 .into_iter()

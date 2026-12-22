@@ -55,8 +55,11 @@ carries more method calls than the session's per-request limit; one that would i
 delta is the account's changes since that state, with the mailbox membership of every created and
 updated message fetched in the same request by back-reference — or, where the limit is too small for
 that, in a second request naming the identifiers outright: a created message in the folder was delivered there, an updated one still in it is re-read as discovered,
-and one that left it is removed. A state the server can no longer calculate changes from is D-82's
-cursor invalidation.
+and one that left it is removed. The changes say an update happened, never what it touched, so one still
+in the folder is reported both present and state-changed: it may have moved here, or had its keywords —
+read state, flag, tags — changed here, by another client or by Sift's own write. Its envelope is
+fetched once whether or not it is already held, and its keywords replace the held ones (#331). A state
+the server can no longer calculate changes from is D-82's cursor invalidation.
 
 ## Origin and credential
 

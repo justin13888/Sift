@@ -24,6 +24,7 @@ use sift_provider::adapter::{
     Adapter, Change, Failure, Provenance, Reason, RemoteFolderId, RemoteMessageId,
 };
 use sift_store::account::Account;
+use std::collections::BTreeSet;
 
 /// How the driver reaches the account's store — D-122.
 ///
@@ -258,7 +259,7 @@ where
     }
     wanted.sort();
     wanted.dedup();
-    let mut present_unknown = held(hold, |account, _| {
+    let unknown = held(hold, |account, _| {
         ingest::unknown_to_us(&account.store, &wanted)
     })?;
     // NFR-52 has bound this folder's backfill: what the walk discovers and does not already
@@ -269,23 +270,38 @@ where
         let before = page.changes.len();
         page.changes.retain(|c| {
             !matches!(c, Change::Present { id, provenance: Provenance::Discovered }
-                if present_unknown.contains(id))
+                if unknown.contains(id))
         });
         passed_over = before - page.changes.len();
-        present_unknown.retain(|id| {
-            page.changes
-                .iter()
-                .any(|c| matches!(c, Change::Present { id: p, .. } if p == id))
-        });
     }
+    let present: BTreeSet<RemoteMessageId> = page
+        .changes
+        .iter()
+        .filter_map(|c| match c {
+            Change::Present { id, .. } => Some(id.clone()),
+            _ => None,
+        })
+        .collect();
+    let present_unknown: Vec<RemoteMessageId> = unknown
+        .iter()
+        .filter(|id| present.contains(*id))
+        .cloned()
+        .collect();
+    // A state change is asked about only for a message held: on one that is not, it has no
+    // row to land on, and its envelope would be fetched to be thrown away (#331).
     let flags_changed: Vec<RemoteMessageId> = page
         .changes
         .iter()
         .filter_map(|c| match c {
-            Change::FlagsChanged { id } => Some(id.clone()),
+            Change::FlagsChanged { id } if !unknown.contains(id) => Some(id.clone()),
             _ => None,
         })
         .collect();
+    // A presence and a state change for one message are one update: the presence carries the
+    // envelope the state change has it fetched, and writes the same flags and tags from it.
+    // An adapter that cannot tell a move here from a state change here says both (#331).
+    page.changes
+        .retain(|c| !matches!(c, Change::FlagsChanged { id } if present.contains(id)));
     let mut fetch = present_unknown;
     for id in flags_changed {
         if !fetch.contains(&id) {

@@ -267,7 +267,10 @@ fn an_arrival_is_delivered_an_update_here_is_discovered_and_a_move_out_is_a_remo
         ids(&delta.changes),
         [
             ("delivered", "uaaaaaf"),
+            // An update cannot say whether it moved the message here or changed its keywords,
+            // so it is both (#331).
             ("discovered", "maaaaad"),
+            ("flags", "maaaaad"),
             ("removed", "eaaaaac"),
         ]
     );

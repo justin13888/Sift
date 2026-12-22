@@ -149,6 +149,81 @@ fn a_flag_change_is_asked_about_even_though_the_message_is_already_held() {
 }
 
 #[test]
+fn a_presence_and_a_state_change_on_a_held_message_refresh_it_once_and_an_unheld_one_is_not_asked_about()
+ {
+    // #331: an adapter that cannot tell a move here from a state change here says both. The
+    // held message is asked about once, its flags and tags replaced, and counted once; a
+    // state change on a message not held has nothing to land on and is not fetched.
+    let s = Scratch::new("driver-present-and-flags");
+    let mut account = s.open();
+    let mut refreshed = envelope("m1", "one", 100);
+    refreshed.flagged = true;
+    let adapter = Scripted::new(vec![inbox()]).answering(
+        vec![page(
+            vec![
+                present("m1", Provenance::Discovered),
+                Change::FlagsChanged {
+                    id: RemoteMessageId("m1".into()),
+                },
+                Change::FlagsChanged {
+                    id: RemoteMessageId("m9".into()),
+                },
+            ],
+            "c2",
+            false,
+        )],
+        vec![refreshed, envelope("m9", "nine", 900)],
+    );
+    run::discover_folders(&adapter, &account).unwrap();
+    let folder = ingest::folder_local_id(&account.store, &RemoteFolderId("INBOX".into())).unwrap();
+    let ids = ids();
+    let mut tagged = envelope("m1", "one", 100);
+    tagged.tags = vec!["Newsletters".into()];
+    ingest::apply_page(
+        &mut account.store,
+        folder,
+        &Delta {
+            changes: vec![present("m1", Provenance::Discovered)],
+            next: Cursor(b"c1".to_vec()),
+            more: false,
+        },
+        &[tagged],
+        &ids,
+    )
+    .unwrap();
+
+    let remote = RemoteFolderId("INBOX".into());
+    let Turn::Applied { report, .. } =
+        run::sync_one_page(&adapter, &mut account, folder, &remote, &ids).unwrap()
+    else {
+        panic!("the page was not applied");
+    };
+    assert_eq!((report.inserted, report.updated), (0, 1));
+    assert_eq!(
+        *adapter.asked_for.borrow(),
+        vec![RemoteMessageId("m1".into())]
+    );
+    let (local, flags): (Vec<u8>, i64) = account
+        .store
+        .query_row(
+            "SELECT id, flags FROM message WHERE remote_id = 'm1'",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert!(sift_store::flags::is_flagged(flags));
+    let tags: i64 = account
+        .store
+        .query_row(
+            "SELECT count(*) FROM message_tag WHERE message_id = ?1",
+            [local],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(tags, 0, "the tag removed elsewhere is still on the message");
+}
+
+#[test]
 fn an_invalidated_cursor_is_recovery_and_the_next_turn_takes_a_fresh_one() {
     // D-82: `Invalidated` is not a resting state. NFR-18 forbids requiring the user to ask.
     let s = Scratch::new("driver-invalidated");
