@@ -560,6 +560,7 @@ pub(super) fn accounts_now(layer: &Layer) {
                 .map(|()| 0)
                 .map_err(|_| ())
             }
+            crate::layer::AccountRequest::SetAsideRegistry => set_aside_now(layer).map(|()| 0),
         }));
         let (status, account) = match answered {
             Ok(Ok(account)) => (SiftStatus::Ok, account),
@@ -582,12 +583,14 @@ pub(super) fn accounts_now(layer: &Layer) {
 
 /// The launch's open, on the worker (#271): the container opened into an application of its
 /// own, with the session let go of, then put in place of the one the layer started with.
-fn open_now(layer: &Layer) -> Result<(), ()> {
+pub(super) fn open_now(layer: &Layer) -> Result<(), ()> {
     let launch = layer.launch.lock().map_err(|_| ())?.take().ok_or(())?;
     if !launch.ephemeral {
         let mut app = sift_app::App::new();
         app.configure_oauth_clients(&launch.oauth_clients);
-        app.registered_schemes = launch.registered_schemes;
+        // Cloned rather than moved: a refused open keeps the launch for a set-aside's (#231).
+        app.registered_schemes
+            .clone_from(&launch.registered_schemes);
         // The container, and everything the last run left in it: the accounts, sealed under
         // their own keys, with each queue rebuilt from its journal.
         let root = std::path::Path::new(&launch.root);
@@ -596,6 +599,17 @@ fn open_now(layer: &Layer) -> Result<(), ()> {
             // refusal by the credential store or a registry sealed under a lost secret is
             // still recorded — by its class, never its text, which names paths.
             let _ = app.diagnose_refused_open(root, launch.core_dumps_disabled, refused.reason);
+            // #231: what refused, for the alert to name, and the launch kept for the open a
+            // set-aside asks for. Whether the registry can be set aside is read here, off the
+            // shell's loop, because it lists the container.
+            let can = refused.reason == sift_app::container::OpenRefusal::Registry
+                && sift_app::container::registry_can_be_set_aside(root);
+            if let Ok(mut accounts) = layer.accounts.lock() {
+                accounts.refused = Some((refused.reason, can));
+            }
+            if let Ok(mut kept) = layer.launch.lock() {
+                *kept = Some(launch);
+            }
             return Err(());
         }
         // NFR-55's log, under `<root>/Diagnostics` beside D-35's crash report, with the launch
