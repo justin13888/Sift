@@ -168,6 +168,7 @@ targets:
       - path: Tests/SiftShellTests
       - path: Sources/SiftShell/SidebarModel.swift
       - path: Sources/SiftShell/SettingsTopic.swift
+      - path: Sources/SiftShell/StaleAnswer.swift
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: net.justinchung.sift.tests
