@@ -28,9 +28,18 @@
 //! one the delta resumes from afterwards and a walk that never ends never goes live; it goes
 //! on listing, and the envelopes it would have fetched for mail it does not hold are not
 //! asked for. That is latched on the folder, so an eviction that frees room does not restart
-//! the walk into the mail it has just evicted. A cursor recovery is never latched: it is the
-//! walk that finds what arrived while the cursor was dead, and it marks everything it finds
-//! discovered (D-84), so passing over unheld mail there could pass over new mail.
+//! the walk into the mail it has just evicted.
+//!
+//! **A raised budget resumes it** (#357). The latch outlives the walk going live, with the
+//! budget that set it, and the account's next sync walks the passed-over history again from
+//! where it stopped — once the budget is larger than that one and the store has room under
+//! it — fetching only what is not held, all of it discovered, and re-latching at the new
+//! budget's low-water mark. Room alone never resumes it; that is what keeps eviction and the
+//! resumed walk from taking and fetching the same oldest mail in turn.
+//!
+//! A cursor recovery is never latched: it is the walk that finds what arrived while the cursor
+//! was dead, and it marks everything it finds discovered (D-84), so passing over unheld mail
+//! there could pass over new mail.
 //!
 //! **Later ingest is evicted oldest-first**, a batch down to [`LOW_WATER`] of the budget, the
 //! row and everything hanging off it in one transaction: its index entry by the store's own
@@ -70,11 +79,48 @@ pub fn messages_held(store: &Connection) -> Result<u64, IngestError> {
     Ok(n.max(0).unsigned_abs())
 }
 
+/// The latch as `backfill_position` holds it: the budget that stopped the walk, eight bytes
+/// big-endian, then the cursor it stopped at — empty for a walk stopped before its first page.
+fn latch(budget: u64, cursor: Option<&Cursor>) -> Vec<u8> {
+    let mut bytes = budget.to_be_bytes().to_vec();
+    if let Some(cursor) = cursor {
+        bytes.extend_from_slice(&cursor.0);
+    }
+    bytes
+}
+
+/// [`latch`] read back. A position too short to hold a budget is read as stopped by none, so
+/// any budget admits its resumption, from the start of history.
+fn unlatch(bytes: &[u8]) -> (u64, Option<Cursor>) {
+    match bytes.split_first_chunk::<8>() {
+        Some((budget, cursor)) => (
+            u64::from_be_bytes(*budget),
+            (!cursor.is_empty()).then(|| Cursor(cursor.to_vec())),
+        ),
+        None => (0, None),
+    }
+}
+
+/// A folder's D-82 state and its latch, as `backfill_position` holds it.
+type StateAndLatch = (String, Option<Vec<u8>>);
+
+fn state_and_latch(store: &Connection, folder: i64) -> Result<Option<StateAndLatch>, IngestError> {
+    Ok(store
+        .query_row(
+            "SELECT state, backfill_position FROM folder_sync_state WHERE folder_id = ?1",
+            params![folder],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?)
+}
+
 /// Whether this folder's backfill has reached `budget` — and, where it has only now, latch it.
 ///
-/// Latched in `backfill_position`, D-53's record of where the walk stands, as the cursor the
-/// budget stopped it at. Cleared when the walk reaches the end of history and by a cursor
-/// recovery, which this never latches.
+/// Latched in `backfill_position`, D-53's record of where the walk stands, as the budget that
+/// stopped it and the cursor it stopped at. The latch binds only the first walk; it outlives
+/// that walk going live, as the record of the history it passed over, until a resumed walk
+/// ([`history_to_resume`]) reaches the end of history or a cursor recovery, which this never
+/// latches, clears it (#357).
 ///
 /// # Errors
 /// The store refused a read or the write.
@@ -84,34 +130,96 @@ pub fn backfill_bound(
     cursor: Option<&Cursor>,
     budget: u64,
 ) -> Result<bool, IngestError> {
-    let row: Option<(String, Option<Vec<u8>>)> = store
-        .query_row(
-            "SELECT state, backfill_position FROM folder_sync_state WHERE folder_id = ?1",
-            params![folder],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )
-        .optional()?;
-    match &row {
-        Some((_, Some(_))) => return Ok(true),
-        // Only a first walk, which is one with no state yet or one still backfilling.
-        Some((state, None)) if !matches!(state.as_str(), "Unsynced" | "Backfilling") => {
+    match state_and_latch(store, folder)? {
+        // Only a first walk, which is one with no state yet or one still backfilling. A
+        // live folder's latch records history to resume; its delta is never bound by it.
+        Some((state, _)) if !matches!(state.as_str(), "Unsynced" | "Backfilling") => {
             return Ok(false);
         }
+        Some((_, Some(_))) => return Ok(true),
         _ => {}
     }
-    // Not while D-81's rebuild holds the index twice: the latch is never undone, so a walk
-    // stopped by the transient second copy would never hold that history (module docs).
+    // Not while D-81's rebuild holds the index twice: a walk stopped by the transient second
+    // copy would not hold that history until the budget was next raised (module docs).
     if sift_store::text::rebuilding(store)? || envelope_bytes(store)? < budget {
         return Ok(false);
     }
-    let at = cursor.map(|c| c.0.clone()).unwrap_or_default();
     store.execute(
         "INSERT INTO folder_sync_state (folder_id, state, backfill_position)
          VALUES (?1, 'Backfilling', ?2)
          ON CONFLICT(folder_id) DO UPDATE SET backfill_position = excluded.backfill_position",
-        params![folder, at],
+        params![folder, latch(budget, cursor)],
     )?;
     Ok(true)
+}
+
+/// Where a live folder's budget-stopped history walk resumes from — `None` for the start of
+/// history — or `None` where it does not resume now (#357).
+///
+/// It resumes only where `budget` is **larger than the one that stopped it**, and the store
+/// is under that budget's [`LOW_WATER`] mark. The first is what keeps it from thrashing: an
+/// eviction under the budget that stopped the walk makes room only by taking the oldest mail
+/// held, which is exactly what a resumed walk would fetch back, so room alone never resumes
+/// it. A raised budget resumes it once, and [`history_walked`] re-latches it at that budget.
+/// Not while D-81's rebuild holds the index twice, for the reason [`backfill_bound`] gives.
+///
+/// # Errors
+/// The store refused a read.
+pub fn history_to_resume(
+    store: &Connection,
+    folder: i64,
+    budget: u64,
+) -> Result<Option<Option<Cursor>>, IngestError> {
+    let Some((state, Some(position))) = state_and_latch(store, folder)? else {
+        return Ok(None);
+    };
+    let (stopped_at, from) = unlatch(&position);
+    if state != "Live"
+        || stopped_at >= budget
+        || sift_store::text::rebuilding(store)?
+        || envelope_bytes(store)? >= low_water(budget)
+    {
+        return Ok(None);
+    }
+    Ok(Some(from))
+}
+
+/// Record one page of a resumed history walk, in the transaction that wrote it: cleared at the
+/// end of history; re-latched at `budget` once the store reaches its [`LOW_WATER`] mark;
+/// otherwise moved on to `next` under the budget that stopped it, so the walk goes on.
+///
+/// It stops at the low-water mark rather than at the budget so that the page it overshoots by
+/// does not take the store over the budget, where the pass after the sync would evict the
+/// oldest mail held — the history this walk has just fetched.
+///
+/// # Errors
+/// The store refused a read or the write.
+pub fn history_walked(
+    store: &Connection,
+    folder: i64,
+    next: &Cursor,
+    more: bool,
+    budget: u64,
+) -> Result<(), IngestError> {
+    let position = if more {
+        let stopped_at = match state_and_latch(store, folder)? {
+            Some((_, Some(position))) => unlatch(&position).0,
+            _ => 0,
+        };
+        let full = envelope_bytes(store)? >= low_water(budget);
+        Some(latch(if full { budget } else { stopped_at }, Some(next)))
+    } else {
+        None
+    };
+    store.execute(
+        "UPDATE folder_sync_state SET backfill_position = ?2 WHERE folder_id = ?1",
+        params![folder, position],
+    )?;
+    Ok(())
+}
+
+fn low_water(budget: u64) -> u64 {
+    (budget as f64 * LOW_WATER) as u64
 }
 
 /// What one eviction pass did.

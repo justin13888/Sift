@@ -101,17 +101,163 @@ fn the_backfill_stops_at_the_budget_and_a_delivery_still_arrives() {
             .any(|id| id.0.starts_with("old")),
         "an envelope past the budget was fetched"
     );
-    // The walk still ended, and went live with the latch cleared.
+    // The walk still ended, and went live keeping the latch: the history it passed over is
+    // recorded, for a raised budget to resume (#357).
     assert_eq!(
         ingest::state_of(&account.store, 1).unwrap().as_deref(),
         Some("Live")
     );
+    assert_eq!(latched(&account), 1);
+}
+
+fn latched(account: &Account) -> i64 {
+    count(
+        account,
+        "SELECT count(*) FROM folder_sync_state WHERE backfill_position IS NOT NULL",
+    )
+}
+
+fn provenance(account: &Account, remote: &str) -> String {
+    account
+        .store
+        .query_row(
+            "SELECT provenance FROM message WHERE remote_id = ?1",
+            [remote],
+            |r| r.get(0),
+        )
+        .unwrap()
+}
+
+/// #357: a raised budget resumes the history walk the budget stopped, newest-first from where
+/// it stopped, fetching only what is not held, all of it discovered; it stops again at the
+/// budget it was raised to, and an unraised budget never resumes it, however much room an
+/// eviction leaves.
+#[test]
+fn a_raised_budget_resumes_the_history_the_budget_passed_over() {
+    let s = Scratch::new("budget-resume");
+    let mut account = s.open();
+    let (first, mut envelopes) = mail("new", 60, 100_000);
+    let (passed, older) = mail("old", 20, 10_000);
+    envelopes.extend(older);
+    let (oldest_page, oldest) = mail("oldest", 20, 1_000);
+    envelopes.extend(oldest);
+    // The resumed walk re-lists one held message, and one page calls its history delivered.
+    let mut resumed = passed.clone();
+    resumed.push(present("new59", Provenance::Discovered));
+    resumed[0] = present("old0", Provenance::Delivered);
+    let adapter = Scripted::new(vec![inbox()]).answering(
+        vec![
+            // The first walk: one page fits, the second is passed over at cursor "c1".
+            page(first, "c1", true),
+            page(passed, "c2", false),
+            // The budget unchanged: the live delta, and no resumed walk.
+            page(Vec::new(), "d1", false),
+            // Raised just past what is held: the delta, then one resumed page fills it.
+            page(Vec::new(), "d2", false),
+            page(resumed, "h1", true),
+            // At that budget again: the delta alone.
+            page(Vec::new(), "d3", false),
+            // Raised without limit: the delta, then the rest of history from "h1".
+            page(Vec::new(), "d4", false),
+            page(oldest_page, "h2", false),
+        ],
+        envelopes,
+    );
+    run::discover_folders(&adapter, &account).unwrap();
+    let ids = ids();
+    // Midway between an empty store and one holding the first page, measured on another: the
+    // first page fits, and leaves no room for the second, nor for anything after eviction.
+    let small = {
+        let s = Scratch::new("budget-resume-measure");
+        let mut other = s.open();
+        let (first, envelopes) = mail("new", 60, 100_000);
+        let adapter =
+            Scripted::new(vec![inbox()]).answering(vec![page(first, "c1", false)], envelopes);
+        run::discover_folders(&adapter, &other).unwrap();
+        let empty = budget::envelope_bytes(&other.store).unwrap();
+        run::sync_account(&adapter, &mut other, &ids, 1).unwrap();
+        empty + (budget::envelope_bytes(&other.store).unwrap() - empty) / 2
+    };
+    let sync = |account: &mut Account, budget: u64| {
+        let mut hold = Bounded {
+            account,
+            ids: &ids,
+            budget,
+        };
+        run::sync_account_held(&adapter, &mut hold, 10).unwrap()
+    };
+
+    let report = sync(&mut account, small);
+    assert_eq!((report.inserted, report.passed_over), (60, 20));
+    assert_eq!(latched(&account), 1);
+
+    // The same budget again: the live delta alone.
+    assert_eq!(sync(&mut account, small).inserted, 0);
+    assert_eq!(adapter.cursors_seen.borrow().len(), 3, "a walk resumed");
+
+    // Raised so that one page takes the store to the new budget's low-water mark.
+    let raised =
+        (budget::envelope_bytes(&account.store).unwrap() as f64 / budget::LOW_WATER) as u64 + 100;
+    let fetched = adapter.asked_for.borrow().len();
+    let report = sync(&mut account, raised);
     assert_eq!(
-        count(
-            &account,
-            "SELECT count(*) FROM folder_sync_state WHERE backfill_position IS NOT NULL"
-        ),
-        0
+        report.inserted, 20,
+        "the passed-over page, and nothing held"
+    );
+    assert_eq!((report.delivered, report.arrivals.len()), (0, 0));
+    assert_eq!(provenance(&account, "old0"), "Discovered");
+    assert_eq!(
+        adapter.cursors_seen.borrow()[4],
+        Some(Cursor(b"c1".to_vec())),
+        "not resumed from where the budget stopped it"
+    );
+    assert!(
+        !adapter.asked_for.borrow()[fetched..]
+            .iter()
+            .any(|id| id.0 == "new59"),
+        "a held envelope was fetched again"
+    );
+    // The live cursor is the delta's, not the resumed walk's.
+    assert_eq!(
+        ingest::cursor_of(&account.store, 1).unwrap(),
+        Some(Cursor(b"d2".to_vec()))
+    );
+    assert_eq!(latched(&account), 1);
+
+    // Stopped again at that budget. An eviction under it leaves room, and resumes nothing:
+    // it made that room by taking the oldest mail held, which is what the walk would fetch.
+    let newest = LocalId::from_bytes(
+        account
+            .store
+            .query_row(
+                "SELECT id FROM message WHERE remote_id = 'new59'",
+                [],
+                |r| r.get::<_, Vec<u8>>(0),
+            )
+            .unwrap()
+            .try_into()
+            .unwrap(),
+    );
+    // Everything but one, so the room is plain whatever one pass would have taken.
+    let evicted = budget::evict_oldest(&mut account.store, 1, &BTreeSet::from([newest])).unwrap();
+    assert_eq!(evicted.messages, 79);
+    let mark = (raised as f64 * budget::LOW_WATER) as u64;
+    assert!(budget::envelope_bytes(&account.store).unwrap() < mark);
+    assert_eq!(sync(&mut account, raised).inserted, 0);
+    assert_eq!(adapter.cursors_seen.borrow().len(), 6, "a walk resumed");
+
+    // Raised again: the rest of history, from where it stopped, and the latch is done.
+    let report = sync(&mut account, u64::MAX);
+    assert_eq!((report.inserted, report.delivered), (20, 0));
+    assert_eq!(
+        adapter.cursors_seen.borrow()[7],
+        Some(Cursor(b"h1".to_vec()))
+    );
+    assert!(held(&account, "oldest0"));
+    assert_eq!(latched(&account), 0);
+    assert_eq!(
+        ingest::state_of(&account.store, 1).unwrap().as_deref(),
+        Some("Live")
     );
 }
 

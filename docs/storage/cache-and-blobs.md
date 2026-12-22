@@ -526,7 +526,13 @@ walk begins with the account already at its budget — one watched after the res
 its history, even mail newer than the oldest held elsewhere: what arrives in it afterwards is held as ever,
 and its history is a server search away. Stopping instead at a received-time horizon across the account
 would need every listed message's envelope fetched to learn its time, which is the request the stop exists
-to save. Everything else that adds mail — a delivery, a recovery, a server-search hit taken in — is
+to save. **Raising the budget resumes the history the stop passed over**: the stop is kept on the folder with
+the budget that made it, and once the budget is larger than that and the account has room under it, the
+account's next sync — fired by the [single scheduler](../runtime/scheduling.md) like any other — walks the
+rest of that history newest-first from where it stopped, fetching only what is not held and marking all of
+it discovered, and stops again just under the new budget. Room alone does not resume it: room under the
+budget that made the stop was made by evicting the oldest mail held, which is exactly what the walk would
+fetch back. Everything else that adds mail — a delivery, a recovery, a server-search hit taken in — is
 evicted oldest-first, in a batch after the account's sync and after a server search's ingest, under
 D-102's exceptions and its low-water mark; the hits a search is about to show are spared with them. While
 [D-81](search.md)'s rebuild holds the index twice, neither the stop nor the pass acts: the second copy is
