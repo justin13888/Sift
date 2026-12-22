@@ -718,6 +718,17 @@ final class MainWindowController: NSObject, NSWindowDelegate {
         // that need a window stop being offered — including through the tray, which is the
         // surface that is still there.
         _ = sift_set_window_present(UnsafeMutablePointer(app), 0)
+        // **The views go with the window, whoever keeps the window (#98).** AppKit holds a
+        // closed window object past its close — after L3 it is still in `NSApp.windows` with
+        // no owner of Sift's left — and a window holds its content: the panes, the reader, the
+        // body view and its WebKit content process. Detached on the next turn, once the close
+        // has drawn its last frame, so what AppKit keeps is an empty window and nothing else.
+        if let closing = window {
+            DispatchQueue.main.async {
+                closing.toolbar = nil
+                closing.contentViewController = nil
+            }
+        }
         window = nil
         onClose?()
     }
