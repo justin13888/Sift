@@ -63,6 +63,23 @@ final class ReaderViewController: NSViewController {
     }
     /// The teardown L-18 schedules once the reader shows nothing.
     private var idleTeardown: DispatchWorkItem?
+    /// Why the body view went while a message stayed on screen, or `nil` (#359). Its envelope
+    /// stays, and the message is shown again by `reopenBody` rather than by a list delivery.
+    private(set) var closedBody: BodyClosure?
+    /// L2's way back to the message on screen, shown only while its body is closed for memory.
+    let reopen = NSButton()
+
+    /// What closed the body view of a message still on screen.
+    enum BodyClosure {
+        /// L2 in memory pressure: the window is on screen, and the person asks for it back.
+        case memory
+        /// NFR-46: the window was off screen for L-18, and coming back shows it again.
+        case offScreen
+    }
+    /// The teardown L-18 schedules once the window leaves the screen with a body view in it.
+    /// Its own item rather than `idleTeardown`, because showing a message cancels that one and
+    /// a message shown in a minimized window is still not visible.
+    private var offScreenTeardown: DispatchWorkItem?
     /// L-18, in seconds — `sift_foundation::limits::L18_BODY_VIEW_IDLE`. The register and this
     /// line change together.
     static let bodyViewIdle: TimeInterval = 30
@@ -121,6 +138,12 @@ final class ReaderViewController: NSViewController {
         unsubscribe.target = self
         unsubscribe.action = #selector(tapUnsubscribe)
         unsubscribe.isHidden = true
+        reopen.title = "Show Message"
+        reopen.bezelStyle = .rounded
+        reopen.controlSize = .small
+        reopen.target = self
+        reopen.action = #selector(reopenBody)
+        reopen.isHidden = true
         empty.font = .preferredFont(forTextStyle: .title3)
         empty.textColor = .tertiaryLabelColor
         sealedNotice.font = .preferredFont(forTextStyle: .body)
@@ -147,7 +170,7 @@ final class ReaderViewController: NSViewController {
         plainScroll.translatesAutoresizingMaskIntoConstraints = false
         plainScroll.isHidden = true
 
-        let header = NSStackView(views: [subject, sender, received, failure, unsubscribe])
+        let header = NSStackView(views: [subject, sender, received, failure, reopen, unsubscribe])
         header.orientation = .vertical
         header.alignment = .leading
         header.spacing = 6
@@ -224,6 +247,14 @@ final class ReaderViewController: NSViewController {
         NotificationCenter.default.addObserver(
             self, selector: #selector(windowKeyChanged),
             name: NSWindow.didResignKeyNotification, object: nil)
+        // NFR-46 — off screen in D-90's sense is minimized or hidden, and AppKit announces both.
+        for name in [
+            NSWindow.didMiniaturizeNotification, NSWindow.didDeminiaturizeNotification,
+            NSApplication.didHideNotification, NSApplication.didUnhideNotification,
+        ] {
+            NotificationCenter.default.addObserver(
+                self, selector: #selector(screenPresenceChanged), name: name, object: nil)
+        }
         // The UI shell: the system's increased-contrast preference raises the threshold the
         // transform repairs toward, and it can change while a message is open. Posted on the
         // workspace's own centre rather than the default one. Selector-based, so the centre
@@ -290,7 +321,46 @@ final class ReaderViewController: NSViewController {
         column.setVisibilityPriority(.mustHold, for: made)
         made.widthAnchor.constraint(equalTo: column.widthAnchor).isActive = true
         liveBody = made
+        // A message shown while the window is off screen — a sync moving the selection under a
+        // minimized window — is still a body nobody can see, so L-18 counts for it too.
+        armOffScreenTeardown()
         return made
+    }
+
+    /// Whether this reader is off screen in D-90's sense: its window minimized, or the whole
+    /// application hidden. **Not occlusion** — D-90 rejects that, because a window drag would
+    /// tear the body view down and make it again.
+    var isOffScreen: Bool {
+        NSApp.isHidden || view.window?.isMiniaturized == true
+    }
+
+    /// The window was minimized or restored, or the application hidden or shown (#359).
+    ///
+    /// Leaving the screen arms L-18's one-shot teardown; coming back cancels it, and shows the
+    /// message again where the teardown already ran. Notifications rather than a poll, which
+    /// would be a wakeup counted against NFR-11 for a state AppKit already announces.
+    @objc func screenPresenceChanged(_ notification: Notification) {
+        if let window = notification.object as? NSWindow, window !== view.window { return }
+        if isOffScreen {
+            armOffScreenTeardown()
+            return
+        }
+        offScreenTeardown?.cancel()
+        offScreenTeardown = nil
+        if closedBody == .offScreen, let row = showing { render(row, app: openApp) }
+    }
+
+    /// Arm L-18's teardown for a body view off screen, once.
+    private func armOffScreenTeardown() {
+        guard offScreenTeardown == nil, liveBody != nil, isOffScreen else { return }
+        let teardown = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            self.offScreenTeardown = nil
+            if self.isOffScreen { self.closeBody(.offScreen) }
+        }
+        offScreenTeardown = teardown
+        DispatchQueue.main.asyncAfter(
+            deadline: .now() + ReaderViewController.bodyViewIdle, execute: teardown)
     }
 
     /// Tear the body view down, revoking its document's token first (D-90). Its web view goes
@@ -301,6 +371,57 @@ final class ReaderViewController: NSViewController {
         gone.closeCurrent()
         column.removeArrangedSubview(gone)
         gone.removeFromSuperview()
+    }
+
+    /// Close the body view **now**, keeping the envelope of the message on screen (#359).
+    ///
+    /// The document is closed with the view, so its token dies with it, and a body still on
+    /// its way is one nobody is waiting for. Where the reader shows nothing the view simply
+    /// goes, ahead of L-18. A reader with no body view has nothing to give back.
+    func closeBody(_ reason: BodyClosure) {
+        _ = view
+        idleTeardown?.cancel()
+        idleTeardown = nil
+        guard liveBody != nil else { return }
+        guard showing != nil else {
+            tearDownBody()
+            return
+        }
+        // A message whose body went is not being read, whatever the dwell had counted.
+        leave()
+        pendingTicket = nil
+        sourceTicket = nil
+        opened = nil
+        openToken = nil
+        links = []
+        tearDownBody()
+        closedBody = reason
+        sealedNotice.isHidden = true
+        hidePlainText()
+        blockedBar.isHidden = true
+        attachments.clear()
+        unsubscribe.isHidden = true
+        unsubscribeDestination = nil
+        closeFindBar()
+        // Off screen nobody can read a notice, and coming back shows the message again at once.
+        guard reason == .memory else {
+            failure.isHidden = true
+            return
+        }
+        // A stated absence, never a blank pane — and said aloud, quietly, because the person
+        // did not cause it and the keyboard is elsewhere (NFR-27).
+        let words = "This message was closed to free memory."
+        failure.stringValue = words
+        failure.isHidden = false
+        reopen.isHidden = false
+        announce(words, priority: .low, from: failure)
+    }
+
+    /// Show the closed message again, in a new body view. Every render reopens, so this is
+    /// only the gesture that asks for one with the same message selected.
+    @objc func reopenBody() {
+        guard closedBody != nil, let row = showing else { return }
+        render(row, app: openApp)
     }
 
     /// Where the keyboard was before the find bar took it, so closing the bar returns it there.
@@ -369,9 +490,10 @@ final class ReaderViewController: NSViewController {
         }
         // A body still on its way counts as open (#258): asking again for it on every delivery
         // would supersede the request that is about to be answered, for as long as a sync
-        // kept delivering.
+        // kept delivering. A body closed while its message stayed on screen counts too (#359):
+        // a delivery making it again would undo the shed that closed it.
         if let row, let app, let current = showing, current.id.same(as: row.id),
-            openToken != nil || pendingTicket != nil, openApp == app
+            openToken != nil || pendingTicket != nil || closedBody != nil, openApp == app
         {
             showing = row
             showEnvelope(row)
@@ -396,6 +518,9 @@ final class ReaderViewController: NSViewController {
         // it on the way out. `loadViewIfNeeded()` says this more clearly and is macOS 14; the
         // deployment target is 13 under D-46, and reading `view` is the same gesture.
         _ = view
+        // Every render opens a body view again, so whatever closed the last one is over.
+        closedBody = nil
+        reopen.isHidden = true
         // A different message, or none: the reader has left the one it was attending to.
         if let attending, row.map({ attending.message.same(as: $0.id) }) != true {
             leave()

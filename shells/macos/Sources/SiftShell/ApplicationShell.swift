@@ -9,7 +9,7 @@ import Network
 /// nothing* — then scroll at scale, then memory, which D-1 itself calls the weakest of the
 /// three and a hypothesis rather than a measurement.
 ///
-/// It owns the tray item, the application menu, notification delivery and D-67's nine host
+/// It owns the tray item, the application menu, notification delivery and D-67's ten host
 /// callbacks. It holds **no view hierarchy, no window, and nothing authoritative** — which is
 /// what makes L3 safe: destroying every window shell loses nothing only the network could
 /// restore.
@@ -368,6 +368,16 @@ final class ApplicationShell: NSObject, NSApplicationDelegate, NSMenuDelegate {
             reader.window?.contentViewController = nil
         }
         standaloneReaders.removeAll()
+    }
+
+    /// L2 — destroy every **body view**, and keep every window (#359).
+    ///
+    /// Each reader closes its document, drops its body view now rather than after L-18, and
+    /// keeps the envelope with a stated reason in place of the body. The next message shown
+    /// makes a body view again; the one on screen comes back when the person asks for it.
+    func destroyBodyViews() {
+        for shell in windows { shell.closeBodyForMemory() }
+        for reader in standaloneReaders { reader.closeBodyForMemory() }
     }
 
     /// The platform's own memory-pressure source.

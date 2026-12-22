@@ -61,6 +61,11 @@ final class StandaloneReader: NSWindowController, NSWindowDelegate {
         reader.accountReturned(account)
     }
 
+    /// L2 — this window's body view goes now, and the window stays (#359).
+    func closeBodyForMemory() {
+        reader.closeBody(.memory)
+    }
+
     /// `read.find-in-message` — FR-24, in this window's own reader (D-116).
     func findInMessage() {
         reader.beginFind()

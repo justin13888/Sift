@@ -322,7 +322,7 @@ reach a toolkit directly.
 
 **Why anything is needed at all.** The protocol as previously stated is entirely shell-initiated: the
 shells *"send intents and requests and receive prepared view models"*, and every callback answers an
-observation the shell registered. Nine things in this design are core-initiated and answer no observation,
+observation the shell registered. Ten things in this design are core-initiated and answer no observation,
 and each of them is a requirement rather than a convenience:
 
 | Event | Requirement | Why no observation can carry it |
@@ -336,6 +336,7 @@ and each of them is a requirement rather than a convenience:
 | New mail arrived | [FR-23](ui-shell.md) | The scheduler's tick brings it in with nobody looking, and a notification exists for exactly the state in which no window is open |
 | An account a gesture was refused for is back | [D-122](lifecycle.md) | The refused calls are not observations, and a standalone reader that was refused has none to be told through |
 | A write the provider refused | [D-38](../mail/mutations.md) | The scheduler's flush sends almost every intent with nobody looking, and the correction it causes must be announced whether or not a window is open to draw it |
+| Destroy every body view | L2 in [memory pressure](../runtime/memory-pressure.md) | The governor decides, as for L3; a body view cannot observe its own destruction being ordered, and the views in standalone readers belong to no observation at all |
 
 **The seventh entry was added by amendment**, as this section requires. FR-23's notification had an
 activation half from the start and no delivery half: nothing could tell a shell that an account had
@@ -371,6 +372,16 @@ what a flush found until the main-loop hop announces it, merged per account and 
 it holds is bounded by the number of accounts times the closed intent set. It is called only where a
 flush was refused, so it costs nothing at idle.
 
+**The tenth entry was added by amendment** (#359). L2's largest action is destroying the body view, and
+only a shell holds one, so a tier that could reach no body view reclaimed none of the allocation it
+exists for. The entry carries nothing: it is issued on a climb into L2 — where the governor's own list
+sheds the body view and keeps the windows — and never on a climb into L3, whose window destruction
+takes every body view with it. Like L3's, it is issued and never awaited. Each reader closes its
+document as its view goes and keeps the envelope of the message it was showing, with the reason stated;
+the next message shown makes a body view again. A shell-side reading of the tier the pressure call
+returns was the alternative, and it was not taken: it would put the decision of what a tier sheds in
+each shell, where D-93 puts it in the governor and the first entry already reaches the shell this way.
+
 **Why a closed registered set rather than a general channel.** Every one of these is a case where the
 core must reach the *application*, not a view, so the natural implementation is for the core to hold
 something toolkit-shaped — and that is the one thing [presentation layer](presentation-layer.md) forbids,
@@ -379,7 +390,7 @@ two-shell economics rests on. Registering callbacks inverts it: the shell hands 
 pointers, the layer knows nothing about what they do, and the toolkit stays entirely above the boundary.
 
 Keeping the set **closed and enumerated here** is what stops it becoming the general escape hatch that
-dissolves the command-and-view-model shape. A tenth host callback is an amendment to this table, which
+dissolves the command-and-view-model shape. An eleventh host callback is an amendment to this table, which
 is the same discipline [mutations](../mail/mutations.md) applies to FR-13's intent set.
 
 **They are delivered under D-48's rules like everything else** — on the main loop, non-reentrant — with
@@ -391,10 +402,10 @@ shutdown. This is why they are not cancellable, and why cancellability would be 
 **What it costs:** a second shape on a boundary D-17 wants narrow, and a set that will be under pressure
 to grow every time something in the core wants to tell somebody.
 
-**Contestable because:** nine entries is enough that a general event channel with an identified payload
-would be a smaller surface than nine signatures, and would fold neatly into the
+**Contestable because:** ten entries is enough that a general event channel with an identified payload
+would be a smaller surface than ten signatures, and would fold neatly into the
 [state register](state-register.md)'s identified-and-parameterized shape. That design is
-better if the set grows and worse while it is small, because it replaces nine checked signatures with one
+better if the set grows and worse while it is small, because it replaces ten checked signatures with one
 that carries a discriminant — reintroducing exactly the runtime dispatch D-66 refused.
 
 ## Ownership
