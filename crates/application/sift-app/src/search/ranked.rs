@@ -25,6 +25,10 @@
 //!   heavier tiers are complete and the lighter ones fill the cut — and a large tier is a dense
 //!   one, so that is early.
 //!
+//! Where the operators name their candidates from an index of their own, a tier is small or
+//! large by what is left of it once they have narrowed it, not by its matches (#353) — see
+//! [`looked_up`].
+//!
 //! The structured operators are the same predicates as anywhere else. The walk asks them of a
 //! member only once its tier is the one being filled, so a row that could never be shown is
 //! never read for them.
@@ -159,7 +163,7 @@ pub(super) fn ranked(
         }
         if walked.is_empty() && docs.len() <= DIRECT_TIER {
             let from = after.filter(|place| place.weight == weight);
-            for (id, received) in direct(store, docs, predicates, from, need)? {
+            for (id, received) in direct(store, Members::Documents(docs), predicates, from, need)? {
                 found.push((id, weight, received));
             }
         } else {
@@ -184,12 +188,15 @@ pub(super) fn ranked(
             })
             .collect();
         let narrow = narrowing.set;
-        let tier_of = keyed(store, &members, narrow, &mut walked)?;
+        let mut tier_of = keyed(store, &members, narrow, &mut walked)?;
         let asked = if narrow.is_some() {
             narrowing.asked
         } else {
             predicates
         };
+        if narrow.is_some() {
+            looked_up(store, &mut tier_of, &mut walked, asked, after, need)?;
+        }
         walk(store, &tier_of, &mut walked, asked, after, need)?;
         let mut need = need;
         for tier in walked {
@@ -342,26 +349,45 @@ fn documents(store: &Connection, expression: &str) -> Result<Vec<i64>, String> {
         .map_err(|e| e.to_string())
 }
 
+/// The members of a tier [`direct`] looks up.
+enum Members<'a> {
+    /// By the index's own identities, before anything narrowed them.
+    Documents(&'a [i64]),
+    /// By their messages' identities, once [`keyed`] has named them.
+    Messages(&'a [[u8; 16]]),
+}
+
 /// A small tier's rows, looked up one by one and sorted — its cost is its size.
 fn direct(
     store: &Connection,
-    docs: &[i64],
+    members: Members<'_>,
     predicates: &Predicates<'_>,
     from: Option<Position>,
     want: usize,
 ) -> Result<Vec<(LocalId, u64)>, String> {
-    // The index's identities, integers of ours rather than the user's text, so literals rather
-    // than one parameter each — as `matching` writes the overlay's.
-    let list = docs
-        .iter()
-        .map(i64::to_string)
-        .collect::<Vec<_>>()
-        .join(", ");
-    let mut sql = format!(
-        "SELECT m.id, m.received_at_millis
-         FROM message_text_key k JOIN message m ON m.id = k.message_id
-         WHERE k.docid IN ({list})"
-    );
+    // Identities of ours rather than the user's text, so literals rather than one parameter
+    // each — as `matching` writes the overlay's.
+    let mut sql = match members {
+        Members::Documents(docs) => format!(
+            "SELECT m.id, m.received_at_millis
+             FROM message_text_key k JOIN message m ON m.id = k.message_id
+             WHERE k.docid IN ({})",
+            docs.iter()
+                .map(i64::to_string)
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
+        Members::Messages(ids) => format!(
+            "SELECT m.id, m.received_at_millis FROM message m WHERE m.id IN ({})",
+            ids.iter()
+                .map(|id| {
+                    let hex: String = id.iter().map(|b| format!("{b:02X}")).collect();
+                    format!("X'{hex}'")
+                })
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
+    };
     let mut values = predicates.values.to_vec();
     for clause in predicates.clauses {
         sql.push_str(" AND ");
@@ -430,6 +456,47 @@ fn keyed(
         }
     }
     Ok(tier_of)
+}
+
+/// Look up, rather than walk for, each leading tier that narrowing left small (#353).
+///
+/// Whether a tier is walked is first decided on its size among every match, before the
+/// operators' candidates are known. A narrowed tier keeps only the matches the operators also
+/// name, so a heavy tier large enough to walk can come out of [`keyed`] with a few hundred
+/// members spread over the whole mailbox — and completing it walks most of D-55's order index
+/// to reach its oldest. Measured at the full scale corpus, that walk was most of what an
+/// operator combined with a word read beyond the word alone. Decided again on the narrowed
+/// size, such a tier costs what a small tier costs anywhere: its members' rows.
+///
+/// Only the leading tiers can be: once one is walked, the same walk serves every lighter one.
+/// A tier looked up is complete, and its members leave `tier_of` so the walk passes over them.
+fn looked_up(
+    store: &Connection,
+    tier_of: &mut HashMap<[u8; 16], usize>,
+    tiers: &mut [Tier],
+    predicates: &Predicates<'_>,
+    after: Option<Position>,
+    want: usize,
+) -> Result<(), String> {
+    let mut need = want;
+    for (at, tier) in tiers.iter_mut().enumerate() {
+        if need == 0 || tier.size > DIRECT_TIER {
+            break;
+        }
+        let ids: Vec<[u8; 16]> = tier_of
+            .iter()
+            .filter(|&(_, &t)| t == at)
+            .map(|(id, _)| *id)
+            .collect();
+        tier_of.retain(|_, t| *t != at);
+        if !ids.is_empty() {
+            let from = after.filter(|place| place.weight == tier.weight);
+            tier.rows = direct(store, Members::Messages(&ids), predicates, from, need)?;
+        }
+        tier.passed = tier.size;
+        need -= tier.rows.len();
+    }
+    Ok(())
 }
 
 /// Fill `tiers` from one walk of D-55's order index, newest first, until the first `want`
