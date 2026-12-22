@@ -60,6 +60,17 @@ pub trait Adapter {
     /// provider name.
     fn capabilities(&self) -> &Capabilities;
 
+    /// Whether [`Self::capabilities`] is already what this adapter's server says, rather than
+    /// the table it declares before it has read anything from it — D-127 (#354).
+    ///
+    /// An adapter that refines its table from what its server reports answers `false` until
+    /// it has read all of that. An account restored with a set an earlier adapter refined keeps
+    /// it until then, so a reconnect does not put back a row the server had already ruled out.
+    /// Every other adapter declares its whole table up front, so the default is `true`.
+    fn capabilities_refined(&self) -> bool {
+        true
+    }
+
     /// 1. Enumerate folders.
     ///
     /// D-83: a folder that stops appearing here is **retired, not deleted**, and a new one

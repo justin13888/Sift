@@ -63,6 +63,10 @@ impl core::error::Error for ProviderError {}
 /// hide it; requiring it here makes a non-`Send` adapter a build failure instead.
 pub trait ErasedAdapter: Send {
     fn capabilities(&self) -> &Capabilities;
+    /// [`Adapter::capabilities_refined`]. Not fallible, so not erased.
+    fn capabilities_refined(&self) -> bool {
+        true
+    }
     fn enumerate_folders(&self) -> Result<Vec<RemoteFolder>, ProviderError>;
     fn delta(
         &self,
@@ -104,6 +108,10 @@ where
 {
     fn capabilities(&self) -> &Capabilities {
         Adapter::capabilities(self)
+    }
+
+    fn capabilities_refined(&self) -> bool {
+        Adapter::capabilities_refined(self)
     }
 
     fn enumerate_folders(&self) -> Result<Vec<RemoteFolder>, ProviderError> {
@@ -218,6 +226,10 @@ impl Adapter for dyn ErasedAdapter + '_ {
         ErasedAdapter::capabilities(self)
     }
 
+    fn capabilities_refined(&self) -> bool {
+        ErasedAdapter::capabilities_refined(self)
+    }
+
     fn enumerate_folders(&self) -> Result<Vec<RemoteFolder>, Self::Error> {
         ErasedAdapter::enumerate_folders(self)
     }
@@ -303,6 +315,10 @@ impl<A: Adapter + ?Sized> Adapter for Box<A> {
 
     fn capabilities(&self) -> &Capabilities {
         (**self).capabilities()
+    }
+
+    fn capabilities_refined(&self) -> bool {
+        (**self).capabilities_refined()
     }
 
     fn enumerate_folders(&self) -> Result<Vec<RemoteFolder>, Self::Error> {

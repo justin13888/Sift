@@ -478,6 +478,12 @@ impl<T: Transport> Adapter for Jmap<T> {
         self.capabilities.current()
     }
 
+    /// Once the session and a mailbox list have been read: the batch rows come from the
+    /// first, archive from the second (#354).
+    fn capabilities_refined(&self) -> bool {
+        self.capabilities.is_refined()
+    }
+
     fn enumerate_folders(&self) -> Result<Vec<RemoteFolder>, Self::Error> {
         Ok(self
             .load_mailboxes()?
