@@ -64,6 +64,7 @@ fn every_event(account: u128) -> Vec<Event> {
         Event::pressure(3),
         Event::launch(true),
         Event::launch(false),
+        Event::container_refused(Word::new("credential_store")),
         Event::timing(
             Subsystem::Sanitize,
             Word::new("cascade"),

@@ -4,7 +4,8 @@
 //! construction, because nothing it accepts is text. This module is the other half — the call
 //! sites NFR-55 permits, each through one of that module's typed constructors:
 //!
-//! - **the launch**, with D-35's core-dump readback as the shell measured it (Q-20);
+//! - **the launch**, with D-35's core-dump readback as the shell measured it (Q-20), and —
+//!   where the container refused to open — **the refusal's class**, an [`OpenRefusal`] (#232);
 //! - **D-49 condition transitions**, named by their own identifiers;
 //! - **sync and flush outcomes, by class** — D-88's transient versus non-transient, D-87's
 //!   throttle, D-82's cursor invalidation — never by the provider's own words, which quote
@@ -26,6 +27,7 @@
 //! disk is full would turn a missing diagnostic into a missing feature.
 
 use crate::App;
+use crate::container::OpenRefusal;
 use sift_foundation::condition::AccountCondition;
 use sift_observe::log::{Event, Log, Outcome, Value, Word};
 use sift_provider::adapter::{Failure, Reason};
@@ -378,8 +380,37 @@ impl App {
     /// caller reports that and carries on: the application runs without a log rather than
     /// refusing to start for want of one.
     pub fn open_diagnostic_log(&mut self, core_dumps_disabled: bool) -> Result<(), String> {
+        let root = self.root.clone().ok_or("no container is open")?;
+        self.open_diagnostic_log_under(&root, core_dumps_disabled)
+    }
+
+    /// A launch refused at the container (#232): the log opened under `root` — the root the
+    /// open was given, since none is open — with the launch and the refusal's class.
+    ///
+    /// **The log needs no key**, which is what lets it be written here: whatever refused the
+    /// open — the credential store, a registry sealed under a secret that is gone — has no part
+    /// in it. Only the [`OpenRefusal`]'s word is written, never the refusal's text.
+    ///
+    /// # Errors
+    /// The directory or its current segment could not be opened — a root that could not be
+    /// made is one. The caller carries on as [`Self::open_diagnostic_log`]'s does.
+    pub fn diagnose_refused_open(
+        &mut self,
+        root: &std::path::Path,
+        core_dumps_disabled: bool,
+        reason: OpenRefusal,
+    ) -> Result<(), String> {
+        self.open_diagnostic_log_under(root, core_dumps_disabled)?;
+        self.diagnose(&Event::container_refused(reason.word()));
+        Ok(())
+    }
+
+    fn open_diagnostic_log_under(
+        &mut self,
+        root: &std::path::Path,
+        core_dumps_disabled: bool,
+    ) -> Result<(), String> {
         let now = self.wall_now();
-        let root = self.root.as_deref().ok_or("no container is open")?;
         let log = Log::open_default(&root.join(sift_observe::log::DIRECTORY), now)
             .map_err(|e| e.to_string())?;
         self.diagnostics = Some(log);

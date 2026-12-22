@@ -239,5 +239,9 @@ fn an_unreadable_allowlist_refuses_the_container() {
     let refused = app
         .open_container(root)
         .expect_err("opened over an unreadable allowlist");
-    assert!(refused.contains("sender_allowlist"), "{refused}");
+    assert!(
+        refused.to_string().contains("sender_allowlist"),
+        "{refused}"
+    );
+    assert_eq!(refused.reason, container::OpenRefusal::AccountStore);
 }

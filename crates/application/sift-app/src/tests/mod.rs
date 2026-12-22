@@ -8,6 +8,7 @@ mod lending;
 mod network;
 mod push;
 mod refresh;
+mod refused_open;
 mod reindex;
 mod restart;
 

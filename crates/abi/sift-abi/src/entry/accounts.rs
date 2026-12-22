@@ -590,8 +590,14 @@ fn open_now(layer: &Layer) -> Result<(), ()> {
         app.registered_schemes = launch.registered_schemes;
         // The container, and everything the last run left in it: the accounts, sealed under
         // their own keys, with each queue rebuilt from its journal.
-        app.open_container(std::path::Path::new(&launch.root))
-            .map_err(|_| ())?;
+        let root = std::path::Path::new(&launch.root);
+        if let Err(refused) = app.open_container(root) {
+            // **The launch that most needs a diagnostic** (#232): the log needs no key, so a
+            // refusal by the credential store or a registry sealed under a lost secret is
+            // still recorded — by its class, never its text, which names paths.
+            let _ = app.diagnose_refused_open(root, launch.core_dumps_disabled, refused.reason);
+            return Err(());
+        }
         // NFR-55's log, under `<root>/Diagnostics` beside D-35's crash report, with the launch
         // and the core-dump readback the shell measured. **Never a refused launch:** a log
         // Sift cannot write is a missing diagnostic, not a missing application.

@@ -1,6 +1,7 @@
 //! Opening the installation container, and adding an account to it — by provider, by
 //! password, by OAuth, or as a capability shape in a scratch root.
 
+use crate::container::{OpenRefusal, OpenRefused};
 use crate::journal::read_intents;
 use crate::{
     App, Live, OpenAccount, Scratch, authorize, container, settings, shape_named, signin,
@@ -30,24 +31,28 @@ impl App {
     /// # Errors
     /// The container cannot be made or read, the credential store is unavailable — D-71 makes
     /// that a refusal, because the only fallback is a key in a file — or an account's files do
-    /// not authenticate, which D-73 makes a refusal rather than a repair.
+    /// not authenticate, which D-73 makes a refusal rather than a repair. The refusal says
+    /// which of those it was as an [`OpenRefusal`] — what [`Self::diagnose_refused_open`]
+    /// records — beside text that is never logged.
     ///
     /// # Panics
     /// In a debug build, on the shell's loop (#271): it reads every account's key from the
     /// credential store and opens every account's files, so a launch makes it on the layer's
     /// worker.
-    pub fn open_container(&mut self, root: &std::path::Path) -> Result<usize, String> {
+    pub fn open_container(&mut self, root: &std::path::Path) -> Result<usize, OpenRefused> {
         sift_foundation::shell_loop::assert_off("opening the container");
         let store = &self.credentials;
-        let container = container::Container::open(root, store)?;
-        let registered = container.accounts()?;
+        let container = container::Container::open_classified(root, store)?;
+        let registry = OpenRefused::at(OpenRefusal::Registry);
+        let registered = container.accounts().map_err(&registry)?;
         // FR-35's answers, read with the accounts so an unreadable table refuses the open
         // before anything is half-loaded, rather than starting with every override forgotten.
-        let overrides = container.network_overrides()?;
+        let overrides = container.network_overrides().map_err(&registry)?;
 
         for row in &registered {
             // Before the files open: D-22's retirement counts what is on disk.
-            let keys = container::account_keys(store, root, row.id)?;
+            let keys = container::account_keys(store, root, row.id)
+                .map_err(OpenRefused::at(OpenRefusal::AccountKey))?;
             let paths = AccountPaths::under(root, row.id);
             let account = Account::open_sealed_rotating(
                 &paths,
@@ -55,16 +60,17 @@ impl App {
                 &keys.current,
                 keys.retiring.as_ref(),
             )
-            .map_err(|e| e.to_string())?;
+            .map_err(|e| OpenRefused::new(OpenRefusal::AccountStore, e.to_string()))?;
 
+            let journal = OpenRefused::at(OpenRefusal::Journal);
             let mut queue = Queue::new();
-            queue.restore(read_intents(&account.journal)?);
+            queue.restore(read_intents(&account.journal).map_err(&journal)?);
             // #351: the counter starts at zero in every launch, and the journal is the only
             // record of what earlier launches drew. Left there, the first intent of a relaunch
             // takes a restored one's identifier and the journal refuses its row.
             self.next_intent = self
                 .next_intent
-                .max(crate::journal::highest_identifier(&account.journal)?);
+                .max(crate::journal::highest_identifier(&account.journal).map_err(&journal)?);
             // D-85: what was `Issued` when the last run ended went out and was never answered,
             // so it reconciles — after this run's first completed sync — rather than replaying.
             queue.recover_after_restart();
@@ -130,7 +136,8 @@ impl App {
         // FR-8's durable allowances, read back from every account's store — #219. Refused
         // rather than skipped, like the overrides above: an allowance list that read as empty
         // would hand every allowed sender's images back to blocked without saying so.
-        self.restore_sender_allowances()?;
+        self.restore_sender_allowances()
+            .map_err(OpenRefused::at(OpenRefusal::AccountStore))?;
         Ok(registered.len())
     }
 
