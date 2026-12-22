@@ -69,6 +69,10 @@ pub(crate) struct AccountRequests {
     pub(crate) done: Vec<(u64, AnswerSink, crate::repr::SiftStatus, u128)>,
     /// Whether the launch's open has been asked for. It is asked once.
     pub(crate) open_asked: bool,
+    /// Why the launch's open was last refused, and whether the registry could be set aside
+    /// then — what `sift_open_refusal` reads (#231). `None` until a refusal, and again once a
+    /// set-aside is asked for.
+    pub(crate) refused: Option<(sift_app::container::OpenRefusal, bool)>,
 }
 
 /// One piece of account work (#271).
@@ -87,6 +91,8 @@ pub(crate) enum AccountRequest {
     Forget(u128),
     /// Store a new password for an account, by label.
     SetPassword { label: String, password: String },
+    /// Set aside the registry the launch's open refused, and open again (#231).
+    SetAsideRegistry,
 }
 
 /// Names the work and nothing it carries: a callback holds a code, and a password is one.
@@ -97,6 +103,7 @@ impl core::fmt::Debug for AccountRequest {
             Self::Authorize { .. } => "Authorize",
             Self::Forget(_) => "Forget",
             Self::SetPassword { .. } => "SetPassword",
+            Self::SetAsideRegistry => "SetAsideRegistry",
         })
     }
 }

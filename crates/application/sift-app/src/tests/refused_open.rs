@@ -188,6 +188,45 @@ fn a_journal_that_cannot_be_read_is_logged_as_the_journal() {
     assert_recorded(&text, &refused, "journal");
 }
 
+/// #231's way forward: a registry under a lost secret, with no account's files beside it, is
+/// set aside, and the next open starts an empty registry beside the one set aside.
+#[test]
+fn a_registry_with_no_accounts_is_set_aside_and_the_next_open_starts_empty() {
+    let scratch = scratch("set-aside");
+    let mut first = App::new();
+    first.credentials = Credentials(std::sync::Arc::new(Keys::default()));
+    first.open_container(&scratch.0).expect("container");
+    drop(first);
+
+    let mut app = App::new();
+    app.credentials = Credentials(std::sync::Arc::new(Keys::default()));
+    let refused = app.open_container(&scratch.0).expect_err("refused");
+    assert_eq!(refused.reason, OpenRefusal::Registry);
+    assert!(container::registry_can_be_set_aside(&scratch.0));
+    let aside =
+        container::set_aside_registry(&scratch.0, std::time::SystemTime::now()).expect("set aside");
+
+    assert_eq!(app.open_container(&scratch.0).expect("opened"), 0);
+    assert!(aside.is_file(), "the registry set aside is kept");
+    assert!(scratch.0.join("installation.registry").is_file());
+}
+
+/// With an account's files beside it, the registry is the only record of them: no set-aside.
+#[test]
+fn a_registry_with_an_account_beside_it_is_not_set_aside() {
+    let scratch = scratch("kept");
+    let (_, _) = one_account(&scratch.0);
+
+    let mut app = relaunch(&std::sync::Arc::new(Keys::default()));
+    let refused = app.open_container(&scratch.0).expect_err("refused");
+    assert_eq!(refused.reason, OpenRefusal::Registry);
+    assert!(!container::registry_can_be_set_aside(&scratch.0));
+    assert_eq!(
+        container::set_aside_registry(&scratch.0, std::time::SystemTime::now()),
+        Err(container::SetAsideRefused::AccountFiles)
+    );
+}
+
 #[test]
 fn every_refusal_has_its_own_word() {
     let all = [

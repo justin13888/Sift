@@ -210,8 +210,17 @@ final class ApplicationShell: NSObject, NSApplicationDelegate, NSMenuDelegate {
         guard let handle = opening else { return }
         guard status == Ok else {
             // A refused launch, as it always was: an empty application over a container that
-            // is there would look like the person's mail had gone.
-            present(startupFailure: status)
+            // is there would look like the person's mail had gone. What refused is named, and
+            // a registry with nothing beside it to lose can be set aside from the alert (#231).
+            var refused = SiftOpenRefused(
+                reason: SiftOpenRefusal(SiftOpenRefusal_NONE), can_set_aside: 0)
+            if sift_open_refusal(UnsafeMutablePointer(handle), &refused) != Ok {
+                refused = SiftOpenRefused(
+                    reason: SiftOpenRefusal(SiftOpenRefusal_NONE), can_set_aside: 0)
+            }
+            if present(startupFailure: status, refused: refused) {
+                setAsideRegistry(handle)
+            }
             return
         }
         opening = nil
@@ -220,6 +229,24 @@ final class ApplicationShell: NSObject, NSApplicationDelegate, NSMenuDelegate {
         statusItem?.menu?.autoenablesItems = true
         for item in statusItem?.menu?.items ?? [] { item.isEnabled = true }
         finishLaunching()
+    }
+
+    /// #231: rename the registry the open refused and open again, on the layer's worker. The
+    /// answer is the open's, so it arrives where the first one did.
+    private func setAsideRegistry(_ handle: OpaquePointer) {
+        var ticket: UInt64 = 0
+        let asked = sift_request_set_aside_registry(
+            UnsafeMutablePointer(handle),
+            { _, _, status, _ in
+                // **Receive, record, return** — D-48.
+                DispatchQueue.main.async {
+                    ApplicationShell.shared.opened(status: status)
+                }
+            },
+            nil, &ticket)
+        if asked != Ok {
+            present(startupFailure: asked)
+        }
     }
 
     /// Everything a launch does once the accounts are there to read.

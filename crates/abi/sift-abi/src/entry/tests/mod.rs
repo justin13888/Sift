@@ -9,6 +9,7 @@ mod on_the_hop;
 mod reader;
 mod saved;
 mod search;
+mod set_aside;
 mod sign_in;
 mod streams;
 mod tags;
