@@ -114,9 +114,10 @@ A window object that the toolkit keeps after its close is emptied of its content
 toolkit's hold on it keeps nothing of Sift's. Two things outlive L3 and are **recorded as toolkit residue
 rather than chased**: the engine's GPU process, which the engine starts for the first web view and which
 outlived L3 in every measured launch, and that empty window object. Both are counted in the floor; neither
-is something a tier can release. The GPU process measured between about 11 and 14 MiB across five
-launches on one machine (#98) — an observation of the interim rig, not a target, and re-derived with the
-rest of the floor under Q-12.
+is something a tier can release. What either costs is a hypothesis left to Q-12 to derive with the rest of
+the floor, not a figure this section states. The empty window is recorded as **one** window: what keeps it
+after its close is not yet identified, and whether repeated close and reopen leaves one per cycle is
+unmeasured (#360). A window that accumulates is a leak, not residue.
 
 If the operating system needs more than L3 can give, it will terminate the process, and Sift MUST be
 correct across that — the store and the mutation queue are crash-consistent under NFR-16 in
