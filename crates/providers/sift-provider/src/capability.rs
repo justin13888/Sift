@@ -127,7 +127,8 @@ pub enum JunkReporting {
     /// Only a move. Sift offers a move **labelled as what it is**, and MUST NOT present a
     /// report affordance that silently does something else.
     FolderMoveOnly,
-    /// Neither is offered. FR-39: absent, not approximated.
+    /// Neither is offered. FR-39: absent, not approximated — including on an account whose
+    /// report needs a junk location it does not have, refined from its folder list (#332).
     None,
 }
 

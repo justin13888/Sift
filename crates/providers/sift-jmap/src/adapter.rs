@@ -421,7 +421,8 @@ impl<T: Transport> Jmap<T> {
             // what a person sees happen. An account with no junk mailbox has nowhere to move
             // it, and a report that left the message in the inbox would bring the row back
             // once it settled, so the intent is refused without a request, as archive is
-            // (#313).
+            // (#313). Such an account declares no junk reporting once its mailbox list has
+            // been read (#332), so this refusal is the guard for a report queued before then.
             Operation::ReportJunk => {
                 let junk = role("junk").ok_or(MutationOutcome::Refused)?;
                 for p in wire::junk_patches(true) {
