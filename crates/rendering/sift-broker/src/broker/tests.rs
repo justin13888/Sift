@@ -638,6 +638,32 @@ fn a_tracking_pixel_is_blocked_by_heuristic_even_when_no_rule_matches() {
 }
 
 #[test]
+fn after_consent_a_content_hash_loads_and_a_per_recipient_token_is_held() {
+    // FR-29's token heuristic runs after consent, so a false positive withholds an image
+    // the user allowed. A CDN's content hash names the file for everyone; a mixed-case
+    // token in the path names the recipient.
+    let origin = attested("sender.test");
+    let (mut b, t) = broker_with(
+        origin.clone(),
+        vec![
+            position("https://cdn.other.test/a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6/hero.png"),
+            position("https://open.other.test/o/a8Fk29xQ7bLm3PzR6vT1/banner.png"),
+        ],
+    );
+    b.allow_origin("", &origin);
+    let told = b
+        .withheld(t.as_str(), &authority(), &Infrastructure::default())
+        .expect("live");
+    assert_eq!(told[0], None, "a content hash was withheld after consent");
+    assert!(
+        matches!(&told[1], Some(Reason::Heuristic(f))
+            if f.iter().any(|f| f.evidence == "a8Fk29xQ7bLm3PzR6vT1")),
+        "a per-recipient token was not held after consent: {:?}",
+        told[1]
+    );
+}
+
+#[test]
 fn a_listed_tracker_is_blocked_by_the_authority() {
     let origin = attested("sender.test");
     let (mut b, t) = broker_with(origin.clone(), vec![position("https://tracker.test/p.png")]);
