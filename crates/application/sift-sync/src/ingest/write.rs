@@ -202,24 +202,24 @@ pub(super) fn upsert(
     provenance: Provenance,
     ids: &LocalIdGenerator,
 ) -> Result<Upsert, IngestError> {
-    let existing: Option<Vec<u8>> = tx
+    let existing: Option<(Vec<u8>, Option<Vec<u8>>)> = tx
         .query_row(
-            "SELECT id FROM message WHERE remote_id = ?1",
+            "SELECT id, thread_id FROM message WHERE remote_id = ?1",
             params![remote.0],
-            |r| r.get(0),
+            |r| Ok((r.get(0)?, r.get(1)?)),
         )
-        .ok();
+        .optional()?;
 
     let local = match &existing {
-        Some(bytes) => {
-            let key: [u8; 16] = bytes.as_slice().try_into().unwrap_or([0; 16]);
-            LocalId::from_bytes(key)
-        }
+        Some((bytes, _)) => threads::identity(bytes),
         None => ids.next(),
     };
+    let current = existing
+        .as_ref()
+        .and_then(|(_, thread)| thread.as_deref().map(threads::identity));
 
     if let Some(envelope) = envelope {
-        let thread = thread_for(tx, envelope, local)?;
+        let thread = threads::place(tx, envelope, local, current, ids)?;
         let digest = join::digest(envelope);
         // Normalized once, here, before anything indexes or renders it — NFR-54. The store's
         // copy and the index's copy are the same string because they come from the same
@@ -267,6 +267,7 @@ pub(super) fn upsert(
                     envelope.attachments,
                 ],
             )?;
+            threads::leave(tx, current, thread)?;
         } else {
             tx.execute(
                 "INSERT INTO message (
@@ -327,59 +328,6 @@ pub(super) fn upsert(
     } else {
         Upsert::Inserted(local)
     })
-}
-
-/// D-103: a thread has local identity, assigned at creation.
-///
-/// Where the provider offers a conversation identifier, FR-11 prefers it — so a message
-/// whose conversation is already known joins the existing thread, and the identity that
-/// survives is the one that was there. Threads never split.
-fn thread_for(
-    tx: &Transaction<'_>,
-    envelope: &Envelope,
-    fallback: LocalId,
-) -> Result<LocalId, IngestError> {
-    let Some(remote) = envelope.thread_id.as_deref() else {
-        return Ok(fallback);
-    };
-    let existing: Option<Vec<u8>> = tx
-        .query_row(
-            "SELECT id FROM thread WHERE remote_thread_id = ?1",
-            params![remote],
-            |r| r.get(0),
-        )
-        .ok();
-    if let Some(bytes) = existing {
-        let key: [u8; 16] = bytes.as_slice().try_into().unwrap_or([0; 16]);
-        let id = LocalId::from_bytes(key);
-        tx.execute(
-            "UPDATE thread SET
-                last_activity_millis = max(last_activity_millis, ?2),
-                message_count = message_count + 1
-             WHERE id = ?1",
-            params![
-                bytes,
-                i64::try_from(envelope.received_at_millis).unwrap_or(i64::MAX)
-            ],
-        )?;
-        return Ok(id);
-    }
-    let subject = envelope
-        .subject
-        .as_deref()
-        .map(|s| normalize::for_index(s).as_str().to_owned());
-    tx.execute(
-        "INSERT INTO thread (id, remote_thread_id, normalized_subject,
-                             last_activity_millis, message_count)
-         VALUES (?1, ?2, ?3, ?4, 1)",
-        params![
-            fallback.to_bytes().to_vec(),
-            remote,
-            subject,
-            i64::try_from(envelope.received_at_millis).unwrap_or(i64::MAX)
-        ],
-    )?;
-    Ok(fallback)
 }
 
 /// FR-28: the verdict the account's server reported, stored on the message at ingest.

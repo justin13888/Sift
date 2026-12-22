@@ -33,6 +33,7 @@ mod folders;
 mod moves;
 mod page;
 mod presence;
+mod threads;
 mod write;
 
 pub use folders::*;
