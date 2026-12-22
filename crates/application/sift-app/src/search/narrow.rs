@@ -14,10 +14,26 @@ use rusqlite::Connection;
 use sift_foundation::identity::LocalId;
 
 /// A source naming more messages than this is too common to be worth listing: the plain walk
-/// meets its rows early. Where the two cost the same depends on the mailbox; this is where
-/// they met at the scale corpus's largest account on the development machine, not the
-/// reference environment (#69) — a hypothesis like every other figure.
-const SELECTIVE: usize = 20_000;
+/// meets its rows early. Listing costs sealed blocks in proportion to the source, about one per
+/// hundred messages; asking costs about two per member the walk passes, which a common source
+/// keeps few. Counted in blocks at the full scale corpus (#355), listing read fewer for every
+/// source up to 57,000 messages and more for one of 68,000; for a source half its account's
+/// mail, the two met near this figure. A count on the development machine, not the reference
+/// environment (#69) — a hypothesis like every other figure.
+///
+/// Only folder sources were counted. The unread listing is held to the same figure because it
+/// reads only its partial index, where a folder's listing also reads each location row, and
+/// asking it reads each passed message's own row, where asking a folder reads two index
+/// entries: its crossover lies no earlier, so this figure never lists it where asking was
+/// cheaper.
+///
+/// What a keystroke holds while it narrows grows with this figure: a listing of up to
+/// `SELECTIVE + 1` identities is a table of 131,072 buckets of 17 bytes, about 2.2 MB, and
+/// [`narrowed`] holds the set so far beside the listing being read, which while it grows
+/// past 57,344 entries also holds its previous table of 1.1 MB — about 5.6 MB at the peak,
+/// freed when the keystroke returns. It is not a cache, so no budget of L- or NFR- rows
+/// counts it.
+const SELECTIVE: usize = 60_000;
 
 /// Messages, by their identity's bytes.
 pub(super) type Ids = HashSet<[u8; 16]>;
@@ -58,9 +74,14 @@ pub(super) fn narrowed(
         if *source == Source::Unread {
             listed.extend(pending.iter().map(|id| id.to_bytes()));
         }
+        // Narrowed in place, so a keystroke holds two listings at most and never a third set
+        // for their intersection — see [`SELECTIVE`].
         set = Some(match set {
             None => listed,
-            Some(so_far) => so_far.intersection(&listed).copied().collect(),
+            Some(mut so_far) => {
+                so_far.retain(|id| listed.contains(id));
+                so_far
+            }
         });
     }
     Ok(Narrowed { set, applied })
