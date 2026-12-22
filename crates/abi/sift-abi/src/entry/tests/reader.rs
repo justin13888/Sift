@@ -407,10 +407,14 @@ fn the_increased_contrast_preference_reaches_the_repair_across_the_boundary() {
     let app = start(run_inline, ignored_root());
     let message = ordinary_message(app);
 
-    let light = text(open_as(app, message, 0, 0).html);
-    let light_raised = text(open_as(app, message, 0, 1).html);
-    let ordinary = text(open_as(app, message, 1, 0).html);
-    let raised = text(open_as(app, message, 1, 1).html);
+    // Each render is a new document, so its image addresses carry its own token (#279):
+    // compared with the token taken out, so only what the transform wrote can differ.
+    let body =
+        |document: SiftDocument<'static>| text(document.html).replace(&text(document.token), "");
+    let light = body(open_as(app, message, 0, 0));
+    let light_raised = body(open_as(app, message, 0, 1));
+    let ordinary = body(open_as(app, message, 1, 0));
+    let raised = body(open_as(app, message, 1, 1));
 
     assert_eq!(
         light, light_raised,

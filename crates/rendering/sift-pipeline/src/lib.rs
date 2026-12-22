@@ -34,6 +34,7 @@
 //! user already meets on malformed mail. Nothing here truncates — `docs/limits.md` gives the
 //! reason, and it is the reason I8 exists.
 
+mod bind;
 mod canvas;
 
 pub use canvas::Canvas;
@@ -91,7 +92,7 @@ impl core::fmt::Display for Failure {
 /// What the reader is given.
 #[derive(Debug, Clone)]
 pub struct Rendered {
-    /// The document, with every fetching position rewritten to the internal scheme.
+    /// The document, with every fetching position an internal-scheme address under `token`.
     pub html: String,
     /// D-90: minted **per document** and revoked at navigation — earlier and more often than
     /// teardown. Reuse of the view is safe only because script, storage and network are all
@@ -221,7 +222,7 @@ pub fn render(selected: &Selected, context: &mut Context<'_>) -> Result<Rendered
         .collect();
     stages.push("filter");
 
-    // ---- 5. Bind. D-90: the token is minted per *document*.
+    // ---- 5. Bind. D-90: the token is minted per *document*, and every address put under it.
     let positions: Vec<Position> = sanitized
         .positions
         .iter()
@@ -241,6 +242,7 @@ pub fn render(selected: &Selected, context: &mut Context<'_>) -> Result<Rendered
     let token = context
         .broker
         .open_document(context.origin.clone(), positions);
+    let bound = bind::bind(&sanitized.html, &token, sanitized.positions.len());
     stages.push("bind");
 
     // ---- 6. Transform. Last, so it cannot reintroduce what earlier stages removed, and
@@ -256,7 +258,7 @@ pub fn render(selected: &Selected, context: &mut Context<'_>) -> Result<Rendered
     // elements: an author-origin declaration Sift added would be indistinguishable from one
     // the sender wrote, and FR-33 could not then show what the transform did.
     let mut html = canvas.stylesheet();
-    html.push_str(&sanitized.html);
+    html.push_str(&bound);
     if !overrides.is_empty() {
         html.push_str(&overrides);
     }

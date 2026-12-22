@@ -45,8 +45,10 @@ fn a_cached_body_opens_without_a_lend() {
     let Ok(Answer::Document(opened)) = &answered[0].result else {
         panic!("the cached body did not open: {:?}", answered[0].result);
     };
+    // Each document's addresses carry its own token (#279), so the two compare without it.
     assert_eq!(
-        opened.html, first.html,
+        opened.html.replace(&opened.token, ""),
+        first.html.replace(&first.token, ""),
         "the cache rendered a different body"
     );
     assert_eq!(app.body_cache_report().hits, hits + 1);

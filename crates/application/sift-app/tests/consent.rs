@@ -117,6 +117,109 @@ fn with_a_window_open_loading_once_actually_fetches() {
     assert!(loaded > 0, "consent was given and nothing loaded");
 }
 
+/// Every internal-scheme address in the document a shell is handed, in document order.
+fn addresses_in(html: &str) -> Vec<String> {
+    let start = format!("\"{}:", sift_foundation::identifiers::INTERNAL_SCHEME);
+    html.match_indices(&start)
+        .filter_map(|(at, _)| html[at + 1..].split('"').next().map(str::to_owned))
+        .collect()
+}
+
+/// An image host that answers every address with one small PNG.
+struct OneImage(Vec<u8>);
+
+struct Served(std::io::Cursor<Vec<u8>>);
+
+impl sift_broker::stream::Source for Served {
+    fn read(&mut self, buf: &mut [u8]) -> Result<usize, sift_broker::broker::Unavailable> {
+        Ok(std::io::Read::read(&mut self.0, buf).unwrap_or(0))
+    }
+}
+
+impl sift_broker::stream::Fetch for OneImage {
+    type Source = Served;
+
+    fn open(&mut self, _url: &str) -> Result<Served, sift_broker::broker::Unavailable> {
+        Ok(Served(std::io::Cursor::new(self.0.clone())))
+    }
+}
+
+fn a_png() -> Vec<u8> {
+    let mut b = b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR".to_vec();
+    b.extend_from_slice(&600u32.to_be_bytes());
+    b.extend_from_slice(&120u32.to_be_bytes());
+    b.extend_from_slice(&[8, 6, 0, 0, 0]);
+    b.extend_from_slice(b"the rest of the image");
+    b
+}
+
+/// Issue #279: the shell asks for the addresses **written in the document it was handed**, and
+/// stage 5 never put those under the document's token — so every request named no position,
+/// and no image loaded however the reader allowed it. The tests above all built the address
+/// from the token themselves, which is why they passed. This one reads the addresses out of
+/// the HTML, and follows them to the bytes: allow, re-render, and the image served.
+#[test]
+fn after_allowing_the_addresses_in_the_document_serve_the_image_bytes() {
+    use sift_broker::broker::{Answer, Reason};
+
+    let mut app = App::new();
+    app.set_window_present(true);
+    let id = a_message_with_remote_content(&mut app);
+
+    let before = app.open_document(id, false, false).expect("opened");
+    let written = addresses_in(&before.html);
+    assert_eq!(written.len(), before.fetching_positions, "{}", before.html);
+    for address in &written {
+        // Refused for the consent, not unknown: the address names a position of this document.
+        assert_eq!(
+            app.resolve_resource(address, None),
+            Answer::Blocked(Reason::NotAllowedBySender),
+            "{address}"
+        );
+    }
+
+    app.allow_remote_content_once(id);
+    let after = app.open_document(id, false, false).expect("re-opened");
+    let written = addresses_in(&after.html);
+    assert_eq!(written.len(), after.fetching_positions, "{}", after.html);
+    assert!(
+        written.iter().all(|a| a.contains(after.token.as_str())),
+        "an address in the document is not under its token: {written:?}"
+    );
+
+    let image = a_png();
+    let mut served = 0;
+    for address in &written {
+        let Ok(grant) = app.grant_resource(address) else {
+            continue;
+        };
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let mut stream = sift_broker::stream::open(grant, &mut OneImage(image.clone()), deadline)
+            .expect("an allowed image is served");
+        assert_eq!(stream.format().mime(), "image/png");
+        let mut bytes = Vec::new();
+        let mut buf = [0u8; 7];
+        loop {
+            let n = stream.read(&mut buf).expect("read");
+            if n == 0 {
+                break;
+            }
+            bytes.extend_from_slice(&buf[..n]);
+        }
+        assert_eq!(bytes, image, "{address}");
+        served += 1;
+    }
+    assert_eq!(
+        served,
+        after.fetching_positions - after.blocked,
+        "what the reader is told loads is not what the document's addresses were served"
+    );
+    assert!(
+        served > 0,
+        "consent was given and no address served an image"
+    );
+}
+
 /// Issue #345: FR-29's heuristics read an image's declared size and style, and stage 5 bound
 /// every position with them empty — so once a sender was allowed, a 1×1 or `display:none`
 /// image loaded unless a filter rule named its host. The fixture's banner is the falsifier: a
