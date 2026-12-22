@@ -11,6 +11,26 @@ import CSift
 /// A control drawn *inside* the body would be one a sender could counterfeit — which is why
 /// the resource broker requires every affordance be native, and why "12 images not loaded" is
 /// a label in this file rather than markup in that one.
+/// The context a reader's body, source and verdict requests hand the layer (#98).
+///
+/// **The layer holds it, and it holds the reader weakly.** A request is answered exactly once,
+/// but not necessarily soon: a verdict or a body queued behind an account waits for whatever
+/// has that account. Retaining the reader itself for that wait made the layer an owner of the
+/// whole window — the reader holds the body view, the body view's web view keeps its window,
+/// and the window keeps every pane — so L3 closed the window and its WebKit content process
+/// lived on until some later answer let go. A window that closes is gone when it closes; an
+/// answer that arrives for a reader nobody holds is dropped, and a document in it closed.
+final class ReaderRelay {
+    weak var reader: ReaderViewController?
+    /// The layer the last request went to, so a document answered after the reader went can
+    /// still be closed.
+    var app: OpaquePointer?
+
+    init(_ reader: ReaderViewController) {
+        self.reader = reader
+    }
+}
+
 final class ReaderViewController: NSViewController {
     private let sender = NSTextField(labelWithString: "")
     private let subject = NSTextField(labelWithString: "")
@@ -42,6 +62,11 @@ final class ReaderViewController: NSViewController {
     /// the document can be revoked between the render and the click. A dangling read is not a
     /// risk worth taking to save four strings.
     var links: [Link] = []
+
+    /// What the layer holds while one of this reader's requests is out (#98). One per reader,
+    /// so the layer's supersession — keyed on the context — still sees every request from
+    /// this reader as one asker.
+    lazy var relay = ReaderRelay(self)
 
     /// One navigation target, as FR-30 requires it be shown.
     struct Link {
