@@ -31,6 +31,7 @@ use std::path::{Path, PathBuf};
 mod keys;
 mod refusal;
 mod saved;
+mod set_aside;
 
 use keys::installation_secret;
 pub use keys::{
@@ -38,6 +39,8 @@ pub use keys::{
 };
 pub use refusal::{OpenRefusal, OpenRefused};
 pub use saved::Saved;
+use set_aside::REGISTRY;
+pub use set_aside::{SetAsideRefused, registry_can_be_set_aside, set_aside_registry};
 
 /// The identity the installation's own secrets are filed under.
 ///
@@ -104,7 +107,7 @@ impl Container {
             .map_err(|e| OpenRefused::new(OpenRefusal::Root, format!("{}: {e}", root.display())))?;
         let owner = installation_secret(credentials)
             .map_err(OpenRefused::at(OpenRefusal::CredentialStore))?;
-        let path = root.join("installation.registry");
+        let path = root.join(REGISTRY);
         Self::open_registry_under(&path, owner)
             .map(|registry| Self {
                 root: root.to_path_buf(),
@@ -641,7 +644,7 @@ impl Container {
             let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
                 continue;
             };
-            if name.starts_with("installation.registry") {
+            if name.starts_with(REGISTRY) {
                 continue;
             }
             let stem = name.split('.').next().unwrap_or(name);
