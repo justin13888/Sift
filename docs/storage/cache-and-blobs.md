@@ -520,12 +520,20 @@ database and [D-53](../mail/sync-engine.md) makes the budget the bound on *that 
 one account's history does not compete with another's. What counts is the space the account's database
 actually occupies, less the bodies NFR-14 already bounds — a per-message estimate would drift from the disk
 it claims to describe. The backfill stops writing at the budget rather than writing and then evicting: a
-newest-first walk that has reached it can only find mail older than everything held, which is exactly what
-eviction would take first. Everything else that adds mail — a delivery, a recovery, a server-search hit
-taken in — is evicted oldest-first, in a batch after the account's sync, under D-102's exceptions and its
-low-water mark. The budget has a floor, [L-20](../limits.md)'s eighth: eviction runs down to whatever is
-configured and an evicted message comes back only by being searched for, so a mistaken small value is
-refused rather than allowed to empty an account's local history.
+folder's newest-first walk that has reached it can only find mail older than everything that walk has
+written, which is what eviction would take first of it. The stop is the folder's, so a folder whose first
+walk begins with the account already at its budget — one watched after the rest were synced — holds none of
+its history, even mail newer than the oldest held elsewhere: what arrives in it afterwards is held as ever,
+and its history is a server search away. Stopping instead at a received-time horizon across the account
+would need every listed message's envelope fetched to learn its time, which is the request the stop exists
+to save. Everything else that adds mail — a delivery, a recovery, a server-search hit taken in — is
+evicted oldest-first, in a batch after the account's sync and after a server search's ingest, under
+D-102's exceptions and its low-water mark; the hits a search is about to show are spared with them. While
+[D-81](search.md)'s rebuild holds the index twice, neither the stop nor the pass acts: the second copy is
+gone when the rebuild swaps it in, and history evicted to make room for it would never be walked again.
+The budget has a floor, [L-20](../limits.md)'s eighth: eviction runs down to whatever is configured and an
+evicted message comes back only by being searched for, so a mistaken small value is refused rather than
+allowed to empty an account's local history.
 
 **What this costs the user is legibility, and it is owed to them.** An account whose oldest envelopes have
 been evicted is no longer complete, and local search over it no longer covers everything the provider

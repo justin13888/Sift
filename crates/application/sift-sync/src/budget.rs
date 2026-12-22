@@ -13,6 +13,13 @@
 //! million rows and their indexed text is a read of the whole store, and this is asked on
 //! every backfill page.
 //!
+//! **Not acted on while D-81's rebuild is under way.** The rebuild fills a second index beside
+//! the live one, so for its duration the pages count the index twice; the second copy goes the
+//! moment it is swapped in. Evicting held history, or latching a backfill, to make room for it
+//! would trade mail that is never walked again for space that is about to come back, so
+//! neither the pass nor the latch acts until the rebuild is done. Its pages cannot be told
+//! apart from the live index's without walking every page of the file.
+//!
 //! # Where the budget binds
 //!
 //! **D-53's backfill stops at it.** A backfill walks newest-first, so once the store is at its
@@ -92,7 +99,9 @@ pub fn backfill_bound(
         }
         _ => {}
     }
-    if envelope_bytes(store)? < budget {
+    // Not while D-81's rebuild holds the index twice: the latch is never undone, so a walk
+    // stopped by the transient second copy would never hold that history (module docs).
+    if sift_store::text::rebuilding(store)? || envelope_bytes(store)? < budget {
         return Ok(false);
     }
     let at = cursor.map(|c| c.0.clone()).unwrap_or_default();
@@ -138,6 +147,9 @@ pub fn evict_oldest(
     budget: u64,
     spared: &BTreeSet<LocalId>,
 ) -> Result<Evicted, IngestError> {
+    if sift_store::text::rebuilding(store)? {
+        return Ok(Evicted::default());
+    }
     let live = envelope_bytes(store)?;
     // Counted only once over: a count is a walk of the table, and this runs after every sync.
     if live <= budget {

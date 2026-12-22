@@ -232,3 +232,54 @@ fn eviction_takes_the_oldest_with_their_index_entries_and_spares_a_queued_one() 
         left + 1
     );
 }
+
+#[test]
+fn while_the_index_is_rebuilt_nothing_is_evicted_or_latched_for_its_second_copy() {
+    let s = Scratch::new("budget-rebuild");
+    let mut account = s.open();
+    // More than one rebuild step, so the rebuild is left under way after its first.
+    let n = sift_store::text::REBUILD_STEP + 10;
+    let (changes, envelopes) = mail("m", n, 1_000);
+    let adapter =
+        Scripted::new(vec![inbox()]).answering(vec![page(changes, "c1", false)], envelopes);
+    run::discover_folders(&adapter, &account).unwrap();
+    run::sync_account(&adapter, &mut account, &ids(), 50).unwrap();
+    let before = budget::envelope_bytes(&account.store).unwrap();
+
+    // D-81's rebuild, one step in: the second index holds a step's worth beside the live one.
+    account
+        .store
+        .execute("UPDATE text_index SET tokenizer_version = 0", [])
+        .unwrap();
+    assert!(matches!(
+        sift_store::text::rebuild_step(&account.store).unwrap(),
+        sift_store::text::Rebuild::Stepped { .. }
+    ));
+    assert!(sift_store::text::rebuilding(&account.store).unwrap());
+    let doubled = budget::envelope_bytes(&account.store).unwrap();
+    assert!(doubled > before, "the second index was not measured");
+
+    // A budget the live store fits and the doubled one does not: nothing is evicted for it,
+    // and a first walk is not latched by it.
+    let limit = (before + doubled) / 2;
+    let evicted = budget::evict_oldest(&mut account.store, limit, &BTreeSet::new()).unwrap();
+    assert_eq!(evicted, budget::Evicted::default());
+    assert_eq!(count(&account, "SELECT count(*) FROM message") as usize, n);
+    let fresh: i64 = 99;
+    account
+        .store
+        .execute(
+            "INSERT INTO folder (id, remote_id, display_name) VALUES (?1, 'fresh', 'Fresh')",
+            [fresh],
+        )
+        .unwrap();
+    assert!(!budget::backfill_bound(&account.store, fresh, None, 1).unwrap());
+
+    // Swapped in, the second copy is gone and the budget binds again as it always did.
+    while let sift_store::text::Rebuild::Stepped { .. } =
+        sift_store::text::rebuild_step(&account.store).unwrap()
+    {}
+    assert!(budget::backfill_bound(&account.store, fresh, None, 1).unwrap());
+    let evicted = budget::evict_oldest(&mut account.store, before / 2, &BTreeSet::new()).unwrap();
+    assert!(evicted.messages > 0, "{evicted:?}");
+}
