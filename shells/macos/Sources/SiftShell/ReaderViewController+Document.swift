@@ -226,9 +226,11 @@ extension ReaderViewController {
         failure.stringValue =
             "The mail server asked Sift to wait. Trying again in \(Int(seconds.rounded(.up))) s\u{2026}"
         announce(failure.stringValue, from: failure)
+        // A body closed in the meantime (#359) stays closed: only its reopen asks again.
         DispatchQueue.main.asyncAfter(deadline: .now() + seconds) { [weak self] in
             guard let self, let showing = self.showing, showing.id.same(as: row.id),
-                self.openToken == nil, self.pendingTicket == nil, self.openApp == app
+                self.openToken == nil, self.pendingTicket == nil, self.openApp == app,
+                self.closedBody == nil
             else { return }
             self.requestDocument(showing, app: app, contrast: ReaderViewController.increasedContrast)
         }
