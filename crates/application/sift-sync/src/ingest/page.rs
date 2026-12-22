@@ -32,6 +32,9 @@ pub struct PageReport {
     /// Arrivals the scope proposed candidates for and the join refused — D-44's near misses,
     /// recorded for the FR-33 debug view rather than passed over silently.
     pub near_misses: Vec<NearMiss>,
+    /// Messages D-53's backfill listed and did not fetch, because NFR-52's budget had bound
+    /// the walk ([`crate::budget`]) — the mail local search no longer covers, counted.
+    pub passed_over: usize,
 }
 
 /// An arrival D-44 could have joined and did not, because the candidates the scope proposed
@@ -69,6 +72,7 @@ impl PageReport {
         self.arrivals.extend_from_slice(&other.arrivals);
         self.rejoined += other.rejoined;
         self.near_misses.extend_from_slice(&other.near_misses);
+        self.passed_over += other.passed_over;
     }
 
     fn arrived(&mut self, arrival: Arrival) {
@@ -206,13 +210,22 @@ pub fn apply_page_within(
 
     // The cursor, in the same transaction as the change it describes. This is the line the
     // module exists for.
+    //
+    // A recovery stays `Recovering` until it walks to the end, rather than reading as a first
+    // backfill from its second page: NFR-52's latch tells the two apart (`crate::budget`).
+    // The end of the walk clears that latch, so a later walk starts unbound.
     tx.execute(
         "INSERT INTO folder_sync_state (folder_id, state, cursor, last_success_millis)
          VALUES (?1, ?2, ?3, ?4)
          ON CONFLICT(folder_id) DO UPDATE SET
-            state = excluded.state,
+            state = CASE
+                WHEN folder_sync_state.state = 'Recovering' AND excluded.state = 'Backfilling'
+                THEN 'Recovering' ELSE excluded.state END,
             cursor = excluded.cursor,
-            last_success_millis = excluded.last_success_millis",
+            last_success_millis = excluded.last_success_millis,
+            backfill_position = CASE
+                WHEN excluded.state = 'Live' THEN NULL
+                ELSE folder_sync_state.backfill_position END",
         params![
             folder,
             if page.more { "Backfilling" } else { "Live" },

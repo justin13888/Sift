@@ -25,6 +25,7 @@ pub mod body_cache;
 pub mod container;
 pub mod diagnostics;
 pub mod document;
+pub mod envelopes;
 pub mod folder;
 mod prefetch;
 mod released;
@@ -342,6 +343,10 @@ pub struct App {
     /// never a reason to stop, so every call site records into this and ignores the answer.
     /// Before `scratch`, so a scratch root's log closes before its directory is removed.
     diagnostics: Option<sift_observe::log::Log>,
+    /// NFR-52's budget as a test sets it, past L-20's floor — which the setting cannot go
+    /// under, and which no replayed corpus reaches (#290).
+    #[cfg(test)]
+    envelope_budget_for_test: Option<u64>,
     /// The temporary root this `App` made for itself, where it made one — #137.
     ///
     /// **Last, deliberately.** Fields drop in declaration order, so every store above that
@@ -472,6 +477,8 @@ impl App {
             observed: None,
             overrides: sift_net::tier::Overrides::default(),
             diagnostics: None,
+            #[cfg(test)]
+            envelope_budget_for_test: None,
             scratch: None,
         }
     }

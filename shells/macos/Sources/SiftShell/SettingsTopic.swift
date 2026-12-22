@@ -42,7 +42,7 @@ enum SettingsTopic: Int, CaseIterable {
     /// wrong tab.
     static func of(_ key: String) -> SettingsTopic {
         switch key {
-        case "cache.budget-bytes", "cache.budget-days", "index.envelope-budget",
+        case "cache.budget-bytes", "cache.budget-days", "index.envelope-budget-bytes",
             "notify.quiet-mode", "notify.new-mail-in-inbox",
             "debug.message-view", "debug.runtime-panel":
             return .general
@@ -68,7 +68,7 @@ enum SettingsTopic: Int, CaseIterable {
         switch key {
         case "cache.budget-bytes": return "Disk space for downloaded mail, in bytes"
         case "cache.budget-days": return "Keep downloaded mail for, in days"
-        case "index.envelope-budget": return "Message summaries to keep"
+        case "index.envelope-budget-bytes": return "Disk space for message summaries and search, in bytes"
         case "network.single-fetch-ceiling-bytes": return "Ask before downloading more than, in bytes"
         case "blocking.standard-lists": return "Use the standard blocking lists"
         case "blocking.email-list": return "Use the bundled mail blocking list"

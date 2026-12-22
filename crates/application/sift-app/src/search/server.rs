@@ -106,6 +106,7 @@ impl App {
 
         let mut notes = Vec::new();
         let mut failed = 0;
+        let mut asked = Vec::new();
         let mut coverage = Coverage {
             bodies: true,
             attachments: true,
@@ -142,6 +143,7 @@ impl App {
                     continue;
                 }
             };
+            asked.push(id);
             coverage.attachments &= presence_known(at_ingest, Some(evaluates_attachments));
             // A term that reaches bodies and was not sent — an operator this build does not
             // know, or a phrase this server cannot quote — was matched only against what the
@@ -188,6 +190,17 @@ impl App {
         let mut report = lock
             .with(|app| app.assemble(&query, candidates, &owner, limit))
             .ok_or(UNREACHABLE)??;
+        // NFR-52 after a write (D-102, #290): what the asked servers' hits took in may have
+        // carried an account past its budget. Once the results are chosen, so that none of
+        // them — the server's hits, by their nature the oldest mail and the first a pass would
+        // take, or the local ones beside them — is evicted from under the list showing it.
+        let shown: Vec<LocalId> = report.hits.iter().map(|h| h.row.id).collect();
+        lock.with(|app| {
+            for id in &asked {
+                app.tend_envelopes_sparing(*id, &shown);
+            }
+        })
+        .ok_or(UNREACHABLE)?;
         report.caveats = caveats(&query, coverage);
         report.caveats.extend(notes);
         report.delegable_accounts = 0;

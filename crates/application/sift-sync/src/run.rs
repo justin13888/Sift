@@ -20,7 +20,9 @@
 
 use crate::ingest::{self, IngestError, MoveWindow, PageReport};
 use sift_foundation::identity::LocalIdGenerator;
-use sift_provider::adapter::{Adapter, Change, Failure, Reason, RemoteFolderId, RemoteMessageId};
+use sift_provider::adapter::{
+    Adapter, Change, Failure, Provenance, Reason, RemoteFolderId, RemoteMessageId,
+};
 use sift_store::account::Account;
 
 /// How the driver reaches the account's store — D-122.
@@ -31,6 +33,13 @@ use sift_store::account::Account;
 pub trait Hold {
     /// Run `step` against the account, or answer `None` where the account no longer exists.
     fn with<R>(&mut self, step: impl FnOnce(&mut Account, &LocalIdGenerator) -> R) -> Option<R>;
+
+    /// NFR-52's budget for this account's envelopes and their index, in bytes — the sole bound
+    /// on D-53's backfill ([`crate::budget`]). `None` is no bound: what a caller with no
+    /// settings to read has.
+    fn envelope_budget(&self) -> Option<u64> {
+        None
+    }
 }
 
 /// An account the caller holds outright, for the whole walk.
@@ -193,8 +202,18 @@ fn one_page<A: Adapter + ?Sized, H: Hold + ?Sized>(
 where
     A::Error: core::fmt::Display,
 {
-    let cursor = held(hold, |account, _| ingest::cursor_of(&account.store, folder))?;
-    let page = match adapter.delta(remote, cursor.as_ref()) {
+    let budget = hold.envelope_budget();
+    let (cursor, bound) = held(hold, |account, _| {
+        let cursor = ingest::cursor_of(&account.store, folder)?;
+        let bound = match budget {
+            Some(budget) => {
+                crate::budget::backfill_bound(&account.store, folder, cursor.as_ref(), budget)?
+            }
+            None => false,
+        };
+        Ok((cursor, bound))
+    })?;
+    let mut page = match adapter.delta(remote, cursor.as_ref()) {
         Ok(page) => page,
         Err(e) => {
             let error = provider(adapter, e);
@@ -239,9 +258,26 @@ where
     }
     wanted.sort();
     wanted.dedup();
-    let present_unknown = held(hold, |account, _| {
+    let mut present_unknown = held(hold, |account, _| {
         ingest::unknown_to_us(&account.store, &wanted)
     })?;
+    // NFR-52 has bound this folder's backfill: what the walk discovers and does not already
+    // hold is older than everything held, so its envelope is not asked for and no row is
+    // written for it. A delivery is never passed over, nor is anything already held.
+    let mut passed_over = 0;
+    if bound {
+        let before = page.changes.len();
+        page.changes.retain(|c| {
+            !matches!(c, Change::Present { id, provenance: Provenance::Discovered }
+                if present_unknown.contains(id))
+        });
+        passed_over = before - page.changes.len();
+        present_unknown.retain(|id| {
+            page.changes
+                .iter()
+                .any(|c| matches!(c, Change::Present { id: p, .. } if p == id))
+        });
+    }
     let flags_changed: Vec<RemoteMessageId> = page
         .changes
         .iter()
@@ -267,9 +303,10 @@ where
         );
     }
 
-    let report = held(hold, |account, ids| {
+    let mut report = held(hold, |account, ids| {
         ingest::apply_page_within(&mut account.store, folder, &page, &envelopes, ids, window)
     })?;
+    report.passed_over = passed_over;
     Ok(Turn::Applied {
         report,
         more: page.more,
@@ -409,7 +446,11 @@ pub fn clear_cursor(account: &Account, folder: i64) -> Result<(), RunError> {
     account
         .store
         .execute(
-            "UPDATE folder_sync_state SET cursor = NULL, state = 'Recovering' WHERE folder_id = ?1",
+            // A recovery is never held to NFR-52's latch: it finds what arrived while the
+            // cursor was dead, and marks all of it discovered.
+            "UPDATE folder_sync_state SET cursor = NULL, state = 'Recovering',
+                 backfill_position = NULL
+             WHERE folder_id = ?1",
             rusqlite::params![folder],
         )
         .map_err(|e| RunError::Store(IngestError::Store(e)))?;

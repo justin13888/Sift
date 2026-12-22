@@ -487,3 +487,24 @@ fn every_term_but_an_unknown_operator_is_offered_to_a_provider() {
     }
     assert!(delegated(&Query::parse("ticket:12345").terms[0]).is_none());
 }
+
+#[test]
+fn a_server_search_over_the_budget_runs_the_pass_and_spares_its_own_hits() {
+    // NFR-52 after a write (D-102, #290): what a search takes in is held to the budget at
+    // once, not at the next sync — and the hits it is about to show are not what it evicts.
+    let mut app = synced();
+    let before = held(&mut app);
+    app.envelope_budget_for_test = Some(1);
+
+    let report = app.search_with_server("quokka", None, 20).unwrap();
+    let hits: Vec<LocalId> = report.hits.iter().map(|h| h.row.id).collect();
+    assert!(
+        hits.iter().any(|id| remote_of(&mut app, *id) == "m5"),
+        "the archived message was not a result"
+    );
+    let evicted = app.envelope_report("mail").unwrap().evictions;
+    assert!(evicted > 0, "the search's ingest ran no pass");
+    // Everything held went but the hits, each of which is still a row to open.
+    assert_eq!(held(&mut app), i64::try_from(hits.len()).unwrap());
+    assert!(evicted >= before.unsigned_abs() - hits.len() as u64);
+}

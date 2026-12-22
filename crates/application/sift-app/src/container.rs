@@ -438,10 +438,11 @@ impl Container {
                 "`{key}` is security state and is not set through settings"
             ));
         }
-        setting
+        let parsed = setting
             .default
             .parse_like(value)
             .ok_or_else(|| format!("`{value}` is not a value `{key}` can hold"))?;
+        crate::settings::admit(key, &parsed)?;
         self.registry
             .execute(
                 "INSERT INTO setting (key, value) VALUES (?1, ?2)
@@ -496,10 +497,11 @@ impl Container {
                 "`{key}` is security state and is not set through settings"
             ));
         }
-        setting
+        let parsed = setting
             .default
             .parse_like(value)
             .ok_or_else(|| format!("`{value}` is not a value `{key}` can hold"))?;
+        crate::settings::admit(key, &parsed)?;
         self.registry
             .execute(
                 "INSERT INTO account_setting (account, key, value) VALUES (?1, ?2, ?3)

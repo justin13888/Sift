@@ -110,7 +110,14 @@ pub static SETTINGS: &[Setting] = &[
         "NFR-14",
     ),
     installation("cache.budget-days", Value::Number(90), "NFR-14"),
-    installation("index.envelope-budget", Value::Number(50_000), "NFR-52"),
+    // L-20, in bytes, over the account database's envelopes and their index entries. Keyed
+    // apart from the count it replaced, so a value someone stored as a count is never read as
+    // a byte budget — 50,000 bytes would evict nearly everything.
+    installation(
+        ENVELOPE_BUDGET,
+        Value::Number(sift_foundation::limits::L20_ENVELOPE_INDEX_BUDGET as i64),
+        "NFR-52",
+    ),
     installation(
         "network.single-fetch-ceiling-bytes",
         Value::Number(25 * 1024 * 1024),
@@ -167,6 +174,34 @@ pub static SETTINGS: &[Setting] = &[
 #[must_use]
 pub fn by_key(key: &str) -> Option<&'static Setting> {
     SETTINGS.iter().find(|s| s.key == key)
+}
+
+/// The key NFR-52's envelope-and-index budget is stored under, in bytes.
+pub const ENVELOPE_BUDGET: &str = "index.envelope-budget-bytes";
+
+/// Refuse a value a setting's type can hold and its meaning cannot.
+///
+/// One today: NFR-52's budget under L-20's floor
+/// ([`sift_foundation::limits::L20_ENVELOPE_INDEX_BUDGET_FLOOR`]), because eviction runs down to
+/// whatever is set and a mistaken small value would empty every account's local history at its
+/// next sync, which raising it again does not undo.
+///
+/// # Errors
+/// The value is out of the setting's range, said in words a settings surface can show.
+pub fn admit(key: &str, value: &Value) -> Result<(), String> {
+    let floor = sift_foundation::limits::L20_ENVELOPE_INDEX_BUDGET_FLOOR;
+    match value {
+        Value::Number(n)
+            if key == ENVELOPE_BUDGET && u64::try_from(*n).is_ok_and(|n| n >= floor) =>
+        {
+            Ok(())
+        }
+        Value::Number(_) if key == ENVELOPE_BUDGET => Err(format!(
+            "the envelope budget cannot be under {} MB: a smaller one would evict most local mail",
+            floor / (1024 * 1024)
+        )),
+        _ => Ok(()),
+    }
 }
 
 /// The key FR-23's per-folder rules are stored under.
@@ -332,6 +367,46 @@ mod tests {
             by_key("network.data-cap-bytes").map(|s| s.default.clone()),
             Some(Value::Number(0)),
             "a cap nobody set that stops mail arriving is worse than no cap"
+        );
+    }
+
+    /// NFR-52's budget is one setting, in bytes, defaulting to L-20 — and the count it once
+    /// was is no longer a key anything reads (#290).
+    #[test]
+    fn the_envelope_budget_is_l20_in_bytes() {
+        let budget = by_key(ENVELOPE_BUDGET).expect("the budget is a setting");
+        assert_eq!(budget.scope, Scope::Installation);
+        assert_eq!(
+            budget.default,
+            Value::Number(
+                i64::try_from(sift_foundation::limits::L20_ENVELOPE_INDEX_BUDGET).expect("fits")
+            )
+        );
+        assert!(by_key("index.envelope-budget").is_none());
+        assert_eq!(
+            SETTINGS.iter().filter(|s| s.owner == "NFR-52").count(),
+            1,
+            "one setting bounds envelopes and their index"
+        );
+    }
+
+    /// A budget that would empty local history by mistake is refused; L-20's floor and
+    /// anything above it is not (#290).
+    #[test]
+    fn an_envelope_budget_under_the_floor_is_refused() {
+        let floor =
+            i64::try_from(sift_foundation::limits::L20_ENVELOPE_INDEX_BUDGET_FLOOR).expect("fits");
+        for refused in [0, -1, 1, 50_000, floor - 1] {
+            let said = admit(ENVELOPE_BUDGET, &Value::Number(refused)).expect_err("admitted");
+            assert!(said.contains("128 MB"), "{said}");
+        }
+        for admitted in [floor, floor + 1, i64::MAX] {
+            assert_eq!(admit(ENVELOPE_BUDGET, &Value::Number(admitted)), Ok(()));
+        }
+        assert_eq!(
+            admit("network.data-cap-bytes", &Value::Number(0)),
+            Ok(()),
+            "the floor is the budget's alone"
         );
     }
 

@@ -24,8 +24,9 @@ enum Reached {
     Unknown,
 }
 
-/// A sync's loan of one account: whose, its adapter, and whether its address is still unknown.
-type SyncLoan = (AccountId, Live, bool);
+/// A sync's loan of one account: whose, its adapter, whether its address is still unknown, and
+/// NFR-52's budget the walk's backfill stops at.
+type SyncLoan = (AccountId, Live, bool, u64);
 
 /// One account's store, reached by identity through a [`Locked`] for each of the driver's
 /// held steps.
@@ -39,9 +40,15 @@ struct AccountHold<'l, 'a, L: ?Sized> {
     /// The adapter the walk has lent, so a body request waiting for this account is served
     /// between two of its pages through the conversation already open (#258).
     adapter: &'a dyn ErasedAdapter,
+    /// NFR-52's budget, read once when the walk began (#290).
+    budget: u64,
 }
 
 impl<L: Locked + ?Sized> sift_sync::run::Hold for AccountHold<'_, '_, L> {
+    fn envelope_budget(&self) -> Option<u64> {
+        Some(self.budget)
+    }
+
     fn with<R>(&mut self, step: impl FnOnce(&mut Account, &LocalIdGenerator) -> R) -> Option<R> {
         let id = self.id;
         let (result, waiting) = self.lock.with(|app| {
@@ -168,7 +175,7 @@ impl App {
         // credential store and may refresh a token, so it is made between two held steps with
         // the application let go of (#271), and then the loan is asked for again — once.
         let mut reconnected = false;
-        let (id, adapter, address_unknown) = loop {
+        let (id, adapter, address_unknown, budget) = loop {
             let begun = lock
                 .with(|app| -> Result<Option<Option<SyncLoan>>, String> {
                     if app.is_paused(name) {
@@ -192,7 +199,7 @@ impl App {
                     let unknown = app
                         .by_id(id)
                         .is_some_and(|a| a.address.is_none() && takes_password(&a.kind));
-                    Ok(Some(Some((id, adapter, unknown))))
+                    Ok(Some(Some((id, adapter, unknown, app.envelope_budget()))))
                 })
                 .ok_or(UNREACHABLE)??;
             match begun {
@@ -213,6 +220,7 @@ impl App {
             lock,
             id,
             adapter: adapter.as_ref(),
+            budget,
         };
         let walk = |hold: &mut AccountHold<'_, '_, L>| {
             std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -360,6 +368,11 @@ impl App {
             // or out of every folder, so the retired marks are recomputed and the body cache
             // is brought back under NFR-14's budget in one batch. Whatever the walk's outcome,
             // because a walk that failed part-way has still written what it wrote.
+            //
+            // NFR-52 first (#290): what this walk added past the account's envelope budget is
+            // evicted oldest-first, and the cached bodies of the messages it takes go with
+            // them, so the body-cache pass after it sees what is really left.
+            app.tend_envelopes(id);
             app.tend_body_cache();
         });
         match outcome {

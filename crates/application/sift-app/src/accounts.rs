@@ -117,6 +117,7 @@ impl App {
                     fresh_password: None,
                     subjects: BTreeMap::new(),
                     corrected: std::collections::BTreeSet::new(),
+                    envelope_evictions: 0,
                 },
             );
             self.next_ordinal = self.next_ordinal.max(row.ordinal.get().saturating_add(1));
@@ -686,6 +687,7 @@ impl App {
                 fresh_password: None,
                 subjects: BTreeMap::new(),
                 corrected: std::collections::BTreeSet::new(),
+                envelope_evictions: 0,
             },
         );
 
