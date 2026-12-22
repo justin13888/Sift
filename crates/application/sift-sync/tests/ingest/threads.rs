@@ -1,5 +1,6 @@
 //! Threads, normalized subjects and the verdicts FR-28 stores.
 
+use super::thread_less::{in_conversation, thread_of};
 use super::*;
 
 #[test]
@@ -118,6 +119,83 @@ fn a_held_message_seen_again_in_its_thread_is_not_counted_twice() {
     )
     .unwrap();
     assert_eq!(count(&account), 2);
+}
+
+fn threads(account: &Account) -> i64 {
+    account
+        .store
+        .query_row("SELECT count(*) FROM thread", [], |r| r.get(0))
+        .unwrap()
+}
+
+#[test]
+fn a_message_moved_to_a_conversation_another_thread_holds_is_counted_once_in_each() {
+    // FR-11 and D-102 (#363): the provider moves m1 out of a conversation m2 still shares into
+    // one m3 and m4 hold. It joins that thread, which counts it, and the thread it left gives
+    // its one back — neither thread merges, since the one it left is not its own.
+    let s = Scratch::new("conversation-moved-to-held");
+    let mut account = s.open();
+    let ids = ids();
+    ingest::ingest_found(
+        &mut account.store,
+        &[
+            in_conversation("m1", "a", 100),
+            in_conversation("m2", "a", 200),
+            in_conversation("m3", "b", 300),
+            in_conversation("m4", "b", 400),
+        ],
+        &ids,
+    )
+    .unwrap();
+    let (left, _, _) = thread_of(&account, "m2");
+    let (joined, _, _) = thread_of(&account, "m3");
+
+    ingest::ingest_found(&mut account.store, &[in_conversation("m1", "b", 100)], &ids).unwrap();
+
+    assert_eq!(threads(&account), 2, "the move merged or split a thread");
+    assert_eq!(
+        thread_of(&account, "m2"),
+        (left, Some("a".into()), 1),
+        "the thread m1 left still counts it"
+    );
+    for remote in ["m1", "m3", "m4"] {
+        assert_eq!(
+            thread_of(&account, remote),
+            (joined.clone(), Some("b".into()), 3),
+            "{remote}'s thread did not count the moved message exactly once"
+        );
+    }
+
+    // Seen again where it now is, it is counted no further, and the thread it left no less.
+    ingest::ingest_found(&mut account.store, &[in_conversation("m1", "b", 100)], &ids).unwrap();
+    assert_eq!(thread_of(&account, "m1").2, 3);
+    assert_eq!(thread_of(&account, "m2").2, 1);
+}
+
+#[test]
+fn a_merge_that_retires_the_messages_own_newer_thread_counts_it_once() {
+    // D-103's merge (#363): m2 is alone in a newer conversation, so its thread is its own to
+    // carry. Named into the older conversation m1 holds, the two merge, the older identity
+    // survives, and the thread m2 left is the one retired — so nothing is given back twice.
+    let s = Scratch::new("merge-retires-current");
+    let mut account = s.open();
+    let ids = ids();
+    ingest::ingest_found(&mut account.store, &[in_conversation("m1", "a", 100)], &ids).unwrap();
+    ingest::ingest_found(&mut account.store, &[in_conversation("m2", "b", 200)], &ids).unwrap();
+    let (older, _, _) = thread_of(&account, "m1");
+    let (newer, _, _) = thread_of(&account, "m2");
+    assert!(older < newer);
+
+    ingest::ingest_found(&mut account.store, &[in_conversation("m2", "a", 200)], &ids).unwrap();
+
+    assert_eq!(threads(&account), 1, "the newer thread was not retired");
+    for remote in ["m1", "m2"] {
+        assert_eq!(
+            thread_of(&account, remote),
+            (older.clone(), Some("a".into()), 2),
+            "{remote}'s merged thread did not count both messages once"
+        );
+    }
 }
 
 #[test]

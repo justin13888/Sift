@@ -150,14 +150,14 @@ fn eviction_retires_its_thread_and_a_later_arrival_does_not_collide() {
     );
 }
 
-fn in_conversation(id: &str, conversation: &str, received: u64) -> Envelope {
+pub(super) fn in_conversation(id: &str, conversation: &str, received: u64) -> Envelope {
     let mut envelope = envelope(id, id, received);
     envelope.thread_id = Some(conversation.into());
     envelope
 }
 
 /// A message's thread: its identity, its conversation, and the count it keeps.
-fn thread_of(account: &Account, remote: &str) -> (Vec<u8>, Option<String>, i64) {
+pub(super) fn thread_of(account: &Account, remote: &str) -> (Vec<u8>, Option<String>, i64) {
     account
         .store
         .query_row(
@@ -240,6 +240,50 @@ fn a_thread_less_message_joining_a_newer_conversation_keeps_its_older_identity()
         assert_eq!(thread, older, "the newer identity survived the merge");
         assert_eq!(conversation.as_deref(), Some("conversation"));
         assert_eq!(held, 2);
+    }
+}
+
+#[test]
+fn a_newer_thread_less_message_joining_an_older_conversation_retires_its_own_thread() {
+    // D-103's merge with the roles reversed (#363): the message's own thread is the newer, so
+    // it is the one retired, and the survivor counts the message once — `leave` finds the
+    // retired row gone rather than taking the message back off the survivor.
+    let s = Scratch::new("thread-less-newer-retired");
+    let mut account = s.open();
+    let ids = ids();
+    ingest::ingest_found(
+        &mut account.store,
+        &[in_conversation("m1", "conversation", 100)],
+        &ids,
+    )
+    .unwrap();
+    ingest::ingest_found(&mut account.store, &[thread_less("m2", "two", 200)], &ids).unwrap();
+    let older = local_of(&account, "m1");
+    let newer = local_of(&account, "m2");
+    assert!(older < newer);
+    assert_eq!(thread_of(&account, "m2").0, newer);
+
+    ingest::ingest_found(
+        &mut account.store,
+        &[in_conversation("m2", "conversation", 200)],
+        &ids,
+    )
+    .unwrap();
+
+    assert_eq!(count(&account, "SELECT count(*) FROM thread"), 1);
+    assert_eq!(
+        count(
+            &account,
+            "SELECT count(*) FROM message m JOIN thread t ON t.id = m.thread_id"
+        ),
+        2,
+        "a message still names the retired thread"
+    );
+    for remote in ["m1", "m2"] {
+        let (thread, conversation, held) = thread_of(&account, remote);
+        assert_eq!(thread, older, "the newer identity survived the merge");
+        assert_eq!(conversation.as_deref(), Some("conversation"));
+        assert_eq!(held, 2, "the merge did not count both messages once");
     }
 }
 
