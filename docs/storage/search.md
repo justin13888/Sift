@@ -171,20 +171,25 @@ in time, and it has not been measured in blocks (#355). Every figure here is a h
 **Amended (#355): the narrowing threshold is placed where listing and asking read the same blocks.** An
 operator's source is listed from its own index only where it names few enough messages; above that, the
 walk asks each member it passes instead. Listing reads blocks in proportion to the source, about one per
-hundred messages, and asking reads about two per member passed, which a common source keeps few, so the
-two meet at a size and not at a share of the mailbox. They were counted at the full scale corpus on the
+hundred messages, and asking reads about two per member passed, which a common source keeps few, so where
+the two meet follows the source's size more than its share of the mailbox. They were counted at the full scale corpus on the
 development machine, from a fresh launch per query, for every account's archive and the primary inbox —
 sources of 17,000 to 68,000 messages — with and without listing. Listing read fewer blocks for every
 source up to 57,000 messages: the primary account's `in:inbox quarterly` fell from about 2,800 to
 2,400 on its own and from about 34,900 to 31,100 typed a character at a time, and `is:read in:inbox` from
 about 2,100 to 1,000. At 51,000 messages, half its account, it gained a few percent. At 68,000, also half
 its account, it read more on six of seven queries, about 3,300 blocks more over their typing. The two
-meet near 60,000 for a source half its account, and later for a smaller share, so the threshold moved
+meet near 60,000 for a source half its account; the primary archive, 57,000 messages and a third of its
+account, still gained, so a smaller share moves the meeting only a little later. The threshold moved
 from 20,000 to 60,000. A rule on the mailbox's size was not taken: no index gives an account's count
-without reading it, and the crossover moved with the source's size more than with its share. What
-listing holds while a keystroke runs grows with it, to an identity set of up to 60,000 entries, freed
-when the keystroke returns. The figures are block counts on the development machine, not the reference
-environment, and the threshold is a hypothesis like every other.
+without reading it, and the crossover followed the source's size more than its share. Only folder
+sources were counted; the unread listing is held to the same threshold because it reads only its
+partial index where a folder's also reads each location row, and asking it reads each passed message's
+row where asking a folder reads two index entries, so its crossover lies no earlier. What a keystroke
+holds while it narrows grows with the threshold: each listing of up to 60,000 identities is a table of
+about 2.2 MB, the set so far is narrowed in place beside the listing being read, and the peak is about
+5.6 MB, freed when the keystroke returns. The figures are block counts on the development machine, not
+the reference environment, and the threshold is a hypothesis like every other.
 
 **The ranking function is stated where it is used, not here.** Within one account the index's own scoring
 orders results; across accounts D-79 above ranks on corpus-independent features, and that boundary is
