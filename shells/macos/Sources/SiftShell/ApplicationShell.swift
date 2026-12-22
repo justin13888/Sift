@@ -360,7 +360,9 @@ final class ApplicationShell: NSObject, NSApplicationDelegate, NSMenuDelegate {
         // whose entire content is a body view, which makes it the one L3 most needs to go.
         // Emptied as well as closed: AppKit keeps a closed window object past its close, and
         // that window's content is this reader's body view (#98, as `windowWillClose` on the
-        // main window).
+        // main window). Closing runs the reader's own `windowWillClose`, which forgets it
+        // (#358); the loop walks a copy, and the detach here is synchronous rather than on the
+        // next turn because L3 wants the memory now.
         for reader in standaloneReaders {
             reader.close()
             reader.window?.contentViewController = nil

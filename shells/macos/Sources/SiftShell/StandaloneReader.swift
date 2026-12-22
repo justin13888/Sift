@@ -11,12 +11,16 @@ import CSift
 /// The document it opens is its own too, with its own D-28 token. Two windows showing two
 /// messages share no address space, which is the property the token exists to hold — and it
 /// holds across windows for the same reason it holds across navigations in one.
-final class StandaloneReader: NSWindowController {
+final class StandaloneReader: NSWindowController, NSWindowDelegate {
     private let reader = ReaderViewController()
     private let app: OpaquePointer
     /// The message this window shows — so a second activation of the same notification raises
     /// this window rather than opening another over the same message.
     let message: SiftId
+    /// The application shell forgets this window when it closes (#358). Without it a reader the
+    /// person closed by hand stayed in `standaloneReaders`, holding its body view and WebKit
+    /// content process until the next L3 or quit.
+    var onClose: (() -> Void)?
 
     init(app: OpaquePointer, row: MessageRow) {
         self.app = app
@@ -28,10 +32,27 @@ final class StandaloneReader: NSWindowController {
         window.title = row.subject.isEmpty ? "(no subject)" : row.subject
         window.isReleasedWhenClosed = false
         super.init(window: window)
+        window.delegate = self
         window.contentViewController = reader
         window.setContentSize(NSSize(width: 720, height: 860))
         window.center()
         reader.show(row, app: app)
+    }
+
+    /// NFR-46 — **the reader goes with the window, whoever keeps the window** (#358).
+    ///
+    /// The same release `MainWindowController.windowWillClose` makes (#98): AppKit holds a
+    /// closed window object past its close, and a window holds its content — here the whole
+    /// of it is the reader, its body view and that view's WebKit content process. Detached on
+    /// the next turn, once the close has drawn its last frame, so what AppKit keeps is an
+    /// empty window. The delegate goes first, synchronously: the window outlives this
+    /// controller once the shell forgets it, and must not call back into a freed one.
+    func windowWillClose(_ notification: Notification) {
+        if let closing = window {
+            closing.delegate = nil
+            DispatchQueue.main.async { closing.contentViewController = nil }
+        }
+        onClose?()
     }
 
     /// D-122 — an account a call was refused for is back; this window's reader asks again for

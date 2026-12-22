@@ -474,6 +474,14 @@ extension ApplicationShell {
     private func openStandaloneReader(_ row: MessageRow) {
         guard let app else { return }
         let reader = StandaloneReader(app: app, row: row)
+        // Forgotten when it closes, by hand or by L3 (#358): this array is what keeps a reader,
+        // and so its body view, alive — and what `syncActivationPolicy` reads, so the last
+        // window closing returns Sift to the menu bar as closing a main window does (FR-25).
+        reader.onClose = { [weak self, weak reader] in
+            guard let self, let reader else { return }
+            self.standaloneReaders.removeAll { $0 === reader }
+            self.syncActivationPolicy()
+        }
         standaloneReaders.append(reader)
         // Raised before it is ordered in, for the reason `openMainWindow` gives: a window
         // ordered in while the process is an accessory belongs to something the user cannot
