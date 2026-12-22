@@ -399,6 +399,9 @@ pub struct Envelope {
     /// The originator address, as D-44's digest needs it.
     pub from: Option<String>,
     pub to: Vec<String>,
+    /// The `Cc` addresses. FR-20's recipient operator asks about every visible recipient, so
+    /// a message one was copied on is found by `to:` as one addressed to them is (#289).
+    pub cc: Vec<String>,
     /// **The server's received time**, which D-55 makes the authoritative sort key. Not the
     /// `Date` header, which is the sender's and is only ever displayed.
     pub received_at_millis: u64,
@@ -438,6 +441,23 @@ pub struct Envelope {
     /// ask says [`AuthenticationReport::Unasked`], which is not the same as a server that
     /// reported nothing: the first leaves a verdict already stored where it is.
     pub authentication: AuthenticationReport,
+}
+
+impl Envelope {
+    /// The recipient text a message is stored and indexed under: To, then Cc.
+    ///
+    /// One function, so the store's column and the index's text are the same string by
+    /// construction — FR-20's `to:` then asks the same question locally that a server asks of
+    /// its visible recipients (#289).
+    #[must_use]
+    pub fn recipient_text(&self) -> String {
+        self.to
+            .iter()
+            .chain(&self.cc)
+            .map(String::as_str)
+            .collect::<Vec<_>>()
+            .join(", ")
+    }
 }
 
 /// FR-28 — what a read said about a message's authentication verdict, **including whether it
@@ -518,6 +538,22 @@ pub enum MutationOutcome {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_recipient_text_is_to_then_cc() {
+        let e = Envelope {
+            to: vec!["a@x.test".into(), "b@x.test".into()],
+            cc: vec!["c@x.test".into()],
+            ..Envelope::default()
+        };
+        assert_eq!(e.recipient_text(), "a@x.test, b@x.test, c@x.test");
+        let cc_only = Envelope {
+            cc: vec!["c@x.test".into()],
+            ..Envelope::default()
+        };
+        assert_eq!(cc_only.recipient_text(), "c@x.test");
+        assert_eq!(Envelope::default().recipient_text(), "");
+    }
 
     /// One of every variant, with whatever each carries chosen to cover its arms.
     const EVERY: &[Reason] = &[

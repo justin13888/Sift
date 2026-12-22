@@ -257,7 +257,7 @@ pub(super) fn upsert(
                         .origination_date_millis
                         .map(|m| i64::try_from(m).unwrap_or(i64::MAX)),
                     envelope.from.clone().unwrap_or_default(),
-                    envelope.to.join(", "),
+                    envelope.recipient_text(),
                     subject,
                     snippet,
                     flags::word(envelope.read, envelope.flagged),
@@ -286,7 +286,7 @@ pub(super) fn upsert(
                         .origination_date_millis
                         .map(|m| i64::try_from(m).unwrap_or(i64::MAX)),
                     envelope.from.clone().unwrap_or_default(),
-                    envelope.to.join(", "),
+                    envelope.recipient_text(),
                     subject,
                     snippet,
                     flags::word(envelope.read, envelope.flagged),

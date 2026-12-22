@@ -29,6 +29,10 @@ pub fn parse_envelope(value: &serde_json::Value) -> Result<Envelope, Refusal> {
             .iter()
             .filter_map(|r| address(Some(r)))
             .collect(),
+        cc: array(value, "ccRecipients")
+            .iter()
+            .filter_map(|r| address(Some(r)))
+            .collect(),
         // The server's own received time. D-55 orders on this and never on the sender's.
         received_at_millis: value
             .get("receivedDateTime")

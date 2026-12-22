@@ -22,6 +22,18 @@ fn an_envelope_is_read_from_the_recorded_answer() {
     );
     assert_eq!(reply.references, ["<receipt-1@shop.example.test>"]);
     assert_eq!(reply.thread_id.as_deref(), Some("b"));
+    // #289: Cc is asked for and read, so `to:` finds a message one was copied on locally.
+    assert_eq!(reply.to, ["receipts@shop.example.test"]);
+    assert_eq!(reply.cc, ["friend@example.test"]);
+    let receipt = envelopes.iter().find(|e| e.id.0 == "eaaaaab").unwrap();
+    assert!(receipt.cc.is_empty());
+    let (_, _, body) = asked(&j).pop().unwrap();
+    assert!(
+        body["methodCalls"][0][1]["properties"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("cc"))
+    );
     assert!(reply.read);
     assert_eq!(reply.folders, [inbox()]);
     // 2023-11-14T23:00:00Z: the server's received time, not the sender's.

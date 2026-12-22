@@ -88,6 +88,10 @@ fn envelope_from(value: &serde_json::Value) -> Result<Envelope, Refusal> {
             .as_deref()
             .map(rfc5322::addresses_of)
             .unwrap_or_default(),
+        cc: header("Cc")
+            .as_deref()
+            .map(rfc5322::addresses_of)
+            .unwrap_or_default(),
         // The server's own received time. D-55 orders on this and never on the `Date`
         // header, which is the sender's and can say anything at all.
         received_at_millis: value

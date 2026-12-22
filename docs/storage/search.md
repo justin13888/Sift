@@ -208,6 +208,11 @@ revisited, this decision changes with it.
 The query grammar MUST support at minimum: sender, recipient, subject, attachment presence, unread state,
 location, before and after dates, and quoted phrases.
 
+The recipient operator asks about every recipient a message visibly names — To and Cc alike — because
+the mail one was copied on is as much one's own as the mail addressed to one. Both are the message's
+recipient text in the local index, so a message found only through its Cc is a local result rather than
+one that needs its server.
+
 Operators are part of the contract because they are how a triage-oriented client is actually driven — and
 they are how [bulk operations over search results](../mail/mutations.md) become useful rather than
 dangerous.

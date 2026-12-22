@@ -160,12 +160,15 @@ fn a_message_resource_becomes_an_envelope() {
             r#"{"id":"m1","conversationId":"c1","internetMessageId":"<a@example.invalid>",
                 "subject":"Hello","from":{"emailAddress":{"name":"A","address":"a@example.invalid"}},
                 "toRecipients":[{"emailAddress":{"address":"b@example.invalid"}}],
+                "ccRecipients":[{"emailAddress":{"address":"c@example.invalid"}}],
                 "receivedDateTime":"2026-09-01T10:00:00Z","sentDateTime":"2026-09-01T09:59:58Z",
                 "bodyPreview":"Hi","parentFolderId":"inbox-id","categories":["Receipts"],
                 "isRead":true,"flag":{"flagStatus":"flagged"}}"#,
         )
         .unwrap();
     let e = parse_envelope(&value).unwrap();
+    assert_eq!(e.cc, vec!["c@example.invalid".to_owned()]);
+    assert!(ENVELOPE_SELECT.contains(&"ccRecipients"));
     assert_eq!(e.thread_id.as_deref(), Some("c1"));
     assert_eq!(
         e.internet_message_id.as_deref(),

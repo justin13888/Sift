@@ -282,6 +282,31 @@ fn to_searches_the_recipients_and_nothing_else() {
 }
 
 #[test]
+fn a_message_one_was_only_copied_on_is_a_local_hit_for_to() {
+    // #289: ingest writes Cc beside To as recipient text, so the local half of `to:` asks
+    // what a server's does, and the answer needs no server at all.
+    let mut app = one_account();
+    let account = app.account("work").unwrap();
+    let envelope = sift_provider::adapter::Envelope {
+        id: sift_provider::adapter::RemoteMessageId("cc-only".into()),
+        thread_id: Some("t-cc-only".into()),
+        internet_message_id: Some("<cc-only@example.test>".into()),
+        from: Some("someone@example.test".into()),
+        to: vec!["bob@example.test".into()],
+        cc: vec!["alice@example.test".into()],
+        received_at_millis: 1,
+        ..Default::default()
+    };
+    let found =
+        sift_sync::ingest::ingest_found(&mut account.store.store, &[envelope], &account.ids)
+            .unwrap();
+    let report = app.search("to:alice", None, 10).unwrap();
+    let hits: Vec<(LocalId, Source)> = report.hits.iter().map(|h| (h.row.id, h.source)).collect();
+    assert_eq!(hits, vec![(found[0].1, Source::Local)]);
+    assert_eq!(report.delegable_accounts, 0, "the shell was sent to ask");
+}
+
+#[test]
 fn operators_are_predicates_on_the_indexed_rows() {
     let mut app = one_account();
     let early = put(

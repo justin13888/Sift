@@ -73,6 +73,8 @@ pub const ENVELOPE_SELECT: &[&str] = &[
     "subject",
     "from",
     "toRecipients",
+    // FR-20's recipient operator covers everyone the message was visibly sent to (#289).
+    "ccRecipients",
     "receivedDateTime",
     "sentDateTime",
     "bodyPreview",
