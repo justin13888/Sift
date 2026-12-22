@@ -252,6 +252,14 @@ impl Event {
         )
     }
 
+    /// The launch was refused at the container, by the class of step that refused (#232) —
+    /// never the error's own text, which names paths and quotes databases.
+    #[must_use]
+    pub fn container_refused(reason: Word) -> Self {
+        Self::new(Subsystem::Runtime, Word::new("container_refused"))
+            .field(Word::new("reason"), Value::Word(reason))
+    }
+
     /// A timing, for a stage that has no outcome of its own.
     #[must_use]
     pub fn timing(subsystem: Subsystem, what: Word, elapsed: Duration) -> Self {

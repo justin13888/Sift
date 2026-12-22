@@ -29,12 +29,14 @@ use sift_foundation::identity::{AccountId, AccountOrdinal};
 use std::path::{Path, PathBuf};
 
 mod keys;
+mod refusal;
 mod saved;
 
 use keys::installation_secret;
 pub use keys::{
     AccountKeys, account_keys, account_secret, begin_account_key_rotation, new_identity,
 };
+pub use refusal::{OpenRefusal, OpenRefused};
 pub use saved::Saved;
 
 /// The identity the installation's own secrets are filed under.
@@ -90,25 +92,39 @@ impl Container {
     /// refusal rather than a degradation, because the alternative is a key in a file — or the
     /// registry does not authenticate under the installation secret.
     pub fn open<S: CredentialStore>(root: &Path, credentials: &S) -> Result<Self, String> {
-        std::fs::create_dir_all(root).map_err(|e| format!("{}: {e}", root.display()))?;
-        let owner = installation_secret(credentials)?;
-        let path = root.join("installation.registry");
+        Ok(Self::open_classified(root, credentials)?)
+    }
 
+    /// [`Self::open`], saying which step refused — #232.
+    pub(crate) fn open_classified<S: CredentialStore>(
+        root: &Path,
+        credentials: &S,
+    ) -> Result<Self, OpenRefused> {
+        std::fs::create_dir_all(root)
+            .map_err(|e| OpenRefused::new(OpenRefusal::Root, format!("{}: {e}", root.display())))?;
+        let owner = installation_secret(credentials)
+            .map_err(OpenRefused::at(OpenRefusal::CredentialStore))?;
+        let path = root.join("installation.registry");
+        Self::open_registry_under(&path, owner)
+            .map(|registry| Self {
+                root: root.to_path_buf(),
+                registry,
+                owner,
+            })
+            .map_err(OpenRefused::at(OpenRefusal::Registry))
+    }
+
+    /// The registry at `path`, sealed under the installation secret `owner`.
+    fn open_registry_under(path: &Path, owner: [u8; 32]) -> Result<Connection, String> {
         sift_store::vfs::register()?;
         sift_store::vfs::present_key(
-            &path,
+            path,
             sift_crypto::derive::file_key(&owner, sift_crypto::derive::Role::Policy),
             sift_crypto::derive::file_key_id(&owner, sift_crypto::derive::Role::Policy),
         );
-        let opened = Self::open_registry(&path);
-        sift_store::vfs::withdraw_key(&path);
-        let registry = opened?;
-
-        Ok(Self {
-            root: root.to_path_buf(),
-            registry,
-            owner,
-        })
+        let opened = Self::open_registry(path);
+        sift_store::vfs::withdraw_key(path);
+        opened
     }
 
     fn open_registry(path: &Path) -> Result<Connection, String> {
