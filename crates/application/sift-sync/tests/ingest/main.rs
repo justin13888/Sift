@@ -30,6 +30,7 @@ mod provenance;
 mod recipients;
 mod removal;
 mod search;
+mod thread_less;
 mod threads;
 
 // ---------------------------------------------------------------------------

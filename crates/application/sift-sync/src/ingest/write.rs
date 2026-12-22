@@ -267,6 +267,14 @@ pub(super) fn upsert(
                     envelope.attachments,
                 ],
             )?;
+            // A message first seen with no conversation had a thread of its own (#356). Now
+            // that it has joined another, that row holds nothing, and nothing else will ever
+            // retire it.
+            tx.execute(
+                "DELETE FROM thread WHERE id = ?1 AND remote_thread_id IS NULL
+                   AND NOT EXISTS (SELECT 1 FROM message WHERE thread_id = ?1)",
+                params![local.to_bytes().to_vec()],
+            )?;
         } else {
             tx.execute(
                 "INSERT INTO message (
@@ -334,12 +342,34 @@ pub(super) fn upsert(
 /// Where the provider offers a conversation identifier, FR-11 prefers it — so a message
 /// whose conversation is already known joins the existing thread, and the identity that
 /// survives is the one that was there. Threads never split.
+///
+/// A message whose envelope names no conversation is a thread of its own, and that thread is
+/// a row like any other (#356): the message's foreign key needs it, and the eviction pass
+/// retires it with its last message. Its identity is the message's own, which D-78 never
+/// reuses, so a later message cannot collide with it; the same message seen again finds the
+/// row there, and joins it rather than counting itself in a second time. Seen again with a
+/// conversation nobody holds yet, it names its own row with that conversation, which is the
+/// same message in the same thread; with one somebody holds, it joins that thread, and
+/// [`upsert`] retires the row it left.
 fn thread_for(
     tx: &Transaction<'_>,
     envelope: &Envelope,
     fallback: LocalId,
 ) -> Result<LocalId, IngestError> {
+    let received = i64::try_from(envelope.received_at_millis).unwrap_or(i64::MAX);
+    let subject = envelope
+        .subject
+        .as_deref()
+        .map(|s| normalize::for_index(s).as_str().to_owned());
     let Some(remote) = envelope.thread_id.as_deref() else {
+        tx.execute(
+            "INSERT INTO thread (id, remote_thread_id, normalized_subject,
+                                 last_activity_millis, message_count)
+             VALUES (?1, NULL, ?2, ?3, 1)
+             ON CONFLICT (id) DO UPDATE SET
+                last_activity_millis = max(last_activity_millis, excluded.last_activity_millis)",
+            params![fallback.to_bytes().to_vec(), subject, received],
+        )?;
         return Ok(fallback);
     };
     let existing: Option<Vec<u8>> = tx
@@ -357,27 +387,18 @@ fn thread_for(
                 last_activity_millis = max(last_activity_millis, ?2),
                 message_count = message_count + 1
              WHERE id = ?1",
-            params![
-                bytes,
-                i64::try_from(envelope.received_at_millis).unwrap_or(i64::MAX)
-            ],
+            params![bytes, received],
         )?;
         return Ok(id);
     }
-    let subject = envelope
-        .subject
-        .as_deref()
-        .map(|s| normalize::for_index(s).as_str().to_owned());
     tx.execute(
         "INSERT INTO thread (id, remote_thread_id, normalized_subject,
                              last_activity_millis, message_count)
-         VALUES (?1, ?2, ?3, ?4, 1)",
-        params![
-            fallback.to_bytes().to_vec(),
-            remote,
-            subject,
-            i64::try_from(envelope.received_at_millis).unwrap_or(i64::MAX)
-        ],
+         VALUES (?1, ?2, ?3, ?4, 1)
+         ON CONFLICT (id) DO UPDATE SET
+            remote_thread_id = coalesce(remote_thread_id, excluded.remote_thread_id),
+            last_activity_millis = max(last_activity_millis, excluded.last_activity_millis)",
+        params![fallback.to_bytes().to_vec(), remote, subject, received],
     )?;
     Ok(fallback)
 }
