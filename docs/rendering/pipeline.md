@@ -28,7 +28,7 @@ All stages run in the core, in Rust. Nothing reaches a web engine until the last
       │                    selectors                 → content blocking
       │
   5.  bind                 each internal-scheme address bound to the
-      │                    capability token of the view about to render it
+      │                    capability token minted for this document
       │
   6.  transform            optional dark-mode pass, opt-in
       │
@@ -141,10 +141,12 @@ is recorded for [FR-33](../runtime/observability.md)'s per-message view — ever
 and the matching rule — and is not the enforcement point. The broker is the enforcement point, and the
 compiled engine rules of [D-10](content-blocking.md) are the backstop beneath it.
 
-**Stage 5 exists because a capability token does not.** [D-28](webview-isolation.md) mints a token per
-view, so stage 3's rewritten addresses are view-independent and stage 5 binds them to the view that is
-about to render. Splitting the two is what lets a sanitized document be reused across views without ever
-carrying a token that outlives one.
+**Stage 5 exists because a capability token does not.** [D-28](webview-isolation.md)'s token is minted
+per rendered document — [D-90](webview-isolation.md) explains why it is per document rather than per
+view, since a view outlives the messages it renders — so stage 3's rewritten addresses carry no token and
+stage 5 binds every one of them to the token minted for the document about to render. Splitting the two
+is what keeps the sanitized output token-free: each rendering of a message gets a fresh token, and no
+token outlives the document it was minted for.
 
 The ordering is also what makes the pipeline extensible without weakening it. [D-39](../product/scope.md)
 defers end-to-end encrypted mail and names its seam as a stage between 1 and 2 — deliberately *above*
