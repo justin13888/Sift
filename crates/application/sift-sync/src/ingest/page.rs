@@ -211,17 +211,22 @@ pub fn apply_page_within(
     // The cursor, in the same transaction as the change it describes. This is the line the
     // module exists for.
     //
-    // A recovery stays `Recovering` until it walks to the end, rather than reading as a first
-    // backfill from its second page: NFR-52's latch tells the two apart (`crate::budget`).
-    // The end of the walk leaves that latch, as the record of the history it passed over: it
-    // binds only a first walk, and a raised budget resumes from it (#357).
+    // Only a first walk is `Backfilling` while it has pages to go (D-82: nothing leaves Live or
+    // Degraded for it). A recovery stays `Recovering` until it walks to the end, and a live
+    // delta stays `Live` across its pages — a delta degraded on the way is live again on its
+    // first good page — rather than reading as a first backfill from its second page, which
+    // is what NFR-52's latch binds (`crate::budget`). The end of the walk leaves that latch,
+    // as the record of the history it passed over, for a raised budget to resume (#357).
     tx.execute(
         "INSERT INTO folder_sync_state (folder_id, state, cursor, last_success_millis)
          VALUES (?1, ?2, ?3, ?4)
          ON CONFLICT(folder_id) DO UPDATE SET
             state = CASE
-                WHEN folder_sync_state.state = 'Recovering' AND excluded.state = 'Backfilling'
-                THEN 'Recovering' ELSE excluded.state END,
+                WHEN excluded.state = 'Backfilling'
+                     AND folder_sync_state.state = 'Recovering' THEN 'Recovering'
+                WHEN excluded.state = 'Backfilling'
+                     AND folder_sync_state.state IN ('Live', 'Degraded') THEN 'Live'
+                ELSE excluded.state END,
             cursor = excluded.cursor,
             last_success_millis = excluded.last_success_millis",
         params![

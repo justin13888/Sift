@@ -128,6 +128,163 @@ fn provenance(account: &Account, remote: &str) -> String {
         .unwrap()
 }
 
+/// Midway between an empty store and one holding a page of `mail("new", 60, _)`, measured on
+/// another: that page fits, and leaves no room for another, nor for anything after eviction.
+fn half_a_page(ids: &LocalIdGenerator) -> u64 {
+    let s = Scratch::new("budget-measure");
+    let mut other = s.open();
+    let (first, envelopes) = mail("new", 60, 100_000);
+    let adapter = Scripted::new(vec![inbox()]).answering(vec![page(first, "c1", false)], envelopes);
+    run::discover_folders(&adapter, &other).unwrap();
+    let empty = budget::envelope_bytes(&other.store).unwrap();
+    run::sync_account(&adapter, &mut other, ids, 1).unwrap();
+    empty + (budget::envelope_bytes(&other.store).unwrap() - empty) / 2
+}
+
+/// D-82, NFR-52: a live delta of more than one page on a folder its first walk latched is
+/// never bound — not by the latch, and not by a store over its budget latching it afresh. A
+/// message moved into the folder, which a delta reports discovered, is written from every
+/// page, and the folder stays `Live` between them.
+#[test]
+fn a_live_delta_of_many_pages_on_a_latched_folder_is_not_held_back() {
+    let s = Scratch::new("budget-live-pages");
+    let mut account = s.open();
+    let (first, mut envelopes) = mail("new", 60, 100_000);
+    let (passed, older) = mail("old", 20, 10_000);
+    envelopes.extend(older);
+    let (moved, more) = mail("moved", 4, 200_000);
+    envelopes.extend(more);
+    let adapter = Scripted::new(vec![inbox()]).answering(
+        vec![
+            page(first, "c1", true),
+            page(passed, "c2", false),
+            // A live delta at the budget that latched it, then one far under the store.
+            page(moved[..1].to_vec(), "d1", true),
+            page(moved[1..2].to_vec(), "d2", false),
+            page(moved[2..3].to_vec(), "e1", true),
+            page(moved[3..].to_vec(), "e2", false),
+        ],
+        envelopes,
+    );
+    run::discover_folders(&adapter, &account).unwrap();
+    let ids = ids();
+    let small = half_a_page(&ids);
+    let state = |account: &Account| ingest::state_of(&account.store, 1).unwrap();
+    let sync = |account: &mut Account, budget: u64| {
+        let mut hold = Bounded {
+            account,
+            ids: &ids,
+            budget,
+        };
+        run::sync_account_held(&adapter, &mut hold, 1).unwrap()
+    };
+
+    sync(&mut account, small);
+    sync(&mut account, small);
+    assert_eq!(
+        (state(&account).as_deref(), latched(&account)),
+        (Some("Live"), 1)
+    );
+    let position = |account: &Account| -> Option<Vec<u8>> {
+        account
+            .store
+            .query_row("SELECT backfill_position FROM folder_sync_state", [], |r| {
+                r.get(0)
+            })
+            .unwrap()
+    };
+    let mut latch = position(&account);
+    assert!(latch.is_some());
+
+    for (budget, from) in [(small, "the latch"), (1, "a store over its budget")] {
+        let first = sync(&mut account, budget);
+        let between = state(&account);
+        let second = sync(&mut account, budget);
+        assert_eq!(
+            (first.inserted + second.inserted, second.passed_over),
+            (2, 0),
+            "a later page of a live delta was bound by {from}"
+        );
+        assert_eq!(between.as_deref(), Some("Live"), "between pages");
+        assert_eq!(position(&account), latch, "a live delta moved the latch");
+        // The second delta unlatched, on a store far over its budget: only a first walk
+        // latches afresh.
+        account
+            .store
+            .execute("UPDATE folder_sync_state SET backfill_position = NULL", [])
+            .unwrap();
+        latch = None;
+    }
+    assert!((0..4).all(|i| held(&account, &format!("moved{i}"))));
+}
+
+/// #357: a resumed walk whose position the provider refuses restarts from the newest on the
+/// next sync, leaving the folder's live cursor and state alone.
+#[test]
+fn a_resumed_walk_with_a_refused_cursor_restarts_from_the_newest() {
+    let s = Scratch::new("budget-resume-refused");
+    let mut account = s.open();
+    let (first, mut envelopes) = mail("new", 60, 100_000);
+    let (passed, older) = mail("old", 20, 10_000);
+    envelopes.extend(older);
+    let mut again = first.clone();
+    again.extend(passed.clone());
+    let adapter = Scripted::new(vec![inbox()]).answering(
+        vec![
+            page(first, "c1", true),
+            page(passed, "c2", false),
+            // Raised: the delta, then the resumed walk's position is refused.
+            page(Vec::new(), "d1", false),
+            Err("cursor"),
+            // The next sync: the delta, then the walk from the newest, to the end.
+            page(Vec::new(), "d2", false),
+            page(again, "h1", false),
+        ],
+        envelopes,
+    );
+    run::discover_folders(&adapter, &account).unwrap();
+    let ids = ids();
+    let small = half_a_page(&ids);
+    let sync = |account: &mut Account, budget: u64| {
+        let mut hold = Bounded {
+            account,
+            ids: &ids,
+            budget,
+        };
+        run::sync_account_held(&adapter, &mut hold, 10).unwrap()
+    };
+    sync(&mut account, small);
+    assert_eq!(latched(&account), 1);
+
+    assert_eq!(sync(&mut account, u64::MAX).inserted, 0);
+    assert_eq!(
+        adapter.cursors_seen.borrow()[3],
+        Some(Cursor(b"c1".to_vec()))
+    );
+    assert_eq!(
+        (
+            ingest::state_of(&account.store, 1).unwrap().as_deref(),
+            ingest::cursor_of(&account.store, 1).unwrap()
+        ),
+        (Some("Live"), Some(Cursor(b"d1".to_vec())))
+    );
+    assert_eq!(latched(&account), 1, "the refusal cleared the latch");
+
+    let fetched = adapter.asked_for.borrow().len();
+    let report = sync(&mut account, u64::MAX);
+    assert_eq!(
+        adapter.cursors_seen.borrow()[5],
+        None,
+        "not from the newest"
+    );
+    assert_eq!(
+        report.inserted, 20,
+        "the passed-over history, and nothing held"
+    );
+    assert_eq!(adapter.asked_for.borrow().len() - fetched, 20);
+    assert_eq!(latched(&account), 0);
+}
+
 /// #357: a raised budget resumes the history walk the budget stopped, newest-first from where
 /// it stopped, fetching only what is not held, all of it discovered; it stops again at the
 /// budget it was raised to, and an unraised budget never resumes it, however much room an
@@ -165,19 +322,7 @@ fn a_raised_budget_resumes_the_history_the_budget_passed_over() {
     );
     run::discover_folders(&adapter, &account).unwrap();
     let ids = ids();
-    // Midway between an empty store and one holding the first page, measured on another: the
-    // first page fits, and leaves no room for the second, nor for anything after eviction.
-    let small = {
-        let s = Scratch::new("budget-resume-measure");
-        let mut other = s.open();
-        let (first, envelopes) = mail("new", 60, 100_000);
-        let adapter =
-            Scripted::new(vec![inbox()]).answering(vec![page(first, "c1", false)], envelopes);
-        run::discover_folders(&adapter, &other).unwrap();
-        let empty = budget::envelope_bytes(&other.store).unwrap();
-        run::sync_account(&adapter, &mut other, &ids, 1).unwrap();
-        empty + (budget::envelope_bytes(&other.store).unwrap() - empty) / 2
-    };
+    let small = half_a_page(&ids);
     let sync = |account: &mut Account, budget: u64| {
         let mut hold = Bounded {
             account,
@@ -420,11 +565,31 @@ fn while_the_index_is_rebuilt_nothing_is_evicted_or_latched_for_its_second_copy(
         )
         .unwrap();
     assert!(!budget::backfill_bound(&account.store, fresh, None, 1).unwrap());
+    // Nor is history resumed into room the second copy is about to give back (#357): a live
+    // folder latched by no budget at all, and any budget above the store, still wait for it.
+    let live: i64 = 98;
+    account
+        .store
+        .execute_batch(
+            "INSERT INTO folder (id, remote_id, display_name) VALUES (98, 'live', 'Live');
+             INSERT INTO folder_sync_state (folder_id, state, backfill_position)
+             VALUES (98, 'Live', zeroblob(8));",
+        )
+        .unwrap();
+    assert_eq!(
+        budget::history_to_resume(&account.store, live, u64::MAX).unwrap(),
+        None
+    );
 
     // Swapped in, the second copy is gone and the budget binds again as it always did.
     while let sift_store::text::Rebuild::Stepped { .. } =
         sift_store::text::rebuild_step(&account.store).unwrap()
     {}
+    assert_eq!(
+        budget::history_to_resume(&account.store, live, u64::MAX).unwrap(),
+        Some(None),
+        "resumed from the start of history"
+    );
     assert!(budget::backfill_bound(&account.store, fresh, None, 1).unwrap());
     let evicted = budget::evict_oldest(&mut account.store, before / 2, &BTreeSet::new()).unwrap();
     assert!(evicted.messages > 0, "{evicted:?}");
