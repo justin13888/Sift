@@ -116,6 +116,78 @@ fn a_root_that_cannot_be_made_is_refused_as_the_root_and_logs_nowhere() {
     let _ = std::fs::remove_file(&scratch.0);
 }
 
+/// A container holding one account, written by a launch that has since ended, and the
+/// keychain it shares with the next launch.
+fn one_account(root: &std::path::Path) -> (std::sync::Arc<Keys>, AccountId) {
+    let keys = std::sync::Arc::new(Keys::default());
+    let mut first = App::new();
+    first.credentials = Credentials(keys.clone());
+    first.open_container(root).expect("container");
+    let id = first.add_replayed_account("mail").expect("added");
+    (keys, id)
+}
+
+fn relaunch(keys: &std::sync::Arc<Keys>) -> App {
+    let mut app = App::new();
+    app.credentials = Credentials(keys.clone());
+    app
+}
+
+/// An account key the store holds but that is not a key refuses at the account's key, before
+/// its files are opened under anything.
+#[test]
+fn an_account_key_that_is_not_a_key_is_logged_as_the_account_key() {
+    let scratch = scratch("account-key");
+    let (keys, id) = one_account(&scratch.0);
+    keys.write(id, sift_credentials::store::Item::DatabaseKey, "not a key")
+        .expect("written");
+
+    let mut app = relaunch(&keys);
+    let (refused, text) = refused_and_logged(&mut app, &scratch.0);
+    assert_eq!(refused.reason, OpenRefusal::AccountKey);
+    assert_recorded(&text, &refused, "account_key");
+}
+
+/// An account key that is gone is not refused at the key: [`container::account_keys`] mints
+/// a fresh one, which the account's files do not authenticate under — D-73's refusal, at the
+/// account's store.
+#[test]
+fn an_account_key_that_is_gone_is_logged_as_the_account_store() {
+    let scratch = scratch("account-store");
+    let (keys, id) = one_account(&scratch.0);
+    keys.delete(id, sift_credentials::store::Item::DatabaseKey)
+        .expect("deleted");
+
+    let mut app = relaunch(&keys);
+    let (refused, text) = refused_and_logged(&mut app, &scratch.0);
+    assert_eq!(refused.reason, OpenRefusal::AccountStore);
+    assert_recorded(&text, &refused, "account_store");
+}
+
+/// A journal that opens and authenticates but cannot be read back into the queue refuses at
+/// the journal, not at the store it was opened beside.
+#[test]
+fn a_journal_that_cannot_be_read_is_logged_as_the_journal() {
+    let scratch = scratch("journal");
+    let keys = std::sync::Arc::new(Keys::default());
+    let mut first = relaunch(&keys);
+    first.open_container(&scratch.0).expect("container");
+    first.add_replayed_account("mail").expect("added");
+    first
+        .account("mail")
+        .expect("open")
+        .store
+        .journal
+        .execute_batch("DROP TABLE intent")
+        .expect("dropped");
+    drop(first);
+
+    let mut app = relaunch(&keys);
+    let (refused, text) = refused_and_logged(&mut app, &scratch.0);
+    assert_eq!(refused.reason, OpenRefusal::Journal);
+    assert_recorded(&text, &refused, "journal");
+}
+
 #[test]
 fn every_refusal_has_its_own_word() {
     let all = [
