@@ -14,10 +14,13 @@ use rusqlite::Connection;
 use sift_foundation::identity::LocalId;
 
 /// A source naming more messages than this is too common to be worth listing: the plain walk
-/// meets its rows early. Where the two cost the same depends on the mailbox; this is where
-/// they met at the scale corpus's largest account on the development machine, not the
-/// reference environment (#69) — a hypothesis like every other figure.
-const SELECTIVE: usize = 20_000;
+/// meets its rows early. Listing costs sealed blocks in proportion to the source, about one per
+/// hundred messages; asking costs about two per member the walk passes, which a common source
+/// keeps few. Counted in blocks at the full scale corpus (#355), listing read fewer for every
+/// source up to 57,000 messages and more for one of 68,000; for a source half its account's
+/// mail, the two met near this figure. A count on the development machine, not the reference
+/// environment (#69) — a hypothesis like every other figure.
+const SELECTIVE: usize = 60_000;
 
 /// Messages, by their identity's bytes.
 pub(super) type Ids = HashSet<[u8; 16]>;
