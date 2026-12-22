@@ -211,21 +211,24 @@ pub fn apply_page_within(
     // The cursor, in the same transaction as the change it describes. This is the line the
     // module exists for.
     //
-    // A recovery stays `Recovering` until it walks to the end, rather than reading as a first
-    // backfill from its second page: NFR-52's latch tells the two apart (`crate::budget`).
-    // The end of the walk clears that latch, so a later walk starts unbound.
+    // Only a first walk is `Backfilling` while it has pages to go (D-82: nothing leaves Live or
+    // Degraded for it). A recovery stays `Recovering` until it walks to the end, and a live
+    // delta stays `Live` across its pages — a delta degraded on the way is live again on its
+    // first good page — rather than reading as a first backfill from its second page, which
+    // is what NFR-52's latch binds (`crate::budget`). The end of the walk leaves that latch,
+    // as the record of the history it passed over, for a raised budget to resume (#357).
     tx.execute(
         "INSERT INTO folder_sync_state (folder_id, state, cursor, last_success_millis)
          VALUES (?1, ?2, ?3, ?4)
          ON CONFLICT(folder_id) DO UPDATE SET
             state = CASE
-                WHEN folder_sync_state.state = 'Recovering' AND excluded.state = 'Backfilling'
-                THEN 'Recovering' ELSE excluded.state END,
+                WHEN excluded.state = 'Backfilling'
+                     AND folder_sync_state.state = 'Recovering' THEN 'Recovering'
+                WHEN excluded.state = 'Backfilling'
+                     AND folder_sync_state.state IN ('Live', 'Degraded') THEN 'Live'
+                ELSE excluded.state END,
             cursor = excluded.cursor,
-            last_success_millis = excluded.last_success_millis,
-            backfill_position = CASE
-                WHEN excluded.state = 'Live' THEN NULL
-                ELSE folder_sync_state.backfill_position END",
+            last_success_millis = excluded.last_success_millis",
         params![
             folder,
             if page.more { "Backfilling" } else { "Live" },
@@ -235,6 +238,44 @@ pub fn apply_page_within(
     )?;
     tx.commit()?;
     window.arrived.extend(arrived);
+    Ok(report)
+}
+
+/// Write one page of a resumed history walk (#357): the `envelopes` it fetched, for mail the
+/// account did not hold, and the walk's position, **in one transaction**. The folder's own
+/// cursor and state are the live delta's and are not touched.
+///
+/// Everything it writes is discovered, never delivered — history the budget passed over is
+/// not new mail, whatever the page called it — so it reports no arrivals (FR-23, D-84).
+///
+/// # Errors
+/// See [`IngestError`].
+pub fn apply_history_page(
+    store: &mut Connection,
+    folder: i64,
+    envelopes: &[Envelope],
+    ids: &LocalIdGenerator,
+    next: &sift_provider::adapter::Cursor,
+    more: bool,
+    budget: u64,
+) -> Result<PageReport, IngestError> {
+    let tx = store.transaction()?;
+    let mut report = PageReport::default();
+    for envelope in envelopes {
+        match upsert(
+            &tx,
+            Some(folder),
+            &envelope.id,
+            Some(envelope),
+            Provenance::Discovered,
+            ids,
+        )? {
+            Upsert::Inserted(_) => report.inserted += 1,
+            Upsert::Updated => report.updated += 1,
+        }
+    }
+    crate::budget::history_walked(&tx, folder, next, more, budget)?;
+    tx.commit()?;
     Ok(report)
 }
 

@@ -473,6 +473,101 @@ pub fn clear_cursor(account: &Account, folder: i64) -> Result<(), RunError> {
     Ok(())
 }
 
+/// Resume the history walk NFR-52's budget stopped on a live folder, where the budget has since
+/// been raised and the store has room under it (#357) — [`crate::budget::history_to_resume`]
+/// says when.
+///
+/// It rides the account's own sync, which D-25's wheel fires, so it is never a loop of its
+/// own. It walks newest-first from where the budget stopped it, fetches the envelopes only of
+/// mail the account does not hold, writes them discovered, and stops again at the budget with
+/// the same latch. Only presence is taken from it: a removal or a state change on its pages is
+/// the live delta's to apply, and a page listed against an older cursor may be stale.
+///
+/// # Errors
+/// See [`RunError`].
+fn resume_history<A: Adapter + ?Sized, H: Hold + ?Sized>(
+    adapter: &A,
+    hold: &mut H,
+    folder: i64,
+    remote: &RemoteFolderId,
+    max_pages: usize,
+) -> Result<PageReport, RunError>
+where
+    A::Error: core::fmt::Display,
+{
+    let mut total = PageReport::default();
+    let Some(budget) = hold.envelope_budget() else {
+        return Ok(total);
+    };
+    for _ in 0..max_pages {
+        let Some(from) = held(hold, |account, _| {
+            crate::budget::history_to_resume(&account.store, folder, budget)
+        })?
+        else {
+            break;
+        };
+        let page = match adapter.delta(remote, from.as_ref()) {
+            Ok(page) => page,
+            Err(e) => {
+                let error = provider(adapter, e);
+                if let RunError::Provider {
+                    failure: Failure::CursorInvalidated,
+                    ..
+                } = &error
+                {
+                    // The position went stale: the next turn walks from the newest again,
+                    // and passes over everything already held on its way down.
+                    held(hold, |account, _| {
+                        let start = sift_provider::adapter::Cursor(Vec::new());
+                        crate::budget::history_walked(&account.store, folder, &start, true, budget)
+                    })?;
+                    break;
+                }
+                return Err(error);
+            }
+        };
+        let mut listed: Vec<RemoteMessageId> = page
+            .changes
+            .iter()
+            .filter_map(|c| match c {
+                Change::Present { id, .. } => Some(id.clone()),
+                _ => None,
+            })
+            .collect();
+        listed.sort();
+        listed.dedup();
+        let unknown = held(hold, |account, _| {
+            ingest::unknown_to_us(&account.store, &listed)
+        })?;
+        let batch = adapter.capabilities().fetch_batch_size() as usize;
+        let mut envelopes = Vec::with_capacity(unknown.len());
+        for chunk in unknown.chunks(batch.max(1)) {
+            envelopes.extend(
+                adapter
+                    .fetch_envelopes(chunk)
+                    .map_err(|e| provider(adapter, e))?,
+            );
+        }
+        envelopes.retain(|e| unknown.contains(&e.id));
+        let report = held(hold, |account, ids| {
+            ingest::apply_history_page(
+                &mut account.store,
+                folder,
+                &envelopes,
+                ids,
+                &page.next,
+                page.more,
+                budget,
+            )
+        })?;
+        total.absorb(&report);
+        if !page.more {
+            break;
+        }
+    }
+    Ok(total)
+}
+
 /// Sync every folder FR-43 says to watch.
 ///
 /// The report is summed across folders, and FR-23 must not announce what arrived in a folder
@@ -519,6 +614,8 @@ where
                 &mut window,
             )?;
             total.absorb(&report);
+            let resumed = resume_history(adapter, hold, *folder, remote, max_pages_per_folder)?;
+            total.absorb(&resumed);
         }
         Ok(total)
     };
