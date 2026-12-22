@@ -60,7 +60,7 @@ extension ReaderViewController {
     /// The text view in place of the body, holding `text` and named for what it holds.
     func showText(_ text: String, label: String) {
         sourceShown = nil
-        body.isHidden = true
+        liveBody?.isHidden = true
         plainText.string = text
         plainText.setAccessibilityLabel(label)
         plainScroll.isHidden = false

@@ -17,7 +17,7 @@ extension ReaderViewController {
             plainText.performTextFinderAction(show)
             return
         }
-        guard showing != nil, !body.isHidden else {
+        guard showing != nil, let body = liveBody, !body.isHidden else {
             NSSound.beep()
             return
         }
@@ -38,7 +38,8 @@ extension ReaderViewController {
     var focusTarget: NSView? {
         _ = view
         if !plainScroll.isHidden { return plainText }
-        return body.isHidden ? nil : body.keyboardTarget
+        guard let body = liveBody, !body.isHidden else { return nil }
+        return body.keyboardTarget
     }
 
     /// The responder a first responder stands for. A text field being edited is first
@@ -57,7 +58,7 @@ extension ReaderViewController {
     /// the engine's find answers that and not a count.
     private func findAgain(backwards: Bool) {
         let query = findField.stringValue
-        guard !query.isEmpty else {
+        guard !query.isEmpty, let body = liveBody else {
             findReport.stringValue = ""
             return
         }

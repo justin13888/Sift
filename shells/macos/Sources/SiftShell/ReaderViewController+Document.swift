@@ -73,7 +73,7 @@ extension ReaderViewController {
             unsubscribeDestination = nil
             links = []
             // The previous message's token dies now, before the next document exists (D-90).
-            body.clear()
+            liveBody?.clear()
             openToken = nil
         }
         // The relay is retained for the request and released by the one answer the layer
