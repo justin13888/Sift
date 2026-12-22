@@ -259,11 +259,11 @@ XCCONFIG
 
 xcodegen generate --spec shells/macos/project.yml --project shells/macos --quiet
 
-# #342 — the shell's window-free logic (`SiftShellTests`), tested before the bundle is built,
-# so a shell build that passes is one whose tested logic passes too, and CI's macOS leg runs it
-# with no task of its own. The bundle links neither the core nor the application, so it needs
-# none of the steps above but the generated project, and it is signed ad hoc whatever this
-# build signs the bundle with (see `project.yml`).
+# #342 — the shell's logic that needs no core (`SiftShellTests`), tested before the bundle is
+# built, so a shell build that passes is one whose tested logic passes too, and CI's macOS leg
+# runs it with no task of its own. The bundle links neither the core, nor CSift, nor the
+# application, so it needs none of the steps above but the generated project, and it is signed
+# ad hoc whatever this build signs the bundle with (see `project.yml`).
 xcodebuild \
     -project shells/macos/Sift.xcodeproj \
     -scheme SiftShellTests \

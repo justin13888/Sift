@@ -152,11 +152,12 @@ targets:
     scheme:
       gatherCoverageData: false
 
-  # #342 — the shell's logic that needs no window, tested without one. The bundle compiles the
+  # #342 — the shell's logic that needs no core, tested without one. The bundle compiles the
   # sources it tests directly rather than hosting them in `Sift.app`: a hosted test launches the
   # application, which opens the real container and the core with it, and a unit test must
-  # touch neither. So only files that import Foundation alone are listed here, and the bundle
-  # links nothing but XCTest — no `-lsift_abi`, no `CSift`.
+  # touch neither. The rule is no core, no CSift: a file is listed here only if it reaches
+  # neither, whatever system frameworks it imports (AppKit included — a test may create a
+  # window), and the bundle links only XCTest and those frameworks — no `-lsift_abi`, no `CSift`.
   #
   # Signed ad hoc, with no team, no entitlements and no hardened runtime: it is loaded by the
   # test runner on the machine that built it and is never shipped, so none of D-45's posture
