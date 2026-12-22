@@ -122,7 +122,12 @@ individual row in the table.
 **Chosen:** when an account is added, the capability set its adapter declares is stored in that
 account's own store. Every time the account is handed an adapter, at a reconnect or when a job gives one
 back, the adapter's current declaration replaces the set the account plans against, and a set that
-changed is stored again. An account whose stored set cannot be read plans against the **undeclared
+changed is stored again. **An adapter that refines its table from what its server reports does not
+replace a declared set until it has made that refinement** (#354): a reconnect builds an adapter that has
+read nothing yet, and its bare table would put back a row the stored set already had from the server,
+for the whole gap before the first sync. Such an adapter says whether its table is refined yet; until
+it is, the account keeps the set it has, unless that is the undeclared set, which any declaration
+improves on. An account whose stored set cannot be read plans against the **undeclared
 set** until its first reconnect. In the undeclared set every row is at its most conservative: no tags, no
 junk affordance, no permanent delete, no server search, no per-message verdict, a single location,
 identifiers that do not survive a move, and unknown magnitudes. **A capability shape is never a
@@ -150,8 +155,9 @@ declaration without the adapter, and that declaration can depend on what the ser
 
 **Why it is contestable.** Between launch and the first reconnect, an upgraded account shows fewer
 affordances than it has. Offline, that can last a whole session. A probed set (rule 5) is replaced by
-whatever the reconnecting adapter declares, so an adapter that probes has to carry the last successful
-answer itself rather than rely on this store to keep it.
+whatever the reconnecting adapter declares once it says its table is refined, so an adapter that probes
+has to say when it has probed. The converse cost: a row a new build adds to a refining adapter's table
+reaches a restored account only at its first sync, not at its reconnect.
 
 ## D-87 — Throttling is scheduled, not slept, and it is degradation before it is a condition
 

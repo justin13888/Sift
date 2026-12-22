@@ -182,7 +182,11 @@ fn a_restored_account_plans_against_what_its_adapter_declared_and_keeps_it() {
         "a relaunch forgot what the account declared"
     );
 
+    // #354: the reconnected adapter has read nothing yet, so the set stays until a sync has
+    // refined the adapter's table, and is replaced then.
     app.reconnect("home").expect("reconnected");
+    assert_eq!(app.account("home").expect("open").capabilities, added);
+    app.sync("home", 1).expect("synced");
     let now = declared_by_adapter(&mut app);
     assert_eq!(app.account("home").expect("open").capabilities, now);
     drop(app);
@@ -191,8 +195,81 @@ fn a_restored_account_plans_against_what_its_adapter_declared_and_keeps_it() {
     assert_eq!(
         app.account("home").expect("restored").capabilities,
         now,
-        "what the reconnect declared was not kept"
+        "what the adapter declared was not kept"
     );
+}
+
+/// The recorded corpus whose adapter offers archive until it has read its folders, and not
+/// after: an account with no mailbox in the archive role. Found by what it declares rather
+/// than named, since no provider is named above the adapter layer (D-12).
+fn nowhere_to_archive_to() -> &'static str {
+    sift_registry::corpora()
+        .find(|corpus| {
+            let adapter = crate::authorize::replayed_from(corpus).expect("a corpus");
+            adapter.capabilities().offers_archive()
+                && adapter.enumerate_folders().is_ok()
+                && !adapter.capabilities().offers_archive()
+        })
+        .expect("the register has a corpus with nowhere to archive to")
+}
+
+#[test]
+fn a_reconnect_does_not_offer_archive_back_on_an_account_with_nowhere_to_archive_to() {
+    // #354: an account with no archive-role mailbox declares no archive once its mailbox
+    // list has been read (#330), and that is stored. The adapter a relaunch reconnects with
+    // has read nothing yet and declares archive, and until its first sync it must not
+    // replace what the account already knows.
+    let scratch =
+        Scratch(std::env::temp_dir().join(format!("sift-app-refined-kept-{}", std::process::id())));
+    let root = &scratch.0;
+    let _ = std::fs::remove_dir_all(root);
+    let keys = std::sync::Arc::new(Keys::default());
+    let corpus = nowhere_to_archive_to();
+    let role_less = || {
+        let mut app = launch(root, &keys);
+        app.connect_servers_with(std::sync::Arc::new(move |_, _, _, _| {
+            crate::authorize::replayed_from(corpus)
+        }));
+        app
+    };
+
+    let mut app = role_less();
+    add_server_account(&mut app);
+    app.sync("home", 1).expect("synced");
+    let refined = app.account("home").expect("open").capabilities.clone();
+    assert!(
+        !refined.offers_archive(),
+        "the fixture has an archive mailbox"
+    );
+    drop(app);
+
+    let mut app = role_less();
+    let restored = app.account("home").expect("restored");
+    assert!(restored.adapter.is_none(), "not a restart");
+    assert_eq!(restored.capabilities, refined);
+    app.reconnect("home").expect("reconnected");
+    assert!(
+        declared_by_adapter(&mut app).offers_archive(),
+        "the reconnected adapter is already refined, so this proves nothing"
+    );
+    assert_eq!(
+        app.account("home").expect("open").capabilities,
+        refined,
+        "the reconnect put the unrefined table back"
+    );
+    drop(app);
+
+    // Nor was it written: the next launch reads what the sync refined.
+    let mut app = role_less();
+    assert!(
+        !app.account("home")
+            .expect("restored")
+            .capabilities
+            .offers_archive()
+    );
+    app.reconnect("home").expect("reconnected");
+    app.sync("home", 1).expect("synced");
+    assert_eq!(app.account("home").expect("open").capabilities, refined);
 }
 
 #[test]

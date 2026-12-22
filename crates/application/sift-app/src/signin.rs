@@ -23,7 +23,8 @@ use crate::{Live, container};
 use sift_provider::adapter::Reason;
 use std::sync::Arc;
 
-/// How a server account's adapter is built from what the person typed.
+/// How a server account's adapter is built from what the person typed, at the sign-in and at
+/// every reconnect.
 ///
 /// The register's own constructor outside tests, which put a replay or a fake behind the
 /// sign-in instead: a test cannot reach a server, and the classes a check reports are about
