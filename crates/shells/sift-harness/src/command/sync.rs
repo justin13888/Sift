@@ -31,6 +31,15 @@ pub(super) fn memory(app: &App) -> Output {
         body.misses,
         body.evictions
     ));
+    // NFR-52's, one per account, on disk too (#290).
+    for name in app.account_names() {
+        if let Some(r) = app.envelope_report(name) {
+            out.push(format!(
+                "{:<14} {:>12} of {} ({} messages, {} evicted; on disk; {name})",
+                r.name, r.live_bytes, r.capacity_bytes, r.entries, r.evictions
+            ));
+        }
+    }
     Ok(out)
 }
 

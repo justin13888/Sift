@@ -139,6 +139,10 @@ pub fn evict_oldest(
     spared: &BTreeSet<LocalId>,
 ) -> Result<Evicted, IngestError> {
     let live = envelope_bytes(store)?;
+    // Counted only once over: a count is a walk of the table, and this runs after every sync.
+    if live <= budget {
+        return Ok(Evicted::default());
+    }
     let take = batch(live, messages_held(store)?, budget);
     if take == 0 {
         return Ok(Evicted::default());

@@ -334,6 +334,9 @@ pub struct OpenAccount {
     /// walk drops the entry of a message it removed (`prune_corrected`), so one the server
     /// expunged before anyone looked at it does not stay for the session.
     pub corrected: BTreeSet<LocalId>,
+    /// Messages NFR-52's budget has evicted from this account since the process started — the
+    /// count its envelope report carries ([`crate::envelopes`]).
+    pub(crate) envelope_evictions: u64,
 }
 
 impl OpenAccount {

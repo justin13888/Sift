@@ -515,6 +515,16 @@ the message row itself goes does its index entry go with it.
 Eviction MUST be driven by the budget rather than by a periodic sweep hoping to keep up, and blob
 collection MUST run as part of eviction rather than as a separate hoped-for pass.
 
+**The budget is per account, and it is measured rather than estimated.** Each account's store is its own
+database and [D-53](../mail/sync-engine.md) makes the budget the bound on *that account's* first sync, so
+one account's history does not compete with another's. What counts is the space the account's database
+actually occupies, less the bodies NFR-14 already bounds — a per-message estimate would drift from the disk
+it claims to describe. The backfill stops writing at the budget rather than writing and then evicting: a
+newest-first walk that has reached it can only find mail older than everything held, which is exactly what
+eviction would take first. Everything else that adds mail — a delivery, a recovery, a server-search hit
+taken in — is evicted oldest-first, in a batch after the account's sync, under D-102's exceptions and its
+low-water mark.
+
 **What this costs the user is legibility, and it is owed to them.** An account whose oldest envelopes have
 been evicted is no longer complete, and local search over it no longer covers everything the provider
 holds. That is exactly the confusion [FR-21](search.md)'s labelling by source exists to answer, and this

@@ -25,6 +25,7 @@ pub mod body_cache;
 pub mod container;
 pub mod diagnostics;
 pub mod document;
+pub mod envelopes;
 pub mod folder;
 mod prefetch;
 mod released;
