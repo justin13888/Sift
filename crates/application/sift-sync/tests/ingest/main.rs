@@ -20,6 +20,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 
 mod attachments;
+mod budget;
 mod driver;
 mod folders;
 mod hold;
