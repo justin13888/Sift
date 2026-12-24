@@ -28,6 +28,14 @@ final class DiscardWordsTests: XCTestCase {
         }
     }
 
+    /// Until #373 there are no files in the store, and nothing may claim any were discarded.
+    func testEverythingThatSaysFilesGoSaysThereAreNoneYet() {
+        for words in states.map(DiscardWords.note) + [DiscardWords.consequences] {
+            XCTAssertTrue(words.contains("does not put files in the store yet"), words)
+        }
+        XCTAssertFalse(DiscardWords.note(.done).contains("was discarded"))
+    }
+
     func testOnlyTheRunningStateSaysItIsRunning() {
         XCTAssertEqual(DiscardWords.button(.working), "Discarding\u{2026}")
         XCTAssertEqual(DiscardWords.button(.done), DiscardWords.button(.idle))
