@@ -69,6 +69,10 @@ pub(super) fn run_job(layer: &std::sync::Arc<Layer>, job: crate::layer::Job) {
         crate::layer::Job::Accounts => {
             sift_alloc::tagged(Subsystem::Adapters, || accounts_now(layer));
         }
+        // D-10's engine is the broker's authority, and the bytes it keeps are the broker's.
+        crate::layer::Job::Filter => {
+            sift_alloc::tagged(Subsystem::Broker, || build_filter_now(layer));
+        }
         // **Not under the session, and not reported.** It touches nothing the session holds —
         // the account is already gone — so taking the lock would only make a gesture wait on
         // a provider for no reason. The outcome has nowhere to go: the call that asked
@@ -123,12 +127,18 @@ fn fire(layer: &std::sync::Arc<Layer>) {
     }
     let _rearm = Rearm(layer);
 
-    let due = {
+    let (due, engine) = {
         let Ok(mut session) = layer.session.lock() else {
             return;
         };
-        session.app_mut().begin_fire()
+        // The fire may have walked the governor back to L0, which is when the filter engine
+        // returns to a window that stayed open.
+        let app = session.app_mut();
+        (app.begin_fire(), app.start_filter_build())
     };
+    if engine {
+        ask_filter_build(layer);
+    }
     // The rest of the report is dropped: FR-34's panel reads the queue and the conditions
     // directly, and a fire that reported into nothing would be a second source of truth. A
     // wheel fire cannot deepen a tier — it re-ticks the governor against the last level the
@@ -231,6 +241,48 @@ fn sync_now(layer: &Layer, name: &str) {
     // store step and released for every round trip — D-122.
     let _ = sift_app::App::sync_held(&mut crate::layer::Held::new(layer), name, 20);
     complete(layer);
+}
+
+/// Hand the filter engine's build, which the application has claimed, to the worker (#120).
+///
+/// Called with the session let go of. Where nothing will run it — the layer is shutting down —
+/// the claim is given back.
+pub(super) fn ask_filter_build(layer: &Layer) {
+    if !layer.dispatch(crate::layer::Job::Filter)
+        && let Ok(mut session) = layer.session.lock()
+    {
+        let _ = session.app_mut().finish_filter_build(None);
+    }
+}
+
+/// Build the filter engine with nothing held, then install it — or discard it, where the last
+/// window closed or pressure shed it meanwhile — and hop the answers it settled.
+///
+/// A build that panics is handed back as one that failed: the claim would otherwise stand, and
+/// the engine would never be asked for again.
+fn build_filter_now(layer: &Layer) {
+    let built = std::panic::catch_unwind(sift_block::engine::Blocker::bundled)
+        .ok()
+        .map(Box::new);
+    let (discarded, answered) = {
+        let Ok(mut session) = layer.session.lock() else {
+            return;
+        };
+        let app = session.app_mut();
+        (app.finish_filter_build(built), app.bodies_answered())
+    };
+    // Tens of megabytes to give back, and nobody should wait for it.
+    drop(discarded);
+    if answered {
+        layer.while_live(|| {
+            crate::layer::post(
+                layer,
+                Task::Answered {
+                    layer: core::ptr::from_ref(layer) as usize,
+                },
+            );
+        });
+    }
 }
 
 /// Post a delivery from the worker, if the shell is still there to receive it.

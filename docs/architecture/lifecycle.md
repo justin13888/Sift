@@ -43,7 +43,7 @@ one query. Nothing else.
 
 | Deferred | Why it is not on the critical path |
 |---|---|
-| Filter-list parsing | It is bound to window lifetime under NFR-42 and is needed before a *message body* renders, not before a *list* paints. Deferring it is safe because the [resource broker](resource-broker.md) is the authority and blocks by default, so a body that renders before the engine is ready is under-permissive rather than over-permissive |
+| Filter-list parsing | It is bound to window lifetime under NFR-42 and is needed before a *message body* renders, not before a *list* paints. Deferring it is safe because the [resource broker](resource-broker.md) is the authority and blocks by default, so a body that renders before the engine is ready is under-permissive rather than over-permissive. The parse runs on [D-19](overview.md)'s blocking pool, never in the call that opens the window, and a body drawn before it finished is refreshed as [content blocking](../rendering/content-blocking.md) states |
 | Network-condition detection | NFR-30 permits two seconds and Conservative is the safe default: [D-14](../runtime/network-conditions.md) already requires an unknown metered state to map to Conservative rather than Unrestricted, so a not-yet-detected network behaves as a cautious one |
 | The refcount rebuild | It is a repair path for blobs, and its worst outcome is disk that eviction was going to reclaim anyway. It MUST NOT gate a list of envelopes |
 | Sync, push and the queue flush | Residency is not interactivity. A cold list painted from the store is correct before any network call |
@@ -53,9 +53,9 @@ one query. Nothing else.
 [Content blocking](../rendering/content-blocking.md) puts the load *on* NFR-1 as an accepted cost. This
 decision moves it off, and the reason is that the cost is real and the coupling is not: a 40 MB list
 parse is a large fraction of a 400 ms budget spent before the user can see anything, to prepare an
-authority the first painted list does not consult. What the earlier statement was protecting is that the
-engine be ready before the *first body* renders, and that obligation is unchanged and now stated where
-it belongs.
+authority the first painted list does not consult. What the earlier statement was protecting is that no
+body be drawn as though the engine had been consulted when it had not. A body drawn first is refused
+every remote fetch and refreshed when the engine arrives, and that rule is stated where it belongs.
 
 **Parallel across accounts, serialized within one.** [D-6](../storage/data-model.md) gives each account
 its own database precisely so that they do not contend, and [D-19](overview.md)'s runtime is what makes

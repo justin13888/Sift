@@ -18,6 +18,7 @@ fn a_paused_accounts_document_fetches_nothing_and_says_why() {
     use sift_broker::broker::Request;
     let mut app = App::new();
     app.set_window_present(true);
+    app.build_filter_engine();
     app.add_replayed_account("mail").expect("added");
     app.sync("mail", 5).expect("sync");
     let listed = crate::list_messages(app.account("mail").expect("open")).expect("list");

@@ -1721,7 +1721,9 @@ typedef struct {
   /**
    * Nonzero where the body opened from the cache before its sender's FR-28 verdict was
    * stored, so it was drawn under a null origin and the verdict is being read behind it
-   * (#269). Ask what it changes with [`sift_request_verdict`].
+   * (#269) — or where the filter engine a window opening builds was not ready yet, and the
+   * body was refused something for that alone (#120). Ask what either changes with
+   * [`sift_request_verdict`]: it is how a body drawn too early is refreshed.
    */
   uint8_t verifying;
   /**
@@ -1761,7 +1763,8 @@ typedef void (*SiftDocumentCallback)(void *context,
                                      const SiftDocument *document);
 
 /**
- * What a sender's FR-28 verdict, read after its body was drawn, changes for the reader (#269).
+ * What a sender's FR-28 verdict, read after its body was drawn, changes for the reader (#269)
+ * — and what the filter engine does, where it was built after the body was drawn (#120).
  */
 typedef struct {
   /**
@@ -1771,9 +1774,9 @@ typedef struct {
    */
   uint8_t may_always_allow;
   /**
-   * Nonzero where the verdict permits content the document on screen was drawn withholding
-   * — the one case to open the body again, because only a new document can load what the
-   * body view was already refused. Zero means the body stays as it is.
+   * Nonzero where the verdict, or the engine, permits content the document on screen was
+   * drawn withholding — the one case to open the body again, because only a new document can
+   * load what the body view was already refused. Zero means the body stays as it is.
    */
   uint8_t permits_more;
 } SiftReconsidered;
@@ -3218,6 +3221,10 @@ SiftStatus sift_reader_attention(SiftApp *app, SiftId message, uint32_t state);
  * the shell owns and the layer is told — every `Window`-scoped action in the register turns
  * on it, and a layer that assumed one would offer a menu to nobody.
  *
+ * **It returns at once.** The filter engine a window needs is built on the layer's worker, and
+ * until it is ready every remote fetch is refused; a document drawn meanwhile that was refused
+ * something for that alone arrives with `verifying` set.
+ *
  * # Safety
  * `app` must be valid.
  */
@@ -3408,7 +3415,9 @@ SiftStatus sift_request_document(SiftApp *app,
  * rather than adding a second, so a shell may ask for every such document. As
  * [`sift_request_document`] otherwise: it returns at once, is answered exactly once through
  * `callback` on the main loop, and a newer request with the same `context` supersedes it.
- * Answered at once where the verdict is stored already.
+ * Answered at once where the verdict is stored already — unless the document was refused
+ * something only because the filter engine is still being built, and then when the build comes
+ * back, whatever it came to (#120).
  *
  * # Safety
  * As [`sift_request_document`].

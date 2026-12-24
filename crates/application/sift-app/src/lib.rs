@@ -300,9 +300,10 @@ pub struct App {
     /// **Not a cache**: bounded by the live documents as `document_owners` is, and gone with
     /// the token that names it.
     structures: BTreeMap<String, (LocalId, Vec<sift_mime::select::PartDescriptor>)>,
-    /// Each live document drawn from the body cache before its message's FR-28 verdict was
-    /// stored, by token, with how many positions it was drawn withholding — what a verdict
-    /// read in the background is compared against (#269).
+    /// Each live document drawn before something that decides what it withholds was known, by
+    /// token, with how many positions it was drawn withholding: its message's FR-28 verdict,
+    /// where the body came from the cache (#269), or the filter engine, where it was still
+    /// being built (#120). What each is compared against when it arrives.
     ///
     /// **Not a cache**: bounded by the live documents as `structures` is, and gone with the
     /// token that names it.
@@ -327,9 +328,12 @@ pub struct App {
     /// dropped at the first tier that is not steady state. An absent authority denies, so
     /// every state in which this is `Absent` is one in which nothing remote is fetched.
     ///
-    /// Private, and changed only by [`App::reconcile_filter_engine`] and the shed, so that
-    /// no caller can load forty megabytes in response to a pressure signal.
+    /// Private, and loaded only by [`App::finish_filter_build`], so that no caller can load
+    /// forty megabytes in response to a pressure signal.
     filter: sift_block::engine::Authority,
+    /// Whether a build of the engine is out — claimed by [`App::start_filter_build`], and let
+    /// go of when its result arrives, installed or not.
+    filter_building: bool,
     /// D-58's network-derived policy tier, as the shell last reported it.
     ///
     /// **Conservative until told otherwise**, which is NFR-30's rule for an unknown metered
@@ -487,6 +491,7 @@ impl App {
             database_cache_releases: 0,
             // Absent until a window opens: no window means no body view and so no caller.
             filter: sift_block::engine::Authority::Absent,
+            filter_building: false,
             network: sift_net::tier::Tier::Conservative,
             observed: None,
             overrides: sift_net::tier::Overrides::default(),

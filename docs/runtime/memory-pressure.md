@@ -315,8 +315,8 @@ What they do not measure is stated so that a total is not read as more than it i
 
 - **The index at scale.** The scratch session opens no container, so the resident floor's growth with
   the reference corpus is not here.
-- **NFR-42's 40 MB.** The filter engine is loaded while the window is open, but the lists this build
-  carries are a small fraction of the ones that budget is for.
+- **NFR-42's 40 MB.** The filter engine is loaded while the window is open, but the lists the
+  measured build carried are a small fraction of the ones that budget is for.
 
 The figures show three things:
 

@@ -36,6 +36,7 @@ fn a_senders_allowance_survives_a_restart_and_goes_with_its_account() {
     app.credentials = store();
     app.open_container(root).expect("container");
     app.set_window_present(true);
+    app.build_filter_engine();
     app.add_replayed_account("mail").expect("added");
     app.sync("mail", 5).expect("sync");
     let listed = crate::list_messages(app.account("mail").expect("open")).expect("list");
@@ -77,6 +78,7 @@ fn a_senders_allowance_survives_a_restart_and_goes_with_its_account() {
     app.credentials = store();
     app.open_container(root).expect("reopened");
     app.set_window_present(true);
+    app.build_filter_engine();
     assert_eq!(
         app.resources.allowances(),
         [("mail".to_owned(), "signer.test".to_owned())]
@@ -165,6 +167,7 @@ fn a_refused_write_grants_no_allowance() {
     use sift_broker::broker::{Answer, Reason};
     let mut app = App::new();
     app.set_window_present(true);
+    app.build_filter_engine();
     let id = an_attested_message_with_remote_content(&mut app, "mail");
     app.account("mail")
         .expect("open")
@@ -189,6 +192,7 @@ fn a_senders_allowance_applies_only_in_its_own_account() {
     use sift_broker::broker::{Answer, Reason};
     let mut app = App::new();
     app.set_window_present(true);
+    app.build_filter_engine();
     let first = an_attested_message_with_remote_content(&mut app, "first");
     let second = an_attested_message_with_remote_content(&mut app, "second");
     let document = app.open_document(first, false, false).expect("opened");

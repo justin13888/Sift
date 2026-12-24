@@ -615,7 +615,8 @@ final class ReaderViewController: NSViewController {
         let sealed: UInt32
         let scheme: UInt32
         /// Drawn from the cache before the sender's verdict was stored, and the verdict is being
-        /// read behind it (#269).
+        /// read behind it (#269) — or drawn while the filter engine was still being built, and
+        /// refused something for that alone (#120).
         let verifying: Bool
 
         /// The same document, with the bar's *Always Load From This Sender* decided again.

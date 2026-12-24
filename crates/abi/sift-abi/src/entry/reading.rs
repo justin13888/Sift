@@ -88,7 +88,8 @@ pub unsafe extern "C" fn sift_request_document(
     }
 }
 
-/// What a sender's FR-28 verdict, read after its body was drawn, changes for the reader (#269).
+/// What a sender's FR-28 verdict, read after its body was drawn, changes for the reader (#269)
+/// — and what the filter engine does, where it was built after the body was drawn (#120).
 #[derive(Debug, Clone, Copy)]
 #[repr(C)]
 pub struct SiftReconsidered {
@@ -96,9 +97,9 @@ pub struct SiftReconsidered {
     /// document on screen is judged by the verdict from now on, so the bar's button acts on it
     /// without the body being opened again.
     pub may_always_allow: u8,
-    /// Nonzero where the verdict permits content the document on screen was drawn withholding
-    /// — the one case to open the body again, because only a new document can load what the
-    /// body view was already refused. Zero means the body stays as it is.
+    /// Nonzero where the verdict, or the engine, permits content the document on screen was
+    /// drawn withholding — the one case to open the body again, because only a new document can
+    /// load what the body view was already refused. Zero means the body stays as it is.
     pub permits_more: u8,
 }
 
@@ -119,7 +120,9 @@ pub type SiftVerdictCallback = extern "C" fn(
 /// rather than adding a second, so a shell may ask for every such document. As
 /// [`sift_request_document`] otherwise: it returns at once, is answered exactly once through
 /// `callback` on the main loop, and a newer request with the same `context` supersedes it.
-/// Answered at once where the verdict is stored already.
+/// Answered at once where the verdict is stored already — unless the document was refused
+/// something only because the filter engine is still being built, and then when the build comes
+/// back, whatever it came to (#120).
 ///
 /// # Safety
 /// As [`sift_request_document`].

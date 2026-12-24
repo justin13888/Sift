@@ -41,6 +41,10 @@ pub(crate) enum Job {
     /// [`Job::Search`] does: the requests — a password among them — are read from
     /// [`AccountRequests`] in the order they were asked, so none is in a job's `Debug`.
     Accounts,
+    /// Build D-10's filter engine and install it if it is still wanted (#120). **Carries
+    /// nothing**: the application claimed the build when it said it wanted one, so there is
+    /// never a second.
+    Filter,
 }
 
 /// The launch's facts, held from initialization to the open (#271).
