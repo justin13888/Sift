@@ -135,7 +135,9 @@ it can be sent again ([D-85](../mail/mutations.md)), so while one is waiting the
 folder: mutations flush in this tier.
 
 **What it costs:** on a metered network, mail filed by a rule into another watched folder is not seen until
-the network improves or the person asks, and new mail can be L-46 late.
+the network improves or the person asks, and new mail can be L-46 late. On an account whose identifiers
+do not survive a move, a message that left the inbox can also still be found by local search, and where its
+body is not cached opening it says to sync first, which is what resolves it.
 
 **Contestable because:** for a person whose server-side rules file most of their mail, an inbox-only poll
 is close to no poll, and the tier gives them no way to say which folder matters.
