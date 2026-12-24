@@ -34,7 +34,9 @@ schema-diff gate against the live discovery document.
   macOS version under every gate with no Sift commit. Each run writes the image, OS build,
   page size and Xcode it ran on to its summary, so a moved figure can be put beside a moved
   host — but a baseline taken here is a baseline of an image, not of a machine.
-- **No dedicated host.** No soak, no footprint figures, no Linux leg beyond per-change's.
+- **No dedicated host.** No soak, no Linux leg beyond per-change's, and no footprint figure that
+  counts for a target: the `footprint` job runs Q-12's protocol on both architectures and
+  records an image's figures, which gate nothing.
 - **No real session.** The three gates below still need a signed build in one.
 
 "Blocks a release" is policy rather than mechanism until a release path checks this

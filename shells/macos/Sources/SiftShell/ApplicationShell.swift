@@ -72,6 +72,7 @@ final class ApplicationShell: NSObject, NSApplicationDelegate, NSMenuDelegate {
         // wakeup counted against NFR-11 and a worse answer than the one the system already
         // has — it knows about pressure before free memory reflects it.
         installMemoryPressureSource()
+        installMeasurementSignalsIfAsked()
 
         // A minimal bar first, so that a launch which fails before the layer exists is still
         // quittable from the keyboard — FR-24 does not allow an application that is frontmost
@@ -407,6 +408,59 @@ final class ApplicationShell: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         source.resume()
         pressureSource = source
+    }
+
+    /// Q-12's measurement protocol, driven from outside the process.
+    ///
+    /// **Off unless asked for, like `SIFT_FIXTURES`, and for the same reason**: the code
+    /// measured has to be what ships, not a build configuration of it. With `SIFT_MEASURE`
+    /// set, two signals move the application between the lifecycle states NFR-8, NFR-9 and
+    /// the reading peak are stated over, and a third ends it:
+    ///
+    /// - `SIGUSR2` clears the main window's selection where it has one, and selects the first
+    ///   message where it has none. A window opens with its newest message selected, which is
+    ///   the reading state — one warm body view under D-54 — and L-18 after the selection goes
+    ///   the body view follows it, which is NFR-9's.
+    /// - `SIGUSR1` is a critical pressure signal, delivered through the same entry point the
+    ///   platform source calls — L3: every window destroyed, every cache at its floor, the
+    ///   allocator collected. What remains is toolkit residue plus the resident floor.
+    /// - `SIGTERM` quits through AppKit rather than by the default disposition, so the scratch
+    ///   session is removed with its layer instead of being left on disk by every run.
+    ///
+    /// **Signals, not a socket and not UI scripting.** NFR-24 admits no listening endpoint of
+    /// any kind, and a signal is not one: only a process running as this user can send it, and
+    /// that process could already end this one. UI scripting would make the protocol depend on
+    /// an accessibility grant a hosted runner may not have, and a simulated system pressure
+    /// level needs root and moves every other process on the machine with it.
+    private var measurementSignals: [DispatchSourceSignal] = []
+
+    private func installMeasurementSignalsIfAsked() {
+        guard ProcessInfo.processInfo.environment["SIFT_MEASURE"] != nil else { return }
+        let actions: [(Int32, () -> Void)] = [
+            (SIGUSR1, { [weak self] in
+                guard let app = self?.app else { return }
+                var tier: UInt32 = 0
+                _ = sift_memory_pressure(UnsafeMutablePointer(app), 2, &tier)
+            }),
+            (SIGUSR2, { [weak self] in
+                guard let window = self?.windows.first else { return }
+                if window.selectedRow != nil {
+                    window.clearSelection()
+                } else {
+                    window.moveSelection(by: 1, unreadOnly: false)
+                }
+            }),
+            (SIGTERM, { NSApp.terminate(nil) }),
+        ]
+        for (number, action) in actions {
+            // The default disposition of each is to terminate, and a dispatch source observes
+            // a signal without replacing that disposition — so it is ignored first.
+            signal(number, SIG_IGN)
+            let source = DispatchSource.makeSignalSource(signal: number, queue: .main)
+            source.setEventHandler(handler: action)
+            source.resume()
+            measurementSignals.append(source)
+        }
     }
 
     /// D-14's macOS backend: the platform's path monitor, **subscribed to rather than polled**,

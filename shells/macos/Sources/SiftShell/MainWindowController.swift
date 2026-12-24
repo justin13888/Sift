@@ -531,6 +531,9 @@ final class MainWindowController: NSObject, NSWindowDelegate {
         list.move(by: step, unreadOnly: unreadOnly)
     }
 
+    /// Select nothing, as command-clicking the selected row does — Q-12's way to NFR-9's state.
+    func clearSelection() { (list.focusTarget as? NSTableView)?.deselectAll(nil) }
+
     /// `read.expand-thread` and `read.collapse-thread` — D-54's native rows (#199). Whether a
     /// thread is open is this window's list's state; the layer lists what is in it.
     func expandThread() { list.expandThread() }

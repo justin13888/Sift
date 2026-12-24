@@ -162,7 +162,8 @@ pub unsafe extern "C" fn sift_initialize(
             app.configure_oauth_clients(&oauth_clients);
             app.registered_schemes.clone_from(&registered_schemes);
             // The tests run without a credential store, which on a machine with one would
-            // prompt. `SIFT_EPHEMERAL` is what they set; a shell never does.
+            // prompt. `SIFT_EPHEMERAL` is what they set, and what `mise run measure-footprint`
+            // sets on the shell it launches, for the same reason; a shell never sets it itself.
             //
             // **It ignores the root it was given rather than sharing it.** An ephemeral
             // session writing into the real container collides with what is already there —

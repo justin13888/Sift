@@ -1,0 +1,261 @@
+#!/usr/bin/env bash
+#MISE description="Q-12 — measure NFR-8, NFR-9 and the reading peak on this Mac, for this architecture (D-46)"
+#USAGE flag "--settle <seconds>" help="How long the reading states are left before they are sampled (default 30)"
+#USAGE flag "--idle <seconds>" help="How long the window and L3 states are left; idle is defined as at least 300 (default 300)"
+#USAGE flag "--samples <n>" help="Samples per state, one second apart; the median is reported (default 5)"
+#USAGE flag "--out <file>" help="Where the TSV goes (default target/measure/footprint-ARCH.tsv)"
+#USAGE flag "--no-build" help="Measure the Release bundle already built rather than building it"
+#
+# **What this measures, and over which states.** Q-12 needs three figures re-derived together
+# (docs/runtime/memory-pressure.md): NFR-9's window-open state, the reading peak NFR-9 excludes,
+# and NFR-8's window-less floor — which P0 measures as toolkit residue, "window destroyed and
+# allocator collected", i.e. L3. The application is driven between them from outside:
+#
+#   reading  the window as it opens, its newest message selected, so one
+#            warm body view under D-54                                      (the reading peak)
+#   window   the selection cleared, and L-18 passed so NFR-46 has torn the
+#            body view down                                                 (NFR-9's state)
+#   reopened a message shown again, which L3 is entered from
+#   l3       a critical pressure signal: every window destroyed, every cache
+#            at its floor, the allocator collected                          (NFR-8's state)
+#
+# L3 is reached from a reading state on purpose: releasing a warm body view is the largest
+# thing it does, and a run that arrived with none would not show whether it did it. So
+# `reopened` is sampled too, and a run with no content process in it fails.
+#
+# NFR-8 and NFR-9 are stated over idle, which docs/product/reference-environment.md defines as
+# no user input for at least five minutes, so those two states are left for `--idle` rather than
+# `--settle`. Nothing here sends input in that time; a person using the window would.
+#
+# **The metric is D-16's.** `phys_footprint`, read by the platform's own `footprint` tool, for
+# Sift's process **and every engine process it owns** — the body view is out of process, so a
+# figure for Sift alone would omit exactly the allocation L2 exists to reclaim. Ownership is
+# read from the application's launchd domain (`launchctl print pid/N`), which lists the WebKit
+# services started on Sift's behalf; matching process names would also count every other
+# application's.
+#
+# **The code is the shipping code.** Nothing here is a build configuration: the shell and the
+# layer honour three environment variables, each inert unless set —
+#
+#   SIFT_EPHEMERAL  the scratch session: a temporary directory the layer owns and removes, no
+#                   registry and no credential store, so no real account or credential is read
+#                   and no access prompt waits for a person who is not there
+#   SIFT_FIXTURES   D-65's recorded corpus
+#   SIFT_MEASURE    SIGUSR2 clears the selection, or selects the first message where there is
+#                   none; SIGUSR1 is a critical pressure signal; SIGTERM quits through AppKit,
+#                   which is what removes the scratch session
+#
+# **The signature and the identity are not the shipping ones**, and that is stated rather than
+# hidden. What runs is a copy of the Release bundle under an identifier of its own, signed ad
+# hoc, with every entitlement a release carries — the sandbox included — except the Keychain
+# access group. Two reasons:
+#
+#   - that group is restricted: with no profile authorising it the platform refuses to launch
+#     the process, and a hosted runner has no profile. The scratch session never asks for it.
+#   - an identifier of its own gives the copy a sandbox container and preferences of its own, so
+#     a run cannot touch those of a Sift this person has installed, which may be running. The
+#     copy claims no URL scheme either, so it can never be handed that Sift's sign-in callback.
+#
+# The platform keeps the copy's empty sandbox container between runs, as it does any app's.
+#
+# **The corpus is the recorded one, not the scale corpus** (docs/product/reference-environment.md),
+# and that is a stated gap: the scratch session opens no container, and a container at scale is
+# sealed under keys only a credential store holds. What the fixture corpus measures is what Q-12
+# is about: toolkit residue and a warm body view. What it does not measure is the resident
+# floor's growth with the index, which every cache budget bounds and which the soak (NFR-45)
+# watches over time.
+#
+# **Every figure this prints is a measurement of one machine**, and D-46 makes it an answer for
+# one architecture. It is recorded against the reference environment by amendment, never cited
+# as a target on its own: see docs/product/reference-environment.md for what the rig is, and
+# per-integration.yml for why a hosted runner's figure is an image's rather than a machine's.
+set -euo pipefail
+
+cd "${MISE_PROJECT_ROOT:-$(git rev-parse --show-toplevel)}"
+
+[[ "$(uname -s)" == "Darwin" ]] || {
+    echo "measure-footprint: macOS only. The Linux half of Q-12 (PSS, GTK4) is not built yet." >&2
+    exit 1
+}
+
+settle=30
+idle=300
+samples=5
+out=""
+build=true
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        --settle) settle="$2"; shift ;;
+        --idle) idle="$2"; shift ;;
+        --samples) samples="$2"; shift ;;
+        --out) out="$2"; shift ;;
+        --no-build) build=false ;;
+        *) echo "measure-footprint: unknown argument '$1'" >&2; exit 1 ;;
+    esac
+    shift
+done
+
+arch="$(uname -m)"
+translated="$(sysctl -n sysctl.proc_translated 2>/dev/null || echo 0)"
+# D-46: a translated run measures neither architecture, and would pass for one.
+[[ "$translated" == "0" ]] || {
+    echo "measure-footprint: running translated; D-46 needs each architecture natively." >&2
+    exit 1
+}
+
+if [[ "$build" == true ]]; then
+    # Release is its default: the targets are properties of release. Ad hoc because the copy
+    # below is signed again whatever this one carries, so an identity would be spent on nothing.
+    mise run macos -- --ad-hoc
+fi
+built="shells/macos/.build/xcode/Build/Products/Release/Sift.app"
+[[ -x "$built/Contents/MacOS/Sift" ]] || {
+    echo "measure-footprint: $built is missing; drop --no-build." >&2
+    exit 1
+}
+
+scratch="$PWD/target/measure/$arch-$(date +%Y%m%d-%H%M%S)"
+
+# Installed before anything is created under $scratch, so a failure at any later step still
+# removes it, and ends the copy it launched.
+pid=""
+cleanup() {
+    if [[ -n "$pid" ]] && kill -0 "$pid" 2>/dev/null; then
+        kill -TERM "$pid" 2>/dev/null || true
+        for _ in $(seq 1 50); do kill -0 "$pid" 2>/dev/null || break; sleep 0.1; done
+        kill -KILL "$pid" 2>/dev/null || true
+    fi
+    rm -rf "$scratch"
+}
+trap cleanup EXIT
+
+mkdir -p "$scratch"
+out="${out:-$PWD/target/measure/footprint-$arch.tsv}"
+mkdir -p "$(dirname "$out")"
+
+# The copy, under its own identity; the header says what differs from a release and why.
+app="$scratch/Sift.app"
+entitlements="$scratch/entitlements.plist"
+ditto "$built" "$app"
+plutil -replace CFBundleIdentifier -string net.justinchung.sift.measure "$app/Contents/Info.plist"
+plutil -remove CFBundleURLTypes "$app/Contents/Info.plist"
+cp shells/macos/Sift.entitlements "$entitlements"
+plutil -remove keychain-access-groups "$entitlements"
+codesign --force --sign - --options runtime --entitlements "$entitlements" "$app"
+
+# The frame is given, because the platform keeps the last one for the copy's identifier and a
+# larger window costs more: without this a run would inherit whatever the one before it left. The
+# size is the shell's default. An argument outranks the saved value.
+SIFT_EPHEMERAL=1 SIFT_MEASURE=1 SIFT_FIXTURES=1 \
+    "$app/Contents/MacOS/Sift" "-NSWindow Frame SiftMainWindow" "200 100 1280 820 0 0 1728 1084 " \
+    >"$scratch/sift.log" 2>&1 &
+pid=$!
+
+# Every engine process Sift's launchd domain lists with a live pid, plus Sift itself.
+owned() {
+    echo "$pid"
+    launchctl print "pid/$pid" 2>/dev/null \
+        | awk '$3 ~ /^com\.apple\.WebKit\./ && $1 ~ /^[1-9][0-9]*$/ { print $1 }'
+}
+
+# One reading: `component<TAB>bytes`, from `phys_footprint`. **Summed over the processes that
+# share a component's name**, because the engine may run more than one content process and the
+# figure is for all of them; a median across them would report one and drop the rest.
+read_once() {
+    local args=()
+    local p
+    for p in $(owned); do args+=(-p "$p"); done
+    footprint -f bytes --noCategories "${args[@]}" 2>/dev/null | awk '
+        /^[^ ].* \[[0-9]+\]:/ {
+            name = $1
+            sub(/^com\.apple\.WebKit\./, "", name)
+            if (name == "Sift") name = "sift"
+            else name = tolower(name)
+        }
+        /^ *phys_footprint:/ { sum[name] += $2 }
+        END { for (name in sum) printf "%s\t%.0f\n", name, sum[name] }'
+}
+
+median() { sort -n | awk '{ v[NR] = $1 } END { if (NR) print v[int((NR + 1) / 2)] }'; }
+
+# The median over the readings of each component's sum within a reading.
+sample() {
+    local state="$1"
+    local readings
+    readings="$(for _ in $(seq 1 "$samples"); do read_once; sleep 1; done)"
+    local component
+    for component in $(cut -f1 <<<"$readings" | sort -u); do
+        printf '%s\t%s\t%s\t%s\n' "$arch" "$state" "$component" \
+            "$(awk -F'\t' -v c="$component" '$1 == c { print $2 }' <<<"$readings" | median)"
+    done
+}
+
+alive() {
+    kill -0 "$pid" 2>/dev/null || {
+        echo "measure-footprint: Sift exited during the run. Its log:" >&2
+        cat "$scratch/sift.log" >&2
+        exit 1
+    }
+}
+
+{
+    printf 'arch\tstate\tcomponent\tbytes\n'
+    sleep "$settle"; alive; sample reading
+    # L-18 (docs/limits.md) is how long the body view outlives the last message shown; idle is
+    # counted from after it.
+    kill -USR2 "$pid"; sleep 30; sleep "$idle"; alive; sample window
+    kill -USR2 "$pid"; sleep "$settle"; alive; sample reopened
+    # NFR-13 issues L3 within a second and NFR-46 gives the kernel a second more; `idle`
+    # is far longer than both, so what is sampled is the state rather than the transition.
+    kill -USR1 "$pid"; sleep "$idle"; alive; sample l3
+} >"$out"
+
+# A reading figure with no content process is not the reading peak: the list was empty or the
+# selection never landed, and printing it would put a number beside the wrong state. The same
+# holds for the state L3 is entered from: without one, L3 had no body view to release.
+for state in reading reopened; do
+    if ! awk -F'\t' -v s="$state" '$2 == s && $3 == "webcontent"' "$out" | grep -q .; then
+        echo "measure-footprint: no content process in the $state state, so no message was shown." >&2
+        exit 1
+    fi
+done
+# The converse for NFR-9, whose state is defined without one (NFR-46).
+if awk -F'\t' '$2 == "window" && $3 == "webcontent"' "$out" | grep -q .; then
+    echo "measure-footprint: a content process outlived L-18 with nothing selected, so the" >&2
+    echo "                   window figure is not NFR-9's state. The series is in $out." >&2
+    exit 1
+fi
+
+# The host is part of the figure (R-13), so it is recorded beside it rather than recalled.
+{
+    echo "### Q-12 footprint — $arch"
+    echo
+    echo "| | |"
+    echo "|---|---|"
+    echo "| machine | $(sysctl -n hw.model) · $(( $(sysctl -n hw.memsize) / 1073741824 )) GB |"
+    if [[ -n "${ImageOS:-}" ]]; then
+        echo "| runner image | $ImageOS ${ImageVersion:-unknown} — an image's figure, not the rig's |"
+    fi
+    echo "| Xcode | $(xcodebuild -version 2>/dev/null | tr '\n' ' ') |"
+    echo "| macOS | $(sw_vers -productVersion) ($(sw_vers -buildVersion)) |"
+    echo "| architecture | $arch · page size $(pagesize) |"
+    # Recorded because the reading peak has moved between sittings for a reason not yet found.
+    echo "| appearance | $(defaults read -g AppleInterfaceStyle 2>/dev/null || echo Light) |"
+    echo "| system memory pressure level | $(sysctl -n kern.memorystatus_vm_pressure_level 2>/dev/null || echo unknown) (1 is normal) |"
+    echo "| corpus | D-65's recorded fixtures |"
+    echo "| method | phys_footprint, median of $samples · reading states settled $settle s, window and l3 idle $idle s |"
+    echo
+    echo "| state | component | MiB |"
+    echo "|---|---|---:|"
+    awk -F'\t' 'NR > 1 { printf "| %s | %s | %.1f |\n", $2, $3, $4 / 1048576 }' "$out"
+    for state in reading window reopened l3; do
+        awk -F'\t' -v s="$state" 'NR > 1 && $2 == s { t += $4 } END {
+            if (t) printf "| **%s** | **total** | **%.1f** |\n", s, t / 1048576 }' "$out"
+    done
+} | tee "$scratch/summary.md"
+
+if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
+    cat "$scratch/summary.md" >>"$GITHUB_STEP_SUMMARY"
+fi
+echo
+echo "measure-footprint: wrote $out"

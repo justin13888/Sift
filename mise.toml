@@ -320,6 +320,13 @@ rm -rf "$dir"
 cargo run -q --release -p sift-soak --bin sift-bench-search -- --dir "$dir" "$@"
 '''
 
+# ── The footprint protocol (Q-12) ────────────────────────────────────────────
+#
+# `measure-footprint` is a script in mise-tasks/: it builds the Release bundle, runs a copy of it
+# over the scratch session and the recorded corpus, drives it through NFR-9's state, the reading
+# peak and L3 by signal, and reports D-16's `phys_footprint` for Sift and every engine process it
+# owns. macOS only, and one architecture per run (D-46). Launches a window, so it is never a hook.
+
 # ── Fuzzing (NFR-40 method 4, D-120) ─────────────────────────────────────────
 #
 # `fuzz` is a script in mise-tasks/: the reproducible per-change leg CI runs, a fixed number of
