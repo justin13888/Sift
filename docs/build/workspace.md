@@ -57,7 +57,9 @@ in a hostile-input path gets to open a socket or read a file, and the crate grap
 *"anything a shell is permitted to use MUST be expressible across the C ABI"* — and the failure it names
 is quiet: the GTK shell links Rust directly, reaches presentation API the ABI never exposed, and the two
 shells drift. Making the ABI a leaf does not by itself stop that; what it does is make the ABI's surface
-readable in one place, which is the tripwire D-17 asks for and could not evaluate.
+readable in one place, which is the tripwire D-17 asks for and could not evaluate. **So the GTK shell's own
+edges are named too: of the core it MAY depend on the running layer and the global allocator, and on nothing
+else.**
 
 **What it costs:** more crates than a reader would choose for a project this size, a workspace whose
 build graph must be kept acyclic deliberately, and the friction of moving a type across a boundary when

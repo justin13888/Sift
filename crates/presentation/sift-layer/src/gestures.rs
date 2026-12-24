@@ -15,12 +15,6 @@ pub fn action_ids() -> impl ExactSizeIterator<Item = &'static str> {
     action::ACTIONS.iter().map(|a| a.id)
 }
 
-/// Whether the register has an action under this identifier.
-#[must_use]
-pub fn is_action(id: &str) -> bool {
-    action::by_id(id).is_some()
-}
-
 /// What an invocation did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Done {

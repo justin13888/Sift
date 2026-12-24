@@ -49,7 +49,7 @@ pub use accounts::{Account, AccountAnswer, Refused, Unreachable};
 pub use bodies::{BodyAnswer, Saved};
 pub use documents::{AttachmentPlan, OpenDocument};
 pub use flush::{FlushAnswer, Flushed};
-pub use gestures::{Done, Undoable, action_ids, is_action};
+pub use gestures::{Done, Undoable, action_ids};
 pub use host::{HOST_CALLBACKS, Host};
 pub use layer::{Init, Layer};
 pub use post::run_scheduled;

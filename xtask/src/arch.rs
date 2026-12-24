@@ -5,7 +5,10 @@
 //! reason the graph is checked by a build step rather than by review: a wrong edge is
 //! cheap to add and expensive to remove.
 
-use crate::layers::{ADAPTERS, FORBIDDEN, LAYERS, MAY_REACH_THE_ABI, UNSAFE_PERMITTED, rank};
+use crate::layers::{
+    ADAPTERS, FORBIDDEN, LAYER, LAYER_INSIDE, LAYERS, MAY_REACH_THE_ABI, MAY_SEE_INSIDE,
+    SHELL_MAY_LINK, UNSAFE_PERMITTED, rank,
+};
 use crate::meta::{Workspace, workspace};
 use std::collections::BTreeSet;
 
@@ -19,6 +22,8 @@ pub(crate) fn run() -> Result<(), String> {
     adapters_cannot_see_each_other(&ws, &mut findings);
     the_abi_is_a_leaf(&ws, &mut findings);
     unsafe_is_confined(&ws, &mut findings);
+    a_shell_reaches_the_core_through_one_crate(&ws, &mut findings);
+    the_layers_inside_is_for_tests(&ws, &mut findings);
 
     if findings.is_empty() {
         let n = ws.members.len();
@@ -143,6 +148,69 @@ fn the_abi_is_a_leaf(ws: &Workspace, out: &mut Vec<String>) {
                     m.name
                 ));
             }
+        }
+    }
+}
+
+/// D-17: "the GTK shell MUST NOT reach presentation-layer API the ABI never exposes".
+///
+/// The compiler cannot say it, because any crate below the shells is one a shell may link. So
+/// the shells a person runs are held to a list. A test's dependencies count: a shell test that
+/// needs the store is asserting something the shell cannot reach.
+fn a_shell_reaches_the_core_through_one_crate(ws: &Workspace, out: &mut Vec<String>) {
+    for (shell, allowed) in SHELL_MAY_LINK {
+        let Some(m) = ws.members.iter().find(|m| m.name == *shell) else {
+            out.push(format!(
+                "{shell} is held to what it may link by D-17, and is not in the workspace.\n  \
+                 A renamed shell is one no rule here reaches: change `SHELL_MAY_LINK` with it."
+            ));
+            continue;
+        };
+        for dep in ws.internal_deps(m) {
+            if !allowed.contains(&dep.name.as_str()) {
+                out.push(format!(
+                    "{shell} depends on {}: a Rust shell reaches the core through {} and nothing \
+                     else.\n  \
+                     D-17: a capability one shell has and the C ABI cannot name is a defect in \
+                     the boundary. Add it to sift-layer, with an entry point in sift-abi.",
+                    dep.name,
+                    allowed.join(" and ")
+                ));
+            }
+        }
+    }
+}
+
+/// The running layer's `test-support` feature hands out the session, which is a path to the
+/// store. Only the ABI's own tests may ask for it.
+fn the_layers_inside_is_for_tests(ws: &Workspace, out: &mut Vec<String>) {
+    for m in &ws.members {
+        let asks = m
+            .deps
+            .iter()
+            .filter(|d| d.name == LAYER && d.features.iter().any(|f| f == LAYER_INSIDE));
+        for dep in asks {
+            if m.name != MAY_SEE_INSIDE || !dep.dev {
+                out.push(format!(
+                    "{} asks for {LAYER}'s `{LAYER_INSIDE}` feature: it is for {MAY_SEE_INSIDE}'s \
+                     dev-dependencies alone.\n  \
+                     It opens the session, and with it the store, which no shell may be given a \
+                     path to (D-17).",
+                    m.name
+                ));
+            }
+        }
+        // A feature of the member's own reaches it as well, and names it `crate/feature`, or
+        // `crate?/feature` for an optional one.
+        if m.enables
+            .iter()
+            .any(|e| e.replace('?', "") == format!("{LAYER}/{LAYER_INSIDE}"))
+        {
+            out.push(format!(
+                "{} has a feature that turns on {LAYER}'s `{LAYER_INSIDE}`: a feature can be asked \
+                 for by a build somebody ships.",
+                m.name
+            ));
         }
     }
 }
@@ -329,6 +397,64 @@ mod tests {
         unsafe_is_confined(&ws, &mut out);
         assert_eq!(out.len(), 1, "{out:?}");
         assert!(out[0].contains("sift-abi"));
+    }
+
+    #[test]
+    fn a_shell_may_link_the_running_layer_and_the_allocator_only() {
+        let core = || {
+            vec![
+                Member::synthetic("sift-layer", Some("presentation"), &[]),
+                Member::synthetic("sift-presentation", Some("presentation"), &[]),
+                Member::synthetic("sift-abi", Some("abi"), &[]),
+            ]
+        };
+        let judge = |deps: &[&str]| {
+            let mut members = core();
+            members.push(Member::synthetic("sift-alloc", Some("foundation"), &[]));
+            members.push(Member::synthetic("sift-gtk", Some("shells"), deps));
+            let mut out = Vec::new();
+            a_shell_reaches_the_core_through_one_crate(&Workspace::of(members), &mut out);
+            out
+        };
+        assert!(judge(&["sift-layer", "sift-alloc"]).is_empty());
+        let f = judge(&["sift-layer", "sift-presentation"]);
+        assert_eq!(f.len(), 1, "{f:?}");
+        assert!(f[0].contains("sift-presentation"));
+        assert_eq!(judge(&["sift-abi"]).len(), 1);
+    }
+
+    #[test]
+    fn a_shell_that_left_the_workspace_is_a_finding() {
+        // A rename would otherwise leave the rule holding nobody to anything.
+        let f = findings_for(vec![], a_shell_reaches_the_core_through_one_crate);
+        assert_eq!(f.len(), 1, "{f:?}");
+    }
+
+    #[test]
+    fn the_layers_inside_is_for_the_abis_tests_alone() {
+        use crate::meta::Dep;
+        let judge = |name: &str, dev: bool| {
+            let mut m = Member::synthetic(name, Some("shells"), &[]);
+            m.deps = vec![Dep {
+                name: "sift-layer".to_owned(),
+                dev,
+                features: vec!["test-support".to_owned()],
+            }];
+            let mut out = Vec::new();
+            the_layers_inside_is_for_tests(&Workspace::of(vec![m]), &mut out);
+            out.len()
+        };
+        assert_eq!(judge("sift-abi", true), 0);
+        assert_eq!(judge("sift-abi", false), 1);
+        assert_eq!(judge("sift-gtk", true), 1);
+
+        for spelled in ["sift-layer/test-support", "sift-layer?/test-support"] {
+            let mut m = Member::synthetic("sift-abi", Some("abi"), &[]);
+            m.enables = vec![spelled.to_owned()];
+            let mut out = Vec::new();
+            the_layers_inside_is_for_tests(&Workspace::of(vec![m]), &mut out);
+            assert_eq!(out.len(), 1, "`{spelled}` went unnoticed");
+        }
     }
 
     #[test]
