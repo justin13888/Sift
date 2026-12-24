@@ -316,29 +316,42 @@ about once.
 would match what the user's other mail clients do on the same machine. That is a real argument for
 consistency; it is outweighed here by keeping a parser of remote input in Rust.
 
-## D-125 — Classical key exchange, from a provider that needs no C toolchain
+## D-125 — Hybrid key exchange on macOS, classical on Linux
 
-**Chosen:** classical key exchange with forward secrecy, from a cryptography provider that builds with
-no C toolchain, named explicitly where a connection is configured.
-**Rejected:** a post-quantum hybrid key exchange from a provider that needs a C toolchain and a
-build-system generator at build time; inheriting whichever provider the process happens to have
-installed.
+**Chosen:** on macOS, a cryptography provider that offers a post-quantum hybrid key exchange first and
+the classical groups after it. On Linux, classical key exchange with forward secrecy, from the provider
+the vendored build is known to compile. On both, the provider is named explicitly where a connection is
+configured.
+**Rejected:** classical key exchange everywhere, this decision's first form; the hybrid provider on both
+platforms; inheriting whichever provider the process happens to have installed.
 
-**Why.** D-33's Linux channel builds from vendored sources with no network, and the provider offering
-the hybrid group cannot be relied on to build there. The gap is confidentiality against an adversary who
+**Why it changed (#333).** A server may accept only hybrid groups, and to such a server classical key
+exchange is not weaker security but no connection at all: every handshake is refused, and the account
+never syncs. The constraint that kept the hybrid group out belongs to the Linux channel, so macOS was
+paying for it without needing it.
+
+**Why Linux waits.** D-33's Linux channel builds from vendored sources with no network, and the hybrid
+provider has not been shown to build there. A C compiler is not what separates the two — the classical
+provider and the store's engine already need one. What is unproven is the hybrid provider's own, much
+larger, native build in that environment. The gap this leaves is confidentiality against an adversary who
 records traffic now and can break classical key exchange later; it is not an impersonation or downgrade
 anyone can mount today, because certificate and handshake signatures are verified exactly as D-30
-requires. A present, certain cost to the build is traded for a speculative one.
+requires on both platforms.
 
 The provider is named at the one place a connection is configured and handed to both the trust-store
 verifier and the connection, so what a connection negotiates cannot change because some other part of
-the process installed a different default.
+the process installed a different default. The hybrid provider is always built from the source the
+lockfile pins: a copy already installed on the building machine is never linked in its place, so what a
+release contains does not depend on who built it.
 
-**Contestable because:** mail recorded in transit today is exposed to that future adversary for as long
-as the mail is worth reading, and the major mail providers already offer a hybrid group Sift will not
-negotiate. The build constraint belongs to the Linux channel alone, so macOS pays for it without needing
-it. **Revisit** when the chosen provider gains a hybrid group, or when the vendored build can compile the
-other one.
+**What it costs:** two providers to review and follow advisories for, a longer first build on macOS, a
+larger first handshake message, and platforms that differ: a hybrid-only server is reached from macOS and
+not from Linux.
+
+**Contestable because:** a second provider doubles the cryptography Sift must watch in order to serve
+servers that are still rare, and mail recorded in transit from Linux stays exposed for as long as it is
+worth reading. **Revisit** when the classical provider gains a hybrid group, or when the vendored Linux
+build is shown to compile the hybrid one; either would return both platforms to a single provider.
 
 ## FR-5 — Special-use folders resolve semantically
 

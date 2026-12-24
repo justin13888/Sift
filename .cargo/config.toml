@@ -9,3 +9,11 @@ xtask = "run --quiet --package xtask --"
 # An explicit MACOSX_DEPLOYMENT_TARGET in the environment still wins. One of the places the
 # floor is stated; docs/build/workspace.md lists them all, and they change together.
 MACOSX_DEPLOYMENT_TARGET = "13.0"
+
+# D-125's macOS cryptography, built one way on every machine. Left alone, aws-lc-sys looks for an
+# AWS-LC already installed (through OPENSSL_DIR or pkg-config) and links that instead of the
+# source the lockfile pins, so what a bundle shipped would depend on who built it. The second
+# keeps it on the compiler alone: no CMake, whatever the machine has. macOS only in effect: no
+# other target builds the crate.
+AWS_LC_SYS_USE_SYSTEM = "0"
+AWS_LC_SYS_CMAKE_BUILDER = "0"
