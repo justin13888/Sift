@@ -198,8 +198,8 @@ impl App {
     /// [`App::sync_held`] as the wheel's own poll, which the Minimal tier narrows to the
     /// inbox's envelopes (#169).
     ///
-    /// **Not while an intent is `Reconciling`**: it goes out again only once a sync of the whole
-    /// account has read what the server did with it (D-85), and mutations flush in Minimal.
+    /// **Not while an intent waits on a whole sync** ([`OpenAccount::waits_on_whole_sync`]):
+    /// mutations flush in Minimal, and no inbox-only poll would ever free that one.
     ///
     /// # Errors
     /// As [`App::sync_held`].
@@ -253,9 +253,9 @@ impl App {
                         // not made: it is owed at the next fire, not at the next interval.
                         if asked == Asked::ByTheWheel
                             && unreached.skip == diagnostics::Skip::Busy
-                            && let Ok(account) = app.account(name)
+                            && let Ok(id) = app.account(name).map(|account| account.id)
                         {
-                            account.polled = None;
+                            app.owe_poll(id);
                         }
                         unreached.why
                     })?;
@@ -267,12 +267,7 @@ impl App {
                     let tier = app.network_tier();
                     let inbox_only = asked == Asked::ByTheWheel
                         && tier.polls_inbox_only()
-                        && !app.by_id(id).is_some_and(|a| {
-                            a.queue
-                                .entries()
-                                .iter()
-                                .any(|q| q.state == sift_mutations::intent::State::Reconciling)
-                        });
+                        && !app.by_id(id).is_some_and(|a| a.waits_on_whole_sync());
                     Ok(Some(Some(SyncLoan {
                         id,
                         adapter,

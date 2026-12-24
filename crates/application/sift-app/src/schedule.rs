@@ -111,6 +111,18 @@ impl App {
         }
     }
 
+    /// Poll `id` at the wheel's next fire, whatever its L-46 interval says.
+    ///
+    /// Re-armed here because the fire asking has already armed the poll for the next interval.
+    /// Nothing to do outside Minimal, where the next fire polls anyway, or for an account
+    /// already owed one.
+    pub(crate) fn owe_poll(&mut self, id: AccountId) {
+        let owed = self.by_id(id).is_some_and(|a| a.polled.take().is_some());
+        if owed && self.network.polls_inbox_only() && !self.armed.is_empty() {
+            self.arm_periodic();
+        }
+    }
+
     /// How long until the wheel's next fire, if anything is armed.
     ///
     /// The shell arms one platform timer for this and hands L-31 alongside it as the leeway,

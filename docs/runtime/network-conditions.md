@@ -125,14 +125,24 @@ and NFR-31's figure is a steady state that has not begun.
 
 **The interval is counted, not merely armed.** An account not yet polled in the current L-46 interval is
 polled at the wheel's next fire. A launch, a wake from sleep past an aligned instant, and a path that came
-back would each otherwise wait up to a quarter of an hour for mail already due.
+back would each otherwise wait up to a quarter of an hour for mail already due. So would a poll refused
+because another conversation had the account, and an account the person resumed.
 
 **A poll of one folder is not word of the others**, and two rules depend on that. An applied intent keeps
 its overlay until every watched folder has been read ([D-51](../mail/mutations.md)), and a message that
 left the inbox on an account whose identifiers do not survive a move is held rather than deleted until
-then ([D-44](../storage/data-model.md)). An intent whose request went unanswered needs a whole sync before
-it can be sent again ([D-85](../mail/mutations.md)), so while one is waiting the poll reads every watched
-folder: mutations flush in this tier.
+then ([D-44](../storage/data-model.md)).
+
+**Two things make the poll read every watched folder**, because the inbox alone would never settle them:
+
+- **An intent that only a whole sync frees.** One whose request went unanswered cannot be sent again until
+  then ([D-85](../mail/mutations.md)), and one that names a held message has no identifier to be sent under.
+  Mutations flush in this tier, so such an intent is not left to wait out the interval either: the flush that
+  could not send it has the poll made at the next fire.
+- **An arrival that may be the inbox's half of a move**, on an account whose identifiers do not survive one:
+  D-44's rule matches it to a message held in another watched folder. Settled alone it would be announced as
+  new mail, and the next whole sync would delete the original with its identity and any intent naming it. A
+  copy that did not move, such as mail a person sent to themselves, costs the same reading once.
 
 **What it costs:** on a metered network, mail filed by a rule into another watched folder is not seen until
 the network improves or the person asks, and new mail can be L-46 late. On an account whose identifiers

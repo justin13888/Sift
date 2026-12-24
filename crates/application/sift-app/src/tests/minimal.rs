@@ -9,6 +9,7 @@ use sift_net::tier::Tier;
 /// inbox's exchanges alone. Records which folders were walked.
 struct Quiet {
     recorded: Live,
+    capabilities: sift_provider::capability::Capabilities,
     walked: Walked,
 }
 
@@ -25,7 +26,7 @@ mod quiet {
         type Error = ProviderError;
 
         fn capabilities(&self) -> &sift_provider::capability::Capabilities {
-            Adapter::capabilities(self.recorded.as_ref())
+            &self.capabilities
         }
         fn enumerate_folders(&self) -> Result<Vec<wire::RemoteFolder>, Self::Error> {
             Adapter::enumerate_folders(self.recorded.as_ref())
@@ -91,9 +92,18 @@ mod quiet {
 /// The recorded account, watching its inbox and one folder more, on the wheel at an aligned
 /// instant.
 fn watching_two(tier: Tier) -> (App, Hand, Walked) {
+    watching_two_in(None, tier)
+}
+
+/// [`watching_two`], kept under `root` where the test records a setting.
+fn watching_two_in(root: Option<&std::path::Path>, tier: Tier) -> (App, Hand, Walked) {
     let hand = Hand::default();
     hand.advance(L46_MINIMAL_POLL * 1000);
     let mut app = App::with_clock(Box::new(hand.clone()));
+    app.credentials = Credentials(std::sync::Arc::new(Keys::default()));
+    if let Some(root) = root {
+        app.open_container(root).expect("container");
+    }
     app.add_replayed_account("mail").expect("added");
     app.sync("mail", 10).expect("first sync");
     let walked = Walked::default();
@@ -109,6 +119,7 @@ fn watching_two(tier: Tier) -> (App, Hand, Walked) {
         .expect("watched");
     let recorded = account.adapter.take().expect("connected");
     account.adapter = Some(Box::new(Quiet {
+        capabilities: recorded.capabilities().clone(),
         recorded,
         walked: walked.clone(),
     }));
@@ -227,8 +238,71 @@ fn a_poll_another_conversation_kept_out_is_owed_at_once() {
     assert_eq!(report.failures.len(), 1, "{report:?}");
     app.give_back(id, adapter);
 
-    let polled = fire(&mut app, &hand) || fire(&mut app, &hand);
-    assert!(polled, "a busy minute cost the whole interval");
+    assert!(fire(&mut app, &hand), "a busy minute cost another");
+    assert!(!fire(&mut app, &hand), "the poll owed was made twice");
+}
+
+#[test]
+fn an_account_resumed_in_minimal_is_polled_at_the_next_fire() {
+    let scratch =
+        Scratch(std::env::temp_dir().join(format!("sift-app-minimal-{}", std::process::id())));
+    let _ = std::fs::remove_dir_all(&scratch.0);
+    let (mut app, hand, _) = watching_two_in(Some(&scratch.0), Tier::Minimal);
+    app.set_account_setting("mail", "sync.paused", "true")
+        .expect("paused");
+    // The interval's poll comes due while the account is paused, and is not made.
+    assert!(!fire(&mut app, &hand));
+    app.set_account_setting("mail", "sync.paused", "false")
+        .expect("resumed");
+    assert!(fire(&mut app, &hand), "the pause counted as a poll");
+}
+
+#[test]
+fn an_intent_on_a_held_departure_has_every_folder_read_at_the_next_fire() {
+    // D-44 leaves a message that left the inbox with no identifier until every watched folder
+    // has been read, and no flush can send an intent that names it. Undoing an archive makes
+    // one, and mutations flush in Minimal (D-132).
+    use sift_mutations::intent::Intent;
+    use sift_provider::capability::IdStability::UnstableOnMove;
+    let (mut app, hand, _) = watching_two(Tier::Minimal);
+    let message = crate::list_messages(app.account("mail").expect("open")).expect("list")[0].0;
+    let account = app.account("mail").expect("open");
+    account.capabilities.id_stability = UnstableOnMove;
+    let recorded = account.adapter.take().expect("connected");
+    let mut capabilities = recorded.capabilities().clone();
+    capabilities.id_stability = UnstableOnMove;
+    let walked = Walked::default();
+    account.adapter = Some(Box::new(Quiet {
+        recorded,
+        capabilities,
+        walked: walked.clone(),
+    }));
+    assert!(fire(&mut app, &hand));
+    assert_eq!(taken(&walked), 1);
+
+    let account = app.account("mail").expect("open");
+    let key = rusqlite::params![message.to_bytes().to_vec()];
+    let store = &account.store.store;
+    store
+        .execute("DELETE FROM message_location WHERE message_id = ?1", key)
+        .expect("left its folder");
+    store
+        .execute("UPDATE message SET remote_id = NULL WHERE id = ?1", key)
+        .expect("held");
+    // Held and named by nothing, it costs no more than the inbox.
+    assert!(!fire(&mut app, &hand));
+    assert!(!fire(&mut app, &hand));
+
+    let account = app.account("mail").expect("open");
+    account.queue.enqueue(1, message, Intent::MarkRead, 0);
+    assert!(account.waits_on_whole_sync());
+    // This fire's flush finds it cannot go, and the next one polls for it.
+    assert!(!fire(&mut app, &hand));
+    assert!(fire(&mut app, &hand), "the intent waited out the interval");
+    assert_eq!(taken(&walked), 2, "the inbox alone cannot free it");
+    let account = app.account("mail").expect("open");
+    assert!(!account.waits_on_whole_sync());
+    assert!(!fire(&mut app, &hand), "polled again with nothing waiting");
 }
 
 #[test]
@@ -253,7 +327,8 @@ fn an_applied_intent_keeps_its_overlay_until_every_folder_is_read() {
     account.queue.enqueue(2, message, Intent::MarkRead, 0);
     account.queue.set_state(2, State::Reconciling);
     assert_eq!(taken(&walked), 1);
-    assert_eq!(polls_in(&mut app, &hand, L46_MINIMAL_POLL), 1);
+    assert!(!fire(&mut app, &hand));
+    assert!(fire(&mut app, &hand), "the intent waited out the interval");
     assert_eq!(taken(&walked), 2);
     let queue = &app.account("mail").expect("open").queue;
     assert!(queue.confirming().is_empty());

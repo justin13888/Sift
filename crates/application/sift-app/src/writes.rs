@@ -569,6 +569,15 @@ impl App {
             // The queue drained, not one batch of it (#317).
             Due::Flush(_) => {
                 let drained = Self::drain_held(lock, &name);
+                // #169: an intent only a whole sync frees is not left to wait out L-46. While it
+                // waits it also holds a place in every batch, ahead of intents that could go.
+                lock.with(|app| {
+                    if app.network_tier().polls_inbox_only()
+                        && app.by_id(id).is_some_and(|a| a.waits_on_whole_sync())
+                    {
+                        app.owe_poll(id);
+                    }
+                });
                 // D-38 — kept, because this flush is how almost every intent is sent and a
                 // refusal it found cannot be recomputed once the intent has settled.
                 report.notices.extend(drained.notices);
