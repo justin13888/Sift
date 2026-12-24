@@ -13,6 +13,8 @@ struct Fake {
     fetched: Arc<AtomicUsize>,
     answers: usize,
     verdicts: Arc<AtomicUsize>,
+    /// What it answers when asked for a message's own meeting fields.
+    event: Result<Option<wire::calendar::Invitation>, Failure>,
 }
 
 impl wire::Adapter for Fake {
@@ -37,8 +39,11 @@ impl wire::Adapter for Fake {
     ) -> Result<Vec<wire::Envelope>, Self::Error> {
         Ok(Vec::new())
     }
-    fn structure(&self, _: &wire::RemoteMessageId) -> Result<Vec<PartDescriptor>, Self::Error> {
-        Ok(vec![PartDescriptor {
+    fn structure(
+        &self,
+        _: &wire::RemoteMessageId,
+    ) -> Result<Vec<wire::PartDescriptor>, Self::Error> {
+        Ok(vec![wire::PartDescriptor {
             id: "1".to_owned(),
             media_type: "text/plain".to_owned(),
             filename: None,
@@ -56,6 +61,16 @@ impl wire::Adapter for Fake {
             });
         }
         Ok(b"hello".to_vec())
+    }
+    fn invitation(
+        &self,
+        _: &wire::RemoteMessageId,
+    ) -> Result<Option<wire::calendar::Invitation>, Self::Error> {
+        self.event.clone().map_err(|failure| ProviderError {
+            failure,
+            reason: wire::Reason::Unstated,
+            detail: String::new(),
+        })
     }
     fn authentication(
         &self,
@@ -139,6 +154,7 @@ fn run_counting(app: &mut App, answers: usize) -> (Option<Prefetched>, usize, us
         fetched: Arc::clone(&fetched),
         answers,
         verdicts: Arc::clone(&verdicts),
+        event: Ok(None),
     };
     let id = app.account("mail").expect("open").id;
     let ran = after_sync(app, id, &fake);
@@ -313,7 +329,7 @@ fn a_body_already_cached_read_or_queued_is_not_fetched() {
     let now = app.clock.wall_millis();
     let account = app.account("mail").expect("open");
     let store = &account.store.store;
-    crate::body_cache::put(store, opened, &[], &[], now).expect("cached");
+    crate::body_cache::put(store, opened, &Body::default(), now).expect("cached");
     store
         .execute(
             "UPDATE message SET flags = ?2 WHERE id = ?1",
@@ -398,7 +414,7 @@ fn a_shed_tier_or_a_full_cache_stops_it_before_it_asks() {
     let (mut app, ids) = inbox(3);
     let now = app.clock.wall_millis();
     let store = &app.account("mail").expect("open").store.store;
-    crate::body_cache::put(store, ids[0], &[], &[], now).expect("cached");
+    crate::body_cache::put(store, ids[0], &Body::default(), now).expect("cached");
     store
         .execute("UPDATE body_cache SET bytes = ?1", [2_i64 << 30])
         .expect("weighed");
@@ -471,4 +487,32 @@ fn a_sync_prefetches_only_where_the_tier_allows() {
     assert!(kept.iter().all(|(_, opened)| *opened == 0), "{kept:?}");
     let account = app.account("mail").expect("open");
     assert!(account.adapter.is_some() && !account.lent);
+}
+
+/// FR-45: a prefetched body is kept with its event, a passing failure to read one keeps
+/// nothing and ends the run, and a settled one is no event.
+#[test]
+fn prefetch_keeps_the_event_beside_the_body() {
+    let event = wire::calendar::parse(
+        b"BEGIN:VCALENDAR\nMETHOD:REQUEST\nBEGIN:VEVENT\nSUMMARY:Planning\nEND:VEVENT\nEND:VCALENDAR\n",
+    );
+    assert!(event.is_some());
+    for (answer, stopped, kept) in [
+        (Ok(event.clone()), Stopped::Done, Some(event)),
+        (Err(Failure::Permanent), Stopped::Done, Some(None)),
+        (Err(Failure::Transient), Stopped::Transport, None),
+    ] {
+        let (mut app, ids) = inbox(1);
+        let fake = Fake {
+            capabilities: crate::shape_named("rich").expect("shape"),
+            fetched: Arc::default(),
+            answers: usize::MAX,
+            verdicts: Arc::default(),
+            event: answer,
+        };
+        let account = app.account("mail").expect("open").id;
+        let ran = after_sync(&mut app, account, &fake).expect("it ran");
+        assert_eq!(ran.stopped, stopped);
+        assert_eq!(app.cached_body(ids[0]).map(|b| b.invitation), kept);
+    }
 }

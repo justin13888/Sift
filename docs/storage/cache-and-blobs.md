@@ -33,8 +33,9 @@ while a deadline is about elapsed time.
 fetches what an open *would* fetch for a few of the newest unread inbox messages and keeps it the same
 way, as a body nobody has opened yet. A body is cached because somebody read it (D-73): the
 entry holds the provider's description of the message's parts and the bytes of the parts the open
-actually asked for — the chosen body, and the wrapper part a sealed message needs told apart. Never an
-attachment, which is fetched only when asked for. The next open of the message reads the entry and asks the
+actually asked for — the chosen body, and the wrapper part a sealed message needs told apart — with the few
+fields of an invitation's event that [FR-45](../rendering/pipeline.md) shows. Never an attachment, which is
+fetched only when asked for. The next open of the message reads the entry and asks the
 provider nothing, which is what makes FR-12's offline read true for a message once opened. An entry that
 cannot be read back is a miss and is dropped, because the cache may discard anything.
 

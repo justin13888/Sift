@@ -75,8 +75,11 @@ fn an_opened_documents_links_are_shown_without_their_tracking_parameters() {
     crate::body_cache::put(
         store,
         id,
-        &structure,
-        &[("1".to_owned(), html.to_vec())],
+        &crate::body_cache::Body {
+            structure,
+            parts: vec![("1".to_owned(), html.to_vec())],
+            invitation: None,
+        },
         now,
     )
     .expect("cached");

@@ -187,6 +187,8 @@ pub struct Body {
     pub parts: Vec<PartDescriptor>,
     pub selected: sift_pipeline::Selected,
     pub sealed: Option<sift_mime::select::Sealed>,
+    /// FR-45's event, raw, where the message is an invitation.
+    pub invitation: Option<sift_mime::calendar::Invitation>,
 }
 
 /// What one served request asks its provider.
@@ -212,7 +214,7 @@ impl Ask {
 
 /// What the provider answered, before it is rendered under the hold.
 enum Got {
-    Document(Fetched),
+    Document(Box<Fetched>),
     Source(String),
     Attachments(Vec<PartDescriptor>),
     Saved {
@@ -604,7 +606,7 @@ impl App {
                     increased_contrast,
                 },
             ) => self
-                .render_fetched(request.message, owner, fetched, dark, increased_contrast)
+                .render_fetched(request.message, owner, *fetched, dark, increased_contrast)
                 .map(|d| Answer::Document(Box::new(d)))
                 .map_err(Failure::Failed),
             (Got::Source(source), _) => Ok(Answer::Source(source)),
@@ -633,7 +635,9 @@ impl App {
 /// The unheld middle of a served request: its round trips, and nothing of the application.
 fn ask_provider(adapter: &dyn ErasedAdapter, ask: &Ask) -> Result<Got, Failure> {
     match ask {
-        Ask::Document(target) => crate::document::fetch_body(adapter, target).map(Got::Document),
+        Ask::Document(target) => {
+            crate::document::fetch_body(adapter, target).map(|f| Got::Document(Box::new(f)))
+        }
         Ask::Source(target) => {
             crate::document::fetch_source(adapter, &target.remote).map(Got::Source)
         }
