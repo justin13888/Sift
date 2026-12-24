@@ -10,11 +10,14 @@ use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::Instant;
 
 mod refusal;
+mod share;
 #[cfg(test)]
 mod tests;
 
 pub(crate) use refusal::transferred_bound;
 use refusal::{Gate, refusal};
+pub use share::Shared;
+pub(crate) use share::{Reader, Window};
 
 /// One of exactly three answers.
 ///
@@ -184,6 +187,9 @@ pub struct Grant {
     /// What the message declared about the resource's length, where it said.
     pub declared_length: Option<u64>,
     slots: Arc<Slots>,
+    /// Where the bytes of a fetch already made for this address are, if they are anywhere.
+    /// Reached only through a grant, so only by a request that was itself allowed (D-133).
+    pub(crate) window: Arc<Window>,
     /// Whether this grant holds a slot, so that dropping it gives back exactly what it took.
     held: bool,
 }
@@ -260,6 +266,8 @@ pub struct Broker {
     /// Each entry is `(scope, key)`: an allowance belongs to the account it was granted in,
     /// and applies only to documents [`Broker::scope`] placed in that account.
     allowed_origins: Vec<(String, String)>,
+    /// The fetches allowed requests share — D-133.
+    window: Arc<Window>,
 }
 
 impl Broker {
@@ -270,6 +278,7 @@ impl Broker {
             tier_permits_fetch: true,
             tier_permits_prefetch: true,
             allowed_origins: Vec::new(),
+            window: Arc::default(),
         }
     }
 
@@ -346,6 +355,8 @@ impl Broker {
             // Every fetch under it learns at its next read, and every one queued for a slot
             // wakes to answer `Revoked` rather than waiting for a slot that means nothing now.
             document.slots.revoke();
+            // And so does every one waiting on bytes another document's fetch is reading.
+            self.window.wake();
             true
         })
     }
@@ -445,6 +456,25 @@ impl Broker {
             document.slots.revoke();
         }
         self.documents.clear();
+        self.window.wake();
+    }
+
+    /// What the shared fetches hold now — D-133.
+    #[must_use]
+    pub fn shared(&self) -> Shared {
+        self.window.counts()
+    }
+
+    /// Give up every shared fetch the window has run out for. The window has no timer of its
+    /// own: this is called on fires the wheel takes anyway, and every request does it too.
+    pub fn expire_shared(&self, now: Instant) {
+        self.window.expire(now);
+    }
+
+    /// Release the shared fetches' bytes, under memory pressure or once no window is left to
+    /// draw them. A fetch still being read keeps only what its own readers have not had.
+    pub fn release_shared(&self) {
+        self.window.shed();
     }
 
     /// Whether this document carries a one-off allowance.
@@ -529,6 +559,7 @@ impl Broker {
             url: position.url.clone(),
             declared_length: position.declared_length,
             slots: Arc::clone(&document.slots),
+            window: Arc::clone(&self.window),
             held: false,
         })
     }

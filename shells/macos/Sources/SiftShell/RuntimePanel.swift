@@ -346,6 +346,24 @@ final class RuntimePanel: NSWindowController {
                     format: "%-16@ %12lld",
                     SiftText.string(row.name) as NSString, row.live_bytes))
         }
+        return lines.joined(separator: "\n") + "\n\n" + caches()
+    }
+
+    /// FR-34's *every cache's statistics*: what each one holds, against the budget it declared.
+    private func caches() -> String {
+        var rows = SiftRows_SiftCache()
+        guard sift_caches(UnsafeMutablePointer(app), &rows) == Ok, let ptr = rows.ptr else {
+            return "caches unavailable"
+        }
+        var lines = ["Declared caches: live bytes, budget, hits, misses, evicted"]
+        for index in 0..<rows.len {
+            let row = ptr[index]
+            lines.append(
+                String(
+                    format: "%-16@ %12llu %12llu %8llu %8llu %8llu",
+                    SiftText.string(row.name) as NSString, row.live_bytes, row.budget_bytes,
+                    row.hits, row.misses, row.evictions))
+        }
         return lines.joined(separator: "\n")
     }
 }

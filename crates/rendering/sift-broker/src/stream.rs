@@ -19,14 +19,16 @@
 //!
 //! # Streamed, counted, and cancelled
 //!
-//! Nothing is buffered beyond the header the validation needs, which is itself bounded. Every
+//! Nothing is buffered here beyond the header the validation needs, which is itself bounded;
+//! what one fetch shares with another request is D-133's window, which has a budget. Every
 //! byte that arrives is counted against L-10 and L-13 **as it arrives**, because the sender
 //! controls the declared length and the body both. Every read checks the document's token and
 //! the load's deadline, so navigation cancels a fetch mid-body and a stalled one ends.
 
-use crate::broker::{Answer, Grant, Reason, Unavailable, transferred_bound};
+use crate::broker::{Answer, Grant, Reader, Reason, Unavailable, transferred_bound};
 pub use crate::sniff::{Format, Sniff, sniff};
 use sift_foundation::limits::L12_RASTER_PIXELS;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 /// How long one load may take from being granted to its last byte — D-91's deadline.
@@ -65,7 +67,9 @@ pub trait Source {
 
 /// Opening a remote resource. The broker's edge outward, implemented above it.
 pub trait Fetch {
-    type Source: Source;
+    /// Movable between threads: a shared body is read by whichever request needs its next
+    /// bytes, and each request runs on a thread of its own.
+    type Source: Source + Send + 'static;
 
     /// Request `url` and hand back its body.
     ///
@@ -77,9 +81,9 @@ pub trait Fetch {
 
 /// One allowed resource, validated and on its way to the engine.
 #[derive(Debug)]
-pub struct Stream<S> {
+pub struct Stream {
     grant: Grant,
-    source: S,
+    source: Reader,
     deadline: Instant,
     format: Format,
     /// The bytes read to validate the header, handed out before anything else. Emptied once
@@ -94,7 +98,8 @@ pub struct Stream<S> {
 /// Fetch an allowed resource and validate it, holding one of its document's slots.
 ///
 /// The order is the design. The slot first, because queueing for it is what bounds how many
-/// fetches one message can have open; then the connection; then the declared length, so a
+/// fetches one message can have open; then the connection, or a seat at the one another
+/// allowed request made for the same address (D-133); then the declared length, so a
 /// declared oversize costs no body; then the header, **before any byte reaches the engine**.
 ///
 /// # Errors
@@ -105,9 +110,11 @@ pub fn open<F: Fetch>(
     mut grant: Grant,
     fetch: &mut F,
     deadline: Instant,
-) -> Result<Stream<F::Source>, Answer> {
+) -> Result<Stream, Answer> {
     grant.acquire(deadline).map_err(Answer::Unavailable)?;
-    let mut source = fetch.open(&grant.url).map_err(Answer::Unavailable)?;
+    let source = Arc::clone(&grant.window)
+        .join(&grant, fetch, deadline)
+        .map_err(Answer::Unavailable)?;
     if let Some(bound) = source.declared_length().and_then(transferred_bound) {
         return Err(Answer::Blocked(Reason::Bounds(bound)));
     }
@@ -173,7 +180,7 @@ fn live(grant: &Grant, deadline: Instant) -> Result<(), Answer> {
     Ok(())
 }
 
-impl<S: Source> Stream<S> {
+impl Stream {
     /// What the bytes are, as the engine is to be told.
     #[must_use]
     pub const fn format(&self) -> Format {
@@ -323,7 +330,7 @@ pub(super) mod tests {
         Instant::now() + LOAD_DEADLINE
     }
 
-    fn drain<S: Source>(stream: &mut Stream<S>) -> Result<Vec<u8>, Answer> {
+    fn drain(stream: &mut Stream) -> Result<Vec<u8>, Answer> {
         let mut out = Vec::new();
         let mut buf = [0u8; 5];
         loop {

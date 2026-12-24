@@ -301,6 +301,18 @@ pub const ALL: &[Limit] = &[
         consequence: Deadline,
     },
     Limit {
+        id: "L-47",
+        magnitude: Time(L47_SHARE_WINDOW),
+        bounds: "how long after it began a remote fetch is shared with another request",
+        consequence: Deadline,
+    },
+    Limit {
+        id: "L-48",
+        magnitude: Bytes(L48_SHARED_IMAGE_BYTES),
+        bounds: "bytes held for remote fetches that allowed requests share",
+        consequence: Capacity,
+    },
+    Limit {
         id: "L-31",
         magnitude: Time(L31_WHEEL_SLACK),
         bounds: "the scheduler's coalescing window, handed to the platform timer as leeway",

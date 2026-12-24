@@ -90,7 +90,7 @@ pub(crate) const fn fetches_on_demand(tier: sift_net::tier::Tier) -> bool {
 }
 
 /// A fetch the broker granted, validated and on its way to the body view.
-pub type ResourceStream = sift_broker::stream::Stream<Remote>;
+pub type ResourceStream = sift_broker::stream::Stream;
 
 /// Where a message's body is asked for: its account, by label and by identity, its remote
 /// identifier, and whether FR-28's verdict is to be read with it.

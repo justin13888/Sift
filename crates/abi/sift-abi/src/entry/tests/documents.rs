@@ -676,6 +676,26 @@ fn memory_is_reported_per_subsystem_and_the_total_is_reported_beside_it() {
     let _ = unsafe { sift_shutdown(app) };
 }
 
+/// FR-34's *every cache's statistics*, and D-133's window among them with its budget.
+#[test]
+fn every_declared_cache_is_reported_with_its_budget() {
+    let app = start(drop_it, ignored_root());
+    let mut rows = SiftRows::empty();
+    assert_eq!(unsafe { sift_caches(app, &raw mut rows) }, SiftStatus::Ok);
+    // SAFETY: the table is held by the layer.
+    let listed = unsafe { rows.as_slice() };
+    let shared = listed
+        .iter()
+        .find(|c| text(c.name) == "shared-images")
+        .expect("declared with nothing in it");
+    assert_eq!(shared.live_bytes, 0);
+    assert_eq!(
+        shared.budget_bytes,
+        sift_foundation::limits::L48_SHARED_IMAGE_BYTES
+    );
+    let _ = unsafe { sift_shutdown(app) };
+}
+
 /// FR-9 and D-126: the raw view crosses as the message's own source, verbatim — the
 /// script and the tracking address included, because it is inert text a shell draws
 /// natively — with no document open, and a refusal empties what the layer held.

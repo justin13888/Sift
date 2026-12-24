@@ -4,13 +4,16 @@
 use crate::{AccessRefusal, App, settings};
 use sift_foundation::condition::AccountCondition;
 use sift_foundation::identity::LocalId;
-use sift_foundation::limits::L42_ACCOUNT_PAGE_CACHE;
+use sift_foundation::limits::{L42_ACCOUNT_PAGE_CACHE, L48_SHARED_IMAGE_BYTES};
 use sift_observe::cache::{Registry, Report};
 use sift_store::account::PageCache;
 use sift_subsystem::Subsystem;
 
 /// The name the account databases' page cache reports under.
 const DATABASE_CACHE: &str = "page-cache";
+
+/// The name D-133's window of shared remote fetches reports under.
+const SHARED_IMAGES: &str = "shared-images";
 
 /// NFR-5's declared cache: every open account's database page cache, the index's included.
 impl App {
@@ -42,6 +45,22 @@ impl App {
         }
     }
 
+    /// D-133's window: the bytes allowed remote fetches share, held for L-47 within L-48.
+    #[must_use]
+    pub fn shared_images_report(&self) -> Report {
+        let shared = self.resources.shared();
+        Report {
+            name: SHARED_IMAGES,
+            owner: Subsystem::Broker,
+            live_bytes: shared.live_bytes,
+            entries: shared.entries,
+            capacity_bytes: L48_SHARED_IMAGE_BYTES,
+            hits: shared.hits,
+            misses: shared.misses,
+            evictions: shared.evictions,
+        }
+    }
+
     /// Every cache this layer holds **in memory**, declared — what FR-34's residual subtracts.
     ///
     /// NFR-14's body cache is not here: its entries are on disk, and a disk figure summed into
@@ -50,6 +69,7 @@ impl App {
     #[must_use]
     pub fn declared_caches(&self) -> Registry {
         let mut registry = Registry::new();
+        registry.declare(self.shared_images_report());
         if !self.accounts.is_empty() {
             registry.declare(self.database_cache_report());
         }
@@ -143,6 +163,11 @@ impl App {
         if transition.sheds.contains(&Subsystem::Store) {
             self.release_database_memory();
         }
+        // L1's *drop rendered-body caches*: the shared remote fetches (D-133). A document
+        // still reading one keeps what it has not had yet, and nothing else is kept.
+        if transition.sheds.contains(&Subsystem::Broker) {
+            self.resources.release_shared();
+        }
         if transition.to == sift_governor::Tier::L3 {
             self.resources.shed();
         }
@@ -161,6 +186,11 @@ impl App {
     /// wrote the flag would leave forty megabytes resident with no body view to use them.
     pub fn set_window_present(&mut self, present: bool) {
         self.has_window = present;
+        if !present {
+            // No body view is left to draw them, and the resident state holds no cache for a
+            // window that is not there.
+            self.resources.release_shared();
+        }
         self.reconcile_filter_engine();
     }
 

@@ -2213,6 +2213,49 @@ typedef struct {
 } SiftRows_SiftSavedSearch;
 
 /**
+ * One declared in-memory cache, as FR-34's panel shows it.
+ *
+ * The budget beside the live size, because either without the other says nothing: a cache is
+ * within its bound or it is not, and a reader of the panel is who checks.
+ */
+typedef struct {
+  SiftStr name;
+  /**
+   * Bytes held now.
+   */
+  uint64_t live_bytes;
+  /**
+   * The explicit byte budget. Never zero: a cache with none is not declared.
+   */
+  uint64_t budget_bytes;
+  uint64_t entries;
+  uint64_t hits;
+  uint64_t misses;
+  /**
+   * Entries given up before they were finished with — the eviction policy at work.
+   */
+  uint64_t evictions;
+} SiftCache;
+
+/**
+ * A contiguous, borrowed array of fixed-layout records.
+ *
+ * The alternative — an opaque row handle with a per-field accessor — was excluded
+ * arithmetically rather than on taste. FR-6's list row carries about ten fields, and
+ * NFR-6 requires 60 fps with **zero dropped frames over a 10,000-row fling**. That is a
+ * hundred thousand boundary crossings per fling, against one delivery.
+ *
+ * # Safety
+ *
+ * Borrowed for the duration of the delivery. Each record's text fields are [`SiftStr`]
+ * pointing into layer-owned storage with the same lifetime.
+ */
+typedef struct {
+  const SiftCache *ptr;
+  size_t len;
+} SiftRows_SiftCache;
+
+/**
  * Which step refused the launch's open — #231. What the shell words the startup alert from,
  * and nothing a person wrote: D-56 leaves every word to the shell.
  *
@@ -3866,6 +3909,18 @@ SiftStatus sift_remove_saved_search(SiftApp *app, int64_t id);
  * `app` must be valid.
  */
 SiftStatus sift_move_saved_search(SiftApp *app, int64_t id, uint32_t to);
+
+/**
+ * FR-34's *every cache's statistics*: each cache the layer holds in memory, with the budget it
+ * declared.
+ *
+ * Fast: nothing is read from disk that is not already counted. The rows are the layer's and
+ * are replaced by the next call.
+ *
+ * # Safety
+ * `app` and `out` must be valid.
+ */
+SiftStatus sift_caches(SiftApp *app, SiftRows_SiftCache *out);
 
 /**
  * Why the launch's open was refused — #231.

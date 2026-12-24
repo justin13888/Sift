@@ -196,6 +196,7 @@ pub(crate) struct Layer {
     /// than accumulated — a debug panel that grew its own memory would be measuring itself.
     pub(crate) queue_rows: Mutex<Vec<crate::entry::SiftQueued<'static>>>,
     pub(crate) memory_rows: Mutex<Vec<crate::entry::SiftSubsystemBytes<'static>>>,
+    pub(crate) cache_rows: Mutex<Vec<crate::entry::SiftCache<'static>>>,
     pub(crate) stage_rows: Mutex<Vec<crate::repr::SiftStr<'static>>>,
     pub(crate) setting_rows: Mutex<Vec<crate::entry::SiftSetting<'static>>>,
     /// The account list, and the text it borrows.

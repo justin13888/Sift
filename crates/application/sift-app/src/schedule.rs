@@ -220,6 +220,9 @@ impl App {
         // L-34 on a fire that happens anyway, so a log nothing writes to still ages out
         // without a timer of its own.
         self.prune_diagnostic_log();
+        // L-47 the same way: a request expires what it finds, and this is for the bytes no
+        // later request comes to find.
+        self.resources.expire_shared(std::time::Instant::now());
 
         self.mark_polled(&due);
         self.arm_periodic();

@@ -36,7 +36,7 @@ fn a_search_warms_a_declared_and_bounded_cache() {
     );
 
     let declared = app.declared_caches();
-    assert_eq!(declared.reports(), [report]);
+    assert_eq!(declared.reports(), [app.shared_images_report(), report]);
     assert!(declared.unbounded().is_empty());
 }
 
@@ -44,7 +44,9 @@ fn a_search_warms_a_declared_and_bounded_cache() {
 fn no_account_declares_no_database_cache() {
     // Declared with no budget would be the unbounded cache the registry names as a defect.
     let app = App::new();
-    assert!(app.declared_caches().reports().is_empty());
+    let declared = app.declared_caches();
+    assert!(declared.reports().iter().all(|r| r.name != "page-cache"));
+    assert!(declared.unbounded().is_empty());
 }
 
 #[test]

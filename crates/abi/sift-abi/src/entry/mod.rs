@@ -211,6 +211,7 @@ pub unsafe extern "C" fn sift_initialize(
                 flows: std::sync::Mutex::new(crate::layer::Flow::default()),
                 queue_rows: std::sync::Mutex::new(Vec::new()),
                 memory_rows: std::sync::Mutex::new(Vec::new()),
+                cache_rows: std::sync::Mutex::new(Vec::new()),
                 stage_rows: std::sync::Mutex::new(Vec::new()),
                 setting_rows: std::sync::Mutex::new(Vec::new()),
                 setting_values: std::sync::Mutex::new(Vec::new()),
@@ -499,6 +500,8 @@ mod junk;
 pub use junk::*;
 mod saved;
 pub use saved::*;
+mod caches;
+pub use caches::*;
 mod set_aside;
 pub use set_aside::*;
 

@@ -2,7 +2,7 @@
 
 The one component every byte the body view loads must pass through.
 
-**Owns:** D-91. Its other rules are stated by the documents that own the requirements they
+**Owns:** D-91, D-133. Its other rules are stated by the documents that own the requirements they
 serve, and this page gathers them in one place because they are otherwise spread across five. Where this
 page and an owning document appear to disagree, the owner wins — see
 [docs/README](../README.md) on one owner per identifier.
@@ -195,6 +195,55 @@ the broker validated.
 discarded by the engine with the failure; a truncated image drawn as though it were whole is a lie told
 to the reader.
 
+## D-133 — One fetch is shared by every message that asks for the same address
+
+**Chosen:** the bytes of an allowed fetch are shared with every allowed request for the **exact same
+address** that arrives within L-47 of the fetch beginning. They are held in memory only, within L-48, and
+reach every request as they arrive. The decision is never shared: each request is decided under its own
+document's token, sender and account before it can join anything.
+**Rejected:** a fetch per message; a disk cache of remote images; matching addresses after normalising
+them; a window that use extends.
+
+**Why.** Two messages from one sender usually carry the same logo, and opening a conversation asked for
+it once per message. Every one of those requests tells the image host that this reader is reading, at
+that second. One request says it once, and the second message draws sooner.
+
+**The key is the address, untouched.** Two addresses that differ in one byte are two resources until a
+server says otherwise, and a message handed bytes it did not name is worse than a second request. A
+sender who puts a recipient's identifier in every address therefore gains and loses nothing here.
+
+**Allowed means allowed for this message.** A request reaches the window only by way of its own grant, so
+an address fetched for a sender the user allowed is still refused to a message from a sender they did
+not, and that message learns nothing of the bytes being held. Withdrawing an allowance needs no purge for
+the same reason: what is held can only be reached by asking again, and asking again is refused.
+
+**The window, L-47, counts from the start of the fetch and is never extended.** An image the sender
+changes is then seen changed within that long, however often it is drawn. It ends at the next request or
+the next fire the [wheel](../runtime/scheduling.md) takes anyway, whichever is first; it has no timer of
+its own.
+
+**The budget, L-48, bounds memory rather than what can be fetched.** Where the next bytes do not fit, room
+is made in one order: finished fetches nobody is reading, oldest first; then the bytes that every message
+reading a fetch has already had, after which nobody new may join it, because its beginning is gone. What
+is left is unread by somebody, and the fetch waits for them. An image larger than the budget is therefore
+streamed as it was before this decision, and shared with nobody new. An address longer than any image
+host accepts is answered *unavailable*, because addresses are held within the same budget.
+
+**It is released whole** at the first [shed tier](../runtime/memory-pressure.md), and when the last window
+closes. A fetch still being read finishes for the messages reading it.
+
+**Revocation is per message.** A message torn down is answered *unavailable* at once and leaves. The fetch
+goes on while any other message waits on it, whichever of them asked first, and is cancelled when the last
+one leaves. Each message keeps its own L-29 slot and its own deadline.
+
+**A failure answers everyone waiting and is not kept**, so the next message to ask makes its own attempt.
+
+**What it costs:** up to L-48 of memory while a window is open and a component with several readers of one
+connection, where the slowest reader can hold back the others once the budget is full.
+
+**Contestable because:** both numbers are guesses, and an image host that means to answer two messages
+differently at one address will be seen to answer once.
+
 ## Three rules that are easy to get wrong
 
 **Prefetching is the tracking event.** If the broker fetches a remote image ahead of display, that fetch
@@ -210,8 +259,9 @@ exceeds one resolves to the same deterministic blocked answer a denied load does
 hostile-input posture of the [pipeline](../rendering/pipeline.md) continues after sanitization, not where
 it relaxes.
 
-**Nothing here is a cache exemption.** The in-memory classification cache is declared, budgeted, and
-sheddable like every other — see [memory pressure](../runtime/memory-pressure.md). What makes an image
+**Nothing here is a cache exemption.** The in-memory classification cache and
+[D-133](#d-133--one-fetch-is-shared-by-every-message-that-asks-for-the-same-address)'s shared fetches are
+declared, budgeted, and sheddable like every other — see [memory pressure](../runtime/memory-pressure.md). What makes an image
 classified *once ever* is not that cache but the durable record beneath it in the shared blob index, which
 the cache reads through to — see [cache and blobs](../storage/cache-and-blobs.md).
 
