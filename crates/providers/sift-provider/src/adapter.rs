@@ -25,9 +25,10 @@ pub use failure::{Denial, Failure, MethodError, Reason};
 /// is defined below the adapters and used by them — which is the same shape as the layer
 /// table's own rule, that where a lower crate needs something from a higher one, the lower
 /// crate defines it.
+pub use sift_mime::select::PartDescriptor;
+
 /// FR-45's event, as an adapter that reads one from its provider describes it.
 pub use sift_mime::calendar;
-pub use sift_mime::select::PartDescriptor;
 
 /// A cursor into a provider's change feed. Opaque to everything above the adapter.
 ///
