@@ -94,7 +94,7 @@ pub(super) struct Answer {
     /// What a save wrote: its byte count and its warning bits.
     pub(super) saved: Option<(u64, u32)>,
     /// What a verdict changes: *always allow*, and whether to open the body again.
-    reconsidered: Option<(u8, u8)>,
+    pub(super) reconsidered: Option<(u8, u8)>,
 }
 
 /// The answers one test's requests were given — the callbacks' context, per test.
@@ -102,7 +102,7 @@ pub(super) struct Answer {
 pub(super) struct Heard(std::sync::Mutex<Vec<Answer>>);
 
 impl Heard {
-    fn context(&'static self) -> *mut c_void {
+    pub(super) fn context(&'static self) -> *mut c_void {
         core::ptr::from_ref(self).cast_mut().cast()
     }
 
@@ -144,7 +144,7 @@ fn answer(ticket: u64, status: SiftStatus, retry_after: u64) -> Answer {
     }
 }
 
-extern "C" fn heard_verdict(
+pub(super) extern "C" fn heard_verdict(
     context: *mut c_void,
     ticket: u64,
     status: SiftStatus,

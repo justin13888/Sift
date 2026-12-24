@@ -394,11 +394,13 @@ fn the_filter_engine_returns_once_pressure_has_been_clear_with_a_window_open() {
     let hand = std::sync::Arc::new(Hand::new());
     let mut app = App::with_clock(Box::new(Shared(std::sync::Arc::clone(&hand))));
     app.set_window_present(true);
+    app.build_filter_engine();
     assert!(app.filter_engine_loaded());
 
     app.memory_pressure(sift_governor::Pressure::Warning);
     assert!(!app.filter_engine_loaded());
     app.memory_pressure(sift_governor::Pressure::Normal);
+    app.build_filter_engine();
     assert!(
         !app.filter_engine_loaded(),
         "reloaded the moment pressure cleared, with no dwell"
@@ -407,6 +409,7 @@ fn the_filter_engine_returns_once_pressure_has_been_clear_with_a_window_open() {
     for _ in 0..4 {
         advance(&hand, Duration::from_secs(65));
         let _ = app.tick();
+        app.build_filter_engine();
     }
     assert_eq!(app.tier(), sift_governor::Tier::L0);
     assert!(

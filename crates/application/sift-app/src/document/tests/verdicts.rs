@@ -84,6 +84,8 @@ struct Offering {
     capabilities: sift_provider::capability::Capabilities,
     report: Result<sift_provider::adapter::AuthenticationReport, ()>,
     asked: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    /// The read panics rather than answering.
+    panics: bool,
 }
 
 impl sift_provider::adapter::Adapter for Offering {
@@ -127,6 +129,7 @@ impl sift_provider::adapter::Adapter for Offering {
     ) -> Result<sift_provider::adapter::AuthenticationReport, Self::Error> {
         self.asked
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        assert!(!self.panics, "the read this test makes panic");
         self.report
             .clone()
             .map_err(|()| sift_provider::erased::ProviderError {
@@ -176,6 +179,7 @@ fn offering(
         inner,
         report,
         asked: asked.clone(),
+        panics: false,
     }));
     account
         .store
@@ -303,6 +307,7 @@ fn signer() -> sift_block::origin::Origin {
 fn cached_unverified() -> (App, LocalId, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
     let (mut app, id, counter) = offering(Ok(signed()));
     app.set_window_present(true);
+    app.build_filter_engine();
     app.set_network_tier(sift_net::tier::Tier::Unrestricted);
     let html = br#"<p>Hello</p><img src="https://images.elsewhere.test/photo.png" width="600" height="400" alt="a photo">"#;
     let structure = vec![PartDescriptor {
@@ -464,6 +469,7 @@ fn an_adapter_without_the_per_message_read_queues_nothing() {
             capabilities,
             report: Ok(signed()),
             asked: counter.clone(),
+            panics: false,
         }));
 
         assert!(!app.request_body(document_request(1, id)), "{declared:?}");
@@ -540,3 +546,5 @@ fn no_read_is_queued_where_the_verdict_is_stored() {
     assert_eq!(asked(&counter), 1);
     assert_eq!(app.origin_of_stored(id), signer());
 }
+
+mod engine_build;

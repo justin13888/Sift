@@ -34,6 +34,11 @@
 //! whether the body should be opened again; the documents drawn under null are attested in
 //! place, so only content the verdict newly permits costs a reload.
 //!
+//! **A body drawn before the filter engine was built is the same case** (#120). The engine is
+//! built off the shell's loop as a window opens, an absent one denies, and a document refused
+//! something for that alone says so the same way; the reader's request is answered when the
+//! build comes back, and the body is opened again only where the engine now permits more.
+//!
 //! # Bounded
 //!
 //! Every waiting request is one a shell asked for, and the boundary lets a shell have one of
@@ -167,6 +172,10 @@ pub struct Answered {
 pub struct Bodies {
     pending: VecDeque<Request>,
     answered: VecDeque<Answered>,
+    /// Readers' [`Kind::Verdict`] requests whose verdict is settled and whose answer still
+    /// turns on the filter engine being built (#120). Emptied when the build comes back,
+    /// whatever it came to; bounded by the readers, as `pending` is.
+    awaiting_engine: Vec<Request>,
     /// The plan each waiting save writes, by ticket — bounded with `pending`, which holds one
     /// request per plan and is taken from as it is served.
     saves: BTreeMap<u64, SavePlan>,
@@ -275,9 +284,12 @@ impl App {
             Kind::Attachments => self
                 .opened_structure(request.message)
                 .map(|parts| Ok(Answer::Attachments(crate::attachment::listed(parts)))),
-            Kind::Verdict => self
-                .verdict_settled(request.message)
-                .then(|| Ok(Answer::Reconsidered(self.reconsider(request.message)))),
+            Kind::Verdict if self.verdict_settled(request.message) => {
+                self.answer_verdict(request);
+                return false;
+            }
+            // Its read is queued below.
+            Kind::Verdict => None,
             // D-126: a source is never kept, so it is always asked for; and a save's bytes are
             // the provider's, fetched when the person confirmed the path.
             Kind::Source | Kind::Save => None,
@@ -291,7 +303,10 @@ impl App {
             Some(result) => {
                 let verifying = matches!(&result, Ok(Answer::Document(d)) if d.verifying);
                 self.answer_body(request, result);
-                verifying && self.queue_verdict(request.message, UNASKED)
+                // A document may be waiting for the filter engine alone, which no read brings.
+                verifying
+                    && !self.verdict_settled(request.message)
+                    && self.queue_verdict(request.message, UNASKED)
             }
             None if request.kind == Kind::Verdict => {
                 self.queue_verdict(request.message, request.ticket)
@@ -308,6 +323,40 @@ impl App {
     fn verdict_settled(&self, message: LocalId) -> bool {
         self.owner_of_stored(message)
             .is_some_and(|owner| !self.verdict_to_read(&owner, message))
+    }
+
+    /// Answer a request whose verdict is settled with what is now known, or — where that still
+    /// turns on the filter engine being built — keep it until the build comes back.
+    ///
+    /// A read nobody asked to hear is not kept: its answer goes to nobody, and what it stored
+    /// is what the reader's own request will be answered from.
+    fn answer_verdict(&mut self, request: Request) {
+        match self.reconsider(request.message) {
+            Some(reconsidered) => {
+                self.answer_body(request, Ok(Answer::Reconsidered(reconsidered)));
+            }
+            None if request.ticket == UNASKED => {}
+            None => self.bodies.awaiting_engine.push(request),
+        }
+    }
+
+    /// Answer a request whose account could not be asked. A document, a source, a list or a
+    /// save has failed; **a verdict that could not be read is an answer that changes nothing by
+    /// itself**, as one the provider refused is — the document is on screen already, and it may
+    /// be waiting for the filter engine besides, which arrives whatever became of the read.
+    fn answer_unserved(&mut self, request: Request, why: Failure) {
+        if request.kind == Kind::Verdict {
+            self.answer_verdict(request);
+        } else {
+            self.answer_body(request, Err(why));
+        }
+    }
+
+    /// The filter engine's build came back: answer every reader waiting on it.
+    pub(crate) fn answer_waiting_for_engine(&mut self) {
+        for request in core::mem::take(&mut self.bodies.awaiting_engine) {
+            self.answer_verdict(request);
+        }
     }
 
     /// Queue FR-28's read for `message` under `ticket` — **one per message**: a read already
@@ -367,15 +416,22 @@ impl App {
     /// It is answered as failed, so every request is answered exactly once; one already
     /// being served is not withdrawn, and its answer is the caller's to discard.
     pub fn withdraw_body(&mut self, ticket: u64) -> bool {
-        let Some(at) = self.bodies.pending.iter().position(|r| r.ticket == ticket) else {
+        let pending = self.bodies.pending.iter().position(|r| r.ticket == ticket);
+        let waiting = &mut self.bodies.awaiting_engine;
+        let request = match pending {
+            Some(at) => self.bodies.pending.remove(at),
+            None => waiting
+                .iter()
+                .position(|r| r.ticket == ticket)
+                .map(|at| waiting.remove(at)),
+        };
+        let Some(request) = request else {
             return false;
         };
-        if let Some(request) = self.bodies.pending.remove(at) {
-            self.answer_body(
-                request,
-                Err(Failure::Failed("superseded by a newer request".to_owned())),
-            );
-        }
+        self.answer_body(
+            request,
+            Err(Failure::Failed("superseded by a newer request".to_owned())),
+        );
         true
     }
 
@@ -504,8 +560,7 @@ impl App {
             // answered from what is stored — no lend, and never a reconnect (#269).
             if request.kind == Kind::Verdict && self.verdict_settled(request.message) {
                 self.bodies.pending.remove(at);
-                let reconsidered = self.reconsider(request.message);
-                self.answer_body(request, Ok(Answer::Reconsidered(reconsidered)));
+                self.answer_verdict(request);
                 continue;
             }
             let Some(open) = self.accounts.get(&owner) else {
@@ -534,7 +589,7 @@ impl App {
                 Ok(target) => target,
                 Err(why) => {
                     self.bodies.pending.remove(at);
-                    self.answer_body(request, Err(Failure::Failed(why)));
+                    self.answer_unserved(request, Failure::Failed(why));
                     continue;
                 }
             };
@@ -549,7 +604,7 @@ impl App {
                     }
                     Err(unreached) => {
                         self.bodies.pending.remove(at);
-                        self.answer_body(request, Err(Failure::Failed(unreached.why)));
+                        self.answer_unserved(request, Failure::Failed(unreached.why));
                         continue;
                     }
                 }
@@ -577,8 +632,8 @@ impl App {
         None
     }
 
-    /// Answer every request waiting for `owner` as failed, with `why` — an account that could
-    /// not be reconnected. Returns how many were answered.
+    /// Settle every request waiting for `owner` as one that could not be served, with `why` —
+    /// an account that could not be reconnected. Returns how many left the queue.
     fn fail_bodies_of(&mut self, owner: &str, why: &str) -> usize {
         let mut answered = 0;
         let mut at = 0;
@@ -589,7 +644,7 @@ impl App {
                 continue;
             }
             self.bodies.pending.remove(at);
-            self.answer_body(request, Err(Failure::Failed(why.to_owned())));
+            self.answer_unserved(request, Failure::Failed(why.to_owned()));
             answered += 1;
         }
         answered
@@ -598,7 +653,27 @@ impl App {
     /// The last held step of a served request: render what came back, and queue the answer.
     fn finish_body(&mut self, request: Request, ask: &Ask, got: Result<Got, Failure>) {
         let owner = &ask.target().owner;
-        let result = got.and_then(|got| match (got, request.kind) {
+        // FR-28's read: stored as the open path stores it. One that found nothing is held; one
+        // that failed or was not offered is not, and the next cached open asks again.
+        if let Ok(Got::Verdict(report)) = got {
+            if let (Some(report), Ok(account)) = (report, self.account(owner)) {
+                let _ = sift_sync::ingest::store_opened_authentication(
+                    &account.store.store,
+                    request.message,
+                    &report,
+                );
+            }
+            self.answer_verdict(request);
+            return;
+        }
+        let got = match got {
+            Ok(got) => got,
+            Err(why) => {
+                self.answer_unserved(request, why);
+                return;
+            }
+        };
+        let result = match (got, request.kind) {
             (
                 Got::Document(fetched),
                 Kind::Document {
@@ -614,20 +689,10 @@ impl App {
                 Ok(Answer::Attachments(crate::attachment::listed(&parts)))
             }
             (Got::Saved { written, warning }, _) => Ok(Answer::Saved { written, warning }),
-            (Got::Verdict(report), _) => {
-                // Stored as the open path stores it: a read that found nothing is held, one
-                // that failed or was not offered is not, and the next cached open asks again.
-                if let (Some(report), Ok(account)) = (report, self.account(owner)) {
-                    let _ = sift_sync::ingest::store_opened_authentication(
-                        &account.store.store,
-                        request.message,
-                        &report,
-                    );
-                }
-                Ok(Answer::Reconsidered(self.reconsider(request.message)))
+            (Got::Document(_) | Got::Verdict(_), _) => {
+                Err(Failure::Failed("an answer of the wrong kind".to_owned()))
             }
-            (Got::Document(_), _) => Err(Failure::Failed("an answer of the wrong kind".to_owned())),
-        });
+        };
         self.answer_body(request, result);
     }
 }

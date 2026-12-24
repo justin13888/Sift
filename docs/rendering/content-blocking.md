@@ -43,14 +43,39 @@ holding it resident with none open would spend the largest single cache budget i
 component nothing can reach. See [memory pressure](../runtime/memory-pressure.md), where NFR-8 excludes it
 and NFR-9 includes it.
 
+**NFR-42 bounds the memory held, not the peak of construction.** Building the engine parses each list into
+forms larger than the ones it keeps, and frees them before it is installed. That transient is a separate
+figure and a hypothesis like every other: **roughly 65 MB with the three lists loaded, for the quarter of a
+second a build takes**, on a development machine. Counting it against the 40 MB would make the budget a
+statement about a parser's working set at window open rather than about what an open window costs, which is
+what NFR-9 adds up. It is still kept down where that is cheap: the conversion to compiled rules, its
+largest part, runs in batches rather than over a whole list, which roughly halved it.
+
 Reloading is a list parse on window open, ahead of any message selection. It was previously described as
 falling on NFR-1 rather than on NFR-3; [D-69](../architecture/lifecycle.md) moves it off the cold-start
 critical path, because a 40 MB parse is a large fraction of that budget spent preparing an authority the
 first painted list does not consult. **What was being protected is unchanged and is the obligation that
-matters: the engine MUST be loaded before the first body renders**, and until it is, the tier below
-applies — the broker blocks by default, so a body reached before the engine is ready is under-permissive
-rather than over-permissive. The compiled engine-level backstop rules are installed with the body view's
-configuration and follow the same lifetime.
+matters: no body is rendered as though the engine had been consulted when it had not.** Until it is
+loaded the tier below applies — the broker blocks by default, so a body reached before the engine is
+ready is under-permissive rather than over-permissive. The compiled engine-level backstop rules are
+installed with the body view's configuration and follow the same lifetime.
+
+**The engine is built on [D-19](../architecture/overview.md)'s blocking pool, never in the call that opens
+a window**, and installed when it is ready. Three rules follow:
+
+- **One build at a time, and its result is judged when it arrives.** Whatever made the engine
+  unwanted meanwhile — the last window closing, a shed tier — decides then, and the result is
+  discarded. A build is not interrupted, so a shed that lands during one waits for that build's transient
+  to pass. A window closed and opened again is served by the build already out.
+- **A body does not wait for it.** It is drawn at once with every remote fetch refused, which is the
+  absent authority's answer below.
+- **A body refused only because the engine was not ready has a way to refresh.** A document that withheld
+  something for that reason alone, while a build was out, says so to the reader, and the reader's
+  [request](../architecture/view-protocol.md) to hear what changes is answered when the build comes back.
+  The body is opened again only where the engine now permits what was withheld: a sender the user has
+  allowed gets their images without a gesture, and a body the engine would change nothing in is left
+  alone. A body drawn at a shed tier is not in this case, because no engine is on its way; opening it
+  again after the engine has returned is what shows its images.
 
 **Being dropped at L1 leaves a window open with no authority loaded, and that state needs a stated
 answer.** L1 is a mild-pressure tier, so a user may well open a message while the engine is gone. Sift
@@ -86,6 +111,20 @@ their copyleft terms. The **email list is written by the Sift project** and ship
 where email tracking is covered, since the public lists cover it poorly, and it MUST NOT be derived from a
 copyleft list. NFR-42's budget covers the same three lists in every build, including the App Store
 build where EasyList and EasyPrivacy can only arrive as imported custom rules.
+
+**How the split is enforced.** The two public lists are compiled in only under a build flag, registered
+with the other [feature flags](../build/workspace.md#feature-flags-are-a-register-not-a-habit), that
+the Cask and Flatpak builds turn on and that no other build may. They are taken into the tree unmodified
+at a recorded upstream revision, beside their licence text and the attribution their terms ask for, and
+reach a user only as a reviewed change to the tree, as D-111 below requires of every list.
+
+**The compiled rules are held in the form the web engine consumes**, the serialized content-rule list,
+rather than as parsed rules. With the three lists loaded the parsed form is several times the serialized
+one and would alone exceed NFR-42, while the web engine needs only the serialized form. On a
+development machine rather than under the [reference environment](../product/reference-environment.md)'s
+protocol, and so as evidence for NFR-42 rather than its validation, the loaded engine holds roughly 26 MB
+with the three lists. They compile to somewhat over 137,000 content rules, near the ceiling a single rule
+list in the web engine accepts.
 
 Under D-111 below, a *subscription* is the choice of which bundled lists are enabled, and a *custom rule*
 is one the user writes or imports from a file they choose. Neither names a remote source: a list Sift does

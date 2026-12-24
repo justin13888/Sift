@@ -312,6 +312,9 @@ pub(crate) struct Layer {
     /// thread may: a removal or a sign-in queued behind a sync would wait for the sync's whole
     /// turn, which is the wait D-122 exists to remove, moved from the loop to the person. The
     /// two run beside each other because nothing either holds is held across a round trip.
+    ///
+    /// The filter engine's build runs here too (#120): it lends no adapter either, and behind a
+    /// sync it would leave every body opened meanwhile without its images for the sync's turn.
     /// Set once, as `worker` is.
     pub(crate) account_worker: OnceLock<sift_runtime::worker::Worker<Job>>,
     /// Whether the shell may still be called from the worker, and the lock that makes that
@@ -449,11 +452,11 @@ impl Layer {
         }
     }
 
-    /// Hand work to the worker — account work to its own lane. `false` means nothing will run
-    /// it.
+    /// Hand work to the worker — account work, and the filter engine's build, to the second
+    /// lane. `false` means nothing will run it.
     pub(crate) fn dispatch(&self, job: Job) -> bool {
         use sift_runtime::worker::Submitted;
-        let lane = if job == Job::Accounts {
+        let lane = if matches!(job, Job::Accounts | Job::Filter) {
             &self.account_worker
         } else {
             &self.worker
