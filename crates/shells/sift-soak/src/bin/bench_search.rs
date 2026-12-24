@@ -15,8 +15,8 @@
 //! not — naming the query classes that breached — and 64 when the run could not be made.
 //!
 //! The figure is the machine's it ran on, which it prints first. NFR-5 is stated on the
-//! reference environment (#69), so a figure from anywhere else is evidence about that machine
-//! and not a measurement of the requirement.
+//! reference rig (D-136), so a figure from anywhere else is evidence about that machine and not
+//! a measurement of the requirement.
 
 // Printing the figures is what a benchmark *is*.
 #![allow(clippy::print_stdout, clippy::print_stderr)]
@@ -184,6 +184,16 @@ fn run(args: Vec<String>) -> Result<ExitCode, String> {
             run.empty_queries
         );
     }
+    if !run.over.is_empty() {
+        println!(
+            "\n{} keystroke(s) with a median over {}, slowest first:",
+            run.over.len(),
+            ms(NFR5_P95)
+        );
+        for k in run.over.iter().take(20) {
+            println!("{:<12} {:>10}  {}", k.class, ms(k.median), k.typed);
+        }
+    }
     drop(owned);
 
     let summary = format!(
@@ -228,8 +238,8 @@ fn ms(d: core::time::Duration) -> String {
 fn machine() {
     let cpus = std::thread::available_parallelism().map_or(0, std::num::NonZeroUsize::get);
     println!(
-        "machine: {} {}, {cpus} logical CPUs, {}, {} build — not the reference environment (#69) \
-         unless it is",
+        "machine: {} {}, {cpus} logical CPUs, {}, {} build — counts for NFR-5 only on \
+         D-136's reference rig",
         std::env::consts::OS,
         std::env::consts::ARCH,
         cpu_model().unwrap_or_else(|| "CPU model unknown".to_owned()),

@@ -33,8 +33,8 @@
 //!
 //! # What it is not
 //!
-//! A figure from whatever machine runs it. NFR-5 is stated on the reference environment, which
-//! is not chosen yet (#69), and nothing here adjusts the bound to the machine. Relevance is not
+//! A figure from whatever machine runs it. NFR-5 is stated on the reference rig
+//! (D-136), and nothing here adjusts the bound to the machine. Relevance is not
 //! measured either: whether the right message comes first is the relevance corpus's (#102).
 
 use core::time::Duration;
@@ -184,6 +184,35 @@ pub struct Run {
     /// Queries whose last keystroke found nothing in the last launch, so a run that found
     /// nothing is visible as one: a search answering nothing quickly is not a fast search.
     pub empty_queries: Vec<&'static str>,
+    /// Every keystroke whose own median over the launches is past [`NFR5_P95`], slowest first:
+    /// a class names a kind of query, and what to fix is what was typed.
+    pub over: Vec<Keystroke>,
+}
+
+/// One keystroke that breached, and its median over the launches.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Keystroke {
+    pub class: &'static str,
+    pub typed: &'static str,
+    pub median: Duration,
+}
+
+/// The keystrokes whose median is past the bound, slowest first.
+fn over(per_key: Vec<((usize, &'static str), Vec<Duration>)>) -> Vec<Keystroke> {
+    let mut over: Vec<Keystroke> = per_key
+        .into_iter()
+        .map(|((class, typed), mut samples)| {
+            samples.sort_unstable();
+            Keystroke {
+                class: CLASSES[class].name,
+                typed,
+                median: percentile(&samples, 500),
+            }
+        })
+        .filter(|k| k.median > NFR5_P95)
+        .collect();
+    over.sort_by_key(|k| core::cmp::Reverse(k.median));
+    over
 }
 
 /// Replay every class's queries over `launches` launches, each a fresh application from
@@ -200,6 +229,9 @@ pub fn replay(
     let mut cold = Vec::new();
     let mut shed = Vec::new();
     let mut empty_queries = Vec::new();
+    // A prefix two queries of a class share is one keystroke, typed twice.
+    let mut per_key: std::collections::BTreeMap<(usize, &'static str), Vec<Duration>> =
+        std::collections::BTreeMap::new();
     for n in 0..launches {
         let mut app = launch()?;
         let inbox = sift_app::folder::folders(app.account(primary)?)?
@@ -209,7 +241,7 @@ pub fn replay(
             .id;
         let last_launch = n + 1 == launches;
         let mut first = true;
-        for (class, samples) in CLASSES.iter().zip(&mut per_class) {
+        for (index, (class, samples)) in CLASSES.iter().zip(&mut per_class).enumerate() {
             let (account, folder) = match class.scope {
                 Scope::Everywhere => (None, None),
                 Scope::PrimaryInbox => (Some(primary), Some(inbox)),
@@ -224,6 +256,7 @@ pub fn replay(
                         cold.push(took);
                     } else {
                         samples.push(took);
+                        per_key.entry((index, prefix)).or_default().push(took);
                     }
                 }
                 if last_launch && last_hits == 0 {
@@ -254,6 +287,7 @@ pub fn replay(
         cold_launch: Figures::of("cold launch", &mut cold),
         after_shed: Figures::of("after L2", &mut shed),
         empty_queries,
+        over: over(per_key.into_iter().collect()),
     })
 }
 
@@ -345,7 +379,23 @@ mod tests {
             cold_launch: figures("cold launch", cold),
             after_shed: figures("after L2", MS),
             empty_queries: Vec::new(),
+            over: Vec::new(),
         }
+    }
+
+    #[test]
+    fn the_keystrokes_over_the_bound_are_named_slowest_first_by_their_median() {
+        let named = over(vec![
+            ((0, "q"), vec![MS * 90, MS * 500, MS * 95]),
+            ((0, "qu"), vec![MS * 120, MS * 110, MS * 130]),
+            ((3, "is:"), vec![MS * 300, MS * 10, MS * 200]),
+        ]);
+        let named: Vec<_> = named.iter().map(|k| (k.class, k.typed, k.median)).collect();
+        // One slow launch of `q` is noise, not a keystroke over the bound.
+        assert_eq!(
+            named,
+            [("operator", "is:", MS * 200), ("word", "qu", MS * 120)]
+        );
     }
 
     #[test]
