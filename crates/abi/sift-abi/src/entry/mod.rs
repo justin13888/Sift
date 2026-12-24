@@ -178,6 +178,14 @@ pub unsafe extern "C" fn sift_initialize(
             let ephemeral = std::env::var_os("SIFT_EPHEMERAL").is_some();
             if ephemeral {
                 app.open_scratch("sift-ephemeral").map_err(|_| ())?;
+                // Q-12's measurement at scale: the accounts `sift-corpus --unattended` wrote,
+                // sealed under keys drawn from its seed, so no credential store is asked. Read
+                // only in a scratch session, which holds nobody's mail. A corpus named and not
+                // opened refuses the launch: measured without it, the figure would be a
+                // different state's under this one's name.
+                if let Some(dir) = std::env::var_os("SIFT_SCALE_CORPUS") {
+                    attach_scale_corpus(&mut app, std::path::Path::new(&dir))?;
+                }
                 // NFR-55's log. **Never a refused launch:** a log Sift cannot write is a
                 // missing diagnostic, not a missing application.
                 let _ = app.open_diagnostic_log(init.core_dumps_disabled != 0);
@@ -298,6 +306,11 @@ pub unsafe extern "C" fn sift_initialize(
             Ok(layer.cast::<SiftApp>())
         })
     }
+}
+
+/// Open the corpus `sift-corpus --unattended` wrote under `dir` as `app`'s first accounts.
+fn attach_scale_corpus(app: &mut sift_app::App, dir: &std::path::Path) -> Result<(), ()> {
+    sift_corpus::attach(app, dir, &sift_corpus::Scratch::measured()).map_err(|_| ())
 }
 
 /// Tear the layer down.

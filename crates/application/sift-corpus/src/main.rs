@@ -2,6 +2,7 @@
 //!
 //! ```text
 //! sift-corpus --root DIR [--seed N] [--divide N] [--accounts N]
+//! sift-corpus --root DIR --unattended [--divide N]
 //! ```
 //!
 //! `--root` is the container to fill; it must hold no accounts. On macOS the application's own
@@ -15,6 +16,15 @@
 //! measured: a prompt inside NFR-1's interval would be timing a person.
 //!
 //! `--divide` keeps the proportions and shrinks the population, for a smoke run.
+//!
+//! # With nobody to answer a prompt
+//!
+//! `--unattended` writes the account files alone, into an empty directory, sealed under keys
+//! drawn from the seed: no registry, no credential store, and so no access prompt now or at the
+//! launch. It is not a container and an ordinary launch cannot open it. `mise run
+//! measure-footprint` hands it to a scratch session as `SIFT_SCALE_CORPUS`, which opens it with
+//! the same options ([`Scratch::measured`]). The keys are derivable by anyone, and what they
+//! seal is generated text.
 //!
 //! # A run that stops partway
 //!
@@ -39,7 +49,7 @@
 //! Where `--root` was the application's own container, launching Sift and removing each
 //! account does the same erasure without the steps above.
 
-use sift_corpus::{Options, Progress, Shape, generate};
+use sift_corpus::{Options, Progress, Report, Scratch, Shape, generate, into_app};
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::Instant;
@@ -54,19 +64,27 @@ fn main() -> ExitCode {
     }
 }
 
-const USAGE: &str = "usage: sift-corpus --root DIR [--seed N] [--divide N] [--accounts N]";
+const USAGE: &str = "usage: sift-corpus --root DIR [--seed N] [--divide N] [--accounts N]\n       \
+                     sift-corpus --root DIR --unattended [--divide N]";
 
 fn run(args: Vec<String>) -> Result<(), String> {
     let mut root: Option<PathBuf> = None;
     let mut options = Options::scale();
     let mut divisor = 1u64;
+    let mut unattended = false;
+    // What the scratch session cannot be told, so what `--unattended` cannot be given.
+    let mut fixed: Option<String> = None;
     let mut it = args.into_iter();
     while let Some(flag) = it.next() {
         let mut value = || {
             it.next()
                 .ok_or_else(|| format!("{flag} needs a value\n{USAGE}"))
         };
+        if matches!(flag.as_str(), "--seed" | "--accounts") {
+            fixed = Some(flag.clone());
+        }
         match flag.as_str() {
+            "--unattended" => unattended = true,
             "--root" => root = Some(PathBuf::from(value()?)),
             "--seed" => options.seed = number(&flag, &value()?)?,
             "--divide" => divisor = number(&flag, &value()?)?,
@@ -82,6 +100,17 @@ fn run(args: Vec<String>) -> Result<(), String> {
         }
     }
     let root = root.ok_or_else(|| format!("--root is required\n{USAGE}"))?;
+    if unattended {
+        if let Some(flag) = fixed {
+            return Err(format!(
+                "{flag} cannot be combined with --unattended\n{USAGE}"
+            ));
+        }
+        options = Scratch::measured().options;
+        if std::fs::read_dir(&root).is_ok_and(|mut d| d.next().is_some()) {
+            return Err(format!("{} is not empty", root.display()));
+        }
+    }
     options.shape = options.shape.divided(divisor).map_err(|e| e.to_string())?;
     let Shape {
         accounts,
@@ -111,12 +140,26 @@ fn run(args: Vec<String>) -> Result<(), String> {
             last_tenth = tenth;
         }
     };
-    let report = generate(
-        &root,
-        &sift_credentials::store::Platform,
-        &options,
-        &mut report_progress,
-    )
+    let report: Report = if unattended {
+        let scratch = Scratch {
+            options,
+            ..Scratch::measured()
+        };
+        into_app(
+            &mut sift_app::App::new(),
+            &root,
+            &scratch,
+            &mut report_progress,
+        )
+        .map(|written| written.report)
+    } else {
+        generate(
+            &root,
+            &sift_credentials::store::Platform,
+            &options,
+            &mut report_progress,
+        )
+    }
     .map_err(|e| e.to_string())?;
 
     for a in &report.accounts {

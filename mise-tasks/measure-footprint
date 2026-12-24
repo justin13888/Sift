@@ -5,15 +5,15 @@
 #USAGE flag "--samples <n>" help="Samples per state, one second apart; the median is reported (default 5)"
 #USAGE flag "--out <file>" help="Where the TSV goes (default target/measure/footprint-ARCH.tsv)"
 #USAGE flag "--cycles <n>" help="Instead of the footprint: close and reopen the main window N times, and fail if a closed one is not freed (#360)"
-#USAGE flag "--no-build" help="Measure the Release bundle already built rather than building it"
+#USAGE flag "--no-build" help="Measure the Release bundle and the corpus already built rather than building them"
 #
 # **What this measures, and over which states.** Q-12 needs three figures re-derived together
-# (docs/runtime/memory-pressure.md): NFR-9's window-open state, the reading peak NFR-9 excludes,
-# and NFR-8's window-less floor — which P0 measures as toolkit residue, "window destroyed and
+# (docs/runtime/memory-pressure.md): NFR-9's window-open state, NFR-56's reading peak, and
+# NFR-8's window-less floor — which P0 measures as toolkit residue, "window destroyed and
 # allocator collected", i.e. L3. The application is driven between them from outside:
 #
-#   reading  the window as it opens, its newest message selected, so one
-#            warm body view under D-54                                      (the reading peak)
+#   reading  the newest message shown, as a window opens on it, so one
+#            warm body view under D-54                                      (NFR-56's state)
 #   window   the selection cleared, and L-18 passed so NFR-46 has torn the
 #            body view down                                                 (NFR-9's state)
 #   reopened a message shown again, which L3 is entered from
@@ -41,12 +41,14 @@
 # application's.
 #
 # **The code is the shipping code.** Nothing here is a build configuration: the shell and the
-# layer honour three environment variables, each inert unless set —
+# layer honour four environment variables, each inert unless set —
 #
 #   SIFT_EPHEMERAL  the scratch session: a temporary directory the layer owns and removes, no
 #                   registry and no credential store, so no real account or credential is read
 #                   and no access prompt waits for a person who is not there
 #   SIFT_FIXTURES   D-65's recorded corpus
+#   SIFT_SCALE_CORPUS  the scale corpus's directory, which the scratch session opens; read only
+#                   beside SIFT_EPHEMERAL
 #   SIFT_MEASURE    SIGUSR2 clears the selection, or selects the first message where there is
 #                   none; SIGUSR1 is a critical pressure signal; SIGWINCH closes the main
 #                   window, or opens one where there is none; SIGINFO writes the count of open
@@ -55,8 +57,9 @@
 #
 # **The signature and the identity are not the shipping ones**, and that is stated rather than
 # hidden. What runs is a copy of the Release bundle under an identifier of its own, signed ad
-# hoc, with every entitlement a release carries — the sandbox included — except the Keychain
-# access group. Two reasons:
+# hoc, with every entitlement a release # hoc, with every entitlement a release carries — the sandbox included — except the Keychain access
+# group, and with one a release does not carry: the sandbox may reach the run's own copy of the
+# scale corpus, which lies outside its container. Two reasons for the copy:
 #
 #   - that group is restricted: with no profile authorising it the platform refuses to launch
 #     the process, and a hosted runner has no profile. The scratch session never asks for it.
@@ -66,12 +69,17 @@
 #
 # The platform keeps the copy's empty sandbox container between runs, as it does any app's.
 #
-# **The corpus is the recorded one, not the scale corpus** (docs/product/reference-environment.md),
-# and that is a stated gap: the scratch session opens no container, and a container at scale is
-# sealed under keys only a credential store holds. What the fixture corpus measures is what Q-12
-# is about: toolkit residue and a warm body view. What it does not measure is the resident
-# floor's growth with the index, which every cache budget bounds and which the soak (NFR-45)
-# watches over time.
+# **The corpus is the scale corpus, with the recorded one beside it**
+# (docs/product/reference-environment.md). `sift-corpus --unattended` writes the scale corpus's
+# five accounts sealed under keys drawn from its seed, so opening them asks no credential store
+# and raises no prompt. Its messages have no provider to fetch a body from, so the message the
+# reading states show is the recorded corpus's newest, and the scale corpus is dated before it.
+# That message is a few words of HTML: the figure is the engine's cost of showing anything, not
+# of showing a heavy message. A window opens on the first rows it is given, which are the scale
+# corpus's, so the recorded message is selected by signal once it has arrived.
+#
+# What it still leaves out: nothing here types a search, so the page caches L-42 bounds hold what
+# a launch and a list put in them and not what a keystroke would.
 #
 # **Every figure this prints is a measurement of one machine**, and D-46 makes it an answer for
 # one architecture. It is recorded against the reference environment by amendment, never cited
@@ -130,6 +138,19 @@ built="shells/macos/.build/xcode/Build/Products/Release/Sift.app"
     exit 1
 }
 
+# Built with the bundle, so `--no-build` measures a pair written by one revision. Complete only
+# where the marker is: a generation cut short would open as a smaller population.
+corpus="$PWD/target/measure/scale-corpus"
+if [[ "$build" == true && "$cycles" == 0 ]]; then
+    rm -rf "$corpus" "$corpus.complete"
+    cargo run -q --release -p sift-corpus -- --root "$corpus" --unattended
+    touch "$corpus.complete"
+fi
+[[ "$cycles" != 0 || -e "$corpus.complete" ]] || {
+    echo "measure-footprint: $corpus is missing or incomplete; drop --no-build." >&2
+    exit 1
+}
+
 scratch="$PWD/target/measure/$arch-$(date +%Y%m%d-%H%M%S)"
 
 # Installed before anything is created under $scratch, so a failure at any later step still
@@ -157,12 +178,21 @@ plutil -replace CFBundleIdentifier -string net.justinchung.sift.measure "$app/Co
 plutil -remove CFBundleURLTypes "$app/Contents/Info.plist"
 cp shells/macos/Sift.entitlements "$entitlements"
 plutil -remove keychain-access-groups "$entitlements"
+corpus_env=()
+if ((cycles == 0)); then
+    # A copy per run, so no run opens what the one before it wrote. `-c` clones where the volume
+    # can, and copies where it cannot.
+    cp -Rc "$corpus" "$scratch/corpus"
+    plutil -insert 'com\.apple\.security\.temporary-exception\.files\.absolute-path\.read-write' \
+        -json "[\"$scratch/corpus/\"]" "$entitlements"
+    corpus_env=("SIFT_SCALE_CORPUS=$scratch/corpus")
+fi
 codesign --force --sign - --options runtime --entitlements "$entitlements" "$app"
 
 # The frame is given, because the platform keeps the last one for the copy's identifier and a
 # larger window costs more: without this a run would inherit whatever the one before it left. The
 # size is the shell's default. An argument outranks the saved value.
-SIFT_EPHEMERAL=1 SIFT_MEASURE=1 SIFT_FIXTURES=1 \
+env SIFT_EPHEMERAL=1 SIFT_MEASURE=1 SIFT_FIXTURES=1 ${corpus_env[@]+"${corpus_env[@]}"} \
     "$app/Contents/MacOS/Sift" "-NSWindow Frame SiftMainWindow" "200 100 1280 820 0 0 1728 1084 " \
     >"$scratch/sift.log" 2>&1 &
 pid=$!
@@ -251,7 +281,9 @@ fi
 
 {
     printf 'arch\tstate\tcomponent\tbytes\n'
-    sleep "$settle"; alive; sample reading
+    sleep "$settle"; alive
+    # Off the scale corpus's newest message, which has no body, and onto the recorded one.
+    kill -USR2 "$pid"; sleep 1; kill -USR2 "$pid"; sleep "$settle"; alive; sample reading
     # L-18 (docs/limits.md) is how long the body view outlives the last message shown; idle is
     # counted from after it.
     kill -USR2 "$pid"; sleep 30; sleep "$idle"; alive; sample window
@@ -293,7 +325,7 @@ fi
     # Recorded because the reading peak has moved between sittings for a reason not yet found.
     echo "| appearance | $(defaults read -g AppleInterfaceStyle 2>/dev/null || echo Light) |"
     echo "| system memory pressure level | $(sysctl -n kern.memorystatus_vm_pressure_level 2>/dev/null || echo unknown) (1 is normal) |"
-    echo "| corpus | D-65's recorded fixtures |"
+    echo "| corpus | the scale corpus, 500,000 messages, and D-65's recorded fixtures |"
     echo "| method | phys_footprint, median of $samples · reading states settled $settle s, window and l3 idle $idle s |"
     echo
     echo "| state | component | MiB |"

@@ -338,3 +338,49 @@ fn the_corpus_written_into_an_app_is_sealed_and_searchable_with_no_credential_st
     let empty = Scratch::new("empty");
     assert!(sift_corpus::attach(&mut sift_app::App::new(), &empty.0, &run).is_err());
 }
+
+/// Q-12: what `sift-corpus --unattended` writes opens under the options the footprint protocol's
+/// scratch session uses, divided or not, and the recorded inbox beside it holds the newest mail —
+/// the one the reading state shows, because a corpus message has no provider to fetch a body from.
+#[test]
+fn the_measured_corpus_opens_beside_the_recorded_inbox_and_beneath_it() {
+    let scratch = Scratch::new("measured");
+    let measured = sift_corpus::Scratch::measured();
+    let written_with = sift_corpus::Scratch {
+        options: Options {
+            shape: Shape::SCALE.divided(1000).expect("divide"),
+            ..measured.options
+        },
+        ..measured
+    };
+    let mut writer = sift_app::App::new();
+    sift_corpus::into_app(&mut writer, &scratch.0, &written_with, &mut |_| {}).expect("into_app");
+    drop(writer);
+
+    let mut app = sift_app::App::new();
+    sift_corpus::attach(&mut app, &scratch.0, &measured).expect("attach");
+    app.add_replayed_account("fixtures").expect("fixtures");
+    app.sync("fixtures", 10).expect("sync");
+
+    let mut newest = |name: &str| -> (i64, i64) {
+        app.account(name)
+            .expect("account")
+            .store
+            .store
+            .query_row(
+                "SELECT MIN(received_at_millis), MAX(received_at_millis) FROM message",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .expect("dates")
+    };
+    let (oldest_recorded, _) = newest("fixtures");
+    for plan in measured.options.shape.plan().expect("plan") {
+        let (_, latest) = newest(&plan.display_name);
+        assert!(
+            latest < oldest_recorded,
+            "{} holds mail newer than the recorded inbox",
+            plan.display_name
+        );
+    }
+}

@@ -1741,6 +1741,7 @@ dependencies = [
  "sift-app",
  "sift-block",
  "sift-broker",
+ "sift-corpus",
  "sift-credentials",
  "sift-foundation",
  "sift-governor",

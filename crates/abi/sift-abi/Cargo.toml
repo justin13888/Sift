@@ -50,6 +50,10 @@ sift-block.workspace = true
 # A credential store in memory, so a test can open a real container — FR-44's saved searches
 # are kept nowhere else — without reaching the developer's login keychain.
 sift-credentials.workspace = true
+# Q-12's footprint protocol opens the scale corpus in the scratch session (`SIFT_SCALE_CORPUS`).
+# Linked rather than put behind a feature, because what is measured has to be the code that
+# ships. The layer calls only `attach`, which opens files; it generates nothing.
+sift-corpus.workspace = true
 
 [features]
 # D-112: EasyList and EasyPrivacy compiled into the library the macOS shell links. Only the
