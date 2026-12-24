@@ -2,7 +2,7 @@
 
 What screens exist, what a window is, and how a user reaches everything.
 
-**Owns:** D-97, D-98, D-101.
+**Owns:** D-97, D-98, D-101, D-118.
 
 [UI shell](ui-shell.md) argues why the shells are native and states the requirements they must satisfy.
 It describes no screen. The set implies more than twenty surfaces, names several of them inside
@@ -49,7 +49,9 @@ show one message a user asked for by name is the wrong response to that gesture.
 | Surface | Where | Notes |
 |---|---|---|
 | Account and folder sidebar, message list, reader | main window | FR-6; the thread reader is [D-54](../rendering/webview-isolation.md)'s native rows over one body view |
+| Tags — FR-37's, by account | the sidebar, beneath each account's folders | Nested by the separator the account's adapter declares ([provider model](../mail/provider-model.md)), and flat where it declares none; a name only a nested tag implies is drawn for the tree's shape and is not a destination. Selecting a tag lists the account's messages carrying it, outside Trash and Spam. Collapse state and the sidebar's filter cover these rows as they cover folders |
 | Search, with FR-20 operators and FR-21 source labels | main window | Replaces the list's contents rather than opening anything |
+| Smart folders — FR-44's saved searches, with their counts | the sidebar, above the accounts | Selecting one runs its query in the search field, as typing it would; renamed, edited, reordered and removed from the row, and saved from the search in front of the user |
 | Attachment list, save, and warned open | within the reader | FR-10; the save destination is the platform's own chooser, and NFR-53's final path is shown |
 | Blocked-content chrome, and the count and reason | reader chrome, never in the document | [Resource broker](resource-broker.md) requires every affordance be native, because a control inside the document is one a sender can counterfeit |
 | Link confirmation, and FR-42's unsubscribe destination | a sheet on the window that raised it | [Link handling](../rendering/link-handling.md) |
@@ -93,8 +95,8 @@ precisely when opening the full window is most expensive.
 
 ## D-98 — Actions are a register, and the register is what FR-24 and the test harness both use
 
-**Chosen:** every user-initiated operation is a **named action** with a stable identifier, a scope, and
-an enablement rule; the set is enumerated here; the command palette is a view of it; and the shell test
+**Chosen:** every user-initiated Sift operation is a **named action** with a stable identifier, a scope,
+and an enablement rule (the platform's own standard commands sit beside the register, not in it — D-118); the set is enumerated here; the command palette is a view of it; and the shell test
 harness invokes actions by identifier. Default bindings are per platform and are **not** user-rebindable
 in the first release.
 **Rejected:** actions defined per shell; a palette with its own list; rebindable bindings now.
@@ -128,10 +130,16 @@ feature they cannot reach; its absence tells them the truth.
 
 ### The actions
 
-**Message and selection** — archive, delete to trash, permanently delete, move to folder, flag, mark
-read, mark unread, add tag, remove tag, report junk, report not junk. These are exactly
+**Message and selection** — archive, delete to trash, permanently delete, move to folder, flag, unflag,
+mark read, mark unread, add tag, remove tag, report junk, report not junk. These are exactly
 [FR-13](../mail/mutations.md)'s intent set, and the correspondence is deliberate: **the action set MUST
 NOT contain a mutation that is not an intent**, or the closed set FR-13 describes has a second door.
+
+**Flag and unflag are two actions, not one toggle.** An identifier names one intent, and over a selection
+of mixed state a toggle would have to guess which it meant. Unflag's enablement includes the selection's
+state: it is **absent where nothing selected reads as flagged**, through the overlay, because there it
+would change nothing. Flag is offered either way. Without unflag, a message that arrived flagged, or one
+whose undo had been superseded by a later gesture, could not be unflagged from Sift at all.
 
 **Reading** — open message, open in standalone reader, next and previous message, next and previous
 unread, expand and collapse thread, show plain text, show raw source, toggle the dark transform for this
@@ -140,10 +148,17 @@ message, allow remote content for this sender, find in message, reply, reply all
 **Navigation** — next and previous folder, next and previous account, go to unified inbox, focus list,
 focus reader, focus sidebar, focus search.
 
-**Search** — begin search, clear search, narrow to this account, narrow to this folder.
+**Search** — begin search, clear search, narrow to this account, narrow to this folder, save this search,
+edit the selected saved search, remove the selected saved search.
 
-**Application** — new main window, close window, quit, pause sync, resume sync, add account, open
-settings, open the per-message debug view, open the runtime panel, and the palette itself.
+**Application** — new main window, close window, quit, pause sync, resume sync, add account, remove
+account, open settings, open the per-message debug view, open the runtime panel, and the palette itself.
+
+**Remove account is not a mutation in the sense above**, and so carries no intent: it changes nothing in
+any mailbox. It is [FR-4](../mail/accounts.md)'s erasure of what this installation holds — the queue that
+every mailbox change passes through among it — and it is confirmed before it happens, in the terms
+[D-89](../mail/accounts.md) requires: the per-account decisions that are lost, and any queued change that
+has not reached the provider and so cannot be restored by a resync.
 
 **Undo** — undo the last reversible gesture, which acts over [D-85](../mail/mutations.md)'s undo group
 rather than over a message, so a bulk operation reverses as the one gesture
@@ -176,13 +191,60 @@ them with no visible reason. Showing them disabled would explain it — at the c
 capabilities the account does not have, which provider-model chose against for the affordance and this
 follows for the action.
 
-## D-101 — Settings are enumerated with their defaults, and the scope split is the storage split
+## D-118 — The register governs Sift's actions; each shell supplies its platform's standard commands beside them
 
-**Chosen:** the settings surface is enumerated here, every setting has a stated default, and it is
-organized by the **scope** [data model](../storage/data-model.md) already stores it at — installation or
-account — rather than by topic.
-**Rejected:** organizing by topic; leaving defaults to each shell; a settings surface that accretes per
-feature.
+**Chosen:** a shell's menus carry the register's actions **and**, alongside them, the commands its platform
+gives every application — the clipboard (cut, copy, paste, select all), hiding and showing the
+application, the platform's services, minimizing, zooming and arranging windows, the open-window list, the
+help menu, and the application's about panel. Those commands are **not register actions**: they carry no
+identifier, are absent from the palette and the test harness, and are dispatched to whatever the platform
+says has focus rather than to the layer. **About is one of them**, not an action.
+**Rejected:** reimplementing the platform's commands as register actions; leaving them out of a menu built
+from the register; making about a register action so every shell gets it from one list.
+
+**Why they are not actions.** D-98 names every user-initiated *Sift* operation, because the palette, FR-24
+and the test harness must agree on one vocabulary. Copy, paste, hide and minimize are not Sift operations.
+They are the platform's own, identical in every application, delivered to the focused text field, web view
+or window by the platform's dispatch, with no enablement rule Sift decides — whether copy applies is a
+question only the focused control can answer. Registering them would have the layer decide something it
+cannot see, and a register that differs per platform is the "actions defined per shell" D-98 rejects,
+arriving from the other direction.
+
+**Why they must be present anyway.** On at least one platform the clipboard's keystrokes reach a text
+field only through the menu's standard items, so a menu built from the register alone leaves an address
+that cannot be pasted into the add-account sheet and a message whose text cannot be copied. The open-window
+list, hide and minimize are what a user of that platform reaches for without reading anything, and
+[FR-24](ui-shell.md)'s keyboard reachability does not stop at Sift's own verbs.
+
+**About is the borderline case, and it is the platform's.** It is application-scoped, which argues for the
+register, but it performs nothing in the layer: it shows the version and build the package carries,
+[D-62](../build/packaging.md)'s source revision where the build records one, and the licence. Each
+platform has a standard about surface that a user already knows where to find, and each shell presents
+it. The cost is that a shell can forget it, which the register would have prevented; the answer is that
+no platform's conventions omit it, so its absence is visible in a way a missing Sift action is not.
+
+**Two rules keep the two sets apart.**
+
+- **A platform command never takes a register binding.** A default key the platform assigns to one of its
+  commands is not given to an action, and an action's default is not given to a platform command; each
+  shell checks this at launch in its development build, as it checks the register against its menus.
+- **Enablement follows the owner.** A register action that is unavailable is absent, as D-98 requires; a
+  platform command follows its platform's convention, which on most platforms is to be shown disabled.
+  The two conventions sit in one menu deliberately, because each is what its owner's users expect.
+
+**Contestable because:** one menu now mixes items that disappear with items that grey out, and a
+reviewer reading the menu cannot tell from it which is which; and the platform commands are untested by
+the harness, so a shell that drops one is caught by a user rather than a test.
+
+## D-101 — Settings are enumerated with their defaults, and shown by topic with the scope inside each
+
+**Chosen:** the settings surface is enumerated here, and every setting has a stated default. The window
+shows them under **topic tabs** — General, Accounts, Reading, Privacy and Network — and inside each tab
+keeps the **scope** [data model](../storage/data-model.md) already stores a setting at: the installation's
+settings first, then one group per account, headed by the account's name. The *Tab* column below assigns
+every setting, so both shells place it the same way.
+**Rejected:** one scrolling list grouped by scope alone, which is what this decision chose until #282;
+leaving the grouping or the defaults to each shell; a settings surface that accretes per feature.
 
 **Why enumerate at all.** Roughly a dozen settings are named in passing across this set — *"the budget is
 user-configurable"*, *"the dwell is configurable, including off"*, *"list subscriptions and custom rules
@@ -191,38 +253,52 @@ surface is written twice, in Swift and in GTK, so a settings model that accretes
 shaped differently in each, which is *"a capability that exists for one shell and not the other"* by
 another route.
 
-**Why organize by scope.** It is the split that already exists in storage and the split that decides
-behaviour: an account setting disappears with [FR-4](../mail/accounts.md)'s removal and an installation
-setting does not. Organizing by topic would put the cache budget beside the per-sender allowlist, which
-look related and have opposite lifetimes — and the allowlist is the one that matters, because
-[data model](../storage/data-model.md) says it *"is security state, not a preference, and MUST be treated
-as such"*.
+**Why topic first.** People look for a setting by what it does, and scope is a storage concept: a user does
+not know what an installation is, and a window that leads with it reads as a specification rather than a
+settings page. Topic tabs are also what every Mac application's settings window is, so the window is
+navigable the way the platform's own are.
+
+**Why scope survives inside each tab.** It is the split that decides behaviour: an account setting
+disappears with [FR-4](../mail/accounts.md)'s removal and an installation setting does not. So no tab
+mixes the two in one group — an account's settings sit under that account's name, with a line saying
+they go with the account when it is removed — and the cache budget (General) is never beside the
+per-sender allowlist (Privacy, under each account), which look related and have opposite lifetimes. The
+allowlist is the one that matters, because [data model](../storage/data-model.md) says it *"is security
+state, not a preference, and MUST be treated as such"*.
+
+**The window speaks in words, not identifiers.** The *Owner* column is for this specification. A shell shows
+no requirement or decision identifier and no stable key; each label says what the setting does, and every
+control carries that label for a screen reader.
 
 ### Installation settings
 
-| Setting | Default | Owner |
-|---|---|---|
-| Cache budget for bodies, attachments and blobs | 90 days or 2 GB, whichever binds first | [NFR-14](../storage/cache-and-blobs.md) |
-| Envelope and index budget | L-20 | [NFR-52](../storage/cache-and-blobs.md) |
-| Single-fetch ceiling before confirmation | L-13 | [NFR-39](../runtime/network-conditions.md) |
-| Filter-list subscriptions and custom rules | the standard public blocking and privacy lists, plus the bundled email list, all enabled | [FR-27](../rendering/content-blocking.md) |
-| Dark transform | **off** | [FR-31](../rendering/dark-mode.md), which makes it opt-in by name |
-| Mark-read dwell | L-21, and it may be set to off | [D-52](../mail/mutations.md) |
-| Data cap, and the accounting window | no cap; a 30-day rolling window | [FR-36](../runtime/network-conditions.md) |
-| Per-network overrides | none; detection decides | [FR-35](../runtime/network-conditions.md) |
-| Quiet mode, and notification defaults for new accounts | quiet off; notify on new mail in the inbox only | [FR-23](ui-shell.md) |
-| Debug view and runtime panel | **off** | [FR-33, FR-34](../runtime/observability.md), preference-gated by their own decision |
+| Setting | Default | Tab | Owner |
+|---|---|---|---|
+| Cache budget for bodies, attachments and blobs | 90 days or 2 GB, whichever binds first | General | [NFR-14](../storage/cache-and-blobs.md) |
+| Envelope and index budget | L-20 | General | [NFR-52](../storage/cache-and-blobs.md) |
+| Single-fetch ceiling before confirmation | L-13 | Network | [NFR-39](../runtime/network-conditions.md) |
+| Filter-list subscriptions and custom rules | the standard public blocking and privacy lists, plus the bundled email list, all enabled | Privacy | [FR-27](../rendering/content-blocking.md) |
+| Dark transform | **off** | Reading | [FR-31](../rendering/dark-mode.md), which makes it opt-in by name |
+| Mark-read dwell | L-21, and it may be set to off | Reading | [D-52](../mail/mutations.md) |
+| Data cap, and the accounting window | no cap; a 30-day rolling window | Network | [FR-36](../runtime/network-conditions.md) |
+| Per-network overrides | none; detection decides | Network | [FR-35](../runtime/network-conditions.md) |
+| Quiet mode, and notification defaults for new accounts | quiet off; notify on new mail in the inbox only | General | [FR-23](ui-shell.md) |
+| Debug view and runtime panel | **off** | General | [FR-33, FR-34](../runtime/observability.md), preference-gated by their own decision |
 
 ### Account settings
 
-| Setting | Default | Owner |
-|---|---|---|
-| Watched folder set | the inbox and the account's special-use folders | [FR-43](../runtime/scheduling.md) |
-| Per-folder notification rules | inherited from the installation default at account creation | [FR-23](ui-shell.md) |
-| Paused | not paused, including for an account added while others are paused | [D-95](../runtime/network-conditions.md) |
-| Write authorisation | **off** — the account is watched and not written to | [D-110](../mail/mutations.md), and the control is beside the queue it releases rather than here |
-| Per-sender remote-content allowlist | empty | [FR-8](../rendering/pipeline.md) — **security state**, and presented as such rather than as a preference list |
-| Per-sender dark-mode choices | empty | [FR-31](../rendering/dark-mode.md) |
+| Setting | Default | Tab | Owner |
+|---|---|---|---|
+| Watched folder set | the inbox and the account's special-use folders | Accounts | [FR-43](../runtime/scheduling.md) |
+| Per-folder notification rules | inherited from the installation default at account creation | Accounts | [FR-23](ui-shell.md) |
+| Paused | not paused, including for an account added while others are paused | Accounts | [D-95](../runtime/network-conditions.md) |
+| Write authorisation | **off** — the account is watched and not written to | — | [D-110](../mail/mutations.md), and the control is beside the queue it releases rather than here |
+| Per-sender remote-content allowlist | empty | Privacy | [FR-8](../rendering/pipeline.md) — **security state**, and presented as such rather than as a preference list |
+| Per-sender dark-mode choices | empty | Reading | [FR-31](../rendering/dark-mode.md) |
+
+The Accounts tab also holds each account's [FR-4](../mail/accounts.md) removal, beside the settings it
+erases. A setting the layer reports that no row here assigns is a defect in this table; until it is
+fixed, a shell shows it under General rather than not at all.
 
 **The two per-sender lists are shown but are not edited like preferences.** They are records of decisions
 the user made in context — allowing a sender's images, keeping a sender's own dark styling — and the
@@ -236,10 +312,12 @@ that look least like decisions: dark transform off, debug off, no cap, allowlist
 **What it costs:** a surface that must grow deliberately, and two tables that go stale the first time
 somebody adds a preference without adding a row.
 
-**Contestable because:** organizing by scope is a storage-shaped organization presented to users, who do
-not know what an installation is. The defence is that the tables are the specification rather than the
-layout, and a shell is free to group them for humans — but a shell that *invents* a setting, or ships a
-different default, is the failure this exists to prevent.
+**Contestable because:** the tab assignment is a judgement the layer does not carry — each shell maps a key
+to its tab from the *Tab* column, so a new setting needs a row here and a line in both shells — and a
+topic tab can still hold settings with opposite lifetimes, separated only by the account headings inside
+it. The defence is that lifetime is still shown wherever it differs, and that a shell that *invents* a
+setting, ships a different default, or places a setting in another tab is the failure this exists to
+prevent.
 
 ## Related
 

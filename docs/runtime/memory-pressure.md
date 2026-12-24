@@ -19,7 +19,8 @@ outcome concurrent handling gives.
 
 **Why "issued" and not "completed", which NFR-13 already says and does not explain.** A shed reaches
 caches owned by many subsystems, some mid-use, and at L3 it destroys every window — which under
-[D-67](../architecture/view-protocol.md) is a host callback delivered on the shell's main loop.
+[D-67](../architecture/view-protocol.md) is a host callback delivered on the shell's main loop, as L2's
+destruction of every body view is.
 **Waiting for that would mean the governor blocking on a main loop it does not control.** Issue-and-forget
 keeps NFR-13's 500 ms a property of the governor rather than of whichever subsystem is slowest, and the
 actual reclamation is timed separately by [NFR-46](../rendering/webview-isolation.md).
@@ -97,6 +98,15 @@ engines — see NFR-46 in [webview isolation](../rendering/webview-isolation.md)
 depend on Sift's own process count, which is the reasoning behind
 [D-2](../architecture/process-model.md).
 
+**Only a shell holds a body view, so L2 reaches it the way L3 reaches a window**: by a host callback
+in [D-67](../architecture/view-protocol.md)'s table, issued on a climb into L2 and never awaited. A climb
+into L3 issues L3's alone, because the body views go with their windows. Every window stays open. Each
+reader closes its document with its view, so the capability token dies with the view rather than ahead
+of it, and a reader that was showing a message keeps that message's envelope and **says the body was
+closed to free memory** in place of it — a blank pane would be indistinguishable from a failure to draw.
+The body comes back when the person asks for that message again or shows another, never on a list
+delivery, which would undo the shed while the tier still holds.
+
 **L3 no longer terminates anything.** Under the earlier two-process design it killed the UI process
 outright. With one process it is instead the deepest in-process shed: every window and its view hierarchy
 goes, every cache drops to its floor, and the allocator is told to return what it can. What stays is the
@@ -105,6 +115,24 @@ application unreachable in the state it is trying to survive, which is why this 
 What cannot be returned is **toolkit residue** — whatever AppKit or GTK4 keeps resident once
 initialized. That residue is the honest floor, and it is why L3's target is stated as a composition
 rather than a number.
+
+**On macOS, what L3 leaves of the body view is the platform's, and only that.** The body view is made
+for the first message a window shows and torn down L-18 after it last showed one, or L-18 after its window
+left the screen — minimized, or the application hidden — with the message shown again when it comes
+back, so a window open with
+nothing selected holds no engine content process, and NFR-9's state exists in the shell rather than only
+in this document. At L3 the windows go, the last body view goes with them, and the content process exits.
+A window object that the toolkit keeps after its close is emptied of its content as it closes, so the
+toolkit's hold on it keeps nothing of Sift's. Two things outlive L3 and are **recorded as toolkit residue
+rather than chased**: the engine's GPU process, which the engine starts for the first web view and which
+outlived L3 in every measured launch, and that empty window object. Both are counted in the floor; neither
+is something a tier can release. What either costs is a hypothesis left to Q-12 to derive with the rest of
+the floor, not a figure this section states. The empty window is recorded as **one** window: what keeps it
+after its close is not yet identified, and whether repeated close and reopen leaves one per cycle is
+unmeasured (#360). Two toolkit holders a static reading could rule out without a feature to lose are off:
+windows do not join automatic tab groups, which D-97's window kinds do not include, and the main window
+is not restorable, since nothing restores it. Whether either was the holder is unmeasured. A window that
+accumulates is a leak, not residue.
 
 If the operating system needs more than L3 can give, it will terminate the process, and Sift MUST be
 correct across that — the store and the mutation queue are crash-consistent under NFR-16 in

@@ -79,17 +79,17 @@ navigation and never source. They are listed as one row so that the register is 
 | State | Parameters | Raised by |
 |---|---|---|
 | Account condition | the condition, plus whatever that condition carries | [D-49](../runtime/failure-model.md), which owns the set |
-| Reconciliation notice | the intent, the message or thread it applied to, what the server holds now | [D-38](../mail/mutations.md) |
+| Reconciliation notice | the account, the intent, and how many messages it did not take effect on. What the server holds now is the row itself, which settling the refusal returns to the list | [D-38](../mail/mutations.md) |
 | Degradation explanation | the account, the capability lost, whether it was probed or declared | NFR-29 in [provider model](../mail/provider-model.md) |
 | Not cached | the message | [FR-12](../storage/cache-and-blobs.md) — distinct from the next row, which is the whole point of FR-12 |
 | Not available | the message, the reason it cannot be fetched now | [FR-12](../storage/cache-and-blobs.md) |
 | Resource blocked | the count, and per resource the verdict and the rule or heuristic that produced it | [FR-33](../runtime/observability.md), [content blocking](../rendering/content-blocking.md) |
-| Resource unavailable | the count, and per resource why — decrypt failure, missing blob, timeout, or revoked document | [D-91](resource-broker.md), which distinguishes this from both a block and a fabricated address |
+| Resource unavailable | the count, and per resource why — decrypt failure, missing blob, timeout, revoked document, or a caught panic | [D-91](resource-broker.md), which distinguishes this from both a block and a fabricated address; [D-47](overview.md) for the caught panic |
 | Content withheld by a shed | the count | L1 in [memory pressure](../runtime/memory-pressure.md), which requires the shed be named rather than a rule |
 | Blocker disagreement | the resource, the two verdicts | [D-10](../rendering/content-blocking.md) |
 | No special-use folder resolved | the account, the semantic kind, the candidate folders | [FR-5](../mail/provider-model.md) |
 | No mail handler configured | — | [FR-41](../product/scope.md), which forbids an affordance that silently does nothing |
-| Message is encrypted and unreadable | the scheme, where known | [D-39](../product/scope.md)'s deferral, which requires the state rather than a blank body |
+| Message is encrypted and unreadable | the scheme, where known; and whether the wrapper is encryption or an opaque S/MIME signature, which is not encryption and is never called it | [D-39](../product/scope.md)'s deferral, which requires the state rather than a blank body. A clear-signed message is not in this state: its body renders, and nothing claims the signature was checked |
 | Contrast repair failed | the message | NFR-47 in [dark mode](../rendering/dark-mode.md) |
 | Attachment written | the final path, as written | [NFR-53](../storage/cache-and-blobs.md), which requires the path be shown |
 | Intent quarantined | the intent, the account, why — unrecognised, or a capability withdrawn | [data model](../storage/data-model.md), [mutations](../mail/mutations.md) |

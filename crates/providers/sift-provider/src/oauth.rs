@@ -14,11 +14,12 @@
 //!
 //! # What is checked here rather than trusted
 //!
-//! [`OAuthProfile::authorizes_sending`] is the no-send constraint expressed where a reviewer
-//! can check it against an authorization screen, which is what D-88's second point asks for.
-//! It is not a lint over the string "send": a scope that grants a mail protocol grants
-//! submission over that protocol whatever it is called, and the notable case is a provider
-//! whose full-mailbox scope is spelled as a bare URL.
+//! [`OAuthProfile::authorizes_sending`] checks D-88's second point: no scope requested for
+//! sending, and none that adds a submission path over the minimum. It is not a lint over the
+//! string "send": a scope that grants a mail protocol grants submission over that protocol
+//! whatever it is called, and the notable case is a provider whose full-mailbox scope is
+//! spelled as a bare URL. What it cannot see is a provider whose *minimum* scope also sends;
+//! D-88 as amended keeps no-send there by the adapter's committed endpoint list instead.
 
 use core::fmt::Write as _;
 use sha2::{Digest, Sha256};
@@ -67,11 +68,12 @@ pub struct OAuthProfile {
 }
 
 impl OAuthProfile {
-    /// Whether any scope requested would authorize sending mail.
+    /// Whether any scope requested is named for sending or composing, or is one the adapter
+    /// declared in [`Self::sending_scopes`] as adding a submission path over the minimum.
     ///
-    /// **This must be false forever.** The no-send constraint is structural, and a scope
-    /// that authorizes submission is an outbound message path that exists whether or not any
-    /// code calls it — it is the capability sitting on the user's consent screen, granted.
+    /// **This must be false forever.** It does not prove the grant cannot send: a provider's
+    /// minimum scope may authorize sending too, and D-88 as amended keeps no-send there by
+    /// the send methods' absence from the adapter's committed endpoint list.
     #[must_use]
     pub fn authorizes_sending(&self) -> bool {
         self.scopes.iter().any(|s| {
@@ -215,6 +217,17 @@ pub fn refresh_body(client_id: &str, refresh_token: &str) -> String {
     ])
 }
 
+/// The body of a revocation — RFC 7009, which is what a profile's `revoke` endpoint speaks.
+///
+/// The refresh token rather than the access token, because revoking the refresh token is what
+/// ends the grant: an access token dies on its own within the hour, and one revoked alone
+/// leaves a grant that mints another. **No client secret**, for the same reason as every other
+/// body here.
+#[must_use]
+pub fn revoke_body(token: &str) -> String {
+    form(&[("token", token), ("token_type_hint", "refresh_token")])
+}
+
 fn form(fields: &[(&str, &str)]) -> String {
     fields
         .iter()
@@ -314,8 +327,19 @@ pub fn read_token_answer(status: u16, body: &[u8]) -> TokenAnswer {
 /// read, search and the FR-13 intent set, so a narrower grant is an account that will fail
 /// later in a way nothing connects back to the consent screen — better to say so at the
 /// moment it happens.
+///
+/// **OpenID Connect's reserved scopes are not looked for in the answer.** They ask the
+/// authorization server for something — a refresh token, an identity token — rather than
+/// naming a permission on a resource, and a server may grant them without echoing them: the
+/// token endpoint's `scope` then lists only the resource permissions. Requiring the echo would
+/// refuse every account on such a provider for a grant it made in full.
+///
+/// Compared without regard to ASCII case, because a server may answer in the permission's
+/// canonical spelling rather than the one it was asked in, and case is not a narrower grant.
 #[must_use]
 pub fn granted_covers(requested: &[String], granted: Option<&str>) -> bool {
+    /// OpenID Connect Core §3.1.2.1 and §11.
+    const RESERVED: &[&str] = &["openid", "offline_access", "profile", "email"];
     let Some(granted) = granted else {
         // The provider did not say. Believed, because the alternative is refusing an account
         // over a field the specification makes optional.
@@ -324,7 +348,8 @@ pub fn granted_covers(requested: &[String], granted: Option<&str>) -> bool {
     let granted: Vec<&str> = granted.split_whitespace().collect();
     requested
         .iter()
-        .all(|want| granted.contains(&want.as_str()))
+        .filter(|want| !RESERVED.contains(&want.as_str()))
+        .all(|want| granted.iter().any(|g| g.eq_ignore_ascii_case(want)))
 }
 
 /// Pull one parameter out of a callback address.
@@ -494,6 +519,13 @@ mod tests {
     }
 
     #[test]
+    fn a_revocation_names_the_refresh_token_and_sends_no_secret() {
+        let body = revoke_body("r/t+1");
+        assert_eq!(body, "token=r%2Ft%2B1&token_type_hint=refresh_token");
+        assert!(!body.contains("client_secret"));
+    }
+
+    #[test]
     fn a_grant_is_read_with_everything_the_caller_needs() {
         let answer = read_token_answer(
             200,
@@ -571,6 +603,22 @@ mod tests {
         // A provider that does not say is believed: the field is optional, and refusing an
         // account over its absence would be worse than the failure it prevents.
         assert!(granted_covers(&want, None));
+    }
+
+    #[test]
+    fn a_reserved_scope_the_server_did_not_echo_is_not_a_narrower_grant() {
+        // The identity platform lists only resource permissions in `scope`, and grants the
+        // refresh token `offline_access` asked for by issuing one.
+        let want = vec![
+            "https://api.example.test/Mail.ReadWrite".to_owned(),
+            "offline_access".to_owned(),
+        ];
+        assert!(granted_covers(
+            &want,
+            Some("https://api.example.test/mail.readwrite")
+        ));
+        // A reserved scope is excused; a resource permission never is.
+        assert!(!granted_covers(&want, Some("offline_access")));
     }
 
     #[test]

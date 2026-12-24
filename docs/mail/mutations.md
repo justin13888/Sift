@@ -45,6 +45,12 @@ rather than qualifying it.
 It is deliberately not offered as a bulk operation over search results under FR-17. Bulk destruction over
 a result set the user has not read is the one place where a wrong query and a wrong click compose into
 unrecoverable loss, and the product this documentation set describes has no reason to make that cheap.
+The exclusion covers a selection of **more than one** search result, whether the query's every hit or
+several picked from the list: the action is absent there under D-98, not offered and refused. A single
+hit stays eligible, because it is one message the user can see and the confirmation names it, exactly
+as in a folder. Whether a selection was made over search results is a fact the shell reports with the
+selection, since only the shell knows what its list is showing, and the rule itself lives in the
+presentation layer so every shell applies it the same way.
 
 ## D-40, FR-39 — Reporting junk is an intent, and it is not a move
 
@@ -61,7 +67,8 @@ entirely.
 message, while a report **trains the provider's classifier** so that similar mail is caught before it is
 ever delivered. Those are different operations with different durable effects, and every provider Sift
 targets exposes the second as something other than a folder change — a system label on Gmail, a report
-call alongside the move on Graph, `$junk` and `$notjunk` keywords in JMAP, junk keywords or a special-use
+call alongside the move in Graph's preview surface (not its stable one, so a Graph account declares
+*folder move only* — see [Microsoft Graph](providers/microsoft-graph.md#junk)), `$junk` and `$notjunk` keywords in JMAP, junk keywords or a special-use
 move on IMAP. A client that quietly downgrades a report to a move gives the user a worse mailbox forever
 and reports success while doing it.
 
@@ -138,7 +145,9 @@ orders and explains.
 **Chosen:** a message's local state is a **base**, which the authoritative delta writes, plus a **pending
 overlay** contributed by intents that have been enqueued and not yet resolved. Everything the user sees
 reads through the overlay; the delta never writes through it. An overlay entry is retired when its intent
-succeeds, is compensated, or is reconciled under D-38.
+is compensated or reconciled under D-38, and, for an intent that succeeds, **not at the success but once
+a delta walked after it has written the base**: success leaves the queue, and the entry stays until the
+base has caught up with it.
 **Rejected:** one materialized state that both the delta and the optimistic apply write to.
 
 **Why this needed deciding at all.** FR-14 applies an intent to local state immediately; the
@@ -162,8 +171,19 @@ comparison between them at a defined moment rather than a race between two write
 **It is also what makes D-38 implementable.** That decision requires distinguishing "this changed under
 me" from "my own operation did not land", and records the cost as "the queue must retain enough about each
 intent to distinguish" them. The overlay is where that is retained: an intent whose overlay entry is still
-present when the server reports a conflicting state failed, and one whose entry was already retired
-describes a change made elsewhere.
+present and **not yet applied** when the server reports a conflicting state failed, and one that the
+provider already applied, or whose entry was already retired, describes a change made elsewhere.
+
+**Why success does not retire the entry.** The provider applying an intent is not the base learning of
+it: only the delta writes the base, and the next one may be a whole poll interval away on an account with
+no push. An entry retired at the success shows the server's old state for that whole gap — the message the
+user read reads unread, the archived row returns to the list — which is the silent undo above, reached
+from the other side. So an applied intent keeps its entry, marked applied, and the entry is retired once a
+sync of the account has walked its delta after the apply: whatever that delta reported is the base the row
+then shows. The alternative, writing the base on success, was rejected because it makes Sift's own guess
+about the provider's effect a second writer to the base — the race this decision exists to remove. An
+applied entry is held in memory and not journalled: what it protects is a gap of one sync, so a restart
+inside that gap shows the base until the restarted account's first sync.
 
 **What it costs.** The [data model](../storage/data-model.md) has to represent it, and a read of a message
 is a read of two things rather than one — on the path NFR-2's 50 ms folder switch and NFR-6's scrolling
@@ -182,6 +202,22 @@ nothing can test for, and its failure mode is silent and indistinguishable from 
 dwell. Never on list traversal, never on hover, and never on a message whose body was not rendered —
 opening a thread marks read only the messages actually shown. The dwell defaults to L-21 in
 [limits](../limits.md) and is configurable, including off.
+
+**Rendered means the whole document finished loading** in the body view — every subresource the broker
+answered included — for the document the reader is showing now. Not the request for the body, not the
+handover of its HTML, and never a load that failed, was cut short, or was superseded by a later one. A
+message whose open failed, was refused, or is still on its way has not been rendered, and the dwell does
+not start. The dwell starts at that point and only while the reader's window is focused; it pauses when the
+window loses focus and resumes its remainder when focus returns; moving to another message or closing the
+reader cancels it. A message already read gets nothing. The plain-text view counts as rendered; a sealed
+message and the raw source view do not, because neither shows the body. A message the list selected on its
+own rather than one the user chose is shown and never marked.
+
+**The dwell is the core's, not a shell's.** A shell reports four facts — rendered, left, unfocused,
+focused — and the core arms a one-shot on [D-25](../runtime/scheduling.md)'s wheel for what remains. When
+it fires the message gets the ordinary FR-13 mark-read intent: queued, applied through the overlay at once,
+and issued by the account's flush under the write-permission gate. The wheel may fire late by up to L-31
+and never early, so a message is never marked before the full dwell.
 **Rejected:** marking read immediately on selection; never marking read automatically.
 
 **Why this belongs here rather than in a shell.** Marking read is an FR-13 intent, so its trigger decides
@@ -221,7 +257,27 @@ the user, where the affordance that applied the change is also the affordance th
 Offering a countdown toast for every message the reader marks read would make the mechanism
 worthless by making it constant.
 
+**A compensation that moves a message puts it back where the gesture took it from.** Archive, delete
+to trash and move are reversed by a move back, and "back" is captured at the gesture, per message,
+because once the change is applied nothing records it. The origin is:
 
+- **the inbox, where the message was in it.** On an account whose archive semantics are remove from
+  inbox, that is the one location archive takes away; on any account it is where triage happens. A
+  message in the inbox is often in another location as well — an inbox tab is one — and restoring it
+  to that other location leaves it out of the inbox, so an undone archive that reports success would
+  have left the message archived;
+- otherwise, a location with no special use before one with a role, since that is a place somebody
+  filed the message; archive, sent and drafts after those; trash and spam last;
+- among locations of the same rank, a stable choice, never the deciding rule.
+
+It is never "the lowest folder identifier": that is an artefact of the order the provider listed its
+folders in. A bulk gesture captures each message's own origin, so messages taken from different folders
+each return to their own. A message with no captured origin is reported as not undone rather than moved
+to a folder nobody chose.
+
+Junk reporting is the exception, and deliberately: its compensation is report-not-junk, whose
+destination is the inbox. A message reported from another folder therefore comes back to the inbox
+rather than to that folder.
 
 Stating a rule rather than a list is deliberate. The list was previously "archive, delete, and move",
 which D-40 falsified the moment it added an intent whose whole argument is that report-junk and
@@ -347,10 +403,31 @@ into Issued is durable and happens before the request leaves**, so a restart fin
 moves them to Reconciling. The cost is one durable write per issue, on the journal
 [D-74](../storage/data-model.md) separates for exactly this kind of traffic.
 
-Getting this wrong is not symmetric. Assuming unsent replays an archive onto a message the server already
-moved, which FR-18 forbids; assuming sent drops a mutation the user watched succeed, which is the failure
-[data model](../storage/data-model.md) says the queue exists to prevent. Reconciling is the only state
-that assumes neither.
+Getting this wrong is not symmetric. Assuming unsent replays an archive at once onto a message the server
+already moved, against an identifier the move may have changed, which FR-18 forbids; assuming sent drops
+a mutation the user watched succeed, which is the failure [data model](../storage/data-model.md) says the
+queue exists to prevent. Reconciling is the only state that assumes neither.
+
+**How each state is left while the process runs (#335).** No answer leaves an intent Issued: an
+unanswered request moves to Reconciling; a failure the provider calls permanent settles every intent of
+the batch as refused, with D-38's notice; and any other answered failure — a throttle, a transient
+fault, a refused credential — returns the batch to Pending, because the server answered and processed
+none of it. **Reconciling resolves once a sync of the account has completed after the request went
+out:** the walk has read current server state, including any identifier a move changed, and the intent
+returns to Pending to be issued again. Re-issuing is how server state is confirmed rather than a blind
+replay, because every operation an adapter sends sets a value — applying one that already took is a
+no-op, so nothing double-applies and FR-18 holds. **What it does not preserve is a change made elsewhere
+inside the window:** a message the request did archive, moved back to the inbox from another client
+before the sync completed, is archived again by the re-issue. That is the cost accepted in place of an
+adapter query for each operation's outcome; it is bounded to intents genuinely left without an answer,
+and the re-issue enacts what the user asked for rather than anything they did not. **An intent a request
+has carried never coalesces** with one enqueued after it, because it may already have applied: a read
+reconciled and then cancelled by a later unread would send nothing, leaving the message read. Each
+outcome is written to the journal in the same step as the settle: an intent the provider applied or
+refused leaves it, and one it still holds carries its new state, so a restart reconciles only
+what was genuinely in flight. Journals written before this was so held every write ever issued as
+Issued; the upgrade drops those rows rather than reconcile the account's whole history, at the cost of
+the one a crash may have left in flight.
 
 **Every intent carries an identifier the client assigned**, which is what makes D-38 implementable: that
 decision's own cost line is *"correlating a server-side state to the intent that failed is the work"*,
@@ -367,7 +444,7 @@ than on attempts, because an intent that failed twice in a week offline and one 
 times in a minute are not the same situation and attempt counting cannot tell them apart.
 
 **An expired or quarantined intent retires its overlay.** D-51 retires an overlay when its intent
-*"succeeds, is compensated, or is reconciled"*, and neither of these matches — so on a literal reading
+succeeds and the base has caught up, is compensated, or is reconciled, and neither of these matches — so on a literal reading
 the user sees an archive that will never happen, permanently, with no rule saying whether that was
 intended. **It was not.** The overlay is retired when the intent leaves the
 executable set, the base state shows through, and the user is told through the *intent expired* or
@@ -379,7 +456,20 @@ for conflicts.
 be issued concurrently and batched; intents against one message are issued **strictly in sequence**, and
 a batch MUST NOT contain two intents for the same message. That is the rule above about order, expressed
 as a constraint on the batcher rather than left for it to discover — which is what that section asks for
-when it says batching must be built around the ordering rule rather than meet it by accident.
+when it says batching must be built around the ordering rule rather than meet it by accident. The
+sequence reaches past one batch: **a message with an intent Issued or Reconciling contributes nothing to
+the next batch**, so a later intent — an undo's compensation, say — never goes out ahead of one whose
+outcome is not yet known.
+
+**A wheel fire's flush drains the queue in back-to-back batches.** Each batch is sized by the
+account's declared mutation batch size, and the next goes out as soon as the last is answered, inside
+the fire already being taken — so a bulk gesture reaches the server in about as many requests as it has
+batches, rather than one batch per wheel interval. The drain is not a loop of its own: nothing waits
+between batches, every batch takes the same durable Issued marker first, and the drain stops at the
+first batch that sends nothing, fails, or has an intent sent back as transient. A throttle stops it too,
+and returns the throttled batch to Pending, because the server answered and applied none of it; the
+stated delay is a floor under the account's next batch that the first fire at or after it honours
+([D-87](provider-model.md)).
 
 **An undo-group identifier makes FR-17's promise expressible.** *"A bulk operation is one undoable
 unit"* is unimplementable if five hundred intents carry nothing linking them; the group identifier is
@@ -484,9 +574,17 @@ adjudicate a message that another client already archived is a failure of the de
 ## FR-17 — Bulk operations
 
 Bulk operations MUST work over both selections and search results, batched to the provider's declared
-maximum batch size — or, where that is unknown, to the conservative default the
+maximum mutation batch size — or, where that is unknown, to the conservative default the
 [magnitude-capability rule](provider-model.md) requires. Permanent delete is excluded from the
 search-result form, as stated above.
+
+**The search-result form is every hit, not the hits on screen.** A search's results are shown a page at a
+time, and selecting all of them selects every message the query matches, however many pages that is,
+together with the results the provider's own search contributed. It is still a selection: one gesture
+over it is one undo group (D-85), and the flush cuts it into batches exactly as it does any other, so
+the search-result form adds nothing to batching, undo or the capability gate, and cannot diverge from
+the selection form in any of them. A hit the user has already acted on since it was drawn is not
+selected again.
 
 ## FR-18, NFR-16, NFR-17 — Crash safety and exactly-once behaviour
 

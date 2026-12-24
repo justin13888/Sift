@@ -8,5 +8,4 @@ pub mod action;
 pub mod change;
 pub mod debug_view;
 pub mod merge;
-pub mod settings;
 pub mod surface;

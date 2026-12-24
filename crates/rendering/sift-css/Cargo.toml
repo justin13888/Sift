@@ -13,7 +13,6 @@ workspace = true
 
 [dependencies]
 sift-foundation.workspace = true
-sift-sanitize.workspace = true
 # The same argument D-26 makes for the HTML tree builder, applied to CSS: this is
 # attacker-controlled input and the tokenizer has to be the specification's rather than a
 # reading of it. cssparser is CSS Syntax Level 3, and is the tokenizer the browser engines

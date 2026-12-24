@@ -24,8 +24,17 @@ struct MessageRow: Equatable {
     /// D-4: marked rather than joined.
     let duplicateAcrossAccounts: Bool
     let threadCount: UInt32
+    /// D-38 (#334): the provider refused one of Sift's own changes to this message and the row
+    /// is back where the server has it. Set until the reader has rendered the message.
+    let corrected: Bool
+    /// FR-21: only the provider's own search found it — a search result, never a list row.
+    let fromServer: Bool
+    /// D-54: drawn beneath an expanded thread's row as one of its messages (#199). The list's
+    /// own presentation, set by the list rather than by the layer.
+    var threadMember = false
 
-    init(_ raw: SiftMessageRow) {
+    init(_ raw: SiftMessageRow, source: UInt32 = UInt32(SIFT_SOURCE_LOCAL)) {
+        fromServer = source == UInt32(SIFT_SOURCE_SERVER)
         id = raw.id
         account = raw.account
         receivedMillis = raw.received_millis
@@ -38,6 +47,7 @@ struct MessageRow: Equatable {
         hasAttachments = raw.has_attachments != 0
         duplicateAcrossAccounts = raw.duplicate_across_accounts != 0
         threadCount = raw.thread_count
+        corrected = raw.corrected != 0
     }
 
     /// A borrowed UTF-8 pointer-and-length, copied.

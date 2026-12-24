@@ -28,18 +28,20 @@ All stages run in the core, in Rust. Nothing reaches a web engine until the last
       │                    selectors                 → content blocking
       │
   5.  bind                 each internal-scheme address bound to the
-      │                    capability token of the view about to render it
+      │                    capability token minted for this document
       │
   6.  transform            optional dark-mode pass, opt-in
       │
   7.  render               isolated body view: no JS, no network
       │
-  content height reported back to size the container
+  container sized by the reader pane; the body scrolls itself
 ```
 
-The height report at the bottom of that diagram is not free, and
-[D-50](webview-isolation.md) is why: script is disabled engine-wide in the body view, so the mechanism
-MUST be a non-script platform interface and is a P0 spike rather than an assumption.
+The last line of that diagram used to be a content height reported back to size the container, and
+[D-50](webview-isolation.md) is why it is not: script is disabled engine-wide in the body view, so any
+such mechanism had to be a non-script platform interface, and the P0 spike found none needed.
+[D-116](webview-isolation.md) records the answer — the body view scrolls itself inside the pane, at
+Q-15's pinned layout width, so no height ever crosses back.
 
 Stage ordering is normative. Sanitization precedes cosmetic filtering so the filter operates on a
 structure it can trust; rewriting happens *inside* sanitization so that no absolute external URL survives
@@ -139,10 +141,12 @@ is recorded for [FR-33](../runtime/observability.md)'s per-message view — ever
 and the matching rule — and is not the enforcement point. The broker is the enforcement point, and the
 compiled engine rules of [D-10](content-blocking.md) are the backstop beneath it.
 
-**Stage 5 exists because a capability token does not.** [D-28](webview-isolation.md) mints a token per
-view, so stage 3's rewritten addresses are view-independent and stage 5 binds them to the view that is
-about to render. Splitting the two is what lets a sanitized document be reused across views without ever
-carrying a token that outlives one.
+**Stage 5 exists because a capability token does not.** [D-28](webview-isolation.md)'s token is minted
+per rendered document — [D-90](webview-isolation.md) explains why it is per document rather than per
+view, since a view outlives the messages it renders — so stage 3's rewritten addresses carry no token and
+stage 5 binds every one of them to the token minted for the document about to render. Splitting the two
+is what keeps the sanitized output token-free: each rendering of a message gets a fresh token, and no
+token outlives the document it was minted for.
 
 The ordering is also what makes the pipeline extensible without weakening it. [D-39](../product/scope.md)
 defers end-to-end encrypted mail and names its seam as a stage between 1 and 2 — deliberately *above*
@@ -184,6 +188,10 @@ whatsoever; this is invariant N-1 in [webview isolation](webview-isolation.md).
 
 A plain-text view and a raw source view MUST be available for **any** message, including one that rendered
 successfully. The raw view is also the degradation target when parsing fails.
+
+The raw source is the one whole-message fetch the fetch discipline permits, and only when the person asks
+for it, under [D-126](../mail/sync-engine.md) and bounded by L-36 in [limits](../limits.md). Both views
+are inert text drawn natively and never handed to the body view, so neither reaches the engine.
 
 ## NFR-19 — Hostile input must not crash Sift
 

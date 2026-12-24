@@ -18,6 +18,11 @@ final class MessageRowView: NSTableCellView {
     private let subject = NSTextField(labelWithString: "")
     private let snippet = NSTextField(labelWithString: "")
     private let marks = NSTextField(labelWithString: "")
+    /// Where the content starts. A thread's member rows sit further in than the row they
+    /// expand from, so the conversation reads as belonging to it (D-54, #199).
+    private var leading: NSLayoutConstraint?
+    private static let inset: CGFloat = 10
+    private static let memberInset: CGFloat = 28
 
     init(identifier: NSUserInterfaceItemIdentifier) {
         super.init(frame: .zero)
@@ -58,10 +63,12 @@ final class MessageRowView: NSTableCellView {
         stack.translatesAutoresizingMaskIntoConstraints = false
         addSubview(stack)
 
+        let leading = stack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: Self.inset)
+        self.leading = leading
         NSLayoutConstraint.activate([
             unreadDot.widthAnchor.constraint(equalToConstant: 8),
             unreadDot.heightAnchor.constraint(equalToConstant: 8),
-            stack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 10),
+            leading,
             stack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -10),
             stack.centerYAnchor.constraint(equalTo: centerYAnchor),
         ])
@@ -71,6 +78,7 @@ final class MessageRowView: NSTableCellView {
     required init?(coder: NSCoder) { fatalError("not loaded from a nib") }
 
     func show(_ row: MessageRow) {
+        leading?.constant = row.threadMember ? Self.memberInset : Self.inset
         unreadDot.isHidden = !row.unread
         sender.stringValue = row.sender
         // Unread is weight, not colour: colour alone fails at the one thing an unread marker
@@ -86,15 +94,28 @@ final class MessageRowView: NSTableCellView {
         var trailing: [String] = []
         if row.flagged { trailing.append("⚑") }
         if row.hasAttachments { trailing.append("📎") }
-        if row.threadCount > 1 { trailing.append("\(row.threadCount)") }
+        // The count belongs to the row that stands for the conversation, not to each message
+        // drawn beneath it once it is open.
+        if row.threadCount > 1, !row.threadMember { trailing.append("\(row.threadCount)") }
         // D-4: a message in two accounts is **marked, not joined**.
         if row.duplicateAcrossAccounts { trailing.append("⧉") }
+        // FR-21: a result only the provider's search found says so, in words, because merging
+        // two sources without saying which is which is the mistake the requirement is about.
+        if row.fromServer { trailing.append("On server") }
+        // D-38 (#334): a change the provider refused put this row back. Drawn as a symbol and
+        // a word, never as motion or colour alone, so it is the same mark whether or not
+        // *Reduce motion* is on, and it stays until the message has been read in the reader.
+        if row.corrected { trailing.append("↺ Put back") }
         marks.stringValue = trailing.joined(separator: "  ")
 
         // NFR-27. The row is one thing to a screen reader, and it announces what a sighted
-        // reader sees in the order they see it.
+        // reader sees in the order they see it — except D-38's mark, which leads, because it is
+        // the one thing about the row that changed without the person doing it.
         setAccessibilityLabel(
-            "\(row.unread ? "Unread. " : "")\(row.sender). \(row.subject). \(row.snippet)"
+            (row.corrected ? "Put back: the server refused a change. " : "")
+                + "\(row.threadMember ? "In thread. " : "")\(row.unread ? "Unread. " : "")"
+                + "\(row.sender). \(row.subject). \(row.snippet)"
+                + (row.fromServer ? " Found by the server's search." : "")
         )
         setAccessibilityRole(.row)
     }

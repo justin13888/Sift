@@ -76,17 +76,11 @@ pub fn examine(candidate: &Candidate<'_>, origin: &Origin) -> Vec<Finding> {
         });
     }
 
-    if let Some(style) = candidate.style {
-        let s = style.to_ascii_lowercase().replace(' ', "");
-        for marker in ["display:none", "visibility:hidden", "opacity:0"] {
-            if s.contains(marker) {
-                findings.push(Finding {
-                    reason: Reason::HiddenByStyle,
-                    evidence: marker.to_owned(),
-                });
-                break;
-            }
-        }
+    if let Some(marker) = candidate.style.and_then(hiding_declaration) {
+        findings.push(Finding {
+            reason: Reason::HiddenByStyle,
+            evidence: marker,
+        });
     }
 
     // A first-party image from an attested sender is not exempt from the dimension checks —
@@ -111,23 +105,70 @@ pub fn examine(candidate: &Candidate<'_>, origin: &Origin) -> Vec<Finding> {
     findings
 }
 
-/// The longest path or query segment that looks like an opaque per-recipient identifier.
+/// The first declaration in an inline style that hides the element, as `property:value`.
 ///
-/// Deliberately conservative: length **and** a mix of character classes, because a long
-/// lowercase word is a slug and a long mixed-case alphanumeric run is an identifier. Getting
-/// this wrong blocks legitimate images, which is a visible failure — but the failure
-/// direction is still the safe one, since a blocked image is reported and can be allowed.
+/// Matched per declaration on the whole value rather than by substring, because the style is
+/// the sender's: a substring `opacity:0` would also match `opacity:0.5`, withholding a
+/// half-transparent image after consent as hidden. Opacity counts only when its value is zero
+/// in any spelling (`0`, `0.0`, `0%`).
+fn hiding_declaration(style: &str) -> Option<String> {
+    style.split(';').find_map(|declaration| {
+        let (property, value) = declaration.split_once(':')?;
+        let property = property.trim().to_ascii_lowercase();
+        let value = value.trim().to_ascii_lowercase();
+        let value = value.strip_suffix("!important").unwrap_or(&value).trim();
+        let hides = match property.as_str() {
+            "display" => value == "none",
+            "visibility" => value == "hidden",
+            "opacity" => value
+                .strip_suffix('%')
+                .unwrap_or(value)
+                .parse::<f64>()
+                .is_ok_and(|v| v == 0.0),
+            _ => false,
+        };
+        hides.then(|| format!("{property}:{value}"))
+    })
+}
+
+/// The first path segment that looks like an opaque per-recipient identifier.
+///
+/// FR-29 names the **path**, so the scheme, host, query and fragment are never examined: a
+/// host label or a cache-busting query is not where a per-recipient open beacon lives.
+///
+/// Deliberately conservative: length **and** mixed case **and** a digit, because a long
+/// lowercase word is a slug, and a long single-case alphanumeric run is a content hash — the
+/// hex or base32 digest a CDN names a file by, which is the same for every recipient. A
+/// per-recipient token is minted from a wider alphabet to stay short, and carries both cases.
+/// Getting this wrong blocks legitimate images after the user allowed them, which is a visible
+/// failure; the failure direction is still the safe one, since a blocked image is reported.
 fn high_entropy_segment(url: &str) -> Option<String> {
     const MINIMUM: usize = 20;
-    url.split(['/', '?', '&', '=', '.', '-', '_'])
+    path_of(url)
+        .split(['/', '.', '-', '_', ';', ','])
         .filter(|s| s.len() >= MINIMUM)
         .find(|s| {
-            let alnum = s.chars().all(|c| c.is_ascii_alphanumeric());
-            let has_digit = s.chars().any(|c| c.is_ascii_digit());
-            let has_alpha = s.chars().any(|c| c.is_ascii_alphabetic());
-            alnum && has_digit && has_alpha
+            s.chars().all(|c| c.is_ascii_alphanumeric())
+                && s.chars().any(|c| c.is_ascii_digit())
+                && s.chars().any(|c| c.is_ascii_lowercase())
+                && s.chars().any(|c| c.is_ascii_uppercase())
         })
         .map(str::to_owned)
+}
+
+/// The path of an absolute URL: after the authority, before the query or fragment.
+///
+/// A URL with no `//` authority (a `data:` or relative address) is read as all path, which
+/// only widens what the heuristic sees, which is the safe direction.
+fn path_of(url: &str) -> &str {
+    let path = match url.split_once("//") {
+        // The authority ends at the first `/`, `?` or `#`; only a `/` starts a path.
+        Some((_, authority_and_path)) => authority_and_path
+            .find(['/', '?', '#'])
+            .map_or("", |end| &authority_and_path[end..]),
+        None => url,
+    };
+    path.split(['?', '#']).next().unwrap_or(path)
 }
 
 #[cfg(test)]
@@ -168,7 +209,14 @@ mod tests {
 
     #[test]
     fn hidden_by_style_is_caught_however_it_is_hidden() {
-        for style in ["display:none", "visibility: hidden", "opacity:0"] {
+        for style in [
+            "display:none",
+            "visibility: hidden",
+            "opacity:0",
+            "opacity: 0.0",
+            "OPACITY:0%",
+            "width:1px; display: none !important",
+        ] {
             let c = Candidate {
                 url: "https://t.test/x",
                 style: Some(style),
@@ -178,6 +226,30 @@ mod tests {
             assert!(
                 f.iter().any(|f| f.reason == Reason::HiddenByStyle),
                 "{style} was not caught"
+            );
+        }
+    }
+
+    #[test]
+    fn a_partly_transparent_or_visible_image_is_not_hidden() {
+        // The style is the sender's, so a substring match would withhold these after consent.
+        for style in [
+            "opacity:0.5",
+            "opacity: 0.05",
+            "opacity:05%",
+            "display:block",
+            "visibility:visible",
+            "max-width:100%; opacity:0.9",
+        ] {
+            let c = Candidate {
+                url: "https://t.test/x",
+                style: Some(style),
+                ..Candidate::default()
+            };
+            let f = examine(&c, &Origin::Null);
+            assert!(
+                f.iter().all(|f| f.reason != Reason::HiddenByStyle),
+                "{style} was flagged: {f:?}"
             );
         }
     }
@@ -212,6 +284,52 @@ mod tests {
             assert!(
                 !f.iter().any(|f| f.reason == Reason::PerRecipientToken),
                 "{url} was called a token: {f:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_content_hash_or_an_address_outside_the_path_is_not_a_token() {
+        // FR-29 names the path, and a CDN's content hash is the same for every recipient:
+        // flagging either would withhold an ordinary newsletter image after consent.
+        for url in [
+            "https://cdn.test/assets/hero.3f9a1c2b7e4d5f60a1b2c3d4e5f60718.png",
+            "https://img.cdn.test/a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6/banner.jpg",
+            "https://cdn.test/i/3F9A1C2B7E4D5F60A1B2C3D4E5F60718.png",
+            "https://cdn.test/i/mfrggzdfmztwq2lknnwg23tpobyxe43u.png",
+            "https://a8Fk29xQ7bLm3PzR6vT1.cdn.test/hero.png",
+            "https://cdn.test/hero.png?v=a8Fk29xQ7bLm3PzR6vT1",
+            "https://cdn.test/hero.png#a8Fk29xQ7bLm3PzR6vT1",
+            "https://cdn.test?/a8Fk29xQ7bLm3PzR6vT1",
+        ] {
+            let c = Candidate {
+                url,
+                ..Candidate::default()
+            };
+            let f = examine(&c, &Origin::Null);
+            assert!(
+                !f.iter().any(|f| f.reason == Reason::PerRecipientToken),
+                "{url} was called a token: {f:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_token_anywhere_in_the_path_is_evidence() {
+        for url in [
+            "https://t.test/o/a8Fk29xQ7bLm3PzR6vT1",
+            "https://t.test/o/a8Fk29xQ7bLm3PzR6vT1.gif?campaign=october",
+            "https://t.test/o/x_a8Fk29xQ7bLm3PzR6vT1-y/open.png",
+        ] {
+            let c = Candidate {
+                url,
+                ..Candidate::default()
+            };
+            let f = examine(&c, &Origin::Null);
+            assert!(
+                f.iter().any(|f| f.reason == Reason::PerRecipientToken
+                    && f.evidence == "a8Fk29xQ7bLm3PzR6vT1"),
+                "{url} was not caught: {f:?}"
             );
         }
     }

@@ -2,7 +2,7 @@
 
 The containment boundary around message rendering.
 
-**Owns:** D-3, D-28, D-50, D-54, D-90, N-1, NFR-20, NFR-21, NFR-25, NFR-46, NFR-50.
+**Owns:** D-3, D-28, D-50, D-54, D-90, D-116, D-117, N-1, NFR-20, NFR-21, NFR-25, NFR-46, NFR-50.
 
 ## D-3 — Bodies render in a separate, hardened document
 
@@ -28,8 +28,34 @@ its own fetch path rather than an interception of someone else's. See
 [resource broker](../architecture/resource-broker.md) for the component, and
 [content blocking](content-blocking.md) for the decisions.
 
-It is enforceable at the engine level on both target platforms: register a custom scheme handler, reject
-every other scheme in the navigation policy callback, and use a dedicated non-persistent data store.
+It is enforceable at the engine level on both target platforms: register a custom scheme handler, refuse
+every other scheme in the engine's own per-load policy, admit only the one navigation the view itself
+started, and use a dedicated non-persistent data store.
+
+**What the P0 spike established on WKWebView, and the GTK half must re-establish on its own engine.** Three
+parts of the original sketch were wrong, and the design above is the corrected one:
+
+- **Registering only the internal scheme refuses nothing the engine loads natively.** http, https and blob
+  are built in, so a missing handler does not stop them. They are refused by a per-load block policy that
+  denies every scheme and excepts only the internal one, installed before the first document is shown; a
+  view whose policy failed to install renders nothing rather than rendering without it. One exception
+  passes it: blob addresses the engine mints for its own use — a media element with no source and no
+  script makes it load several — are not refused by that policy. They resolve in the engine's in-process
+  blob registry, so they are not egress, and a document cannot mint one without script, which is off. A
+  blob address the document itself names is refused like any other scheme.
+- **The navigation policy callback never sees a subresource.** It is where navigations are refused, and
+  only there.
+- **For `data:` and `file:` subresources the content security policy below is the only engine layer that
+  refuses them.** The per-load policy does not match `data:`, and the engine resolves both schemes without
+  consulting any handler. Neither is egress — a `data:` resource is bytes the document already carries — so
+  N-1's guarantee is intact, but for those two schemes the CSP is load-bearing rather than a backstop, and
+  it is held to that by the probe.
+
+The spike's verdict on WKWebView: the hostile-HTML corpus, loaded unsanitized into the view that ships, with
+every detector first shown to fire in a view with no defences, produces no script execution, no egress, no
+forbidden-scheme load, no navigation in place, and no storage shared between two views. Socket-level hints
+(preconnect, dns-prefetch) and websocket connections reach no observable layer on this engine, so the
+engine is **not** shown to close them; the sanitizer's allowlist and the script detector do.
 
 ## D-28 — The internal scheme addresses per-view capabilities
 
@@ -111,15 +137,51 @@ one-liners now need a platform answer and P0 proof:
   [roadmap](../product/roadmap.md). If none exists, the retreat is a body view pinned to a fixed layout
   width — which [Q-15](../open-questions.md)'s answer in [dark mode](dark-mode.md) has since adopted for
   a different reason, so the retreat costs nothing further. The body view already lays out at one
-  width, and owning its own scrolling means it never needs the height.
+  width, and owning its own scrolling means it never needs the height. D-116 below takes that retreat
+  as the answer.
 - **Find-in-message.** FR-24 makes every action keyboard-reachable, so finding text in a message is a
   requirement rather than a convenience. Both engines offer a script-free find facility; it carries a
   minimum-version floor, which is one of the constraints setting [D-46](../product/platform-baseline.md).
+  D-116 below adopts it.
 
 **Contestable because:** it spends real implementation effort to protect a backstop against a failure that
 the sanitizer is separately tested not to have, and a reader who trusts I1's own verification may think
 the narrower setting is free. The answer is that backstops are for the case where that trust is misplaced,
 and a backstop that shares a failure mode with the thing it backs up is not one.
+
+## D-116 — The body view scrolls itself, and find is the engine's own
+
+**Chosen:** the body view **owns its own scrolling** and is sized by the reader pane, never by its
+document, so no content height is ever reported back. Find-in-message is the engine's own find facility,
+driven from a **native** find field in the reader's chrome, never from markup inside the body.
+**Rejected:** reporting content height back so the body participates in an outer scroll; an in-body find
+surface; retaining host-initiated evaluation for either, which D-50 already rejected.
+
+**Content height.** No non-script interface for a document's height is public on WKWebView, and D-50
+removes the script one. The P0 spike's answer is that the height is not needed: D-54 puts native rows
+*outside* one body view, in the list, rather than stacking documents in one scroll, so the body view can take the rest of
+the pane and scroll within it. That is the retreat D-50 named, and Q-15's pinned layout width had already
+adopted it for a different reason, so both concerns are served by one mechanism. The pipeline's closing
+step is therefore "the container is sized by the pane", not "the height is reported back".
+
+**Find-in-message.** Both engines offer a find facility that runs in the engine rather than in the
+document's script context — WKWebView's find API and WebKitGTK's find controller — so it works with script
+disabled engine-wide. The field that drives it is native, for the same reason every other affordance is:
+a find control drawn inside the body would be one a sender could counterfeit. The facility reports
+whether there is a match, not how many, and the field says only that. Its availability sits inside
+D-46's macOS floor and inside the WebKitGTK floor the Linux shell declares under
+[D-15](../product/platforms-and-distribution.md), which it must enforce at startup by failing loudly.
+
+**Demonstrated, not assumed, on WKWebView.** The body-view probe checks, in the hardened view with script
+off, that a document far taller than the pane leaves the web view at the pane's frame and the pinned width,
+and that find matches text that is present — forwards, backwards, and regardless of case — does not match
+text that is absent, and causes no load, no navigation and no execution. The WebKitGTK half is deferred
+with the Linux shell, as the hardened-view spike's is.
+
+**Contestable because:** a body view that scrolls itself inside a pane gives a long message a scroll region
+nested under the reader's chrome rather than one scroll for the whole reader, which some readers find worse
+on a small window; and a find that reports no match count is poorer than a browser's. Both are costs of
+keeping script off, which is the point of D-50.
 
 **NFR-21.** No unrequested network egress from message content. Remote resources are blocked by default.
 
@@ -128,7 +190,9 @@ cookies, cache, or local storage shared with anything else. Two messages MUST NO
 through shared storage, and neither MUST be able to observe application state.
 
 A content security policy of `default-src 'none'`, permitting only the internal scheme for images and
-fonts and inline styles, is applied as an additional layer. It is a backstop; N-1 is the guarantee.
+fonts and inline styles, is applied as an additional layer. It is a backstop; N-1 is the guarantee —
+except for `data:` and `file:` subresources on WebKit, where it is the only engine layer that refuses them
+(see N-1 above).
 
 **Sift's own bundled fonts are not addressed through the internal scheme**, and stating that avoids a
 collision between two decisions that were made separately.
@@ -229,10 +293,52 @@ cosmetic one.
 Verification belongs in the fidelity corpus gate rather than in manual spot checks — see
 [reference environment](../product/reference-environment.md).
 
+## D-117 — The accessibility tree crosses through the engine, with no bridge of Sift's own
+
+**Chosen:** the body view's accessibility tree reaches the reader's hierarchy only through the engine's own
+remote accessibility; Sift writes no bridge of its own.
+**Rejected:** a native mirror of the body's structure — Sift building its own accessibility elements for
+the body view in the host.
+
+**Why.** A mirror is a new interface into the body view, and N-1 would have to police it as it polices
+every other; adding no channel is the strongest posture that rule allows. It would also add nothing: the
+engine's tree already crosses under all five properties, as demonstrated below.
+
+**What it costs:** what an assistive client hears from the body is whatever the engine exposes, so a gap in
+the engine's remote accessibility is a gap Sift cannot fill from the host without reopening this decision.
+
+**The tree crosses, demonstrated on WKWebView — R-14's P0 spike.** The
+engine already carries the content process's accessibility tree into the host's hierarchy as a remote
+subtree, so the body's web area is a descendant of the reader's window and a screen reader walks into it as
+it walks into any other view. None of the five properties stands in the way: the tree is a separate
+channel from the network, the store and script, and the engine builds it in the content process whether
+script runs or not. The accessibility probe shows it with the view that ships — hardened, with a
+non-persistent store minted for it, script disabled engine-wide, the rule list and the CSP in force — read
+by **a second process** through the platform's assistive-technology interface, which is what a screen
+reader consumes. It finds the body's web area under the host's window and its content served by the
+engine's content process rather than the host, and in it the body text, a heading at its level, an image by
+its alternative text, a table with its rows and columns, and paragraphs in document order.
+
+The bridge is held to N-1 by the same probe. Reading is outward only, and the one inward act an assistive
+client has — pressing — reaches the same navigation policy as a click: while the client reads and presses,
+the body view attempts no load, admits no navigation and runs no script, and a pressed link is refused in
+place and handed up to the confirmation sheet. Three things the probe does not cover are stated rather than
+assumed: it reads the tree a screen reader reads and does not listen to one speak, so a spoken VoiceOver
+pass over the reader is part of release QA; it runs the host without the application sandbox, which the
+signed bundle has not yet adopted and under which the probe must be run again; and the Linux half — an
+accessibility-bus client reaching WebKitGTK's tree from outside the Flatpak sandbox — is deferred with the
+Linux shell, as the hardened-view spike's is.
+
 ## D-54 — One body view, and a thread is not one document
 
-**Chosen:** at most one body view is live at a time. A thread renders as native rows in the reader, with
-the body of the selected message shown beneath them in that single view.
+**Chosen:** at most one body view is live at a time. A thread renders as native rows — drawn in the message
+list, beneath the row that stands for the thread, when the user expands it — with the body of the selected
+message shown in that single view.
+
+**Where the rows go.** In the list rather than above the body in the reader. The isolation and memory
+argument below is indifferent to which native surface draws them; the list already draws one native row
+per message with FR-6's fields, so a thread's members are more of the same rows, and the reader keeps all
+of its height for the one body it shows.
 **Rejected:** rendering a whole conversation as one document; one body view per message, stacked.
 
 **Why the alternatives fail on this page's own terms.** Rendering a conversation as one document is what

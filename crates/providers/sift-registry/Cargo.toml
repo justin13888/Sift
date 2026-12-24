@@ -20,3 +20,9 @@ sift-provider.workspace = true
 # `cargo xtask arch` checks that of the adapters themselves, and none of them depends on this.
 sift-http.workspace = true
 sift-gmail.workspace = true
+sift-graph.workspace = true
+sift-jmap.workspace = true
+# JMAP's recorded exchanges are keyed on the request's JSON, and the corpus re-keys some of them
+# on the request the application makes, which asks for the same messages in another order.
+# Already in the graph through `sift-jmap`.
+serde_json = "1"

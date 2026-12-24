@@ -204,17 +204,23 @@ impl LocalIdGenerator {
     pub fn next(&self) -> LocalId {
         let now = now_millis().min((1 << TIMESTAMP_BITS) - 1);
 
-        // `fetch_update` yields the value that was there *before* the update. The value
-        // this identity must use is the one that replaced it, so it is recomputed from the
-        // same inputs — `advance` is deterministic, so this is the value that was stored
-        // rather than a guess at it.
-        let previous = self
-            .clock
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |prev| {
-                Some(advance(prev, now))
-            })
-            .unwrap_or(0);
-        let packed = advance(previous, now);
+        // The value this identity must use is the one *stored*, not the one it replaced, so
+        // the loop keeps what it wrote. A plain compare-exchange loop rather than
+        // `fetch_update` (deprecated on current stable) or `try_update` (newer than the
+        // `rust-version` floor): it compiles cleanly on both.
+        let mut previous = self.clock.load(Ordering::Relaxed);
+        let packed = loop {
+            let next = advance(previous, now);
+            match self.clock.compare_exchange_weak(
+                previous,
+                next,
+                Ordering::Relaxed,
+                Ordering::Relaxed,
+            ) {
+                Ok(_) => break next,
+                Err(actual) => previous = actual,
+            }
+        };
 
         let millis = u128::from(packed >> SEQUENCE_BITS);
         let sequence = u128::from(packed & SEQUENCE_MAX);
@@ -395,7 +401,7 @@ mod tests {
 
     #[test]
     fn an_identity_carries_the_time_it_was_minted() {
-        // The bug this exists for: `fetch_update` returns the *previous* value, so an
+        // The bug this exists for: an atomic update hands back the *previous* value, so an
         // implementation that uses it directly gives every identity the timestamp of the one
         // before — and the very first identity from a fresh generator carries zero.
         //

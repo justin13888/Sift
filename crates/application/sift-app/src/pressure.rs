@@ -1,0 +1,322 @@
+//! Memory pressure, the window, and the filter engine they gate — D-93, NFR-42 — and D-49's
+//! annunciator, which reads what each account is.
+
+use crate::{AccessRefusal, App, settings};
+use sift_foundation::condition::AccountCondition;
+use sift_foundation::identity::LocalId;
+use sift_foundation::limits::L42_ACCOUNT_PAGE_CACHE;
+use sift_observe::cache::{Registry, Report};
+use sift_store::account::PageCache;
+use sift_subsystem::Subsystem;
+
+/// The name the account databases' page cache reports under.
+const DATABASE_CACHE: &str = "page-cache";
+
+/// NFR-5's declared cache: every open account's database page cache, the index's included.
+impl App {
+    /// The page cache every open account's databases hold, as a declared cache reports.
+    ///
+    /// `capacity_bytes` is L-42 for each open account, `entries` is the number of accounts,
+    /// and the live size and the hit and miss counts are the engine's own. `evictions` counts
+    /// the governor's releases, each of which gives back every page nothing is using.
+    #[must_use]
+    pub fn database_cache_report(&self) -> Report {
+        let sum = self.accounts.values().map(|a| a.store.page_cache()).fold(
+            PageCache::default(),
+            |sum, c| PageCache {
+                live_bytes: sum.live_bytes + c.live_bytes,
+                hits: sum.hits + c.hits,
+                misses: sum.misses + c.misses,
+            },
+        );
+        let accounts = self.accounts.len() as u64;
+        Report {
+            name: DATABASE_CACHE,
+            owner: Subsystem::Store,
+            live_bytes: sum.live_bytes,
+            entries: accounts,
+            capacity_bytes: accounts * L42_ACCOUNT_PAGE_CACHE,
+            hits: sum.hits,
+            misses: sum.misses,
+            evictions: self.database_cache_releases,
+        }
+    }
+
+    /// Every cache this layer holds **in memory**, declared — what FR-34's residual subtracts.
+    ///
+    /// NFR-14's body cache is not here: its entries are on disk, and a disk figure summed into
+    /// a memory residual would hide bytes that were never in memory. With no account open the
+    /// database cache does not exist and is not declared, rather than declared with no budget.
+    #[must_use]
+    pub fn declared_caches(&self) -> Registry {
+        let mut registry = Registry::new();
+        if !self.accounts.is_empty() {
+            registry.declare(self.database_cache_report());
+        }
+        registry
+    }
+
+    /// Memory pressure's *release database memory*, on every open account.
+    ///
+    /// An account whose engine refuses keeps its cache and the others still release: a shed
+    /// is issued and never awaited, and one account cannot hold the rest back.
+    fn release_database_memory(&mut self) {
+        for account in self.accounts.values() {
+            let _ = account.store.release_page_cache();
+        }
+        self.database_cache_releases += 1;
+    }
+}
+
+impl App {
+    /// FR-8 — the user accepted this message's withheld content for this session.
+    ///
+    /// Recorded against the message rather than the open document, because accepting
+    /// re-renders and a re-render replaces the token. It is deliberately not persisted:
+    /// "once" that outlived the process would be a durable allowance nobody asked for.
+    pub fn allow_remote_content_once(&mut self, id: LocalId) {
+        self.allowed_once_message = Some(id);
+    }
+
+    /// The operating system says memory is under pressure — D-93.
+    ///
+    /// **Subscribed to, never polled.** Polling free memory is both a wakeup counted against
+    /// NFR-11 and a worse signal than the one the system already computes, so this is only
+    /// ever called from a platform pressure source.
+    ///
+    /// Returns the transition where one happened, so the boundary can issue its sheds. A shed
+    /// is *issued* and never awaited: at L3 destroying windows is a host callback on the
+    /// shell's main loop, and waiting on it from here would be a deadlock rather than a delay.
+    pub fn memory_pressure(
+        &mut self,
+        pressure: sift_governor::Pressure,
+    ) -> Option<sift_governor::Transition> {
+        let now = self.clock.monotonic();
+        let elapsed = self
+            .last_pressure_at
+            .map_or(core::time::Duration::ZERO, |then| now.since(then));
+        self.last_pressure_at = Some(now);
+        self.last_pressure = pressure;
+        let transition = self.governor.tick(pressure, elapsed);
+        if let Some(t) = &transition {
+            self.shed(t);
+            // NFR-55 — every change of tier, the releases a wheel fire makes included.
+            self.diagnose_pressure(t.to);
+        }
+        // After the shed rather than inside it: a transition *down* to L0 is how the engine
+        // comes back, and only once L-19 of clear signal has passed — the governor's
+        // hysteresis is what makes this a return rather than the reload-on-demand D-10 bans.
+        self.reconcile_filter_engine();
+        // The wheel is the governor's clock, and a tier entered with nothing armed would never
+        // be released. Armed here rather than only at the boundary so that any caller which
+        // can raise a tier also gives it a way down.
+        self.arm_periodic();
+        transition
+    }
+
+    /// The tier the governor is holding.
+    #[must_use]
+    pub fn tier(&self) -> sift_governor::Tier {
+        self.governor.tier()
+    }
+
+    /// Release what a tier says to release, for the caches this layer owns.
+    ///
+    /// The window destruction L3 requires and the body-view destruction L2 requires are not
+    /// here and cannot be: only a shell owns a window or a body view. The boundary issues each
+    /// as a host callback.
+    fn shed(&mut self, transition: &sift_governor::Transition) {
+        // **Tokens are revoked here only at L3**, where every view holding one is destroyed.
+        // L2's body views go on the shell's next turn, through D-67's tenth callback (#359),
+        // and each closes its own document as it goes — so the token dies with its view, and
+        // a reader that keeps its envelope says why its body went. Revoking here instead would
+        // leave, until that turn, a live document whose every resource request answers
+        // `Revoked` and whose "Load images" button fails with no reason the shell can state.
+        //
+        // L2's *release database memory* and *shrink the search index cache* are one release:
+        // the index's pages are in each account's page cache (L-42), so giving that back gives
+        // back both. Keyed on the governor's own list, so only a climb releases — a step down
+        // sheds nothing — and L3 arriving after L2 releases again, which is the cache's floor.
+        //
+        // L2's last target, parsed-MIME, is not held by this layer yet. That is stated rather
+        // than hidden: the tier is real and that release is outstanding.
+        if transition.sheds.contains(&Subsystem::Store) {
+            self.release_database_memory();
+        }
+        if transition.to == sift_governor::Tier::L3 {
+            self.resources.shed();
+        }
+        // NFR-42's forty megabytes go at the first tier that is not steady state. The window
+        // may well stay open, and that is D-10's stated case: the authority is absent, so
+        // every remote fetch is refused and the reason names the shed.
+        if transition.to.releases_filter_engine() {
+            self.filter = sift_block::engine::Authority::Absent;
+        }
+    }
+
+    /// Tell the layer whether a window exists — FR-25, and NFR-42's eviction policy.
+    ///
+    /// A method rather than only the field, because a window opening is when the filter
+    /// engine is loaded and the last one closing is when it is released: a shell that only
+    /// wrote the flag would leave forty megabytes resident with no body view to use them.
+    pub fn set_window_present(&mut self, present: bool) {
+        self.has_window = present;
+        self.reconcile_filter_engine();
+    }
+
+    /// Whether D-10's authority is loaded — FR-34 shows it, and a test asserts the lifecycle.
+    #[must_use]
+    pub const fn filter_engine_loaded(&self) -> bool {
+        self.filter.is_loaded()
+    }
+
+    /// Bring the filter engine into line with the governor and the window.
+    ///
+    /// **One predicate decides both directions**, `Governor::filter_engine_may_return`: held
+    /// while a window is open at L0, absent otherwise. Loading is therefore never a response
+    /// to a pressure signal — at any tier above L0 this only ever releases.
+    ///
+    /// Called where the answer can change (a window opening or closing, a governor
+    /// transition) and again before a body renders or a resource is answered. The second
+    /// pair is what makes "the engine MUST be loaded before the first body renders" hold
+    /// even for a caller that wrote `has_window` directly, and it is cheap when nothing
+    /// changes: a comparison and no allocation.
+    pub(crate) fn reconcile_filter_engine(&mut self) {
+        use sift_block::engine::{Authority, Blocker};
+        let may_hold = self.governor.filter_engine_may_return(self.has_window);
+        match (&self.filter, may_hold) {
+            (Authority::Loaded(_), false) => self.filter = Authority::Absent,
+            (Authority::Absent, true) => {
+                self.filter = Authority::Loaded(Box::new(Blocker::bundled()));
+            }
+            _ => {}
+        }
+    }
+
+    /// Whether the user has paused this account — D-95, per account.
+    #[must_use]
+    pub fn is_paused(&self, name: &str) -> bool {
+        self.account_setting(name, "sync.paused")
+            .is_ok_and(|v| v == settings::Value::Flag(true))
+    }
+
+    /// How many intents are being held because writes are not authorized.
+    ///
+    /// Surfaced rather than silent: a queue that grows while nothing leaves is a state the
+    /// user chose, and one they have to be able to see they chose.
+    #[must_use]
+    pub fn held(&self, name: &str) -> usize {
+        self.accounts
+            .get(name)
+            .filter(|a| !a.writes_enabled)
+            .map_or(0, |a| a.queue.len())
+    }
+}
+
+/// D-49's annunciator, resolved per account.
+///
+/// One badge shows the **single highest-precedence** condition rather than a list, and
+/// `AccountCondition`'s `Ord` is that precedence — so resolving is a `min` over what applies.
+/// `Healthy` renders nothing at all: a badge that is always present is a badge nobody reads.
+impl App {
+    /// What is currently true of one account.
+    ///
+    /// # Errors
+    /// There is no such account.
+    pub fn condition_of(&mut self, name: &str) -> Result<AccountCondition, String> {
+        let mut applicable = Vec::new();
+        let account = self.account(name)?;
+
+        // The store answering at all is the test for this one, and it is a real query rather
+        // than a flag: a flag says what was true when somebody last set it, and a full disk
+        // does not set flags.
+        if account
+            .store
+            .store
+            .query_row("SELECT 1 FROM message LIMIT 1", [], |_| Ok(()))
+            .is_err()
+            && account
+                .store
+                .store
+                .query_row("SELECT count(*) FROM message", [], |r| r.get::<_, i64>(0))
+                .is_err()
+        {
+            applicable.push(AccountCondition::StorageUnavailable);
+        }
+
+        // D-95 puts the pause on the account rather than on the installation, and D-49 makes
+        // it a condition of its own rather than a flag — the three pauses are three
+        // conditions, because "you stopped this" and "the data cap stopped this" are answered
+        // by the user differently.
+        let paused = self.is_paused(name);
+        let account = self.account(name)?;
+        if paused {
+            applicable.push(AccountCondition::PausedByUser);
+        }
+        // FR-2's one condition that must reach the user with no window open, and the highest
+        // in D-49's precedence — an account Sift cannot reach is not usefully described by
+        // anything else that is also true of it.
+        if account.needs_authentication {
+            applicable.push(AccountCondition::NeedsAuthentication);
+        }
+        // A sync that could not begin, for a reason that will not pass on its own. The
+        // credential store refusing is D-49's *storage unavailable*, which the failure model
+        // already names for it; a build that cannot reach the account at all is *degraded*.
+        if account.credentials_unavailable {
+            applicable.push(AccountCondition::StorageUnavailable);
+        }
+        if account.unreachable {
+            applicable.push(AccountCondition::Degraded);
+        }
+        if account.server_unreachable.is_some() {
+            applicable.push(AccountCondition::ServerUnreachable);
+        }
+        // A server that answered and refused the account. A grant that does not cover mail is
+        // FR-2's *needs authentication*, because signing in again is what fixes it; any other
+        // account-level refusal is fixed outside Sift, and is *access refused*.
+        match account.access_refused {
+            Some(AccessRefusal::NotGranted) => {
+                applicable.push(AccountCondition::NeedsAuthentication);
+            }
+            Some(AccessRefusal::ServiceDisabled | AccessRefusal::Other) => {
+                applicable.push(AccountCondition::AccessRefused);
+            }
+            None => {}
+        }
+
+        let quarantined = account
+            .queue
+            .entries()
+            .iter()
+            .any(|e| e.state.needs_attention());
+        if quarantined {
+            applicable.push(AccountCondition::Attention);
+        }
+
+        // A watched account with a queue that cannot drain. The intents are safe and the user
+        // has something to do about them, which is exactly what `Attention` means — and saying
+        // nothing would leave a person watching triage pile up with no indication why.
+        if !account.writes_enabled && !account.queue.is_empty() {
+            applicable.push(AccountCondition::Attention);
+        }
+
+        Ok(AccountCondition::resolve(&applicable))
+    }
+
+    /// The one condition the annunciator draws, across every account, and how many accounts
+    /// are in it.
+    pub fn annunciator(&mut self) -> (AccountCondition, usize) {
+        let names: Vec<String> = self
+            .account_names()
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
+        let conditions: Vec<AccountCondition> = names
+            .iter()
+            .filter_map(|n| self.condition_of(n).ok())
+            .collect();
+        let worst = AccountCondition::resolve(&conditions);
+        let affected = conditions.iter().filter(|c| **c == worst).count();
+        (worst, affected)
+    }
+}

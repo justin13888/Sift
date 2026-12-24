@@ -4,6 +4,7 @@ use crate::schema::{self, JOURNAL_SCHEMA_V1, Migration, STORE_SCHEMA_V1, SchemaE
 use rusqlite::Connection;
 use sift_crypto::derive;
 use sift_foundation::identity::AccountId;
+use sift_foundation::limits::L42_ACCOUNT_PAGE_CACHE;
 use std::path::{Path, PathBuf};
 
 #[derive(Debug)]
@@ -13,6 +14,17 @@ pub enum OpenError {
     /// The sealing layer refused. Distinct from a SQL error because the answer is different:
     /// a file that does not authenticate is discarded and resynced, never repaired.
     Sealing(String),
+    /// Pages of a file are sealed under a key this open was not given.
+    ///
+    /// **Recognised, not corrupt** — D-76's key identifier exists for this. The files name
+    /// the key they need and it is not held: destroyed with the account, or retired before the
+    /// last page under it was re-sealed. Distinct from [`Sealing`](Self::Sealing) because it
+    /// is a statement about a key, not about the integrity of the bytes.
+    KeyNotHeld {
+        key_id: sift_crypto::page::KeyId,
+        /// How many sealed units carry it.
+        pages: u64,
+    },
 }
 
 impl From<rusqlite::Error> for OpenError {
@@ -32,6 +44,10 @@ impl core::fmt::Display for OpenError {
             Self::Schema(e) => write!(f, "{e}"),
             Self::Sql(e) => write!(f, "{e}"),
             Self::Sealing(e) => write!(f, "{e}"),
+            Self::KeyNotHeld { pages, .. } => write!(
+                f,
+                "{pages} sealed pages are under a key this installation no longer holds"
+            ),
         }
     }
 }
@@ -61,6 +77,44 @@ impl AccountPaths {
     }
 }
 
+/// The page cache the store connection may hold — three quarters of L-42.
+///
+/// The store holds every envelope and the full-text index (D-5), so a keystroke's pages are
+/// its pages; the journal holds only the queue, and a quarter is more than it touches.
+pub const STORE_PAGE_CACHE: u64 = L42_ACCOUNT_PAGE_CACHE / 4 * 3;
+/// The page cache the journal connection may hold — the rest of L-42.
+pub const JOURNAL_PAGE_CACHE: u64 = L42_ACCOUNT_PAGE_CACHE - STORE_PAGE_CACHE;
+
+/// What one account's page cache holds now, across both connections.
+///
+/// Read from the engine rather than counted here: the engine fills and evicts the cache on its
+/// own, and a count kept beside it would be a second opinion that drifts.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct PageCache {
+    /// Heap the two connections' page caches hold, in bytes.
+    pub live_bytes: u64,
+    /// Page reads the cache answered.
+    pub hits: u64,
+    /// Page reads that went to the file.
+    pub misses: u64,
+}
+
+/// One connection's page-cache statistic, by its `SQLITE_DBSTATUS_*` operation.
+fn db_status(conn: &Connection, op: core::ffi::c_int) -> u64 {
+    let (mut current, mut highwater) = (0, 0);
+    // SAFETY: the handle is this live connection's own, `op` is a status operation the engine
+    // defines, and the two out-pointers are locals that outlive the call. A reset flag of zero
+    // leaves the counters as they are.
+    let rc = unsafe {
+        rusqlite::ffi::sqlite3_db_status(conn.handle(), op, &raw mut current, &raw mut highwater, 0)
+    };
+    if rc == rusqlite::ffi::SQLITE_OK {
+        u64::try_from(current).unwrap_or(0)
+    } else {
+        0
+    }
+}
+
 /// An open account.
 ///
 /// Holds both halves, because neither is usable without the other: the base state is in the
@@ -80,13 +134,17 @@ impl Account {
     pub fn open(paths: &AccountPaths, id: AccountId) -> Result<Self, OpenError> {
         let store = Connection::open(&paths.store)?;
         let journal = Connection::open(&paths.journal)?;
-        Self::configure(&store)?;
-        Self::configure(&journal)?;
+        Self::configure(&store, STORE_PAGE_CACHE)?;
+        Self::configure(&journal, JOURNAL_PAGE_CACHE)?;
 
         Self::finish(store, journal, id)
     }
 
     fn finish(store: Connection, journal: Connection, id: AccountId) -> Result<Self, OpenError> {
+        // Before anything reads or writes a message: the full-text table is kept by triggers on
+        // the message row, and it cannot be touched on a connection that does not know its
+        // tokenizer — including by the migration that creates it.
+        crate::text::register(&store)?;
         let store_version = schema::version_of(&store)?;
         let journal_version = schema::version_of(&journal)?;
 
@@ -99,13 +157,22 @@ impl Account {
             schema::create(&store, STORE_SCHEMA_V1, 1)?;
             schema::create(&journal, JOURNAL_SCHEMA_V1, 1)?;
             schema::migrate(&store, &journal, 1)?;
+            crate::text::stamp(&store)?;
             return Ok(Self { store, journal, id });
         }
 
         match admit_pair(store_version, journal_version)? {
             Migration::None => {}
             // Forward-only, ordered, and both halves together.
-            Migration::Forward { from } => schema::migrate(&store, &journal, from)?,
+            Migration::Forward { from } => {
+                schema::migrate(&store, &journal, from)?;
+                // An index this open created was written by the running reading, every entry
+                // of it, so it owes no rebuild. One that already existed keeps the version
+                // its own step recorded.
+                if from < 3 {
+                    crate::text::stamp(&store)?;
+                }
+            }
         }
         Ok(Self { store, journal, id })
     }
@@ -129,21 +196,123 @@ impl Account {
         id: AccountId,
         owner_key: &[u8; 32],
     ) -> Result<Self, OpenError> {
+        Self::open_sealed_rotating(paths, id, owner_key, None)
+    }
+
+    /// Open an account part-way through D-22's lazy key rotation: `owner_key` is the current
+    /// account key and `retiring` the one being retired, if any.
+    ///
+    /// Files still under the retiring key begin their rotation at their first write, and from
+    /// then on every page is re-sealed under the current key as the engine writes it. Pages not
+    /// yet rewritten stay readable under the retiring key. [`retiring_pages`](Self::retiring_pages)
+    /// is how the caller learns when none is left and the retiring key may be destroyed.
+    ///
+    /// Before anything is opened, each file's header is checked for a key it names that this
+    /// open was not given. Where one names a key that still carries pages, the open is refused
+    /// with [`OpenError::KeyNotHeld`] — recognised, rather than surfacing later as a page that
+    /// fails to read.
+    ///
+    /// # Errors
+    /// As [`open_sealed`](Self::open_sealed), and [`OpenError::KeyNotHeld`] as above.
+    pub fn open_sealed_rotating(
+        paths: &AccountPaths,
+        id: AccountId,
+        owner_key: &[u8; 32],
+        retiring: Option<&[u8; 32]>,
+    ) -> Result<Self, OpenError> {
         crate::vfs::register().map_err(OpenError::Sealing)?;
-        crate::vfs::present_key(
-            &paths.store,
-            derive::file_key(owner_key, derive::Role::Store),
-            derive::file_key_id(owner_key, derive::Role::Store),
-        );
-        crate::vfs::present_key(
-            &paths.journal,
-            derive::file_key(owner_key, derive::Role::Journal),
-            derive::file_key_id(owner_key, derive::Role::Journal),
-        );
+        for (path, role) in Self::sealed_files(paths) {
+            let held = [
+                Some(derive::file_key_id(owner_key, role)),
+                retiring.map(|k| derive::file_key_id(k, role)),
+            ];
+            Self::refuse_unheld(path, &held)?;
+        }
+        for (path, role) in Self::sealed_files(paths) {
+            let key = derive::file_key(owner_key, role);
+            let key_id = derive::file_key_id(owner_key, role);
+            match retiring {
+                Some(old) => crate::vfs::present_rotating_key(
+                    path,
+                    key,
+                    key_id,
+                    derive::file_key(old, role),
+                    derive::file_key_id(old, role),
+                ),
+                None => crate::vfs::present_key(path, key, key_id),
+            }
+        }
         let opened = Self::open_through(paths, id, Some(crate::vfs::VFS_NAME));
         crate::vfs::withdraw_key(&paths.store);
         crate::vfs::withdraw_key(&paths.journal);
         opened
+    }
+
+    /// How many sealed pages of an account's files are still under `retiring`, the account key
+    /// being retired.
+    ///
+    /// D-22: the old key is destroyed only when this is zero. It reads every page's counter and
+    /// decrypts nothing. The account MUST be closed, so the count is of what is durable rather
+    /// than of what the engine is part-way through writing.
+    ///
+    /// # Errors
+    /// A file could not be read.
+    pub fn retiring_pages(paths: &AccountPaths, retiring: &[u8; 32]) -> std::io::Result<u64> {
+        let mut total = 0;
+        for (path, role) in Self::sealed_files(paths) {
+            let id = derive::file_key_id(retiring, role);
+            total += crate::vfs::generations(path)?
+                .get(&id)
+                .copied()
+                .unwrap_or(0);
+        }
+        Ok(total)
+    }
+
+    /// Strike the retired account key from both files' headers, once no page carries it — the
+    /// step before the key itself is destroyed. The account MUST be closed.
+    ///
+    /// # Errors
+    /// A page still carries it, or a file could not be read or written.
+    pub fn forget_retired(paths: &AccountPaths, retired: &[u8; 32]) -> std::io::Result<()> {
+        for (path, role) in Self::sealed_files(paths) {
+            crate::vfs::forget_retired(path, derive::file_key_id(retired, role))?;
+        }
+        Ok(())
+    }
+
+    const fn sealed_files(paths: &AccountPaths) -> [(&PathBuf, derive::Role); 2] {
+        [
+            (&paths.store, derive::Role::Store),
+            (&paths.journal, derive::Role::Journal),
+        ]
+    }
+
+    /// Refuse a file whose header names a key not in `held` while pages still carry it.
+    ///
+    /// The header read is one per file and needs no key; the page count behind it is paid only
+    /// when a header names something unheld.
+    fn refuse_unheld(
+        path: &Path,
+        held: &[Option<sift_crypto::page::KeyId>],
+    ) -> Result<(), OpenError> {
+        let io = |e: std::io::Error| OpenError::Sealing(format!("{}: {e}", path.display()));
+        let named = crate::vfs::headers(path)
+            .map_err(io)?
+            .into_iter()
+            .flat_map(|h| std::iter::once(h.key_id).chain(h.retiring.map(|r| r.key_id)));
+        let unheld: Vec<_> = named.filter(|id| !held.contains(&Some(*id))).collect();
+        if unheld.is_empty() {
+            return Ok(());
+        }
+        let counts = crate::vfs::generations(path).map_err(io)?;
+        for key_id in unheld {
+            let pages = counts.get(&key_id).copied().unwrap_or(0);
+            if pages > 0 {
+                return Err(OpenError::KeyNotHeld { key_id, pages });
+            }
+        }
+        Ok(())
     }
 
     fn open_through(
@@ -181,8 +350,8 @@ impl Account {
                     conn.pragma_update_and_check(None, "locking_mode", "EXCLUSIVE", |r| r.get(0))?;
             }
         }
-        Self::configure(&store)?;
-        Self::configure(&journal)?;
+        Self::configure(&store, STORE_PAGE_CACHE)?;
+        Self::configure(&journal, JOURNAL_PAGE_CACHE)?;
         if vfs_name.is_some() {
             for conn in [&store, &journal] {
                 crate::vfs::assert_pragmas(conn).map_err(OpenError::Sealing)?;
@@ -191,8 +360,15 @@ impl Account {
         Self::finish(store, journal, id)
     }
 
-    /// The pragmas NFR-16 depends on.
-    fn configure(conn: &Connection) -> Result<(), rusqlite::Error> {
+    /// The pragmas NFR-16 depends on, and the page cache L-42 bounds.
+    fn configure(conn: &Connection, cache: u64) -> Result<(), rusqlite::Error> {
+        // A negative `cache_size` is a size in KiB rather than in pages, so the bound holds
+        // whatever page size the file was created with — the sealed layer's or the engine's.
+        conn.pragma_update(
+            None,
+            "cache_size",
+            -i64::try_from(cache / 1024).unwrap_or(0),
+        )?;
         // "The store runs in write-ahead-logging mode with a durable commit." Both halves:
         // D-76 covers the write-ahead log under the same page layer, and the journal holds
         // intents naming the user's mail.
@@ -203,6 +379,36 @@ impl Account {
         conn.pragma_update(None, "synchronous", "FULL")?;
         conn.pragma_update(None, "foreign_keys", true)?;
         Ok(())
+    }
+
+    /// What both connections' page caches hold — NFR-5's declared cache, the index's pages
+    /// included.
+    #[must_use]
+    pub fn page_cache(&self) -> PageCache {
+        use rusqlite::ffi::{
+            SQLITE_DBSTATUS_CACHE_HIT, SQLITE_DBSTATUS_CACHE_MISS, SQLITE_DBSTATUS_CACHE_USED,
+        };
+        [&self.store, &self.journal]
+            .into_iter()
+            .fold(PageCache::default(), |sum, conn| PageCache {
+                live_bytes: sum.live_bytes + db_status(conn, SQLITE_DBSTATUS_CACHE_USED),
+                hits: sum.hits + db_status(conn, SQLITE_DBSTATUS_CACHE_HIT),
+                misses: sum.misses + db_status(conn, SQLITE_DBSTATUS_CACHE_MISS),
+            })
+    }
+
+    /// Give back every page neither connection is using — memory pressure's *release database
+    /// memory*.
+    ///
+    /// Every unpinned page goes, so between statements this is the cache's floor; the cache
+    /// refills from the file on the next read, which is the cold path NFR-5 is measured
+    /// against after a shed. The bound is not lowered: what refills is still held to L-42.
+    ///
+    /// # Errors
+    /// The engine refused, which leaves the cache as it was.
+    pub fn release_page_cache(&self) -> Result<(), rusqlite::Error> {
+        self.store.release_memory()?;
+        self.journal.release_memory()
     }
 
     /// Apply an intent, in the order D-74 makes normative.
@@ -239,357 +445,4 @@ impl Account {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use sift_foundation::identity::AccountId;
-
-    struct Scratch(PathBuf);
-    impl Scratch {
-        fn new(name: &str) -> Self {
-            let dir = std::env::temp_dir().join(format!("sift-test-{name}-{}", std::process::id()));
-            let _ = std::fs::remove_dir_all(&dir);
-            std::fs::create_dir_all(&dir).expect("scratch");
-            Self(dir)
-        }
-        fn paths(&self) -> AccountPaths {
-            AccountPaths::under(&self.0, AccountId::from_u128(1))
-        }
-    }
-    impl Drop for Scratch {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
-        }
-    }
-
-    #[test]
-    fn an_account_is_two_files() {
-        // D-74, and the reason is D-57: backup exclusion is a property of a file.
-        let s = Scratch::new("two-files");
-        let p = s.paths();
-        Account::open(&p, AccountId::from_u128(1)).expect("open");
-        assert!(p.store.exists(), "no store file");
-        assert!(p.journal.exists(), "no journal file");
-        assert_ne!(p.store, p.journal);
-    }
-
-    #[test]
-    fn reopening_an_account_does_not_recreate_it() {
-        let s = Scratch::new("reopen");
-        let p = s.paths();
-        {
-            let a = Account::open(&p, AccountId::from_u128(1)).expect("create");
-            a.store
-                .execute("INSERT INTO tag (name) VALUES ('kept')", [])
-                .expect("insert");
-        }
-        let a = Account::open(&p, AccountId::from_u128(1)).expect("reopen");
-        let n: i64 = a
-            .store
-            .query_row("SELECT count(*) FROM tag WHERE name = 'kept'", [], |r| {
-                r.get(0)
-            })
-            .expect("query");
-        assert_eq!(n, 1, "reopening wiped the account");
-    }
-
-    #[test]
-    fn halves_that_disagree_refuse_to_open() {
-        let s = Scratch::new("disagree");
-        let p = s.paths();
-        Account::open(&p, AccountId::from_u128(1)).expect("create");
-
-        // Migrate one half and not the other, which is what a crash mid-migration leaves.
-        let store = Connection::open(&p.store).expect("open store");
-        store
-            .pragma_update(None, "user_version", i64::from(schema::CURRENT_VERSION) + 1)
-            .expect("bump");
-        drop(store);
-
-        let err = Account::open(&p, AccountId::from_u128(1));
-        assert!(
-            matches!(
-                err,
-                Err(OpenError::Schema(SchemaError::HalvesDisagree { .. }))
-            ),
-            "an account whose halves disagree opened anyway"
-        );
-    }
-
-    #[test]
-    fn a_newer_account_refuses_to_open() {
-        let s = Scratch::new("newer");
-        let p = s.paths();
-        Account::open(&p, AccountId::from_u128(1)).expect("create");
-        for f in [&p.store, &p.journal] {
-            let c = Connection::open(f).expect("open");
-            c.pragma_update(None, "user_version", 99i64).expect("bump");
-        }
-        assert!(matches!(
-            Account::open(&p, AccountId::from_u128(1)),
-            Err(OpenError::Schema(SchemaError::TooNew { .. }))
-        ));
-    }
-
-    #[test]
-    fn both_halves_are_in_write_ahead_logging_mode() {
-        // NFR-16's crash consistency rests on this, and D-76 covers the log under the same
-        // page layer because the journal's log holds intents naming the user's mail.
-        let s = Scratch::new("wal");
-        let a = Account::open(&s.paths(), AccountId::from_u128(1)).expect("open");
-        for (name, conn) in [("store", &a.store), ("journal", &a.journal)] {
-            let mode: String = conn
-                .query_row("PRAGMA journal_mode", [], |r| r.get(0))
-                .expect("pragma");
-            assert_eq!(mode.to_lowercase(), "wal", "{name} is not in WAL mode");
-        }
-    }
-
-    #[test]
-    fn the_journal_is_written_before_the_store() {
-        // D-74's normative ordering. The failure this prevents is the reverse: local state
-        // saying a mutation happened with the queue not holding it, which loses a mutation
-        // the user watched succeed.
-        //
-        // The order is asserted by making the *store* write fail and checking what survived.
-        let s = Scratch::new("ordering");
-        let mut a = Account::open(&s.paths(), AccountId::from_u128(1)).expect("open");
-
-        let result = a.write_intent_then_apply(
-            |tx| {
-                tx.execute(
-                    "INSERT INTO intent (id, message_id, operation, intent_version, state,
-                                         created_millis, per_message_seq, expires_millis)
-                     VALUES (X'01', X'02', 'Archive', 1, 'Pending', 0, 0, 0)",
-                    [],
-                )
-                .map(|_| ())
-            },
-            |tx| {
-                tx.execute("INSERT INTO no_such_table VALUES (1)", [])
-                    .map(|_| ())
-            },
-        );
-        assert!(result.is_err(), "the failing store write reported success");
-
-        let queued: i64 = a
-            .journal
-            .query_row("SELECT count(*) FROM intent", [], |r| r.get(0))
-            .expect("query");
-        assert_eq!(
-            queued, 1,
-            "the intent was not durable before the store was touched, so a crash here \
-             would lose a mutation the user watched succeed"
-        );
-    }
-
-    #[test]
-    fn an_intent_enqueued_without_its_effect_is_self_correcting() {
-        // The failure the chosen order *does* leave: an intent in the queue whose optimistic
-        // effect was never applied. It is invisible and self-correcting precisely because
-        // the overlay is derived from the queue rather than stored beside the base state.
-        let s = Scratch::new("selfcorrect");
-        let a = Account::open(&s.paths(), AccountId::from_u128(1)).expect("open");
-        a.journal
-            .execute(
-                "INSERT INTO intent (id, message_id, operation, intent_version, state,
-                                     created_millis, per_message_seq, expires_millis)
-                 VALUES (X'01', X'02', 'Archive', 1, 'Pending', 0, 0, 0)",
-                [],
-            )
-            .expect("enqueue");
-
-        // Rebuilding the overlay from the queue is what startup does, and it recovers the
-        // effect that was never applied.
-        let pending: i64 = a
-            .journal
-            .query_row(
-                "SELECT count(*) FROM intent WHERE state = 'Pending'",
-                [],
-                |r| r.get(0),
-            )
-            .expect("query");
-        assert_eq!(pending, 1);
-    }
-
-    /// The query plan SQLite chooses for `sql`, flattened.
-    fn plan(conn: &Connection, sql: &str) -> String {
-        let mut stmt = conn
-            .prepare(&format!("EXPLAIN QUERY PLAN {sql}"))
-            .expect("explain");
-        stmt.query_map(["x"], |r| r.get::<_, String>(3))
-            .expect("plan")
-            .collect::<Result<Vec<_>, _>>()
-            .expect("rows")
-            .join("; ")
-    }
-
-    #[test]
-    fn the_lookups_ingest_makes_per_message_are_indexed() {
-        // Sync resolves every change in a page by provider identifier and every threaded
-        // envelope by conversation identifier. Unindexed, each was a scan of the whole table
-        // beneath the page-decryption layer, and a first sync cost the square of the mailbox.
-        // These are the statements ingest issues, verbatim.
-        let s = Scratch::new("lookups");
-        let a = Account::open(&s.paths(), AccountId::from_u128(1)).expect("open");
-        for (sql, index) in [
-            (
-                "SELECT id FROM message WHERE remote_id = ?1",
-                "message_remote",
-            ),
-            (
-                "SELECT 1 FROM message WHERE remote_id = ?1",
-                "message_remote",
-            ),
-            (
-                "SELECT id FROM thread WHERE remote_thread_id = ?1",
-                "thread_remote",
-            ),
-        ] {
-            let chosen = plan(&a.store, sql);
-            assert!(
-                chosen.contains(index),
-                "`{sql}` does not use {index}: {chosen}"
-            );
-        }
-    }
-
-    #[test]
-    fn a_version_one_account_is_carried_forward_with_its_mail() {
-        // The migration fixture packaging.md asks for: an account exactly as a version-1
-        // build wrote it, holding a message, opened by this build.
-        let s = Scratch::new("v1");
-        let p = s.paths();
-        {
-            let store = Connection::open(&p.store).expect("store");
-            let journal = Connection::open(&p.journal).expect("journal");
-            schema::create(&store, STORE_SCHEMA_V1, 1).expect("v1 store");
-            schema::create(&journal, JOURNAL_SCHEMA_V1, 1).expect("v1 journal");
-            store
-                .execute(
-                    "INSERT INTO message (id, remote_id, fallback_digest, digest_rule_version,
-                                          received_at_millis, sender, recipients, provenance)
-                     VALUES (X'01', 'kept', X'00', 1, 0, '', '', 'Delivered')",
-                    [],
-                )
-                .expect("a version-1 message");
-        }
-
-        let a = Account::open(&p, AccountId::from_u128(1)).expect("migrate");
-        for (name, conn) in [("store", &a.store), ("journal", &a.journal)] {
-            assert_eq!(
-                schema::version_of(conn).expect("version"),
-                schema::CURRENT_VERSION,
-                "the {name} was not carried forward"
-            );
-        }
-        let kept: i64 = a
-            .store
-            .query_row(
-                "SELECT count(*) FROM message WHERE remote_id = 'kept'",
-                [],
-                |r| r.get(0),
-            )
-            .expect("query");
-        assert_eq!(kept, 1, "the migration lost mail");
-        assert!(
-            plan(&a.store, "SELECT id FROM message WHERE remote_id = ?1")
-                .contains("message_remote")
-        );
-
-        // And it is idempotent across a reopen: nothing runs twice.
-        drop(a);
-        Account::open(&p, AccountId::from_u128(1)).expect("reopen at the current version");
-    }
-
-    #[test]
-    fn a_migration_whose_store_step_fails_resumes_on_the_next_open() {
-        // NFR-48 and D-32: an ordinary failure during an upgrade — here the store's index build
-        // refused, as a full disk or an I/O error would — must not cost the account a resync.
-        // Journal first, so the failure leaves the journal one version ahead of the store.
-        let s = Scratch::new("interrupted");
-        let p = s.paths();
-        {
-            let store = Connection::open(&p.store).expect("store");
-            let journal = Connection::open(&p.journal).expect("journal");
-            schema::create(&store, STORE_SCHEMA_V1, 1).expect("v1 store");
-            schema::create(&journal, JOURNAL_SCHEMA_V1, 1).expect("v1 journal");
-            store
-                .execute(
-                    "INSERT INTO message (id, remote_id, fallback_digest, digest_rule_version,
-                                          received_at_millis, sender, recipients, provenance)
-                     VALUES (X'01', 'kept', X'00', 1, 0, '', '', 'Delivered')",
-                    [],
-                )
-                .expect("a version-1 message");
-            // An object in the name the store's step creates makes that step fail.
-            store
-                .execute_batch("CREATE TABLE message_remote (x INTEGER) STRICT;")
-                .expect("obstruction");
-        }
-
-        assert!(
-            matches!(
-                Account::open(&p, AccountId::from_u128(1)),
-                Err(OpenError::Sql(_))
-            ),
-            "the obstructed store step did not fail"
-        );
-        let stamp = |f: &std::path::Path| {
-            schema::version_of(&Connection::open(f).expect("open")).expect("version")
-        };
-        assert_eq!(stamp(&p.journal), schema::CURRENT_VERSION);
-        assert_eq!(stamp(&p.store), schema::CURRENT_VERSION - 1);
-
-        // The cause clears, as a disk that frees space does. The next open finishes the step.
-        Connection::open(&p.store)
-            .expect("store")
-            .execute_batch("DROP TABLE message_remote;")
-            .expect("clear");
-        let a = Account::open(&p, AccountId::from_u128(1)).expect("resumed");
-        for (name, conn) in [("store", &a.store), ("journal", &a.journal)] {
-            assert_eq!(
-                schema::version_of(conn).expect("version"),
-                schema::CURRENT_VERSION,
-                "the {name} was not carried forward"
-            );
-        }
-        let kept: i64 = a
-            .store
-            .query_row(
-                "SELECT count(*) FROM message WHERE remote_id = 'kept'",
-                [],
-                |r| r.get(0),
-            )
-            .expect("query");
-        assert_eq!(kept, 1, "the resumed migration lost mail");
-        assert!(
-            plan(&a.store, "SELECT id FROM message WHERE remote_id = ?1")
-                .contains("message_remote")
-        );
-    }
-
-    #[test]
-    fn a_fresh_account_and_a_migrated_one_have_the_same_schema() {
-        let objects = |conn: &Connection| -> Vec<String> {
-            let mut stmt = conn
-                .prepare("SELECT type || ' ' || name FROM sqlite_master ORDER BY 1")
-                .expect("prepare");
-            stmt.query_map([], |r| r.get(0))
-                .expect("query")
-                .collect::<Result<_, _>>()
-                .expect("rows")
-        };
-        let fresh = Scratch::new("fresh-schema");
-        let migrated = Scratch::new("migrated-schema");
-        {
-            let store = Connection::open(&migrated.paths().store).expect("store");
-            let journal = Connection::open(&migrated.paths().journal).expect("journal");
-            schema::create(&store, STORE_SCHEMA_V1, 1).expect("v1 store");
-            schema::create(&journal, JOURNAL_SCHEMA_V1, 1).expect("v1 journal");
-        }
-        let f = Account::open(&fresh.paths(), AccountId::from_u128(1)).expect("fresh");
-        let m = Account::open(&migrated.paths(), AccountId::from_u128(1)).expect("migrated");
-        assert_eq!(objects(&f.store), objects(&m.store));
-        assert_eq!(objects(&f.journal), objects(&m.journal));
-    }
-}
+mod tests;

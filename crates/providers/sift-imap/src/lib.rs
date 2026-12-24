@@ -28,10 +28,23 @@
 //! recorded.
 
 use sift_provider::capability::{
-    ArchiveSemantics, Capabilities, DeltaMechanism, IdStability, JunkReporting,
-    LocationCardinality, Magnitude, Probed, PushMechanism, SnippetSource, TagSupport,
-    ThreadOperations, TrashSemantics,
+    ArchiveSemantics, AttachmentPresence, AuthenticationVerdict, Capabilities, DeltaMechanism,
+    IdStability, JunkReporting, LocationCardinality, Magnitude, MagnitudeSource, Probed,
+    PushMechanism, SnippetSource, TagHierarchy, TagSupport, ThreadOperations, TrashSemantics,
 };
+
+/// How many messages one fetch names, and how many intents one mutation batch carries — Q-9's
+/// two rows for this protocol, and the same number for both.
+///
+/// **A conservative default, because nothing is published.** Both a fetch and a store or
+/// move name their messages as one identifier set in one command line, and the protocol sets
+/// no limit on that set's length. What bounds it is the line: the protocol's implementation
+/// guidance asks a client to keep command lines to about a thousand octets. Twenty
+/// identifiers that share no range cost at most a couple of hundred, so the bound holds on
+/// any server however sparse the set, and the value is the same small number every unknown
+/// magnitude already plans against. A larger one is a measurement against real servers,
+/// never a guess.
+pub const BATCH_SIZE: u32 = Capabilities::CONSERVATIVE_BATCH;
 
 /// What a server advertised.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -65,6 +78,8 @@ pub fn capabilities_from(advertised: &Advertised) -> Capabilities {
             // affordance for an empty set.
             TagSupport::None
         },
+        // Keywords are atoms: nothing in the protocol nests one beneath another.
+        tag_hierarchy: TagHierarchy::Flat,
         archive: ArchiveSemantics::MoveToSpecialUse,
         trash: TrashSemantics::MoveToTrash,
         permanent_delete: true,
@@ -104,13 +119,31 @@ pub fn capabilities_from(advertised: &Advertised) -> Capabilities {
             // that folder**, which is a cursor invalidation rather than a corruption.
             IdStability::StablePerFolder
         },
-        server_search: true,
-        max_batch_size: Magnitude::Unknown,
+        // The base search command: text, the address and subject headers, read state and
+        // dates. Not attachment presence, which the base command cannot express, and not a
+        // location, because a search runs inside the one folder that is selected.
+        server_search: sift_provider::capability::ServerSearch {
+            attachment: false,
+            location: false,
+            ..sift_provider::capability::ServerSearch::ALL
+        },
+        // Q-9, answered for this protocol with a conservative default. See `BATCH_SIZE`.
+        max_fetch_batch_size: Magnitude::Known {
+            value: BATCH_SIZE,
+            source: MagnitudeSource::ConservativeDefault,
+        },
+        max_mutation_batch_size: Magnitude::Known {
+            value: BATCH_SIZE,
+            source: MagnitudeSource::ConservativeDefault,
+        },
         request_budget: Magnitude::Unknown,
         // No preview field exists. Derived **only from a body already fetched, never by
         // fetching one** — because fetching body text without the peek form sets the seen
         // flag, and a backfill-derived snippet would mark an entire mailbox read.
         snippet_source: SnippetSource::ClientDerived,
+        authentication_verdict: AuthenticationVerdict::None,
+        // The envelope fetch asks for no structure, so presence is known from an open alone.
+        attachment_presence: AttachmentPresence::WithBody,
         unrecognised: Vec::new(),
     }
 }
@@ -225,6 +258,21 @@ mod tests {
         assert_eq!(c.id_stability, IdStability::StablePerFolder);
         assert!(!c.offers_tags());
         assert!(!c.offers_junk_report() && !c.offers_junk_move());
+    }
+
+    #[test]
+    fn both_batch_rows_are_a_declared_conservative_default_on_any_server() {
+        // Q-9, answered for this protocol: a value and its source, whatever was advertised,
+        // rather than an unknown that says nobody looked.
+        for advertised in [capable(), Advertised::default()] {
+            let c = capabilities_from(&advertised);
+            let declared = Magnitude::Known {
+                value: BATCH_SIZE,
+                source: MagnitudeSource::ConservativeDefault,
+            };
+            assert_eq!(c.max_fetch_batch_size, declared);
+            assert_eq!(c.max_mutation_batch_size, declared);
+        }
     }
 
     #[test]

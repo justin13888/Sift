@@ -10,9 +10,12 @@ other way round.
 
 **An implementation now exists**, and the distinction still matters. What is built is a macOS application
 that syncs, renders and triages mail through the hardened pipeline; a command-driven harness that drives
-the same application with no window; and one provider adapter, exercised against a recorded corpus. What
-is not built is listed in [the roadmap](product/roadmap.md), and nothing below has been rewritten to
-describe what happens to exist: a requirement that is not yet met is still a requirement.
+the same application with no window; and three provider adapters — Gmail, Microsoft Graph and JMAP —
+each exercised against a recorded corpus. Generic IMAP declares its capabilities
+and does not yet speak its protocol. What is not built is listed in [the roadmap](product/roadmap.md),
+whose alpha stage says what the first build offered for installation leaves open, and nothing below
+has been rewritten to describe what happens to exist: a requirement that is not yet met is still a
+requirement.
 
 ## Reading order
 
@@ -42,7 +45,8 @@ them.
 
 - [Scope](product/scope.md) · [Platforms and distribution](product/platforms-and-distribution.md) ·
   [Platform baseline](product/platform-baseline.md) ·
-  [Reference environment](product/reference-environment.md) · [Roadmap](product/roadmap.md)
+  [Reference environment](product/reference-environment.md) ·
+  [Relevance corpus](product/relevance-corpus.md) · [Roadmap](product/roadmap.md)
 
 **Architecture** — process structure and the layers of the application.
 
@@ -120,7 +124,7 @@ contestable. A decision without its counter-argument is an assertion.
 **Open questions are not resolved by deletion.** Answering one means writing the answer into its owning
 document and striking the entry in [open questions](open-questions.md) with a pointer.
 
-**The design is settled *pending* seven open questions, three of which are load-bearing. That is a
+**The design is settled *pending* five open questions, two of which are load-bearing. That is a
 weaker claim than settled, and the distinction between the two groups is the useful part.**
 
 The two that can still move the design: Q-10 leaves every number in this set unfalsifiable until the
@@ -130,16 +134,18 @@ usually described as a set of numbers needing measurement, but [its own entry](o
 model, which is the second document in the reading order and the thing most of the rest hangs from. A
 question that can reverse a settled structural decision is not bounded, whatever its units.
 
-Q-14 joins them for the same reason. It asks where hostile image bytes are decoded, and one of its three
-answers is "in a separate process" — which is D-2 again, arrived at from the rendering side rather than
-the memory one. Q-15 was the third of this kind until it was answered: D-27's resolved cascade depended
-on viewport width while the transform built from it did not, and the answer — a body view pinned to the
-width the cascade resolves at — keeps D-27 whole rather than narrowing it.
+Q-14 and Q-15 were in this group for the same reason until each was answered. Q-14 asked where hostile
+image bytes are decoded, and one of its three answers was "in a separate process" — which is D-2 again,
+arrived at from the rendering side rather than the memory one; its answer is below. Q-15 observed that
+D-27's resolved cascade depended on viewport width while the transform built from it did not, and the
+answer — a body view pinned to the width the cascade resolves at — keeps D-27 whole rather than
+narrowing it.
 
-The remaining four are bounded. Q-9 needs a number per provider and now has a rule that makes its absence
-legal in the meantime. Q-13 asks whether one feature works on one platform. Q-20 asks
-whether one guarantee survives one sandbox, and Q-22 asks for the metric and threshold
-[D-64](build/verification.md) requires of every gate and this one lacks.
+The remaining three are bounded. Q-9, which needed a number per provider, was answered by splitting the
+batch row in two and giving each provider a value and source for both. Q-13 asks whether one feature
+works on one platform. Q-20 asks whether one guarantee survives one sandbox, and Q-22 now asks only for
+the threshold [D-64](build/verification.md) requires of every gate — its metric and derivation rule are
+recorded.
 
 Q-16 — what licence the App Store channel requires of Sift's own code — is now
 [D-113](product/platforms-and-distribution.md): the App Store channel is deferred, AGPL-3.0 is kept, and
@@ -164,7 +170,9 @@ default than the other two, and two lists that fall under D-113 with the rest of
 
 Q-8 — the fallback join when the internet message identifier is absent or duplicated — was the fourth, and
 is now [D-44](storage/data-model.md). What it leaves behind is a risk rather than a question: R-5, that
-the headers D-44 corroborates against are assumed rather than measured to survive transit.
+the headers D-44 corroborates against survive transit. It has since been measured against a constructed
+header-transit corpus: the tuple survives every relay transformation it catalogues and diverges only
+across list redistribution; what stays open is how often the cases it does not survive occur in real mail.
 
 Q-11 — filter-list integrity, an unclosed injection path into every message body — was the first of the
 load-bearing group, and is now [D-111](rendering/content-blocking.md): every list ships in the binary and
@@ -178,6 +186,12 @@ that rule's second endpoint, and is now [D-114](security/privacy.md#d-114--a-cra
 a crash report is a local file the user reads and sends themselves, so there is no endpoint, no operator,
 and no address to freeze. What it leaves behind is a project that learns about widespread crashes only
 when a user chooses to tell it.
+
+Q-14 — where hostile image bytes are decoded — was load-bearing because one of its answers was a separate
+process, which is D-2 again, arrived at from the rendering side. It is now answered inside
+[D-29](rendering/content-blocking.md#where-the-bytes-are-decoded): the decode stays in the core and every
+decoder there MUST be memory-safe, so D-2 keeps its process count and the cost is a narrower set of images
+the dark transform can classify.
 
 Everything not on that list is decided. **D-59 onward decide the parts a build runs into rather than
 reasons about** — the on-disk byte layouts, the boundary's representation, the process lifecycle, the

@@ -6,7 +6,19 @@ D-63 tiers gates by the machine they need, and only the cheapest tier blocks a c
 |---|---|---|---|
 | Per-change | ordinary hosted runners | a merge | [`per-change.yml`](per-change.yml) |
 | Per-integration | dedicated macOS and Linux machines, on a fixed cadence | a release | [`per-integration.yml`](per-integration.yml) — a hosted scaffold, weekly; the dedicated machines are not yet owned |
-| Continuous | the reference rig, indefinitely, reporting a series rather than a verdict | a phase | not yet — needs the dedicated hosts and #3 |
+| Continuous | the reference rig, indefinitely, reporting a series rather than a verdict | a phase | [`continuous.yml`](continuous.yml) — NFR-5's full-size benchmark only, weekly on a hosted runner; the soak needs the dedicated hosts and #3 |
+
+## NFR-5's benchmark
+
+`mise run bench-search` builds the scale corpus in a scratch directory of its own — sealed, with
+no credential store and no network — and replays typed queries against the application's search
+a keystroke at a time, over five fresh launches, failing when a p95 exceeds 100 ms (#296).
+Per-change runs it at a hundredth of the size (`search-latency`); [`continuous.yml`](continuous.yml)
+runs it at full size and writes the figures to the run summary. The smoke blocks a merge; the
+full size reports a series and no verdict (D-63's continuous scaffold), so a breach there is a
+warning in the summary and only the benchmark failing to build or complete fails the run. Both figures are the runner's,
+printed with the machine they came from: NFR-5 is stated on the reference environment, and a
+hosted runner is not it.
 
 ## The per-integration scaffold
 
@@ -34,8 +46,28 @@ and a threshold moves only by amendment — never in the run that is failing it.
 Two gates currently report a figure and block nothing, and that state is a roadmap
 obligation rather than a permanent option:
 
-- **NFR-26**'s perceptual diff, which needs a metric as well as a number — #15.
+- **NFR-26**'s perceptual diff, whose metric is recorded and whose number is not — #95.
 - **NFR-47**'s contrast threshold — #26.
+
+## Toolchain
+
+**Every gate builds on the latest stable Rust, and no file names a release.**
+`rust-toolchain.toml` names the `stable` channel and mise.toml's `rust` names the same one, so
+a new release reaches every job without a commit. Rust 1.x is forward-compatible; what a new
+stable can bring is a new lint under `RUSTFLAGS=-D warnings`, and that is fixed in the repository
+when it lands rather than held off by a pin. A per-change failure that appears on a commit that
+did not touch the code it names is that case: fix the lint, do not pin.
+
+Two toolchains are deliberately not that one:
+
+- **The floor.** `toolchain-floor` builds on Cargo.toml's `rust-version`, derived by
+  `mise run check-floor`, so the minimum Sift promises is checked on every change.
+- **The fuzz nightly** stays dated (D-120): the per-change fuzz leg is a fixed-seed gate that
+  blocks a merge, and a moving compiler would move the inputs that seed reaches.
+
+R-13 applies to the compiler as well as the image: a stable release moves the toolchain under
+every gate with no Sift commit. `Swatinem/rust-cache` keys on the `rustc` version, so a new
+release starts a fresh cache rather than reusing an incompatible one.
 
 ## What is deliberately not here
 

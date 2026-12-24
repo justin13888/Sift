@@ -34,6 +34,7 @@ final class UndoBar: NSView {
         button.action = #selector(tap)
         button.keyEquivalent = "z"
         button.keyEquivalentModifierMask = [.command]
+        button.toolTip = "Undo the last change (\u{2318}Z)"
 
         let stack = NSStackView(views: [label, button])
         stack.orientation = .horizontal
@@ -73,24 +74,38 @@ final class UndoBar: NSView {
             hide()
             return
         }
+        let appearing = isHidden
         isHidden = false
         let seconds = Int((record.remaining_millis + 999) / 1000)
         let what = SiftText.string(record.intent)
         let subject =
             record.messages == 1 ? "1 message" : "\(record.messages) messages"
-        label.stringValue = "\(UndoBar.verb(what)) \(subject) · \(seconds)s"
+        let verb = UndoBar.verb(what, junk: record.junk_reporting)
+        label.stringValue = "\(verb) \(subject) · \(seconds)s"
         setAccessibilityLabel("\(label.stringValue). Undo available.")
+        // Said once, when it appears — not on each tick of the countdown. The message has just
+        // left the list, and this is the only thing on screen that says where it went. From the
+        // window in front only: every window draws the same record.
+        if appearing, window?.isMainWindow ?? true {
+            announce(
+                "\(verb) \(subject). Undo with Command-Z.", priority: .high,
+                from: self)
+        }
         startTicking()
     }
 
     /// The layer names the intent; the shell supplies the sentence.
-    private static func verb(_ intent: String) -> String {
+    ///
+    /// A junk report is worded by what its accounts declared when it ran (D-40, #313): a native
+    /// report was a report, and a folder move only was the move it is.
+    private static func verb(_ intent: String, junk: SiftJunkReporting) -> String {
+        let report = junk == ActionRegister.nativeReport
         switch intent {
         case "archive": return "Archived"
         case "delete-to-trash": return "Moved to Trash"
         case "move-to": return "Moved"
-        case "report-junk": return "Moved to Junk"
-        case "report-not-junk": return "Marked not junk"
+        case "report-junk": return report ? "Reported as junk" : "Moved to Junk"
+        case "report-not-junk": return report ? "Reported not junk" : "Moved to Inbox"
         default: return "Changed"
         }
     }

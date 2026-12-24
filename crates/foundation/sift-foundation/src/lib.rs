@@ -12,4 +12,5 @@ pub mod identifiers;
 pub mod identity;
 pub mod limits;
 pub mod normalize;
+pub mod shell_loop;
 pub mod state;

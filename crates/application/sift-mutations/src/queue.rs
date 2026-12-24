@@ -74,12 +74,23 @@ pub fn coalesce(earlier: &Intent, later: &Intent) -> Coalesced {
 /// classifies that as concurrent change and corrects it silently — **and the archive
 /// silently undoes itself**.
 ///
-/// It is also what makes D-38 implementable at all: if the overlay is still present when
-/// the server reports a conflicting state, *Sift's own intent failed*; if it was already
-/// retired, the change was made elsewhere. Those are the two cases D-38 treats differently.
+/// It is also what makes D-38 implementable at all: if an *unsettled* intent still overlays
+/// the message when the server reports a conflicting state, *Sift's own intent failed*; if
+/// its intent was already applied, or its overlay already retired, the change was made
+/// elsewhere. Those are the two cases D-38 treats differently.
+///
+/// # An applied intent outlives its settle until the delta that confirms it (#329)
+///
+/// The provider applying an intent is not the base learning of it: only the next delta writes
+/// the base. An intent retired at its settle would show the server's old state again for the
+/// whole gap — a message the user read reads unread, an archived row returns to the list — so
+/// an applied intent leaves the queue into [`Queue::confirming`] and keeps overlaying its
+/// message until [`Queue::retire_confirmed`] runs after a sync that has walked the delta.
 #[derive(Debug, Default, Clone)]
 pub struct Overlay {
     per_message: BTreeMap<LocalId, Vec<Intent>>,
+    /// The same intents less those the provider already applied — what is still in play.
+    unsettled: BTreeMap<LocalId, Vec<Intent>>,
 }
 
 impl Overlay {
@@ -90,25 +101,57 @@ impl Overlay {
     /// the queue** — which is what makes D-74's crash window self-correcting.
     #[must_use]
     pub fn rebuild(queue: &[Queued]) -> Self {
+        Self::rebuild_with(queue, &[])
+    }
+
+    /// Rebuild from the queue and the intents applied and awaiting their confirming delta.
+    ///
+    /// The two are ordered together by per-message sequence, so an applied intent stands where
+    /// it was issued: before anything enqueued against the message after it.
+    #[must_use]
+    pub fn rebuild_with(queue: &[Queued], confirming: &[Queued]) -> Self {
         let mut per_message: BTreeMap<LocalId, Vec<Intent>> = BTreeMap::new();
-        let mut ordered: Vec<&Queued> = queue
+        let mut unsettled: BTreeMap<LocalId, Vec<Intent>> = BTreeMap::new();
+        let mut ordered: Vec<(&Queued, bool)> = queue
             .iter()
             .filter(|q| q.state.contributes_overlay())
+            .map(|q| (q, false))
+            .chain(confirming.iter().map(|q| (q, true)))
             .collect();
-        ordered.sort_by_key(|q| (q.message, q.sequence));
-        for q in ordered {
+        ordered.sort_by_key(|(q, _)| (q.message, q.sequence));
+        for (q, applied) in ordered {
             per_message
                 .entry(q.message)
                 .or_default()
                 .push(q.intent.clone());
+            if !applied {
+                unsettled
+                    .entry(q.message)
+                    .or_default()
+                    .push(q.intent.clone());
+            }
         }
-        Self { per_message }
+        Self {
+            per_message,
+            unsettled,
+        }
     }
 
-    /// The intents overlaying a message, in issue order.
+    /// The intents overlaying a message, in issue order — applied ones awaiting their delta
+    /// included, because what the user sees is what they did.
     #[must_use]
     pub fn for_message(&self, message: LocalId) -> &[Intent] {
         self.per_message.get(&message).map_or(&[], Vec::as_slice)
+    }
+
+    /// The intents overlaying a message that the provider has not yet applied, in issue order.
+    ///
+    /// D-38 reads this rather than [`for_message`](Self::for_message): an applied intent that
+    /// still overlays its message has landed, so a conflicting state the delta reports for it
+    /// is a change made elsewhere, never Sift's own operation failing.
+    #[must_use]
+    pub fn unsettled(&self, message: LocalId) -> &[Intent] {
+        self.unsettled.get(&message).map_or(&[], Vec::as_slice)
     }
 
     /// Whether a message is hidden from the current view by an unresolved intent.
@@ -123,6 +166,12 @@ impl Overlay {
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.per_message.is_empty()
+    }
+
+    /// Every message the overlay covers, each with its intents in issue order — for a reader
+    /// that totals over messages rather than asking about one, such as a folder's unread count.
+    pub fn iter(&self) -> impl Iterator<Item = (LocalId, &[Intent])> {
+        self.per_message.iter().map(|(m, i)| (*m, i.as_slice()))
     }
 }
 
@@ -142,10 +191,27 @@ pub struct Restored {
     pub sequence: u64,
 }
 
+/// What [`Queue::enqueue`] did with an intent — what the journal has to do to agree with it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Enqueued {
+    /// Queued as an entry of its own, under the identifier it was given, at this per-message
+    /// sequence.
+    Kept { id: u128, sequence: u64 },
+    /// It cancelled the pending intent `earlier`, and neither is queued.
+    Annihilated { earlier: u128 },
+    /// It replaced the pending intent `survivor`, which now carries it and keeps its
+    /// identifier and sequence.
+    Replaced { survivor: u128 },
+}
+
 /// The durable queue, in memory. Persistence is the journal's.
 #[derive(Debug, Default)]
 pub struct Queue {
     entries: Vec<Queued>,
+    /// Intents the provider applied, out of the queue and still overlaying their messages
+    /// until the delta that reports them has been walked (#329). Never issued, never
+    /// journalled, and emptied by every [`retire_confirmed`](Self::retire_confirmed).
+    confirming: Vec<Queued>,
     next_sequence: BTreeMap<LocalId, u64>,
 }
 
@@ -201,38 +267,88 @@ impl Queue {
     ///
     /// Coalescing runs against the last unresolved intent for the same message, because
     /// that is the only one it can be adjacent to at the server.
-    pub fn enqueue(&mut self, id: u128, message: LocalId, intent: Intent, now_millis: u64) -> u128 {
+    ///
+    /// **Only against one never issued.** An intent back in `Pending` after a request carried
+    /// it — an unanswered one reconciled, or a failed batch an adapter split across requests —
+    /// may already have applied, so the server is not where it started: collapsing it with a
+    /// later opposite intent (read, then unread) would send nothing, and the later gesture
+    /// would be lost whenever the first had taken. Such an intent keeps its place, and the
+    /// later one queues behind it.
+    ///
+    /// Returns what became of the intent, so the journal can be made to agree in the same step
+    /// (#349): a coalesce rewrites or removes an entry already journalled, and
+    /// [`restore`](Self::restore) deliberately does not coalesce again. What it returns is
+    /// exactly what [`preview`](Self::preview) said it would.
+    pub fn enqueue(
+        &mut self,
+        id: u128,
+        message: LocalId,
+        intent: Intent,
+        now_millis: u64,
+    ) -> Enqueued {
+        let (outcome, at) = self.decide(id, message, &intent);
+        // `at` is `Some` exactly when the intent coalesced: it is the entry that did.
+        match outcome {
+            Enqueued::Annihilated { .. } => {
+                if let Some(at) = at {
+                    self.entries.remove(at);
+                }
+            }
+            Enqueued::Replaced { .. } => {
+                if let Some(at) = at {
+                    self.entries[at].intent = intent;
+                }
+            }
+            Enqueued::Kept { id, sequence } => {
+                self.next_sequence.insert(message, sequence + 1);
+                self.entries.push(Queued {
+                    id,
+                    undo_group: None,
+                    message,
+                    intent,
+                    state: State::Pending,
+                    attempts: 0,
+                    created_millis: now_millis,
+                    sequence,
+                });
+            }
+        }
+        outcome
+    }
+
+    /// What [`enqueue`](Self::enqueue) would do with this intent, changing nothing (#351).
+    ///
+    /// **So the journal can go first.** FR-14 has an intent durably enqueued before it is
+    /// applied locally, and the queue in memory is what applies it — the overlay is drawn from
+    /// it, and the flush sends it. A caller that enqueued first had nothing to take back when
+    /// the journal then refused the row, and was left applying and sending a gesture it had
+    /// reported refused, which no restart would remember. Asking first means a refusal leaves
+    /// the queue exactly as it was.
+    #[must_use]
+    pub fn preview(&self, id: u128, message: LocalId, intent: &Intent) -> Enqueued {
+        self.decide(id, message, intent).0
+    }
+
+    /// The one decision [`preview`](Self::preview) reports and [`enqueue`](Self::enqueue)
+    /// applies, with the position of the entry a coalesce changes.
+    fn decide(&self, id: u128, message: LocalId, intent: &Intent) -> (Enqueued, Option<usize>) {
         if let Some(last) = self
             .entries
             .iter()
             .rposition(|q| q.message == message && q.state == State::Pending)
+            .filter(|at| self.entries[*at].attempts == 0)
         {
-            match coalesce(&self.entries[last].intent, &intent) {
-                Coalesced::Annihilate => {
-                    self.entries.remove(last);
-                    return id;
-                }
+            let earlier = self.entries[last].id;
+            match coalesce(&self.entries[last].intent, intent) {
+                Coalesced::Annihilate => return (Enqueued::Annihilated { earlier }, Some(last)),
                 Coalesced::LaterWins => {
-                    self.entries[last].intent = intent;
-                    return self.entries[last].id;
+                    return (Enqueued::Replaced { survivor: earlier }, Some(last));
                 }
                 Coalesced::Keep => {}
             }
         }
-        let seq = self.next_sequence.entry(message).or_insert(0);
-        let sequence = *seq;
-        *seq += 1;
-        self.entries.push(Queued {
-            id,
-            undo_group: None,
-            message,
-            intent,
-            state: State::Pending,
-            attempts: 0,
-            created_millis: now_millis,
-            sequence,
-        });
-        id
+        let sequence = self.next_sequence.get(&message).copied().unwrap_or(0);
+        (Enqueued::Kept { id, sequence }, None)
     }
 
     /// The next batch to issue.
@@ -244,9 +360,19 @@ impl Queue {
     ///   are different outcomes.
     /// - **Intents against different messages are unordered**, which is exactly what makes
     ///   batching possible at all.
+    ///
+    /// The first rule reaches past the batch: a message with an intent `Issued` or
+    /// `Reconciling` contributes nothing, because its later intent would otherwise overtake one
+    /// whose outcome is not yet known (#335) — an undo's compensation sent before the archive
+    /// it compensates.
     #[must_use]
     pub fn next_batch(&self, limit: u32) -> Vec<&Queued> {
-        let mut seen = std::collections::BTreeSet::new();
+        let mut seen: std::collections::BTreeSet<LocalId> = self
+            .entries
+            .iter()
+            .filter(|q| matches!(q.state, State::Issued | State::Reconciling))
+            .map(|q| q.message)
+            .collect();
         let mut batch = Vec::new();
         let mut pending: Vec<&Queued> = self
             .entries
@@ -277,6 +403,25 @@ impl Queue {
                 q.state = State::Reconciling;
             }
         }
+    }
+
+    /// Resolve every `Reconciling` intent against the server state a completed sync has read:
+    /// back to `Pending`, so the next flush issues it again (D-85, #335).
+    ///
+    /// Called once a sync of the whole account has walked its delta after the intent went
+    /// unanswered, so the request is re-issued against current server state rather than
+    /// replayed blind: the walk has carried any identifier a move changed, and every operation
+    /// sets a value, so an intent that did apply is asked for again as a no-op. Returns how many
+    /// were resolved.
+    pub fn reconcile(&mut self) -> usize {
+        let mut resolved = 0;
+        for q in &mut self.entries {
+            if q.state == State::Reconciling {
+                q.state = State::Pending;
+                resolved += 1;
+            }
+        }
+        resolved
     }
 
     /// Expire anything past L-17, and retire its overlay.
@@ -322,6 +467,20 @@ impl Queue {
         false
     }
 
+    /// Move an intent to `Issued` and count the attempt — the count is what marks it as one a
+    /// request has carried, which [`enqueue`](Self::enqueue) never coalesces with. Returns
+    /// whether the intent was found.
+    pub fn mark_issued(&mut self, id: u128) -> bool {
+        for q in &mut self.entries {
+            if q.id == id {
+                q.state = State::Issued;
+                q.attempts = q.attempts.saturating_add(1);
+                return true;
+            }
+        }
+        false
+    }
+
     pub fn set_state(&mut self, id: u128, state: State) -> bool {
         for q in &mut self.entries {
             if q.id == id {
@@ -337,6 +496,43 @@ impl Queue {
         self.entries.retain(|q| q.state != State::Settled);
     }
 
+    /// Settle an intent the provider applied, keeping its overlay until the confirming delta.
+    ///
+    /// The intent leaves the queue — it is `Settled`, nothing will issue it again, and
+    /// [`len`](Self::len) no longer counts it — and joins [`confirming`](Self::confirming),
+    /// which [`overlay`](Self::overlay) still reads. Without this the row reads the base again
+    /// between the flush and the next delta, and the base is still the server's old opinion
+    /// (#329). Returns whether the intent was found.
+    pub fn confirm(&mut self, id: u128) -> bool {
+        let Some(at) = self.entries.iter().position(|q| q.id == id) else {
+            return false;
+        };
+        let mut applied = self.entries.remove(at);
+        applied.state = State::Settled;
+        self.confirming.push(applied);
+        true
+    }
+
+    /// Retire every applied intent's overlay: a delta walked after they were applied has
+    /// written the base, so the base is now the truth about them.
+    ///
+    /// Called once a sync of the whole account has walked its delta. Whatever that delta
+    /// reported is what the row shows from here, and where it disagrees with what Sift applied
+    /// the change was made elsewhere — D-38's concurrent change, not a failed intent.
+    ///
+    /// Returns how many were retired.
+    pub fn retire_confirmed(&mut self) -> usize {
+        let retired = self.confirming.len();
+        self.confirming.clear();
+        retired
+    }
+
+    /// The applied intents still awaiting their confirming delta, in the order they settled.
+    #[must_use]
+    pub fn confirming(&self) -> &[Queued] {
+        &self.confirming
+    }
+
     #[must_use]
     pub fn entries(&self) -> &[Queued] {
         &self.entries
@@ -344,7 +540,7 @@ impl Queue {
 
     #[must_use]
     pub fn overlay(&self) -> Overlay {
-        Overlay::rebuild(&self.entries)
+        Overlay::rebuild_with(&self.entries, &self.confirming)
     }
 
     #[must_use]
@@ -359,250 +555,4 @@ impl Queue {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use sift_foundation::limits::L17_INTENT_EXPIRY;
-
-    fn msg(n: u128) -> LocalId {
-        LocalId::from_u128(n)
-    }
-
-    #[test]
-    fn a_pair_that_returns_the_server_to_where_it_started_collapses() {
-        assert_eq!(
-            coalesce(&Intent::MarkRead, &Intent::MarkUnread),
-            Coalesced::Annihilate
-        );
-        assert_eq!(
-            coalesce(&Intent::Flag, &Intent::Unflag),
-            Coalesced::Annihilate
-        );
-        assert_eq!(
-            coalesce(
-                &Intent::AddTag {
-                    name: "work".into()
-                },
-                &Intent::RemoveTag {
-                    name: "work".into()
-                }
-            ),
-            Coalesced::Annihilate
-        );
-    }
-
-    #[test]
-    fn tags_with_different_names_do_not_cancel() {
-        assert_eq!(
-            coalesce(
-                &Intent::AddTag {
-                    name: "work".into()
-                },
-                &Intent::RemoveTag {
-                    name: "home".into()
-                }
-            ),
-            Coalesced::Keep
-        );
-    }
-
-    #[test]
-    fn a_report_never_collapses_with_its_opposite() {
-        // The pair the rule exists to exclude. Reporting junk trains a classifier and
-        // reporting not-junk trains it back: that is two things that happened at the server,
-        // not "nothing happened". There is no final state to reason about.
-        assert_eq!(
-            coalesce(&Intent::ReportJunk, &Intent::ReportNotJunk),
-            Coalesced::Keep
-        );
-        assert_eq!(
-            coalesce(&Intent::ReportNotJunk, &Intent::ReportJunk),
-            Coalesced::Keep
-        );
-    }
-
-    #[test]
-    fn permanent_delete_coalesces_with_nothing() {
-        for other in [Intent::Archive, Intent::MarkRead, Intent::Flag] {
-            assert_eq!(
-                coalesce(&other, &Intent::PermanentlyDelete),
-                Coalesced::Keep
-            );
-            assert_eq!(
-                coalesce(&Intent::PermanentlyDelete, &other),
-                Coalesced::Keep
-            );
-        }
-    }
-
-    #[test]
-    fn an_undo_inside_one_flush_interval_costs_nothing() {
-        // D-86's saving, arriving for free: "archive and its compensation within one flush
-        // interval have no net server effect and collapse to nothing, with no mechanism
-        // that knows what an undo window is". That is *why* the undo window withholds
-        // nothing.
-        let mut q = Queue::new();
-        q.enqueue(1, msg(1), Intent::MarkRead, 0);
-        q.enqueue(2, msg(1), Intent::MarkUnread, 0);
-        assert!(q.is_empty(), "the pair survived to become two round trips");
-    }
-
-    #[test]
-    fn intents_against_one_message_keep_their_order() {
-        // Archive-then-move and move-then-archive are different outcomes, so the order is
-        // preserved always — including through batching and retry.
-        let mut q = Queue::new();
-        q.enqueue(1, msg(1), Intent::Archive, 0);
-        q.enqueue(2, msg(1), Intent::AddTag { name: "x".into() }, 0);
-        let seqs: Vec<u64> = q.entries().iter().map(|e| e.sequence).collect();
-        assert_eq!(seqs, vec![0, 1]);
-    }
-
-    #[test]
-    fn a_batch_never_contains_two_intents_for_one_message() {
-        // The rule that pulls against batching, and the one that must win. Two intents for
-        // one message in a batch is two operations the provider may apply in either order.
-        let mut q = Queue::new();
-        q.enqueue(1, msg(1), Intent::Archive, 0);
-        q.enqueue(2, msg(1), Intent::AddTag { name: "x".into() }, 0);
-        q.enqueue(3, msg(2), Intent::Archive, 0);
-        let batch = q.next_batch(50);
-        assert_eq!(
-            batch.len(),
-            2,
-            "the batch collapsed two messages into one slot"
-        );
-        let messages: Vec<LocalId> = batch.iter().map(|q| q.message).collect();
-        let mut unique = messages.clone();
-        unique.sort_unstable();
-        unique.dedup();
-        assert_eq!(
-            messages.len(),
-            unique.len(),
-            "a message appeared twice in one batch"
-        );
-    }
-
-    #[test]
-    fn a_batch_takes_the_earliest_intent_for_each_message() {
-        let mut q = Queue::new();
-        q.enqueue(1, msg(1), Intent::Archive, 0);
-        q.enqueue(2, msg(1), Intent::Flag, 0);
-        let batch = q.next_batch(10);
-        assert_eq!(batch[0].sequence, 0, "the later intent was issued first");
-    }
-
-    #[test]
-    fn a_batch_respects_the_declared_maximum() {
-        let mut q = Queue::new();
-        for i in 0..100u128 {
-            q.enqueue(i, msg(i), Intent::Archive, 0);
-        }
-        assert_eq!(q.next_batch(20).len(), 20);
-    }
-
-    #[test]
-    fn restart_moves_everything_in_flight_to_reconciling() {
-        // D-85: a request that went out and whose answer never came back is exactly this
-        // situation, and inferring sent-versus-unsent at startup cannot be done correctly —
-        // which is what the durable Issued marker buys.
-        let mut q = Queue::new();
-        q.enqueue(1, msg(1), Intent::Archive, 0);
-        q.set_state(1, State::Issued);
-        q.recover_after_restart();
-        assert_eq!(q.entries()[0].state, State::Reconciling);
-    }
-
-    #[test]
-    fn an_intent_expires_on_elapsed_time_rather_than_attempts() {
-        // "An intent that failed twice in a week offline and one that failed two hundred
-        // times in a minute are not the same situation."
-        let mut q = Queue::new();
-        q.enqueue(1, msg(1), Intent::Archive, 0);
-
-        let ms = L17_INTENT_EXPIRY.as_millis() as u64;
-        assert!(q.expire(ms - 1).is_empty(), "expired before L-17");
-        assert_eq!(q.expire(ms), vec![1]);
-        assert_eq!(q.entries()[0].state, State::Expired);
-    }
-
-    #[test]
-    fn an_expired_intent_is_neither_dropped_nor_retried_forever() {
-        let mut q = Queue::new();
-        q.enqueue(1, msg(1), Intent::Archive, 0);
-        q.expire(L17_INTENT_EXPIRY.as_millis() as u64);
-        assert_eq!(q.len(), 1, "the intent was dropped");
-        assert!(
-            q.next_batch(10).is_empty(),
-            "an expired intent was reissued"
-        );
-        assert!(q.entries()[0].state.needs_attention());
-    }
-
-    #[test]
-    fn an_expired_or_quarantined_intent_retires_its_overlay() {
-        // So the base state shows through, and the user is told which intent stopped rather
-        // than seeing a local state nothing will ever make true.
-        let mut q = Queue::new();
-        q.enqueue(1, msg(1), Intent::Archive, 0);
-        assert!(q.overlay().covers(msg(1)));
-
-        q.expire(L17_INTENT_EXPIRY.as_millis() as u64);
-        assert!(
-            !q.overlay().covers(msg(1)),
-            "an expired intent still hid the message"
-        );
-
-        let mut q2 = Queue::new();
-        q2.enqueue(2, msg(2), Intent::AddTag { name: "x".into() }, 0);
-        q2.quarantine(2);
-        assert!(!q2.overlay().covers(msg(2)));
-    }
-
-    #[test]
-    fn a_quarantined_intent_is_never_executed_and_never_discarded() {
-        // NFR-48. Held, visible under FR-34, and executable by a later build or a restored
-        // capability.
-        let mut q = Queue::new();
-        q.enqueue(1, msg(1), Intent::AddTag { name: "x".into() }, 0);
-        assert!(q.quarantine(1));
-        assert_eq!(q.len(), 1, "quarantining discarded the intent");
-        assert!(
-            q.next_batch(10).is_empty(),
-            "a quarantined intent was issued"
-        );
-    }
-
-    #[test]
-    fn the_overlay_is_rebuilt_from_the_queue_rather_than_stored_beside_the_base() {
-        // What makes D-74's crash window self-correcting: an intent enqueued whose effect
-        // was never applied is recovered by rebuilding, because the overlay is *derived*.
-        let mut q = Queue::new();
-        q.enqueue(1, msg(1), Intent::Archive, 0);
-        q.enqueue(2, msg(2), Intent::Flag, 0);
-        let overlay = Overlay::rebuild(q.entries());
-        assert!(overlay.covers(msg(1)) && overlay.covers(msg(2)));
-        assert_eq!(overlay.for_message(msg(1)), &[Intent::Archive]);
-        assert!(overlay.for_message(msg(99)).is_empty());
-    }
-
-    #[test]
-    fn the_overlay_presents_intents_in_issue_order() {
-        let mut q = Queue::new();
-        q.enqueue(1, msg(1), Intent::Flag, 0);
-        q.enqueue(2, msg(1), Intent::AddTag { name: "x".into() }, 0);
-        assert_eq!(
-            q.overlay().for_message(msg(1)),
-            &[Intent::Flag, Intent::AddTag { name: "x".into() }]
-        );
-    }
-
-    #[test]
-    fn a_settled_intent_stops_covering_the_message() {
-        let mut q = Queue::new();
-        q.enqueue(1, msg(1), Intent::Archive, 0);
-        q.set_state(1, State::Settled);
-        assert!(!q.overlay().covers(msg(1)));
-        q.collect_settled();
-        assert!(q.is_empty());
-    }
-}
+mod tests;

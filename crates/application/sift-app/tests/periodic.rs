@@ -97,6 +97,155 @@ fn an_idle_account_polls_without_anybody_asking() {
 }
 
 #[test]
+fn a_fire_splits_into_a_cheap_half_and_the_work() {
+    // #49: the boundary takes what is due under its lock and does the provider round trips
+    // one account at a time on a worker. The cheap half must reach no provider — it is what
+    // runs where a main loop can be waiting — and must already have re-armed, because the
+    // work may still be running when the next timer is asked for.
+    let hand = std::sync::Arc::new(Hand::new());
+    let mut app = App::with_clock(Box::new(Shared(std::sync::Arc::clone(&hand))));
+    let id = app.add_replayed_account("mail").expect("added");
+    app.arm_periodic();
+    advance(&hand, Duration::from_secs(65));
+
+    let due = app.begin_fire();
+    assert_eq!(
+        due,
+        vec![sift_app::Due::Sync(id), sift_app::Due::Flush(id)],
+        "the fire's work is the account's poll and its flush, in one bucket"
+    );
+    assert!(
+        sift_app::list_messages(app.account("mail").expect("open"))
+            .expect("list")
+            .is_empty(),
+        "taking what is due reached the provider, so it cannot run under a main loop's lock"
+    );
+    assert!(
+        app.next_wake().is_some(),
+        "the next fire was not armed before the work, so a slow provider delays it"
+    );
+
+    let mut report = sift_app::TickReport::default();
+    for item in &due {
+        app.perform(item, &mut report);
+    }
+    assert!(
+        report.inserted > 0,
+        "the work brought nothing in: {report:?}"
+    );
+
+    // An account removed between the two halves has nothing left to do, and is not a failure.
+    app.forget_account("mail").expect("forgotten");
+    let mut after = sift_app::TickReport::default();
+    app.perform(&sift_app::Due::Sync(id), &mut after);
+    assert!(
+        after.failures.is_empty() && after.synced.is_empty(),
+        "work for a removed account ran or failed: {after:?}"
+    );
+}
+
+#[test]
+fn a_fire_that_brings_new_mail_says_which_account_and_which_message() {
+    // FR-23, and #53: the wheel is what brings mail in with nobody watching, so it is the one
+    // place a notification can come from. The backfill — a page per fire — discovers and
+    // announces nothing; the delta after it carries one arrival, which is new mail.
+    let hand = std::sync::Arc::new(Hand::new());
+    let mut app = App::with_clock(Box::new(Shared(std::sync::Arc::clone(&hand))));
+    let id = app.add_replayed_account("mail").expect("added");
+    app.arm_periodic();
+
+    let mut delta = None;
+    let mut backfilled = 0;
+    for _ in 0..6 {
+        advance(&hand, Duration::from_secs(65));
+        let report = app.tick();
+        if !report.new_mail.is_empty() {
+            delta = Some(report);
+            break;
+        }
+        backfilled += report.inserted;
+    }
+    assert!(
+        backfilled > 0,
+        "nothing was discovered before the arrival, so the backfill was never tested"
+    );
+    let delta = delta.expect("no fire announced the delta's arrival");
+    assert_eq!(delta.new_mail.len(), 1, "one account, one entry: {delta:?}");
+    let new = &delta.new_mail[0];
+    assert_eq!(new.account, id);
+    assert_eq!(new.delivered, 1);
+    let row = new.newest.as_ref().expect("the arrival has no row to open");
+    // Contained rather than equal: NFR-54 isolates display text before it is stored.
+    assert!(row.subject.contains("Something new"), "{row:?}");
+    assert!(row.unread);
+
+    // **The row the notification names is the row activation finds**, by identity alone —
+    // which is all a notification can carry across a relaunch.
+    assert_eq!(
+        app.message_row(row.id).expect("read").as_ref(),
+        Some(row),
+        "activation would open something other than what was announced"
+    );
+}
+
+#[test]
+fn the_same_arrival_in_two_accounts_is_one_announcement() {
+    // FR-23, #123: across accounts, the same message is announced once. Two accounts over
+    // the same recorded corpus receive the same arrival in the same fire, with the same D-44
+    // digest — which is exactly a message sent to two of a person's addresses.
+    let hand = std::sync::Arc::new(Hand::new());
+    let mut app = App::with_clock(Box::new(Shared(std::sync::Arc::clone(&hand))));
+    let first = app.add_replayed_account("first").expect("added");
+    let second = app.add_replayed_account("second").expect("added");
+    app.arm_periodic();
+
+    let mut delta = None;
+    for _ in 0..6 {
+        advance(&hand, Duration::from_secs(65));
+        let report = app.tick();
+        if !report.new_mail.is_empty() {
+            delta = Some(report);
+            break;
+        }
+    }
+    let delta = delta.expect("no fire announced the delta's arrival");
+    assert_eq!(
+        delta.synced.len(),
+        2,
+        "both accounts must have synced in the announcing fire, or nothing was compared: {delta:?}"
+    );
+    assert_eq!(
+        delta.new_mail.len(),
+        1,
+        "one message, two banners: {:?}",
+        delta.new_mail
+    );
+    let new = &delta.new_mail[0];
+    assert!([first, second].contains(&new.account));
+    assert_eq!(new.delivered, 1);
+    assert!(new.newest.is_some(), "the one banner has nothing to open");
+}
+
+#[test]
+fn a_message_is_found_by_identity_alone_and_an_unknown_one_is_not() {
+    // Activation may arrive on a relaunched process with no window and no list, carrying only
+    // an identity. One that names nothing — a message since removed by the server — must come
+    // back as absent rather than as an error the shell would have to explain.
+    let mut app = App::new();
+    app.add_replayed_account("mail").expect("added");
+    app.sync("mail", 1).expect("sync");
+    let listed = sift_app::list_messages(app.account("mail").expect("open")).expect("list");
+    let id = listed.first().expect("a message").0;
+    assert!(app.message_row(id).expect("read").is_some());
+    assert_eq!(
+        app.message_row(sift_foundation::identity::LocalId::from_u128(u128::MAX))
+            .expect("read"),
+        None,
+        "a message no account holds was found"
+    );
+}
+
+#[test]
 fn a_second_account_costs_no_extra_fire() {
     // D-94: NFR-11's budget is the application's, not each account's, and the defence of
     // that is the wheel — an additional account joins a fire that already exists. Two
@@ -238,9 +387,38 @@ fn a_container_with_no_accounts_still_walks_a_tier_back_down() {
 }
 
 #[test]
+fn the_filter_engine_returns_once_pressure_has_been_clear_with_a_window_open() {
+    // D-10 and D-93: the engine returns when pressure has been clear for L-19 **and a window
+    // is open** — not when a new window opens, which would leave a user who keeps one window
+    // open with no authority for that window's life after a single pass through L1.
+    let hand = std::sync::Arc::new(Hand::new());
+    let mut app = App::with_clock(Box::new(Shared(std::sync::Arc::clone(&hand))));
+    app.set_window_present(true);
+    assert!(app.filter_engine_loaded());
+
+    app.memory_pressure(sift_governor::Pressure::Warning);
+    assert!(!app.filter_engine_loaded());
+    app.memory_pressure(sift_governor::Pressure::Normal);
+    assert!(
+        !app.filter_engine_loaded(),
+        "reloaded the moment pressure cleared, with no dwell"
+    );
+
+    for _ in 0..4 {
+        advance(&hand, Duration::from_secs(65));
+        let _ = app.tick();
+    }
+    assert_eq!(app.tier(), sift_governor::Tier::L0);
+    assert!(
+        app.filter_engine_loaded(),
+        "the same window stayed open through the shed and never got its authority back"
+    );
+}
+
+#[test]
 fn a_warning_tier_does_not_revoke_the_open_documents_token() {
     // Only L3 destroys the views that hold a capability token, and D-67's callback set is
-    // closed at six with nothing that can destroy a body view. Revoking at L2 would leave the
+    // closed, and nothing in it can destroy a body view. Revoking at L2 would leave the
     // reader on screen with a document whose every resource request answers `Revoked` and
     // whose consent buttons fail — with no way for the shell to say why. FR-33 requires the
     // reason be stated, and a dead view that says nothing is worse than an unreleased cache.
@@ -250,7 +428,7 @@ fn a_warning_tier_does_not_revoke_the_open_documents_token() {
     let listed = sift_app::list_messages(app.account("mail").expect("open")).expect("list");
     let id = listed.first().expect("a message").0;
 
-    let document = app.open_document(id, false).expect("opened");
+    let document = app.open_document(id, false, false).expect("opened");
     app.memory_pressure(sift_governor::Pressure::Warning);
     assert_eq!(app.tier(), sift_governor::Tier::L2);
     assert!(
@@ -264,4 +442,207 @@ fn a_warning_tier_does_not_revoke_the_open_documents_token() {
         app.resources.origin_of(&document.token).is_none(),
         "L3 destroys every window, so a token that outlived one would be unrevocable"
     );
+}
+
+// ---------------------------------------------------------------------------
+// D-122: the application is held across store work only.
+// ---------------------------------------------------------------------------
+
+/// A hold that lets something happen between two of a job's held steps — which is exactly
+/// where a person's gesture lands once the lock is let go of for every round trip.
+struct Between<F: FnMut(&mut App)> {
+    app: App,
+    steps: usize,
+    before_step: usize,
+    act: F,
+}
+
+impl<F: FnMut(&mut App)> sift_app::Locked for Between<F> {
+    fn with<R>(&mut self, step: impl FnOnce(&mut App) -> R) -> Option<R> {
+        self.steps += 1;
+        if self.steps == self.before_step {
+            (self.act)(&mut self.app);
+        }
+        Some(step(&mut self.app))
+    }
+}
+
+#[test]
+fn a_sync_lets_go_of_the_application_between_its_round_trips() {
+    let mut app = App::new();
+    app.add_replayed_account("mail").expect("added");
+    let mut between = Between {
+        app,
+        steps: 0,
+        before_step: usize::MAX,
+        act: |_: &mut App| {},
+    };
+    let report = App::sync_held(&mut between, "mail", 1).expect("synced");
+    assert!(report.inserted > 0, "{report:?}");
+    // The loan; the folders; the watched list; a cursor, what is known and the write for the
+    // page; and the return. One hold for all of it was the defect.
+    assert!(
+        between.steps >= 7,
+        "the walk ran under {} holds, so a round trip was inside one",
+        between.steps
+    );
+    let account = between.app.account("mail").expect("open");
+    assert!(
+        account.adapter.is_some() && !account.lent,
+        "the adapter was not returned"
+    );
+}
+
+#[test]
+fn a_second_sync_of_a_busy_account_is_refused_rather_than_reconnected() {
+    let mut app = App::new();
+    app.add_replayed_account("mail").expect("added");
+    let seen = std::rc::Rc::new(std::cell::RefCell::new(None));
+    let saw = std::rc::Rc::clone(&seen);
+    let mut between = Between {
+        app,
+        steps: 0,
+        // After the loan and the folders, while the walk is between round trips.
+        before_step: 3,
+        act: move |app: &mut App| {
+            let second = app.sync("mail", 1);
+            let account = app.account("mail").expect("open");
+            *saw.borrow_mut() = Some((second, account.lent, account.adapter.is_some()));
+        },
+    };
+    App::sync_held(&mut between, "mail", 1).expect("the first sync");
+    let (second, lent, reconnected) = seen.borrow_mut().take().expect("the gesture ran");
+    assert!(lent, "the adapter was not lent while the walk had it");
+    assert!(
+        second
+            .as_ref()
+            .is_err_and(|why| why.contains("already talking")),
+        "a second conversation with the provider was started: {second:?}"
+    );
+    assert!(!reconnected, "a lent adapter was reconnected around");
+}
+
+#[test]
+fn an_account_removed_mid_sync_is_written_nothing_and_its_adapter_dropped() {
+    let mut app = App::new();
+    app.add_replayed_account("mail").expect("added");
+    let mut between = Between {
+        app,
+        steps: 0,
+        before_step: 4,
+        act: |app: &mut App| {
+            app.forget_account("mail").expect("forgotten");
+        },
+    };
+    let outcome = App::sync_held(&mut between, "mail", 1);
+    assert!(
+        outcome.as_ref().is_err_and(|why| why.contains("removed")),
+        "{outcome:?}"
+    );
+    assert!(between.app.account("mail").is_err());
+    // And an account added under the same label afterwards is a different one: nothing the
+    // removed account's walk fetched lands in it.
+    between
+        .app
+        .add_replayed_account("mail")
+        .expect("added again");
+    assert!(
+        sift_app::list_messages(between.app.account("mail").expect("open"))
+            .expect("list")
+            .is_empty()
+    );
+}
+
+#[test]
+fn an_intent_made_while_a_flush_is_out_waits_behind_it() {
+    use sift_mutations::intent::Intent;
+
+    let mut app = App::new();
+    app.add_replayed_account("mail").expect("added");
+    app.sync("mail", 1).expect("sync");
+    app.set_writes_enabled("mail", true).expect("authorized");
+    let message = sift_app::list_messages(app.account("mail").expect("open"))
+        .expect("list")
+        .first()
+        .expect("a message")
+        .0;
+    app.account("mail")
+        .expect("open")
+        .queue
+        .enqueue(1, message, Intent::Archive, 0);
+
+    let mut between = Between {
+        app,
+        steps: 0,
+        // The issue is the first held step and the answer the second: between them the batch
+        // is out and the account's queue is not held.
+        before_step: 2,
+        act: move |app: &mut App| {
+            let account = app.account("mail").expect("open");
+            assert!(
+                account.lent,
+                "the flush's adapter was not lent while it was out"
+            );
+            account.queue.enqueue(2, message, Intent::MarkRead, 0);
+        },
+    };
+    let flushed = App::flush_held(&mut between, "mail").expect("flushed");
+    assert_eq!(flushed.report.issued, 1, "{flushed:?}");
+    let account = between.app.account("mail").expect("open");
+    assert!(!account.lent && account.adapter.is_some());
+    let left: Vec<u128> = account.queue.entries().iter().map(|q| q.id).collect();
+    assert!(
+        left.contains(&2),
+        "the intent made while the batch was out was lost or merged: {left:?}"
+    );
+}
+
+#[test]
+fn an_account_removed_while_its_flush_is_out_settles_nothing_and_drops_its_adapter() {
+    use sift_mutations::intent::Intent;
+
+    let mut app = App::new();
+    app.add_replayed_account("mail").expect("added");
+    app.sync("mail", 1).expect("sync");
+    app.set_writes_enabled("mail", true).expect("authorized");
+    let message = sift_app::list_messages(app.account("mail").expect("open"))
+        .expect("list")
+        .first()
+        .expect("a message")
+        .0;
+    app.account("mail")
+        .expect("open")
+        .queue
+        .enqueue(1, message, Intent::Archive, 0);
+
+    let mut between = Between {
+        app,
+        steps: 0,
+        // Between the issue and the answer: the batch is out, and the account goes.
+        before_step: 2,
+        act: |app: &mut App| {
+            assert!(app.account("mail").expect("open").lent);
+            app.forget_account("mail").expect("forgotten");
+        },
+    };
+    let flushed = App::flush_held(&mut between, "mail");
+    assert!(
+        flushed.as_ref().is_err_and(|why| why.contains("removed")),
+        "an answer was settled against a queue that went with its account: {flushed:?}"
+    );
+    assert!(between.app.account("mail").is_err());
+    assert!(
+        !between.app.any_lent(),
+        "a removed account's adapter is still counted as out, so every provider call waits"
+    );
+
+    // An account added under the same label afterwards is a different one: the dropped
+    // adapter was not handed to it, and nothing of the removed queue is in it.
+    between
+        .app
+        .add_replayed_account("mail")
+        .expect("added again");
+    let account = between.app.account("mail").expect("open");
+    assert!(!account.lent && account.adapter.is_some());
+    assert!(account.queue.entries().is_empty());
 }

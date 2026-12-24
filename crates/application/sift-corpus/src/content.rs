@@ -6,7 +6,7 @@
 //! (D-81). So the content is plain, but it is shaped like mail.
 
 use sift_foundation::limits::L16_SNIPPET_CHARS;
-use sift_provider::adapter::{Envelope, RemoteFolderId, RemoteMessageId};
+use sift_provider::adapter::{AuthenticationReport, Envelope, RemoteFolderId, RemoteMessageId};
 
 /// SplitMix64. Small, fast, and — the property that matters — the same sequence on every
 /// machine, so a seed names a corpus rather than a run.
@@ -128,14 +128,18 @@ impl Writer {
         };
 
         let correspondent = self.correspondent();
-        let (from, to) = if sent {
-            (self.address.clone(), vec![correspondent])
+        // The second recipient is a copy, as it usually is in mail: Cc indexes as recipient
+        // text beside To (#289), so the corpus's index cost is the same either way.
+        let (from, to, cc) = if sent {
+            (self.address.clone(), vec![correspondent], Vec::new())
         } else {
-            let mut to = vec![self.address.clone()];
-            if self.rng.chance(20) {
-                to.push(self.correspondent());
-            }
-            (correspondent, to)
+            let to = vec![self.address.clone()];
+            let cc = if self.rng.chance(20) {
+                vec![self.correspondent()]
+            } else {
+                Vec::new()
+            };
+            (correspondent, to, cc)
         };
 
         // Skewed toward the recent: a square of a uniform draw puts most mail in the last
@@ -165,6 +169,7 @@ impl Writer {
             subject: Some(subject),
             from: Some(from),
             to,
+            cc,
             received_at_millis: received,
             origination_date_millis: Some(origination),
             snippet: Some(self.snippet()),
@@ -174,6 +179,11 @@ impl Writer {
             read: sent || !self.rng.chance(12),
             flagged: self.rng.chance(2),
             size_estimate: size,
+            // Not drawn, so the generated mailbox stays the one every earlier seed produced.
+            attachments: None,
+            // No server stood behind this mail, so none reported a verdict on it: FR-28's
+            // row stays absent and D-11 reads the origin as null.
+            authentication: AuthenticationReport::Reported(None),
         }
     }
 
@@ -229,6 +239,43 @@ impl Writer {
         s.chars().take(limit).collect()
     }
 }
+
+/// The extracted text of one opened message's body — what D-81 indexes at first fetch.
+///
+/// Drawn from the subject vocabulary and from [`BODY_ONLY`], words no envelope carries, so a
+/// search for one of those answers from bodies alone. A [`NON_LATIN_PERCENT`] share of bodies
+/// carry a line in a script the index trigrams, as subjects do.
+pub(crate) fn body_text(rng: &mut Rng) -> String {
+    let words = 60 + rng.below(240);
+    let mut s = String::new();
+    for i in 0..words {
+        if i > 0 {
+            s.push(if i % 14 == 0 { '\n' } else { ' ' });
+        }
+        s.push_str(if rng.chance(4) {
+            rng.pick(BODY_ONLY)
+        } else {
+            rng.pick(WORDS)
+        });
+    }
+    if rng.chance(NON_LATIN_PERCENT) {
+        s.push('\n');
+        s.push_str(rng.pick(NON_LATIN));
+    }
+    s
+}
+
+/// Words that appear in bodies and never in an envelope.
+pub(crate) const BODY_ONLY: &[&str] = &[
+    "spreadsheet",
+    "warehouse",
+    "ledger",
+    "calendar",
+    "printer",
+    "appendix",
+    "paragraph",
+    "signature",
+];
 
 const FIRST: &[&str] = &[
     "Ada", "Bea", "Cyrus", "Dana", "Emil", "Farah", "Gus", "Hana", "Ivo", "Jun", "Kira", "Lars",
@@ -445,6 +492,24 @@ mod tests {
             })
             .count();
         assert!(trigrammed > 0, "no subject exercised D-81's trigram path");
+    }
+
+    #[test]
+    fn body_only_words_never_reach_an_envelope() {
+        assert!(BODY_ONLY.iter().all(|w| !WORDS.contains(w)));
+        let mut w = Writer::new(5, 0, "me@corpus.test", 1_700_000_000_000);
+        for _ in 0..2_000 {
+            let e = w.envelope(&folder(), false);
+            let text = format!("{:?} {:?}", e.subject, e.snippet);
+            assert!(BODY_ONLY.iter().all(|b| !text.contains(b)), "{text}");
+        }
+        let mut rng = Rng::new(5);
+        assert!(
+            (0..50)
+                .map(|_| body_text(&mut rng))
+                .any(|b| BODY_ONLY.iter().any(|w| b.contains(w))),
+            "no body carried a body-only word"
+        );
     }
 
     #[test]

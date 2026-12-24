@@ -11,6 +11,7 @@ Capability notes for the Gmail adapter. The abstraction it implements is in
 |---|---|
 | Location cardinality | one or more — system labels are locations except where another axis claims them, see [D-12](../provider-model.md) |
 | Tag support | read-write — user labels |
+| Tag hierarchy | nested by `/` — a user label named `Parent/Child` sits beneath `Parent` |
 | Archive semantics | remove from inbox |
 | Trash semantics | move to trash |
 | Permanent delete | **not supported** — see the scope section below |
@@ -20,8 +21,11 @@ Capability notes for the Gmail adapter. The abstraction it implements is in
 | Push mechanism | **poll only** — see D-7 below |
 | ID stability | stable globally |
 | Server search | full query syntax, including operators Sift's own grammar does not expose |
-| Maximum batch size | **50 — published.** See below |
+| Maximum fetch batch size | **50 — published.** See below |
+| Maximum mutation batch size | **50 — conservative default.** The provider publishes a thousand; see below for why that is not the declared value |
 | Snippet source | provider-supplied |
+| Authentication verdict | with the envelope |
+| Attachment presence | with the body — the metadata form the envelope is fetched in carries no structure |
 
 ## Delta
 
@@ -33,25 +37,69 @@ invalidation and MUST recover per NFR-18 in [sync engine](../sync-engine.md).
 
 Envelope fetches MUST request metadata only rather than full messages, and MUST use the batch endpoint.
 
-## Batch size, and the row the capability model does not have
+## Batch sizes
 
-[Q-9](../../open-questions.md) is answered for this provider, and answering it exposed
-something worth writing down.
+[Q-9](../../open-questions.md) is answered for this provider, and answering it is what split
+the capability model's one batch row into two.
 
 The provider publishes **two** limits. The batch endpoint's hard cap is a hundred calls per
 request, with its own guidance for this API being fifty to stay inside the rate limit; a
-maximum chosen to be throttled is not a maximum worth planning against, so **50** is declared.
-The label-change endpoint accepts a **thousand** identifiers in one call.
+maximum chosen to be throttled is not a maximum worth planning against, so the **fetch** row
+declares **50**, published. The label-change endpoint accepts a **thousand** identifiers in one
+call.
 
-[The capability model](../provider-model.md) has one row here, and it governs both envelope
-fetches and mutation batches. A single value must therefore be the minimum over the operations
-it covers, so mutations pay for the tighter of the two. That is a capability the model does not
-have rather than a compromise this adapter made.
+With one row the two had to share the smaller value. [The capability model](../provider-model.md)
+now has a fetch row and a mutation row, so the thousand has somewhere to go — but it is not the
+declared **mutation** value. The adapter sends a batch's mutations that make the same label
+change as **one** label-change call, so a batch of fifty archives is one request.
+
+**A label change that names one message uses the single-message call.** The provider's published
+quota table charges the batched call fifty units whatever it names and the single-message call
+five, so the batched form pays for itself only from the second message. A lone archive or read
+toggle — the common case — and each call of the per-message fallback below go as the
+single-message call; two or more messages making the same change stay one batched call.
+
+**What the label-change call answers when one of its messages is gone is not published.** The
+provider documents one status for the whole call and says nothing about an identifier that no
+longer names a message. The adapter therefore holds for either answer rather than relying on
+one. Where the provider refuses the whole call, the call is asked again a message at a time, so
+only the gone message's intent settles as refused and the per-intent outcome
+[D-85](../mutations.md) records survives the grouping; every operation here is idempotent, so
+asking again is safe. Where the provider ignores the gone identifier and answers success, that
+intent settles as applied, which is the silent resolution [FR-16](../mutations.md) asks for: the
+message is gone, and the delta that removes it is already on its way.
+
+**The mutation row declares 50, sourced as a conservative default, and not the published
+thousand.** Coalescing is what the provider-model rule asks for before a published figure may be
+declared, and it is in place; the thousand still loses on three counts, each of which grows
+with the batch:
+
+- **Trashing has no batch form.** It stays one request per message, so a batch of a thousand
+  trashes would be a thousand round trips in sequence on a lent adapter.
+- **A throttle hands back the whole batch.** The provider's published per-user budget is six
+  thousand quota units a minute, and a trash costs twenty. Draining a selection costs the same
+  units at any batch size, since a flush sends its batches back to back; what the size decides
+  is what a throttle costs. A rate limit part-way through fails the batch as a whole, and every
+  intent in it — those already applied too — goes back to pending to be issued again from its
+  first member. A batch of fifty trashes is a sixth of a minute's budget and fits inside it; a
+  batch of a thousand is more than three minutes, so every retry would be throttled again at
+  about the same member and the batch would re-trash its head without ever reaching its tail.
+- **The per-message fallback is paid per member.** A refused group of a thousand would be
+  followed by a thousand single-message calls.
+
+Against that, a larger batch buys a bounded saving. A flush drains its queue in back-to-back
+batches within one wheel fire, so it would not bring the last intent to the server sooner. On a
+bulk label change it would save nineteen calls in twenty — a thousand archives are twenty
+label-change calls at fifty and one at a thousand — which is a thousand quota units against
+fifty, still a sixth of one minute's budget for the whole selection. That saving does not
+outweigh a trash batch that cannot finish. Fifty is the size every flush already issued. These
+quota figures are the provider's published ones, read at the time of writing, and are
+hypotheses about the account's experience like every other number here.
 
 The **request budget** stays unknown, and deliberately. The provider publishes it in quota
-units per second rather than in requests, and the units differ per method — a history page and
-a label change do not cost the same. Converting one into the other would be Sift inventing a
-number and calling it published, which is exactly what rule 4 exists to prevent.
+units per user per minute rather than in requests, and the units differ per method — a history
+page and a label change do not cost the same. Converting one into the other would be Sift
+inventing a number and calling it published, which is exactly what rule 4 exists to prevent.
 
 ## D-7 — Push mechanism
 
@@ -64,11 +112,13 @@ fact about the provider's authorization model rather than about its protocols.
 **IMAP access over OAuth requires the provider's full-mailbox scope, and that same scope authorizes
 SMTP submission.** There is no read-only or modify-only scope that admits IMAP. So the hybrid is
 reachable only by asking the user, on the consent screen, to grant Sift the ability to send mail as
-them — and [D-88](../../security/credentials.md) forbids exactly that, in terms that leave no room: a
-permanent minimum scope set with **no send or compose scope ever requested**, so that the no-send
-constraint is checkable against an authorization screen. A granted submission capability is an
-outbound message path whether or not any code calls it, and [scope](../../product/scope.md) makes that
-constraint structural rather than a preference about which functions exist.
+them over a mail protocol — and [D-88](../../security/credentials.md) refuses any scope wider than
+the minimum for read, search and FR-13. The modify scope Sift does hold can already send (see
+[Authentication gate](#authentication-gate)), and the no-send constraint is kept there by the send
+methods' absence from the committed endpoint list. The full-mailbox scope adds a path that list cannot
+bound: a protocol with its own submission channel, outside the schema the drift check reads. So the
+refusal stands, and [scope](../../product/scope.md) makes it structural rather than a preference about
+which functions exist.
 
 The original decision recorded its own contestability — "a coalesced poll of the change feed on the
 order of every 30 seconds may be indistinguishable to the user, at half the code and one connection" —
@@ -114,7 +164,19 @@ ahead of general availability — are in
 [the Gmail verification blocker](../../security/credentials.md#the-gmail-verification-blocker).
 
 The scope set is exactly one scope — the provider's *modify* scope — and it is permanent. It reads,
-searches, labels, trashes, untrashes and reports junk in both directions. It cannot send, cannot
-compose, and cannot permanently delete. Widening it later would force the entire install base through
-re-consent, which is why [D-88](../../security/credentials.md) calls it a minimum rather than a
-starting point.
+searches, labels, trashes, untrashes and reports junk in both directions. It cannot permanently delete.
+Widening it later would force the entire install base through re-consent, which is why
+[D-88](../../security/credentials.md) calls it a minimum rather than a starting point.
+
+**The modify scope also authorizes sending and composing.** The provider's own catalogue describes it
+as reading, composing and sending, and its send method accepts it. No narrower scope delivers FR-13:
+the read-only scope cannot archive, label or trash, and the labels scope manages label definitions
+only. So this is the provider D-88 names whose minimum can send, and the consent screen says so to the
+user. The [no-send constraint](../../product/scope.md) is enforced by absence instead: the two send
+methods in the published schema are excluded from the committed endpoint list under
+[Client](#client), a test fails if either is ever added, and no submission protocol is spoken.
+
+**What it costs.** A reviewer can no longer confirm the no-send constraint from the authorization
+screen alone for this provider, and a user reading that screen is told Sift could send as them. The
+answer to both is the endpoint list, which is a file rather than a grant. Rejected: the read-only
+scope, which would make archive, label, trash and junk reporting absent on the largest provider.

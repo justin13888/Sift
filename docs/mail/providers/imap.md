@@ -20,6 +20,7 @@ has gone away is surfaced under NFR-29 below, like every other degradation on th
 |---|---|
 | Location cardinality | exactly one — folders |
 | Tag support | read-write **only if** the server advertises that it accepts arbitrary keywords; otherwise none |
+| Tag hierarchy | flat — a keyword is an atom |
 | Archive semantics | move to the archive special-use folder |
 | Trash semantics | move to trash, or set deleted and expunge, depending on the server |
 | Permanent delete | supported — set deleted and expunge |
@@ -29,8 +30,11 @@ has gone away is surfaced under NFR-29 below, like every other degradation on th
 | Push mechanism | NOTIFY, else IDLE, else poll |
 | ID stability | stable per folder, keyed on folder validity plus UID; globally stable only where the server offers object identifiers |
 | Server search | the base search command, extended where the server advertises it |
-| Maximum batch size | **unknown — plans conservatively pending [Q-9](../../open-questions.md)** |
+| Maximum fetch batch size | **20 — conservative default.** Nothing is published: a fetch names its messages as one identifier set in one command line, the protocol sets no limit on the set, and its implementation guidance asks a client to keep a command line to about a thousand octets. Twenty identifiers sharing no range stay far inside that on any server. A larger value is a measurement against real servers ([Q-9](../../open-questions.md)) |
+| Maximum mutation batch size | **20 — conservative default**, for the same reason: a store, copy or move names its messages the same way |
 | Snippet source | **client-derived** — no preview field exists; derived only from a body already fetched, never by fetching one |
+| Authentication verdict | none — no verdict is read, so every sender's origin is null |
+| Attachment presence | with the body — the envelope fetch asks for no structure |
 
 ## D-31 — A hand-written IMAP client
 

@@ -100,10 +100,12 @@ mod tests {
                 "GET",
                 wire::history_target("1", &RemoteFolderId("INBOX".into()), None, 500),
             ),
+            ("GET", wire::search_target("\"quokka\" from:\"a\"", 50)),
             ("GET", wire::envelope_target(&message())),
             ("GET", wire::structure_target(&message())),
             ("GET", wire::attachment_target(&message(), "ANGjdJ")),
             ("POST", wire::batch_modify_target()),
+            ("POST", wire::modify_target(&message())),
             ("POST", wire::trash_target(&message())),
             ("POST", wire::untrash_target(&message())),
         ]
@@ -124,7 +126,7 @@ mod tests {
         let endpoints = endpoints();
         assert_eq!(
             endpoints.len(),
-            10,
+            11,
             "the header's count and the list disagree"
         );
         assert!(ENDPOINTS.contains("revision: 20260824"));

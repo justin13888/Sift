@@ -56,14 +56,23 @@ Ordered by precedence: the first that applies is the account's condition.
 
 | Condition | Set by | Cleared by | What the user can do |
 |---|---|---|---|
-| **Needs authentication** | a token refresh that failed non-transiently, FR-2 | a successful interactive re-authentication | re-authenticate; this is the one condition that MUST reach them with no window open |
+| **Needs authentication** | a token refresh that failed non-transiently, FR-2; or an account whose stored credentials are absent, so no refresh or sign-in can be attempted; or a sync the provider refused because the grant does not cover mail — a permission declined at its consent screen | a successful interactive re-authentication | re-authenticate; this is the one condition that MUST reach them with no window open |
 | **Storage unavailable** | the credential store or the account database being unreadable — see below | the underlying access succeeding | retry, or unlock the credential store |
 | **Paused by the user** | the always-on surface's pause, FR-22 | the user resuming | resume |
 | **Paused by the data cap** | cumulative usage reaching the FR-36 cap | the accounting period rolling over, or the cap being raised | raise the cap, wait, or switch networks |
+| **Server unreachable** | [L-37](../limits.md) consecutive syncs failing in transport — the name did not resolve, no address answered, the connection was refused or timed out, a secure connection could not be set up, or the server closed the connection before answering — while the network path is up; the condition says which | the next exchange the server answers | connect to the VPN or network that reaches the server, check its address, or wait for it to come back |
+| **Access refused** | a sync the server answered with a settled refusal of the whole account, by a machine reason the adapter states — the provider's API turned off for the application Sift signs in as, or a refusal by policy | the next sync that succeeds | turn the API on for the application, or ask whoever sets the policy; nothing in Sift fixes it |
 | **Recovering** | a cursor invalidation under NFR-18, or an initial backfill still running | recovery completing | nothing, and that is the point — it is progress, not a fault |
-| **Degraded** | a probed capability that has gone away, or a server without efficient resynchronization, NFR-29 | a probe succeeding | narrow the watched folder set, accept the cost, or change servers |
+| **Degraded** | a probed capability that has gone away, or a server without efficient resynchronization, NFR-29; or an account this build cannot reach at all — no adapter or no OAuth client for its kind, or no server recorded | a probe succeeding, or the account being reached | narrow the watched folder set, accept the cost, or change servers |
 | **Attention** | a quarantined intent under NFR-48, or a mutation whose failure FR-16 could not resolve unambiguously | the user acting on the item | act on the queued item |
 | **Healthy** | — | — | — |
+
+**A sync that cannot begin is never silent.** An account restored from its container has no connection
+until its first sync makes one, and every way that can stop — no stored credentials, a credential store
+that refused, a kind or client this build lacks — is both a line in NFR-55's log, by a fixed reason, and
+the condition in the table above that it implies. An account nothing can sync MUST NOT read *healthy*.
+A reason that passes on its own — a refresh that failed transiently, an adapter already busy — is logged
+and changes no condition.
 
 **The three pauses are three conditions, not one flag.** A user pause, a cap pause, and
 [offline](network-conditions.md)'s absence of a path are distinguishable, they clear differently, and only
@@ -74,6 +83,54 @@ whose train went into a tunnel.
 **Offline is deliberately absent from this table.** It is a property of the network rather than of an
 account, it is already a [policy tier](network-conditions.md), and every account shares it. An account
 that is merely offline is not an account with something wrong with it.
+
+**Server unreachable is per account, and is not offline.** One server can be out of reach while the
+network works: a host name only a VPN resolves, a mistyped address, a server that is down. Every poll of
+such an account fails in transport, and before this condition it read *healthy* for as long as that went
+on. So consecutive transport failures set it — counted only while the path is up, because with no path
+every account would fail at once and that is offline's, which the shells already say — and anything the
+server answers clears it, a refusal included, since a server that refuses has been reached. It sits below
+the pauses, because a paused account asks nothing of its server, and above *recovering* and *degraded*,
+because a backfill that cannot reach its server is not progress and nothing syncs at all. Its reason —
+which of the three transport failures it was — travels with it, so a shell can say which.
+
+**Access refused is a server that answered and said no.** A freshly added account can sign in and then
+have every sync refused: the provider's API is not turned on for the application the sign-in was made
+through, or the person left the mail permission unticked on a consent screen that lets them. Before this
+condition such an account read *healthy* while nothing synced. Only a refusal the adapter has matched to
+an account-level reason sets it — the provider's machine-readable reason, from a closed table, never its
+prose — because a bare status cannot say whether the account or one request was refused, and a rate
+limit stated as a refusal passes on its own. A grant that does not cover mail is *needs authentication*
+rather than this, because signing in again and granting the permission is its remedy; everything else is
+fixed outside Sift, and the condition says which of the two it was so a shell can say where. It sits with
+*server unreachable* below the pauses and above *recovering*, for the same reasons; the two never hold
+together, because a server that answered is not unreachable. A server error after it says nothing about
+whether the refusal was lifted, so only a sync that succeeds clears it.
+
+**Beside the one badge, each account says where it stands.** The annunciator draws the worst condition
+across every account; the account list draws each account's own, at a glance: its condition where one
+applies, *offline* where the path is down, *syncing* while a job has its server in conversation, and
+otherwise when it last synced. It is told by words and a symbol, never by colour alone, and is read as
+one sentence by the platform's screen reader. It changes only when a condition does or when a sync ends,
+so it is pushed with the condition rather than polled, and costs no wakeup of its own.
+
+**Every account's standing explains itself on demand.** Beside the words, each account carries a
+coloured mark for one of five standings — healthy, syncing, warning, error, paused — that repeats the
+words and never replaces them. Its colour follows the words' own emphasis: an error for what stops the
+account until the user acts, a warning for every other fault and for the cap's pause, which the user is
+told to look at, paused only for a stop nothing is wrong with — the user's own pause, and offline. Opening
+it, by pointer or from the keyboard, says the cause in the user's terms, when the account last synced, and
+offers the one action in Sift that serves the table's last column for that condition: sign in again;
+resume; open the settings that hold the cap; show the queue for *attention*, where the queued item is
+listed and, for an account Sift is only watching, where its changes are released; and try again for
+storage, an unreachable server and a refused one — for the last two, once the fix the cause names has
+been made outside Sift, rather than waiting for the next poll. Where the remedy is nothing, or lies
+outside Sift and the condition cannot say which of its causes applied — recovering, degraded, a sync
+under way, offline — the action is to show the log; a healthy account offers a sync now. Offline,
+though not a condition, is explained the same way. *Attention* says which of its two causes applies,
+since a change the server would not take and triage held on a watched account ask different things of
+the user. A condition is never shown without its cause — *needs attention* alone is the generic badge
+this page rejects. The explanation is drawn only while it is open, so it adds nothing to the idle cost.
 
 **What this document does not own.** The conditions below are the account-scoped set. Failures that
 belong to the process rather than to any account — a subsystem that never started — are

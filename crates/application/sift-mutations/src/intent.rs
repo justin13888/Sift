@@ -109,6 +109,7 @@ impl Intent {
                 !matches!(caps.junk_reporting, JunkReporting::None)
             }
             Self::PermanentlyDelete => caps.permanent_delete,
+            Self::Archive => caps.offers_archive(),
             _ => true,
         }
     }
@@ -204,6 +205,11 @@ pub enum State {
     /// Retried past L-17 without success. Terminal until the user acts.
     Expired,
     /// Applied, compensated, or reconciled away. The row is removed.
+    ///
+    /// An intent the provider **applied** leaves the queue still overlaying its message, held
+    /// in [`Queue::confirming`](crate::queue::Queue::confirming) until a delta walked after it
+    /// has written the base (#329). Settled is still the right state for it: nothing will
+    /// issue it again, and nothing about it can still fail.
     Settled,
 }
 
@@ -290,14 +296,16 @@ impl Queued {
 mod tests {
     use super::*;
     use sift_provider::capability::{
-        ArchiveSemantics, DeltaMechanism, IdStability, JunkReporting, LocationCardinality,
-        Magnitude, PushMechanism, SnippetSource, TagSupport, ThreadOperations, TrashSemantics,
+        ArchiveSemantics, AuthenticationVerdict, DeltaMechanism, IdStability, JunkReporting,
+        LocationCardinality, Magnitude, PushMechanism, SnippetSource, TagSupport, ThreadOperations,
+        TrashSemantics,
     };
 
     fn caps(tag_support: TagSupport, junk: JunkReporting) -> Capabilities {
         Capabilities {
             location_cardinality: LocationCardinality::ExactlyOne,
             tag_support,
+            tag_hierarchy: sift_provider::capability::TagHierarchy::Flat,
             archive: ArchiveSemantics::MoveToSpecialUse,
             trash: TrashSemantics::MoveToTrash,
             permanent_delete: true,
@@ -306,10 +314,13 @@ mod tests {
             delta: DeltaMechanism::FullScan,
             push: PushMechanism::PollOnly,
             id_stability: IdStability::StablePerFolder,
-            server_search: true,
-            max_batch_size: Magnitude::Unknown,
+            server_search: sift_provider::capability::ServerSearch::ALL,
+            max_fetch_batch_size: Magnitude::Unknown,
+            max_mutation_batch_size: Magnitude::Unknown,
             request_budget: Magnitude::Unknown,
             snippet_source: SnippetSource::ClientDerived,
+            authentication_verdict: AuthenticationVerdict::WithEnvelope,
+            attachment_presence: sift_provider::capability::AttachmentPresence::WithBody,
             unrecognised: Vec::new(),
         }
     }
@@ -407,6 +418,11 @@ mod tests {
         assert!(!Intent::ReportJunk.permitted_by(&no_junk));
         assert!(!Intent::ReportNotJunk.permitted_by(&no_junk));
 
+        // #330: nowhere to archive to.
+        let mut no_archive = caps(TagSupport::ReadWrite, JunkReporting::NativeReport);
+        no_archive.archive = ArchiveSemantics::None;
+        assert!(!Intent::Archive.permitted_by(&no_archive));
+
         let full = caps(TagSupport::ReadWrite, JunkReporting::NativeReport);
         for i in all() {
             assert!(
@@ -450,7 +466,9 @@ mod tests {
     fn the_intent_set_is_exactly_the_action_registers_message_actions() {
         // D-98: "these are exactly FR-13's intent set; the action set MUST NOT contain a
         // mutation that is not an intent." Twelve here, because FR-13's nine count
-        // read/unread, flag/unflag and add/remove tag as one row each.
+        // read/unread, flag/unflag and add/remove tag as one row each — and twelve message
+        // actions in the register, one per intent, since `message.unflag` joined it (#314).
+        // The register's own `every_intent_has_an_action` checks the other direction.
         assert_eq!(all().len(), 12);
     }
 }

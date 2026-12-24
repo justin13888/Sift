@@ -51,6 +51,9 @@ enum ActionRegister {
             title: "Sift",
             items: [
                 Item("app.add-account", "Add Account…", "n", controlCommand),
+                // No key equivalent: the most destructive thing the interface offers is not
+                // one a stray chord should be able to reach, even behind its confirmation.
+                Item("app.remove-account", "Remove Account…"),
                 Item("app.open-settings", "Settings…", ",", command),
                 nil,
                 Item("app.pause-sync", "Pause Syncing", "p", controlCommand),
@@ -70,14 +73,17 @@ enum ActionRegister {
                 Item("message.move-to-folder", "Move to Folder…", "m", shiftCommand),
                 nil,
                 Item("message.flag", "Flag", "l", shiftCommand),
+                // Absent where nothing selected is flagged (#314), like every unavailable item.
+                Item("message.unflag", "Unflag", "l", optionShiftCommand),
                 Item("message.mark-read", "Mark as Read", "r", controlCommand),
                 Item("message.mark-unread", "Mark as Unread", "u", shiftCommand),
                 nil,
                 Item("message.add-tag", "Add Tag…", "t", controlCommand),
                 Item("message.remove-tag", "Remove Tag…", "t", controlShiftCommand),
                 nil,
-                Item("message.report-junk", "Move to Junk", "j", shiftCommand),
-                Item("message.report-not-junk", "Not Junk", "j", optionShiftCommand),
+                // Worded by what the selection's accounts declare: see `title(_:app:)`.
+                Item("message.report-junk", "Report Junk", "j", shiftCommand),
+                Item("message.report-not-junk", "Report Not Junk", "j", optionShiftCommand),
             ]),
         Menu(
             title: "Read",
@@ -113,6 +119,10 @@ enum ActionRegister {
                 Item("search.clear", "Clear Search"),
                 Item("search.narrow-to-account", "Search This Account"),
                 Item("search.narrow-to-folder", "Search This Folder"),
+                nil,
+                Item("search.save", "Save Search as Smart Folder\u{2026}", "s", optionCommand),
+                Item("search.edit-saved", "Edit Smart Folder\u{2026}"),
+                Item("search.remove-saved", "Remove Smart Folder\u{2026}"),
             ]),
         Menu(
             title: "Window",
@@ -149,6 +159,39 @@ enum ActionRegister {
         }
         return out
     }()
+
+    /// D-40's three values, narrowed once from the header's `Int32` constants.
+    static let nativeReport = SiftJunkReporting(SiftJunkReporting_NATIVE_REPORT)
+    static let folderMoveOnly = SiftJunkReporting(SiftJunkReporting_FOLDER_MOVE_ONLY)
+
+    /// The title to draw for an action now, over the current selection.
+    ///
+    /// The same as `titles` for every action but the junk pair, which D-40 words by what the
+    /// selection's accounts declare (#313): a native report trains the provider's classifier
+    /// and is called a report, and a folder move only is called the move it is. With neither,
+    /// the layer reports both actions absent and nothing is drawn.
+    static func title(_ id: String, app: OpaquePointer) -> String? {
+        switch id {
+        case "message.report-junk", "message.report-not-junk":
+            var junk = SiftJunkReporting(SiftJunkReporting_NONE)
+            guard sift_selection_junk_reporting(UnsafeMutablePointer(app), &junk) == Ok else {
+                return titles[id]
+            }
+            return junkTitle(id, junk) ?? titles[id]
+        default:
+            return titles[id]
+        }
+    }
+
+    /// The junk pair's words for one declared value, or `nil` where it offers neither.
+    static func junkTitle(_ id: String, _ junk: SiftJunkReporting) -> String? {
+        let report = id == "message.report-junk"
+        switch junk {
+        case ActionRegister.nativeReport: return report ? "Report Junk" : "Report Not Junk"
+        case ActionRegister.folderMoveOnly: return report ? "Move to Junk" : "Move to Inbox"
+        default: return nil
+        }
+    }
 
     /// Check this file against the register, at launch.
     ///

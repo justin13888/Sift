@@ -23,33 +23,110 @@ import CSift
 /// in it until the user says otherwise, and saying that up front is what makes the first sync
 /// against a real mailbox something a person can watch without anxiety.
 final class AddAccountWindow: NSWindowController {
-    private let app: OpaquePointer
-    private let onAdded: () -> Void
+    let app: OpaquePointer
+    /// Told when an account was added, with its label where it was a **sign-in** rather than
+    /// the recorded corpus — only a sign-in can be the same mailbox as an account it replaces,
+    /// or as one already configured (D-89).
+    private let onAdded: (_ signedIn: String?) -> Void
+    /// The label of the account this sign-in is meant to replace, where it began from FR-2's
+    /// re-authentication prompt. D-89 makes the new account a new one; this only names it
+    /// and says what happens to the old one afterwards.
+    private var replacing: String?
     /// Told when the flow ends, added or not, so the shell releases this controller — and so a
     /// callback arriving afterwards is not handed to a screen that is gone.
     private let onDismissed: () -> Void
-    private let status = NSTextField(labelWithString: "")
+    let status = NSTextField(labelWithString: "")
     /// A sheet has no chrome, so it needs a way out that a window of its own gets from the
     /// platform. Hidden in the window frame, where the close button already says this.
     private let dismissButton = NSButton(title: "Not Now", target: nil, action: nil)
     /// Ends the flow exactly once. `close()` re-enters through the window delegate.
-    private var finished = false
+    var finished = false
     /// What to call this mailbox.
     ///
     /// **A name the user chooses, because it is the handle.** Every account-taking call across
     /// the boundary names an account by this label, so a hardcoded one — this was `"Mail"` —
     /// makes a second account collide with the first and gives a person no way to tell two
     /// mailboxes apart in the sidebar they both appear in.
-    private let nameField = NSTextField(string: "")
+    let nameField = NSTextField(string: "")
 
-    /// The OAuth client this build was configured with, from the bundle.
+    /// One provider this build can add, as the core listed it.
     ///
-    /// Absent is a legitimate state and is stated rather than hidden: a build with no client
-    /// runs against the recorded corpus, which is how Sift is meant to be looked at before a
-    /// real mailbox is connected.
-    private static var clientID: String? {
-        let value = ApplicationShell.configuredClientID
-        return value.isEmpty ? nil : value
+    /// **The kind is opaque and the label is looked up, never reasoned about.** The core owns
+    /// which providers exist and which have a client; this screen renders `displayKey` through
+    /// a string table and hands `kind` back to begin the flow. No branch here depends on which
+    /// provider a choice is.
+    struct Choice {
+        let kind: String
+        let displayKey: String
+        /// FR-1's other flow: a server address, a user name and a password typed here, rather
+        /// than a browser sign-in. The core says which; this screen does not reason about it.
+        let takesPassword: Bool
+    }
+
+    /// Every provider the core offers — the browser sign-ins with a client configured, and
+    /// every kind added by password, which needs none.
+    ///
+    /// No browser sign-in is a legitimate state and is stated rather than hidden: a build with
+    /// no client runs against the recorded corpus, which is how Sift is meant to be looked at
+    /// before a real mailbox is connected.
+    private let choices: [Choice]
+
+    /// The kind the password form is open for, where it is.
+    var passwordChoice: Choice?
+    /// FR-1's server form, shown when a kind added by password is chosen.
+    let passwordForm = NSStackView()
+    let serverField = NSTextField(string: "")
+    let userField = NSTextField(string: "")
+    let passwordField = NSSecureTextField(string: "")
+    /// Adds the account, and — once the server has accepted it — closes the screen.
+    let addButton = NSButton(title: "Add Account", target: nil, action: nil)
+    /// Shown while the server is being asked (#248).
+    let progress = NSProgressIndicator()
+    /// The sign-in the layer is asking the server about, by the label it will be added under.
+    /// While it is set the form is locked, and the flow must cancel it before it ends.
+    var signingIn: String?
+    /// The label of the account the server accepted and the layer added. The flow has added
+    /// an account however it ends from here — Done, or the window's close button.
+    var added: String?
+    /// A browser sign-in the layer is completing on its worker (#271): the ticket its answer
+    /// arrives under, and the label it adds. The screen is locked while it is set, and never
+    /// waits for it — the token exchange and the mailbox lookup are the worker's.
+    private var completing: (ticket: UInt64, name: String)?
+    /// The provider buttons, locked with the name field while a sign-in completes.
+    private var connectButtons: [NSButton] = []
+    /// Shown while a browser sign-in completes (#271).
+    private let completingProgress = NSProgressIndicator()
+
+    /// Sift's prose for a provider's display key — D-56 and D-68 keep it out of the core.
+    ///
+    /// A key this table does not know is shown as itself rather than hidden: a provider a newer
+    /// core offers is still one a person can choose.
+    static func label(for displayKey: String) -> String {
+        switch displayKey {
+        case "provider.gmail": return "Google"
+        case "provider.graph": return "Microsoft"
+        case "provider.jmap": return "JMAP"
+        default: return displayKey
+        }
+    }
+
+    static func offered(app: OpaquePointer) -> [Choice] {
+        var rows = SiftRows_SiftProvider()
+        guard sift_providers(UnsafeMutablePointer(app), &rows) == Ok, let ptr = rows.ptr else {
+            return []
+        }
+        return (0..<rows.len).map { i in
+            Choice(
+                kind: SiftText.string(ptr[i].kind),
+                displayKey: SiftText.string(ptr[i].display_key),
+                takesPassword: ptr[i].takes_password != 0)
+        }
+    }
+
+    /// Whether an account of this recorded kind signs in with a password — what FR-2's prompt
+    /// asks for in place of a browser sign-in. Read from the core's list, never from the text.
+    static func takesPassword(kind: String, app: OpaquePointer) -> Bool {
+        offered(app: app).contains { $0.kind == kind && $0.takesPassword }
     }
 
     /// Held for the life of the flow, because the session is cancelled when it is released.
@@ -57,14 +134,17 @@ final class AddAccountWindow: NSWindowController {
 
     init(
         app: OpaquePointer,
-        onAdded: @escaping () -> Void,
+        replacing: String? = nil,
+        onAdded: @escaping (_ signedIn: String?) -> Void,
         onDismissed: @escaping () -> Void
     ) {
         self.app = app
+        self.replacing = replacing
         self.onAdded = onAdded
         self.onDismissed = onDismissed
+        self.choices = AddAccountWindow.offered(app: app)
         let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 620, height: 560),
+            contentRect: NSRect(x: 0, y: 0, width: 620, height: 720),
             styleMask: [.titled, .closable, .miniaturizable],
             backing: .buffered, defer: false)
         window.title = "Add an Account"
@@ -100,23 +180,67 @@ final class AddAccountWindow: NSWindowController {
         NSApp.activate(ignoringOtherApps: true)
     }
 
+    /// Point a flow already open at the account FR-2's prompt was about, when "Sign In Again…"
+    /// arrives while this screen is up rather than before it.
+    ///
+    /// The flow is raised rather than restarted (see `raise`), so the replace wording has to
+    /// reach the screen that is already there: otherwise the person is never told the sign-in
+    /// adds a new account. The latest prompt wins — one screen completes one sign-in, and the
+    /// account named is the one the person most recently chose to sign in to again.
+    ///
+    /// A sign-in already waiting on the browser keeps its status line, which is about that
+    /// sign-in; the name field is only rewritten where it still holds nothing the person typed.
+    func retarget(replacing label: String) {
+        guard !finished else { return }
+        let previous = replacing
+        replacing = label
+        let untouched = nameField.stringValue.isEmpty || nameField.stringValue == previous
+        if untouched { nameField.stringValue = label }
+        if session == nil, choices.contains(where: { !$0.takesPassword }) {
+            status.stringValue = AddAccountWindow.replacementPrompt(label)
+        }
+    }
+
+    /// D-89: signing in again is adding the mailbox again, and the person is told so before
+    /// they go to the browser rather than finding a second account afterwards.
+    private static func replacementPrompt(_ replacing: String) -> String {
+        """
+        Sift will open your browser to sign in. Signing in again adds this mailbox as a \
+        new account; once it has, Sift offers to remove \u{201C}\(replacing)\u{201D}, the \
+        one it can no longer reach.
+        """
+    }
+
     /// End the flow, in whichever frame it was presented in.
-    private func finish(added: Bool) {
+    private func finish(added: Bool, signedIn: String? = nil) {
         guard !finished else { return }
         finished = true
         // The session is cancelled when it is released, and a flow that has ended holds none.
         session = nil
+        // A sign-in still being asked about is abandoned with the screen: after this returns
+        // the layer neither answers it nor adds its account, so the context this screen handed
+        // it is never used again.
+        if signingIn != nil {
+            signingIn = nil
+            sift_cancel_sign_in(UnsafeMutablePointer(app))
+        }
         if let window, let host = window.sheetParent {
             host.endSheet(window)
             window.orderOut(nil)
         } else {
             close()
         }
-        if added { onAdded() }
+        if added { onAdded(signedIn) }
         onDismissed()
     }
 
-    @objc private func dismissWithoutAdding() { finish(added: false) }
+    @objc func dismissWithoutAdding() {
+        if let added {
+            finish(added: true, signedIn: added)
+        } else {
+            finish(added: false)
+        }
+    }
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { nil }
@@ -159,6 +283,9 @@ final class AddAccountWindow: NSWindowController {
         disclosure.preferredMaxLayoutWidth = 560
 
         nameField.placeholderString = "Work, Personal, …"
+        // The name the person already gave this mailbox. If it is still taken when the sign-in
+        // completes — it is, until the old account is removed — `chosenName` numbers it.
+        if let replacing { nameField.stringValue = replacing }
         nameField.widthAnchor.constraint(equalToConstant: 220).isActive = true
         let nameLabel = NSTextField(labelWithString: "Call this account")
         nameLabel.font = .preferredFont(forTextStyle: .body)
@@ -171,10 +298,23 @@ final class AddAccountWindow: NSWindowController {
         status.lineBreakMode = .byWordWrapping
         status.preferredMaxLayoutWidth = 560
 
-        let connect = NSButton(
-            title: "Connect a Google Account…", target: self, action: #selector(connect))
-        connect.bezelStyle = .rounded
-        connect.keyEquivalent = "\r"
+        // FR-1's provider choice: one button per provider the core offers, in its order. The
+        // tag is the choice's index, so the action needs no knowledge of which one it is.
+        let connects: [NSButton] = choices.enumerated().map { index, choice in
+            let name = AddAccountWindow.label(for: choice.displayKey)
+            let button = NSButton(
+                title: choice.takesPassword
+                    ? "Connect a \(name) Server…" : "Connect a \(name) Account…",
+                target: self, action: #selector(connect(_:)))
+            button.bezelStyle = .rounded
+            button.tag = index
+            return button
+        }
+        connectButtons = connects
+        let hasBrowserSignIn = choices.contains { !$0.takesPassword }
+        buildPasswordForm()
+        // Return starts the first, as it did when there was one; a second is a click away.
+        connects.first?.keyEquivalent = "\r"
 
         let fixtures = NSButton(
             title: "Look Around First", target: self, action: #selector(useFixtures))
@@ -185,23 +325,40 @@ final class AddAccountWindow: NSWindowController {
         dismissButton.action = #selector(dismissWithoutAdding)
         dismissButton.isHidden = true
 
-        if AddAccountWindow.clientID == nil {
-            connect.isEnabled = false
+        if choices.isEmpty {
             status.stringValue = """
-                This build has no OAuth client configured, so it cannot connect to a real \
-                account. "Look Around First" opens Sift with a recorded mailbox — no network, \
-                no credentials, and nobody's mail in it.
+                This build cannot connect to a real account. "Look Around First" opens Sift \
+                with a recorded mailbox — no network, no credentials, and nobody's mail in it.
                 """
+        } else if !hasBrowserSignIn {
+            status.stringValue = """
+                This build has no OAuth client configured, so it cannot sign in through a \
+                browser. You can connect a server by its address and a password, or "Look \
+                Around First" opens Sift with a recorded mailbox.
+                """
+        } else if let replacing {
+            status.stringValue = AddAccountWindow.replacementPrompt(replacing)
         } else {
             status.stringValue =
                 "Sift will open your browser to sign in. The reply comes back to Sift directly."
         }
 
-        let buttons = NSStackView(views: [dismissButton, fixtures, connect])
+        completingProgress.style = .spinning
+        completingProgress.controlSize = .small
+        completingProgress.isDisplayedWhenStopped = false
+        completingProgress.setAccessibilityLabel("Finishing the sign-in")
+
+        // The providers on a row of their own, so a third does not push the window wider.
+        let providers = NSStackView(views: connects + [completingProgress])
+        providers.orientation = .horizontal
+        providers.spacing = 12
+
+        let buttons = NSStackView(views: [dismissButton, fixtures])
         buttons.orientation = .horizontal
         buttons.spacing = 12
 
-        let stack = NSStackView(views: [heading, body, disclosure, naming, status, buttons])
+        let stack = NSStackView(
+            views: [heading, body, disclosure, naming, status, providers, passwordForm, buttons])
         stack.orientation = .vertical
         stack.alignment = .leading
         stack.spacing = 18
@@ -219,22 +376,38 @@ final class AddAccountWindow: NSWindowController {
         return container
     }
 
-    @objc private func connect() {
-        guard AddAccountWindow.clientID != nil else { return }
+    @objc private func connect(_ sender: NSButton) {
+        guard choices.indices.contains(sender.tag) else { return }
+        // A second click while a browser is open would begin a second flow, and the first
+        // one's verifier would be discarded under it.
+        guard session == nil else { return }
+        // Nor while a server is being asked, or once it has said yes: the screen is about that
+        // sign-in until it ends.
+        guard signingIn == nil, added == nil, completing == nil else { return }
+        let choice = choices[sender.tag]
+        if choice.takesPassword {
+            showPasswordForm(for: choice)
+            return
+        }
 
-        // The scheme the callback will arrive on, derived by the layer from the configured
-        // client. Not derived here: D-17 exists to stop the two shells growing two answers to
-        // which scheme a provider accepts, and this one is not the obvious answer — the client
-        // identifier reversed, for the only client type compatible with NFR-24.
+        // The scheme the callback will arrive on, derived by the layer from the client
+        // configured for this kind. Not derived here: D-17 exists to stop the two shells
+        // growing two answers to which scheme a provider accepts, and it is not the same
+        // answer for every provider.
         var schemeOut = SiftStr()
-        guard sift_callback_scheme(UnsafeMutablePointer(app), &schemeOut) == Ok else {
+        let asked = SiftText.withBytes(choice.kind) { ptr, len in
+            sift_callback_scheme(UnsafeMutablePointer(app), ptr, len, &schemeOut) == Ok
+        }
+        guard asked else {
             status.stringValue = "Sift could not work out where this sign-in would come back to."
             return
         }
         let scheme = SiftText.string(schemeOut)
 
         var url = SiftStr()
-        let began = sift_begin_authorization(UnsafeMutablePointer(app), &url) == Ok
+        let began = SiftText.withBytes(choice.kind) { ptr, len in
+            sift_begin_authorization(UnsafeMutablePointer(app), ptr, len, &url) == Ok
+        }
         guard began, let address = URL(string: SiftText.string(url)) else {
             // D-36 and D-71: the layer refuses to begin where the bundle does not claim the
             // scheme this client requires, and it refuses *here*, before the user goes
@@ -307,6 +480,55 @@ final class AddAccountWindow: NSWindowController {
         }
     }
 
+    /// The host a person typed, for a sentence — the address without its scheme or slash.
+    static func host(of server: String) -> String {
+        var host = server
+        for prefix in ["https://", "http://"] where host.lowercased().hasPrefix(prefix) {
+            host = String(host.dropFirst(prefix.count))
+        }
+        while host.hasSuffix("/") { host.removeLast() }
+        return host.isEmpty ? "the server" : host
+    }
+
+    /// Sift's words for a sign-in the server did not accept — D-56 keeps them here, out of the
+    /// core, which says only which of its closed set of outcomes it was.
+    static func signInFailure(_ outcome: UInt32, host: String, kind: String) -> String {
+        switch outcome {
+        case UInt32(SIFT_SIGN_IN_NAME_UNRESOLVED):
+            return """
+                Sift could not find \(host). Check the address, or connect to the VPN or network \
+                that reaches it.
+                """
+        case UInt32(SIFT_SIGN_IN_UNREACHABLE):
+            return """
+                Sift found \(host) but could not connect to it. The server may be down, or only \
+                reachable from another network.
+                """
+        case UInt32(SIFT_SIGN_IN_CERTIFICATE_UNTRUSTED):
+            return """
+                The certificate \(host) presented is not trusted by this Mac, so Sift did not \
+                send your password. If the server uses its own certificate, trust it in \
+                Keychain Access first.
+                """
+        case UInt32(SIFT_SIGN_IN_NOT_A_SERVER):
+            return """
+                \(host) answered, but not as a \(kind) server. Check the address \u{2014} it is \
+                the server's own address, not a web page.
+                """
+        case UInt32(SIFT_SIGN_IN_PASSWORD_REFUSED):
+            return "\(host) refused that user name and password. Check them and try again."
+        case UInt32(SIFT_SIGN_IN_SERVER_TROUBLE):
+            return "\(host) is having trouble of its own right now. Try again in a few minutes."
+        case UInt32(SIFT_SIGN_IN_NOT_STORED):
+            return """
+                \(host) accepted the sign-in, but Sift could not save the account. Try again, \
+                or choose another name for it.
+                """
+        default:
+            return "Sift could not connect to \(host). Check the address and try again."
+        }
+    }
+
     /// The callback, from the authentication session or from the registered URI scheme.
     ///
     /// **Not a socket.** NFR-24 admits none for any purpose. The session above is the route a
@@ -314,34 +536,83 @@ final class AddAccountWindow: NSWindowController {
     /// bundle still registers the scheme under D-109 and a callback arriving that way should be
     /// answered rather than dropped.
     func callbackArrived(_ url: String) {
-        var id = SiftId.zero
+        // One completion at a time: a second callback while the first is being redeemed is for
+        // the same flow, whose verifier the first already spent.
+        guard completing == nil, added == nil, !finished else { return }
         let name = chosenName()
-        let ok = SiftText.withBytes(url) { urlPtr, urlLen in
+        // **Asked, not made** (#271). The code is redeemed at the provider's token endpoint and
+        // the mailbox's address asked for on the layer's worker; the answer arrives through the
+        // callback on a later turn of the loop. This screen is retained for the request and
+        // released by the one answer the layer guarantees it.
+        let context = Unmanaged.passRetained(self).toOpaque()
+        var ticket: UInt64 = 0
+        let status = SiftText.withBytes(url) { urlPtr, urlLen in
             SiftText.withBytes(name) { namePtr, nameLen in
-                sift_complete_authorization(
-                    UnsafeMutablePointer(app), urlPtr, urlLen, namePtr, nameLen, &id) == Ok
+                sift_request_authorization(
+                    UnsafeMutablePointer(app), urlPtr, urlLen, namePtr, nameLen,
+                    { context, ticket, status, account in
+                        guard let context else { return }
+                        let me = Unmanaged<AddAccountWindow>.fromOpaque(context)
+                            .takeRetainedValue()
+                        // **Receive, record, return** — D-48.
+                        me.authorizationAnswered(ticket: ticket, status: status, account: account)
+                    },
+                    context, &ticket)
             }
         }
-        guard ok else {
-            // A callback whose state matches no flow in progress is discarded without comment
-            // at the layer — any local process can invoke a registered scheme, so a message
-            // here would tell an attacker their guess was received.
-            status.stringValue = "That sign-in did not complete. You can try again."
+        guard status == Ok else {
+            Unmanaged<AddAccountWindow>.fromOpaque(context).release()
+            self.status.stringValue = "That sign-in did not complete. You can try again."
             return
         }
-        // **The first sync happens here, or the account a person just signed in to shows them
-        // an empty list.** Nothing else asks: there is no periodic scheduler across this
-        // boundary yet, so an account that is never synced from a gesture is never synced.
+        completing = (ticket, name)
+        setCompleting(true)
+        self.status.stringValue = "Finishing the sign-in\u{2026}"
+    }
+
+    /// Lock the screen while a sign-in completes, and unlock it when it is answered.
+    private func setCompleting(_ busy: Bool) {
+        for button in connectButtons { button.isEnabled = !busy }
+        nameField.isEnabled = !busy
+        if busy {
+            completingProgress.startAnimation(nil)
+        } else {
+            completingProgress.stopAnimation(nil)
+        }
+    }
+
+    /// The answer to `callbackArrived`, on the main loop.
+    private func authorizationAnswered(ticket: UInt64, status: SiftStatus, account: SiftId) {
+        guard let pending = completing, pending.ticket == ticket else { return }
+        completing = nil
+        setCompleting(false)
+        guard status == Ok else {
+            // A callback whose state matches no flow in progress is answered as failed and
+            // nothing else at the layer — any local process can invoke a registered scheme, so a
+            // message here would tell an attacker their guess was received.
+            guard !finished else { return }
+            self.status.stringValue = "That sign-in did not complete. You can try again."
+            NSAccessibility.post(
+                element: self.status, notification: .announcementRequested,
+                userInfo: [.announcement: self.status.stringValue,
+                           .priority: NSAccessibilityPriorityLevel.high.rawValue])
+            return
+        }
+        // **The first sync is asked for here**, so the account a person just signed in to
+        // fills now rather than at the wheel's next aligned fire, up to a minute away.
         //
-        // It blocks this thread, which is stated rather than hidden. The walk belongs on a
-        // worker under D-19 and moving it there changes nothing a shell can see, because every
-        // delivery already arrives through D-48's hop rather than out of this call.
-        status.stringValue = "Signed in. Fetching your mail…"
-        status.displayIfNeeded()
-        _ = SiftText.withBytes(name) { ptr, len in
+        // It returns at once: the walk runs on the layer's worker (D-19, #49), and what it
+        // finds arrives through D-48's hop like every other delivery. Asked even where the
+        // screen was closed meanwhile: the account was added either way.
+        _ = SiftText.withBytes(pending.name) { ptr, len in
             sift_sync_account(UnsafeMutablePointer(app), ptr, len)
         }
-        finish(added: true)
+        if finished {
+            onAdded(pending.name)
+            return
+        }
+        self.status.stringValue = "Signed in. Fetching your mail\u{2026}"
+        finish(added: true, signedIn: pending.name)
     }
 
     /// The label to add the account under.
@@ -349,9 +620,19 @@ final class AddAccountWindow: NSWindowController {
     /// Empty is a name too, and it is the one that would make the account unnameable — so it
     /// is defaulted rather than refused. A person who typed nothing gets something they can
     /// rename later, not a dialog telling them what they did wrong.
-    private func chosenName() -> String {
+    ///
+    /// **Never one already in use.** The layer refuses a second account under a label, and it
+    /// refuses *after* the provider has issued a grant — so a second "Mail", or a re-sign-in
+    /// under the name of the account it replaces, used to consume the consent and add nothing.
+    /// A taken name is numbered instead: two mailboxes a person can tell apart in the sidebar.
+    func chosenName() -> String {
         let typed = nameField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
-        return typed.isEmpty ? "Mail" : typed
+        let wanted = typed.isEmpty ? "Mail" : typed
+        let taken = Set(Account.all(app: app).map(\.name))
+        guard taken.contains(wanted) else { return wanted }
+        var n = 2
+        while taken.contains("\(wanted) \(n)") { n += 1 }
+        return "\(wanted) \(n)"
     }
 
     @objc private func useFixtures() {
@@ -390,6 +671,10 @@ extension AddAccountWindow: NSWindowDelegate {
     /// The close button, in the window frame. Without this the controller would be held after
     /// its screen had gone, and the next `Add Account` would raise a window nobody can see.
     func windowWillClose(_ notification: Notification) {
-        finish(added: false)
+        if let added {
+            finish(added: true, signedIn: added)
+        } else {
+            finish(added: false)
+        }
     }
 }

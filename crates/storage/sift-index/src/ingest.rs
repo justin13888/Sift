@@ -41,6 +41,20 @@ fn needs_trigrams(c: char) -> bool {
     )
 }
 
+/// Which reading of text [`tokenize_spanned`] gives — D-80's reindex, made detectable.
+///
+/// The engine stores the tokens a document produced when it was **written**, and reads every
+/// query with the build that is **running**. A change to how text is read — the segmentation,
+/// the trigram scripts, [`fold`], or the normalization form — therefore leaves every existing
+/// entry matched one way and every query read another: matches that should exist and do not,
+/// with no error anywhere. The store records this number beside its index and rebuilds the
+/// index from its own stored text when the two differ (D-80, D-81).
+///
+/// **Bumped with any change to what [`tokenize_spanned`] returns**, including a change that
+/// arrives through [`normalize::for_index`]. A test pins the tokenizer's output for a fixed
+/// sample to this number, so such a change fails until it is bumped.
+pub const TOKENIZER_VERSION: u32 = 1;
+
 /// Tokenize text for the index.
 ///
 /// Three properties D-81 fixes, each with a consequence:
@@ -53,42 +67,57 @@ fn needs_trigrams(c: char) -> bool {
 ///   displayed text were different strings that happened to look alike.
 #[must_use]
 pub fn tokenize(text: &str) -> Vec<Token> {
-    let normalized = normalize::for_index(text);
-    let mut tokens = Vec::new();
-    let mut word = String::new();
+    tokenize_spanned(text).into_iter().map(|(t, _)| t).collect()
+}
 
-    let flush = |word: &mut String, tokens: &mut Vec<Token>| {
-        if !word.is_empty() {
-            tokens.push(Token {
-                text: fold(word),
-                trigram: false,
-            });
-            word.clear();
+/// [`tokenize`], with the byte range each token was read from.
+///
+/// This is the one tokenizer the store's full-text table runs, over documents and queries
+/// alike — so what is indexed and what is asked for cannot be two different readings of the
+/// same text. The ranges are into the **normalized** form of `text`; they are exact where
+/// `text` is already in that form, which is how ingest writes it.
+#[must_use]
+pub fn tokenize_spanned(text: &str) -> Vec<(Token, core::ops::Range<usize>)> {
+    let normalized = normalize::for_index(text);
+    let mut out = Vec::new();
+    // Where the word being read began, and the run of unsegmentable characters with the byte
+    // offset of each.
+    let mut word: Option<usize> = None;
+    let mut run: Vec<(usize, char)> = Vec::new();
+
+    let flush_word = |start: Option<usize>, end: usize, out: &mut Vec<_>| {
+        if let Some(start) = start {
+            out.push((
+                Token {
+                    text: fold(&normalized[start..end]),
+                    trigram: false,
+                },
+                start..end,
+            ));
         }
     };
 
-    let mut unsegmentable = String::new();
-    for c in normalized.chars() {
+    for (i, c) in normalized.char_indices() {
         if needs_trigrams(c) {
-            flush(&mut word, &mut tokens);
-            unsegmentable.push(c);
+            flush_word(word.take(), i, &mut out);
+            run.push((i, c));
             continue;
         }
-        if !unsegmentable.is_empty() {
-            tokens.extend(trigrams(&unsegmentable));
-            unsegmentable.clear();
+        if !run.is_empty() {
+            trigrams(&run, i, &mut out);
+            run.clear();
         }
         if c.is_alphanumeric() || c == '\'' || c == '_' {
-            word.push(c);
+            word.get_or_insert(i);
         } else {
-            flush(&mut word, &mut tokens);
+            flush_word(word.take(), i, &mut out);
         }
     }
-    flush(&mut word, &mut tokens);
-    if !unsegmentable.is_empty() {
-        tokens.extend(trigrams(&unsegmentable));
+    flush_word(word.take(), normalized.len(), &mut out);
+    if !run.is_empty() {
+        trigrams(&run, normalized.len(), &mut out);
     }
-    tokens
+    out
 }
 
 /// Overlapping three-character windows, scoped to the text that needs them.
@@ -96,21 +125,32 @@ pub fn tokenize(text: &str) -> Vec<Token> {
 /// D-81 scopes the trigram index to the scripts that need it rather than applying it
 /// everywhere, because trigramming Latin text would multiply the index size for no gain —
 /// and NFR-52's budget has to absorb whatever this produces.
-fn trigrams(text: &str) -> Vec<Token> {
-    let chars: Vec<char> = text.chars().collect();
-    if chars.len() < 3 {
-        return vec![Token {
-            text: text.to_owned(),
-            trigram: true,
-        }];
+///
+/// `run` is each character with its byte offset, and `end` is where the run stops.
+fn trigrams(run: &[(usize, char)], end: usize, out: &mut Vec<(Token, core::ops::Range<usize>)>) {
+    let Some(&(first, _)) = run.first() else {
+        return;
+    };
+    if run.len() < 3 {
+        out.push((
+            Token {
+                text: run.iter().map(|(_, c)| c).collect(),
+                trigram: true,
+            },
+            first..end,
+        ));
+        return;
     }
-    chars
-        .windows(3)
-        .map(|w| Token {
-            text: w.iter().collect(),
-            trigram: true,
-        })
-        .collect()
+    for (k, window) in run.windows(3).enumerate() {
+        let stop = run.get(k + 3).map_or(end, |(offset, _)| *offset);
+        out.push((
+            Token {
+                text: window.iter().map(|(_, c)| c).collect(),
+                trigram: true,
+            },
+            window[0].0..stop,
+        ));
+    }
 }
 
 /// Fold diacritics and case.
@@ -262,6 +302,73 @@ mod tests {
         assert!(d.has_body());
         d.add_body("the quarterly figures");
         assert!(d.has_body());
+    }
+
+    #[test]
+    fn every_span_names_the_text_its_token_was_read_from() {
+        // The store's table reports these to the engine, so a span that ran past the text or
+        // split a character would be a fault inside the database rather than a wrong answer.
+        let text = "Déjà vu — 日本語のテキスト, don't";
+        let normalized = normalize::for_index(text);
+        let spanned = tokenize_spanned(text);
+        assert_eq!(
+            spanned.iter().map(|(t, _)| t.clone()).collect::<Vec<_>>(),
+            tokenize(text)
+        );
+        for (token, span) in &spanned {
+            let source = &normalized[span.clone()];
+            if token.trigram {
+                assert!(source.starts_with(&token.text), "{token:?} from {source:?}");
+            } else {
+                assert_eq!(fold(source), token.text);
+            }
+        }
+    }
+
+    /// Text reaching every path the tokenizer has: segmentation, apostrophes and underscores,
+    /// digits, folding in both normalization forms, case, a compatibility form, punctuation,
+    /// and each script the trigram index covers, in runs short and long.
+    const PINNED_SAMPLE: &str = "Déjà vu — CAFÉ cafe\u{0301}, don't stop_here 42 ＦＵＬＬ \
+                                 日本語のテキスト 日本 한국어입니다 ภาษาไทย ភាសា ພາສາ naïve!";
+
+    /// The fingerprint of [`tokenize_spanned`]'s output for [`PINNED_SAMPLE`], per
+    /// [`TOKENIZER_VERSION`]. A version is never re-pinned: a new reading is a new row.
+    const PINNED: &[(u32, u64)] = &[(1, 0x6b09_0289_82ca_b661)];
+
+    /// FNV-1a over every token's text, its kind, and its span — stable across builds and
+    /// platforms, which a standard-library hasher does not promise.
+    fn fingerprint(tokens: &[(Token, core::ops::Range<usize>)]) -> u64 {
+        let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+        let mut feed = |bytes: &[u8]| {
+            for byte in bytes {
+                hash ^= u64::from(*byte);
+                hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+            }
+        };
+        for (token, span) in tokens {
+            feed(token.text.as_bytes());
+            feed(&[0xff, u8::from(token.trigram)]);
+            feed(&(span.start as u64).to_le_bytes());
+            feed(&(span.end as u64).to_le_bytes());
+        }
+        hash
+    }
+
+    #[test]
+    fn a_change_to_the_reading_of_text_bumps_the_tokenizer_version() {
+        // D-80: a stored index read by a different tokenizer degrades silently. The version
+        // is what lets the store notice and rebuild, so it must move whenever the output does.
+        let actual = fingerprint(&tokenize_spanned(PINNED_SAMPLE));
+        let pinned = PINNED
+            .iter()
+            .find_map(|&(version, print)| (version == TOKENIZER_VERSION).then_some(print));
+        assert_eq!(
+            pinned,
+            Some(actual),
+            "the tokenizer's output changed: bump TOKENIZER_VERSION and pin \
+             ({}, {actual:#x}) as a new row",
+            TOKENIZER_VERSION + u32::from(pinned.is_some()),
+        );
     }
 
     #[test]

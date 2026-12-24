@@ -7,7 +7,8 @@
 # runners, natively per architecture, which is a scaffold and not the dedicated machines
 # D-63 costs. Continuous gates — the NFR-45 soak above all — run indefinitely on the
 # reference rig, report a series rather than a verdict, and block a phase; they wait on
-# that hardware.
+# that hardware, except NFR-5's full-size benchmark, which continuous.yml runs on a hosted
+# scaffold meanwhile.
 #
 # The "macos intel" leg below cross-builds on an Apple-silicon runner, so its tests run
 # translated. That is enough to catch a target that does not compile or link; the native
@@ -21,9 +22,9 @@
 #
 # Every step below runs a `mise run <task>` defined in mise.toml. That is deliberate: a gate's
 # flags are written once, and what a contributor runs locally is the same command a runner
-# runs rather than a transcription of it. mise also owns the toolchain here (the pinned rust
-# in mise.toml, matching rust-toolchain.toml), which is why no job installs one itself —
-# except `toolchain-floor`, whose whole purpose is to use a different one.
+# runs rather than a transcription of it. mise also installs the toolchain here (`rust =
+# "stable"` in mise.toml, the channel rust-toolchain.toml names), which is why no job installs
+# one itself — except `toolchain-floor`, whose whole purpose is to use a different one.
 
 name: per-change
 
@@ -45,7 +46,7 @@ jobs:
   # code-review rules. These run first and are cheap: a wrong crate edge should not wait
   # behind a compile.
   #
-  # Kept as five steps rather than the one `mise run gates` a contributor would use locally,
+  # Kept as six steps rather than the one `mise run gates` a contributor would use locally,
   # because `cargo xtask all` short-circuits on the first failure and a named step is how a
   # reviewer sees which gate failed without opening the log.
   architecture:
@@ -65,6 +66,8 @@ jobs:
         run: mise run header
       - name: Traceability — every requirement is named in the source
         run: mise run trace
+      - name: "#297 — no tracked source file over 800 lines"
+        run: mise run lines
 
   # Gates 1 and 2 of the dependency policy. Each fails the build rather than warning.
   #
@@ -145,3 +148,16 @@ jobs:
       - uses: actions/checkout@v4
       - uses: jdx/mise-action@v2
       - run: mise run check-floor
+
+  # NFR-5's benchmark at a hundredth of the scale corpus (#296): small enough to run on every
+  # change, large enough that a search path gone quadratic, or an index nobody reads, fails it
+  # here rather than in the continuous tier's full-size run (continuous.yml). The figure is this
+  # runner's, which the run prints first; the bound is NFR-5's own, unadjusted.
+  search-latency:
+    name: NFR-5 search latency (smoke)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: jdx/mise-action@v2
+      - uses: Swatinem/rust-cache@v2
+      - run: mise run bench-search -- --divide 100

@@ -20,9 +20,15 @@ sift-registry.workspace = true
 # The transport an authorization's token exchange runs over. One host, one request.
 sift-http.workspace = true
 sift-store.workspace = true
+# NFR-14 and D-102's eviction order — retired first, then least recently opened, sparing what
+# is open or queued — decided once in the storage layer, and applied to the body cache here.
+sift-blobs.workspace = true
 # FR-20's operator grammar. The parser is the index's; executing it is the application's.
 sift-index.workspace = true
 sift-sync.workspace = true
+# D-58's policy tiers. FR-21 puts server-side search under them, so the layer that decides
+# whether to send one has to know which tier it is in.
+sift-net.workspace = true
 # D-25's single timing wheel. The crate existed, was tested, and was reached by nothing: no
 # edge to it from here meant every periodic obligation in the specification — the aligned
 # poll, the queue flush, the backoff retry — had no caller, and mail arrived only when a
@@ -35,6 +41,7 @@ sift-governor.workspace = true
 # The shed targets the governor names. One enum, so a tier and a cache cannot disagree
 # about which subsystem is which.
 sift-subsystem.workspace = true
+sift-observe.workspace = true
 sift-mutations.workspace = true
 sift-credentials.workspace = true
 # The container's registry is sealed like any other database, under a key derived from the
@@ -51,7 +58,7 @@ sift-broker.workspace = true
 sift-block.workspace = true
 # D-21's engine, reached the same way the store reaches it. The application writes through
 # the store's own transactions rather than around them.
-rusqlite = { version = "0.37", features = ["bundled"] }
+rusqlite = { version = "0.41", features = ["bundled"] }
 
 [dev-dependencies]
 sift-mutations.workspace = true

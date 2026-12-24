@@ -19,8 +19,9 @@
 use core::fmt;
 
 use crate::adapter::{
-    Adapter, Cursor, Delta, Envelope, Failure, MutationOutcome, PartDescriptor, RemoteFolder,
-    RemoteFolderId, RemoteMessageId, WireMutation,
+    Adapter, AuthenticationReport, Cursor, Delta, Envelope, Failure, MutationOutcome,
+    PartDescriptor, Reason, RemoteFolder, RemoteFolderId, RemoteMessageId, SearchTerm,
+    WireMutation,
 };
 use crate::capability::Capabilities;
 
@@ -35,6 +36,9 @@ use crate::capability::Capabilities;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProviderError {
     pub failure: Failure,
+    /// The kind, by name, for NFR-55's log — made where the concrete error still existed,
+    /// as `failure` is.
+    pub reason: Reason,
     pub detail: String,
 }
 
@@ -52,8 +56,17 @@ impl core::error::Error for ProviderError {}
 ///
 /// Deliberately **not** `classify`: there is nothing left to classify, because every method
 /// already returns a [`ProviderError`] that carries its own classification.
-pub trait ErasedAdapter {
+///
+/// **`Send`, because a sync runs on D-19's worker** while the adapter is owned by an account
+/// the shell's loop also reaches — one at a time, under the session's lock. An adapter that
+/// could not cross a thread would make that unsound, and the boundary's `unsafe impl` would
+/// hide it; requiring it here makes a non-`Send` adapter a build failure instead.
+pub trait ErasedAdapter: Send {
     fn capabilities(&self) -> &Capabilities;
+    /// [`Adapter::capabilities_refined`]. Not fallible, so not erased.
+    fn capabilities_refined(&self) -> bool {
+        true
+    }
     fn enumerate_folders(&self) -> Result<Vec<RemoteFolder>, ProviderError>;
     fn delta(
         &self,
@@ -63,11 +76,25 @@ pub trait ErasedAdapter {
     fn fetch_envelopes(&self, ids: &[RemoteMessageId]) -> Result<Vec<Envelope>, ProviderError>;
     fn structure(&self, id: &RemoteMessageId) -> Result<Vec<PartDescriptor>, ProviderError>;
     fn fetch_part(&self, id: &RemoteMessageId, part: &str) -> Result<Vec<u8>, ProviderError>;
+    /// D-126's one whole-message fetch, for FR-9's raw view only.
+    fn fetch_source(&self, id: &RemoteMessageId) -> Result<Option<Vec<u8>>, ProviderError>;
+    /// FR-28's per-message verdict, where the envelope fetch does not carry it.
+    fn authentication(&self, id: &RemoteMessageId) -> Result<AuthenticationReport, ProviderError>;
     fn apply(&self, batch: &[WireMutation]) -> Result<Vec<MutationOutcome>, ProviderError>;
+    /// One blocking hold of the change stream, as [`Adapter::watch`] says — on an adapter lent
+    /// to nothing else.
     fn watch(&self, folders: &[RemoteFolderId]) -> Result<(), ProviderError>;
+    fn search(
+        &self,
+        terms: &[SearchTerm],
+        limit: usize,
+    ) -> Result<Vec<RemoteMessageId>, ProviderError>;
 
     /// NFR-23's one path by which a secret reaches an adapter. Not fallible, so not erased.
     fn present_credential(&self, secret: &str);
+
+    /// D-89's corroborating address, read once at sign-in.
+    fn mailbox_address(&self) -> Result<Option<String>, ProviderError>;
 
     /// FR-36's bytes on the wire. Not fallible, so not erased.
     fn wire_bytes(&self) -> (u64, u64);
@@ -76,14 +103,19 @@ pub trait ErasedAdapter {
 /// Every adapter is an erased adapter, and the erasure is where `classify` is applied.
 impl<A> ErasedAdapter for A
 where
-    A: Adapter,
+    A: Adapter + Send,
     A::Error: fmt::Display,
 {
     fn capabilities(&self) -> &Capabilities {
         Adapter::capabilities(self)
     }
 
+    fn capabilities_refined(&self) -> bool {
+        Adapter::capabilities_refined(self)
+    }
+
     fn enumerate_folders(&self) -> Result<Vec<RemoteFolder>, ProviderError> {
+        round_trip();
         Adapter::enumerate_folders(self).map_err(|e| self.erase(&e))
     }
 
@@ -92,36 +124,74 @@ where
         folder: &RemoteFolderId,
         cursor: Option<&Cursor>,
     ) -> Result<Delta, ProviderError> {
+        round_trip();
         Adapter::delta(self, folder, cursor).map_err(|e| self.erase(&e))
     }
 
     fn fetch_envelopes(&self, ids: &[RemoteMessageId]) -> Result<Vec<Envelope>, ProviderError> {
+        round_trip();
         Adapter::fetch_envelopes(self, ids).map_err(|e| self.erase(&e))
     }
 
     fn structure(&self, id: &RemoteMessageId) -> Result<Vec<PartDescriptor>, ProviderError> {
+        round_trip();
         Adapter::structure(self, id).map_err(|e| self.erase(&e))
     }
 
     fn fetch_part(&self, id: &RemoteMessageId, part: &str) -> Result<Vec<u8>, ProviderError> {
+        round_trip();
         Adapter::fetch_part(self, id, part).map_err(|e| self.erase(&e))
     }
 
+    fn fetch_source(&self, id: &RemoteMessageId) -> Result<Option<Vec<u8>>, ProviderError> {
+        round_trip();
+        Adapter::fetch_source(self, id).map_err(|e| self.erase(&e))
+    }
+
+    fn authentication(&self, id: &RemoteMessageId) -> Result<AuthenticationReport, ProviderError> {
+        round_trip();
+        Adapter::authentication(self, id).map_err(|e| self.erase(&e))
+    }
+
     fn apply(&self, batch: &[WireMutation]) -> Result<Vec<MutationOutcome>, ProviderError> {
+        round_trip();
         Adapter::apply(self, batch).map_err(|e| self.erase(&e))
     }
 
     fn watch(&self, folders: &[RemoteFolderId]) -> Result<(), ProviderError> {
+        round_trip();
         Adapter::watch(self, folders).map_err(|e| self.erase(&e))
+    }
+
+    fn search(
+        &self,
+        terms: &[SearchTerm],
+        limit: usize,
+    ) -> Result<Vec<RemoteMessageId>, ProviderError> {
+        round_trip();
+        Adapter::search(self, terms, limit).map_err(|e| self.erase(&e))
     }
 
     fn present_credential(&self, secret: &str) {
         Adapter::present_credential(self, secret);
     }
 
+    fn mailbox_address(&self) -> Result<Option<String>, ProviderError> {
+        round_trip();
+        Adapter::mailbox_address(self).map_err(|e| self.erase(&e))
+    }
+
     fn wire_bytes(&self) -> (u64, u64) {
         Adapter::wire_bytes(self)
     }
+}
+
+/// Every call that may reach the provider asks this first — #262's guard. A round trip on the
+/// shell's loop is the freeze D-122 exists to prevent, and a debug build — every test — fails
+/// where one is made there. A release build checks nothing.
+#[track_caller]
+fn round_trip() {
+    sift_foundation::shell_loop::assert_off("a provider round trip");
 }
 
 /// The erasure itself, kept in one place so no method can forget to classify.
@@ -137,6 +207,7 @@ where
     fn erase(&self, error: &Self::Error) -> ProviderError {
         ProviderError {
             failure: self.classify(error),
+            reason: self.reason(error),
             detail: error.to_string(),
         }
     }
@@ -153,6 +224,10 @@ impl Adapter for dyn ErasedAdapter + '_ {
 
     fn capabilities(&self) -> &Capabilities {
         ErasedAdapter::capabilities(self)
+    }
+
+    fn capabilities_refined(&self) -> bool {
+        ErasedAdapter::capabilities_refined(self)
     }
 
     fn enumerate_folders(&self) -> Result<Vec<RemoteFolder>, Self::Error> {
@@ -179,6 +254,14 @@ impl Adapter for dyn ErasedAdapter + '_ {
         ErasedAdapter::fetch_part(self, id, part)
     }
 
+    fn fetch_source(&self, id: &RemoteMessageId) -> Result<Option<Vec<u8>>, Self::Error> {
+        ErasedAdapter::fetch_source(self, id)
+    }
+
+    fn authentication(&self, id: &RemoteMessageId) -> Result<AuthenticationReport, Self::Error> {
+        ErasedAdapter::authentication(self, id)
+    }
+
     fn apply(&self, batch: &[WireMutation]) -> Result<Vec<MutationOutcome>, Self::Error> {
         ErasedAdapter::apply(self, batch)
     }
@@ -187,8 +270,20 @@ impl Adapter for dyn ErasedAdapter + '_ {
         ErasedAdapter::watch(self, folders)
     }
 
+    fn search(
+        &self,
+        terms: &[SearchTerm],
+        limit: usize,
+    ) -> Result<Vec<RemoteMessageId>, Self::Error> {
+        ErasedAdapter::search(self, terms, limit)
+    }
+
     fn present_credential(&self, secret: &str) {
         ErasedAdapter::present_credential(self, secret);
+    }
+
+    fn mailbox_address(&self) -> Result<Option<String>, Self::Error> {
+        ErasedAdapter::mailbox_address(self)
     }
 
     fn wire_bytes(&self) -> (u64, u64) {
@@ -203,6 +298,11 @@ impl Adapter for dyn ErasedAdapter + '_ {
     fn classify(&self, error: &Self::Error) -> Failure {
         error.failure
     }
+
+    /// The identity, for the same reason `classify` is.
+    fn reason(&self, error: &Self::Error) -> Reason {
+        error.reason
+    }
 }
 
 /// A box holding an adapter is an adapter, whether or not what it holds is sized.
@@ -215,6 +315,10 @@ impl<A: Adapter + ?Sized> Adapter for Box<A> {
 
     fn capabilities(&self) -> &Capabilities {
         (**self).capabilities()
+    }
+
+    fn capabilities_refined(&self) -> bool {
+        (**self).capabilities_refined()
     }
 
     fn enumerate_folders(&self) -> Result<Vec<RemoteFolder>, Self::Error> {
@@ -241,6 +345,14 @@ impl<A: Adapter + ?Sized> Adapter for Box<A> {
         (**self).fetch_part(id, part)
     }
 
+    fn fetch_source(&self, id: &RemoteMessageId) -> Result<Option<Vec<u8>>, Self::Error> {
+        (**self).fetch_source(id)
+    }
+
+    fn authentication(&self, id: &RemoteMessageId) -> Result<AuthenticationReport, Self::Error> {
+        (**self).authentication(id)
+    }
+
     fn apply(&self, batch: &[WireMutation]) -> Result<Vec<MutationOutcome>, Self::Error> {
         (**self).apply(batch)
     }
@@ -249,8 +361,20 @@ impl<A: Adapter + ?Sized> Adapter for Box<A> {
         (**self).watch(folders)
     }
 
+    fn search(
+        &self,
+        terms: &[SearchTerm],
+        limit: usize,
+    ) -> Result<Vec<RemoteMessageId>, Self::Error> {
+        (**self).search(terms, limit)
+    }
+
     fn present_credential(&self, secret: &str) {
         (**self).present_credential(secret);
+    }
+
+    fn mailbox_address(&self) -> Result<Option<String>, Self::Error> {
+        (**self).mailbox_address()
     }
 
     fn wire_bytes(&self) -> (u64, u64) {
@@ -260,15 +384,19 @@ impl<A: Adapter + ?Sized> Adapter for Box<A> {
     fn classify(&self, error: &Self::Error) -> Failure {
         (**self).classify(error)
     }
+
+    fn reason(&self, error: &Self::Error) -> Reason {
+        (**self).reason(error)
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::capability::{
-        ArchiveSemantics, Capabilities, DeltaMechanism, IdStability, JunkReporting,
-        LocationCardinality, Magnitude, PushMechanism, SnippetSource, TagSupport, ThreadOperations,
-        TrashSemantics,
+        ArchiveSemantics, AuthenticationVerdict, Capabilities, DeltaMechanism, IdStability,
+        JunkReporting, LocationCardinality, Magnitude, PushMechanism, ServerSearch, SnippetSource,
+        TagSupport, ThreadOperations, TrashSemantics,
     };
     use core::cell::Cell;
 
@@ -278,6 +406,7 @@ mod tests {
         Capabilities {
             location_cardinality: LocationCardinality::OneOrMore,
             tag_support: TagSupport::ReadWrite,
+            tag_hierarchy: crate::capability::TagHierarchy::Flat,
             archive: ArchiveSemantics::RemoveFromInbox,
             trash: TrashSemantics::MoveToTrash,
             permanent_delete: false,
@@ -286,10 +415,13 @@ mod tests {
             delta: DeltaMechanism::ChangesQuery,
             push: PushMechanism::EventStream,
             id_stability: IdStability::StableGlobally,
-            server_search: true,
-            max_batch_size: Magnitude::Unknown,
+            server_search: ServerSearch::ALL,
+            max_fetch_batch_size: Magnitude::Unknown,
+            max_mutation_batch_size: Magnitude::Unknown,
             request_budget: Magnitude::Unknown,
             snippet_source: SnippetSource::ProviderSupplied,
+            authentication_verdict: AuthenticationVerdict::WithEnvelope,
+            attachment_presence: crate::capability::AttachmentPresence::WithEnvelope,
             unrecognised: Vec::new(),
         }
     }
@@ -341,16 +473,43 @@ mod tests {
         fn fetch_part(&self, _: &RemoteMessageId, _: &str) -> Result<Vec<u8>, Wire> {
             Err(Wire("the provider said no"))
         }
+        fn fetch_source(&self, _: &RemoteMessageId) -> Result<Option<Vec<u8>>, Wire> {
+            Err(Wire("the provider said no"))
+        }
         fn apply(&self, _: &[WireMutation]) -> Result<Vec<MutationOutcome>, Wire> {
             Err(Wire("the provider said no"))
         }
         fn watch(&self, _: &[RemoteFolderId]) -> Result<(), Wire> {
             Err(Wire("the provider said no"))
         }
+        fn search(&self, _: &[SearchTerm], _: usize) -> Result<Vec<RemoteMessageId>, Wire> {
+            Err(Wire("the provider said no"))
+        }
         fn classify(&self, _: &Wire) -> Failure {
             self.classified.set(self.classified.get() + 1);
             self.verdict
         }
+        fn reason(&self, _: &Wire) -> Reason {
+            Reason::Method(crate::adapter::MethodError::InvalidArguments)
+        }
+    }
+
+    #[test]
+    fn the_adapters_reason_crosses_the_erasure_and_the_box() {
+        // NFR-55's reason class is named where the concrete error is still in hand, and
+        // nothing above may recover it from the detail — so it has to travel as itself.
+        let a = Failing::new(Failure::Permanent);
+        let e = ErasedAdapter::delta(&a, &RemoteFolderId::default(), None).unwrap_err();
+        assert_eq!(
+            e.reason,
+            Reason::Method(crate::adapter::MethodError::InvalidArguments)
+        );
+        let boxed: Box<dyn ErasedAdapter> = Box::new(Failing::new(Failure::Permanent));
+        let again = Adapter::delta(&boxed, &RemoteFolderId::default(), None).unwrap_err();
+        assert_eq!(
+            Adapter::reason(&boxed, &again),
+            Reason::Method(crate::adapter::MethodError::InvalidArguments)
+        );
     }
 
     #[test]
@@ -384,13 +543,21 @@ mod tests {
             ErasedAdapter::fetch_part(&a, &message, "1")
                 .unwrap_err()
                 .failure,
+            ErasedAdapter::fetch_source(&a, &message)
+                .unwrap_err()
+                .failure,
             ErasedAdapter::apply(&a, &[]).unwrap_err().failure,
             ErasedAdapter::watch(&a, &[]).unwrap_err().failure,
+            ErasedAdapter::search(&a, &[], 1).unwrap_err().failure,
         ];
 
-        assert_eq!(calls.len(), 7, "the six responsibilities, plus watch");
+        assert_eq!(
+            calls.len(),
+            9,
+            "the seven responsibilities, with structure, part and source counted apart"
+        );
         assert!(calls.iter().all(|f| *f == Failure::Permanent));
-        assert_eq!(a.classified.get(), 7);
+        assert_eq!(a.classified.get(), 9);
     }
 
     #[test]
@@ -418,6 +585,17 @@ mod tests {
         let boxed: Box<dyn ErasedAdapter> = Box::new(Failing::new(Failure::Unknown));
         let e = Adapter::apply(&boxed, &[]).unwrap_err();
         assert_eq!(Adapter::classify(&boxed, &e), Failure::Unknown);
+    }
+
+    #[test]
+    fn an_adapter_that_cannot_say_whose_mailbox_it_is_answers_none_through_the_erasure() {
+        // D-89's warning and FR-4's narrowed revocation both read `None` as "unknown", which
+        // is the conservative answer. An adapter that has not been taught to ask must reach
+        // them as exactly that, boxed or not, and never as a failure.
+        let a = Failing::new(Failure::Permanent);
+        assert_eq!(ErasedAdapter::mailbox_address(&a), Ok(None));
+        let boxed: Box<dyn ErasedAdapter> = Box::new(Failing::new(Failure::Permanent));
+        assert_eq!(Adapter::mailbox_address(&boxed), Ok(None));
     }
 
     #[test]

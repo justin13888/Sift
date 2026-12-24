@@ -49,7 +49,7 @@ two homes and one of them would go stale.
 | FR-28 | Synthetic first-party origin derived from authenticated sender identity | [rendering/sender-origin](rendering/sender-origin.md) |
 | FR-29 | Tracking-pixel heuristics independent of filter-list coverage, reasons logged | [rendering/content-blocking](rendering/content-blocking.md) |
 | FR-30 | Link unwrapping with punycode-decoded, bidi-stripped display | [rendering/link-handling](rendering/link-handling.md) |
-| FR-31 | Opt-in, default-off dark transform with per-message and per-sender control | [rendering/dark-mode](rendering/dark-mode.md) |
+| FR-31 | Opt-in, default-off dark transform with per-message and per-sender control; an untransformed body with no background of its own on a light page, and a dark page only where every transformed foreground stays legible | [rendering/dark-mode](rendering/dark-mode.md) |
 | FR-32 | Sender-declared dark mode honoured in preference to the transform | [rendering/dark-mode](rendering/dark-mode.md) |
 | FR-33 | Per-message debug view exposing the full pipeline | [runtime/observability](runtime/observability.md) |
 | FR-34 | Runtime debug panel: memory, caches, wakeups, sync state, queue, network | [runtime/observability](runtime/observability.md) |
@@ -62,6 +62,7 @@ two homes and one of them would go stale.
 | FR-41 | Reply, reply-all and forward hand off to the platform's mail handler; Sift never constructs or transmits a message | [product/scope](product/scope.md) |
 | FR-42 | Unsubscribe destination shown and opened in the system browser; never requested by Sift | [rendering/link-handling](rendering/link-handling.md) |
 | FR-43 | Watched folder set per account, user-selectable and persisted | [runtime/scheduling](runtime/scheduling.md) |
+| FR-44 | Saved searches as smart folders with match counts, renamable, editable, reorderable and removable; the query is retained only by the user's explicit act and only locally | [storage/search](storage/search.md) |
 
 ## Performance
 
@@ -86,7 +87,7 @@ two homes and one of them would go stale.
 | NFR-11 | At most 2 wakeups per minute per account at idle, timer fires and socket wakes alike | [runtime/scheduling](runtime/scheduling.md) |
 | NFR-12 | Footprint growth at or under 5% over 14 days: no ratchet | [runtime/memory-pressure](runtime/memory-pressure.md) |
 | NFR-13 | L2 shed **issued** within 500 ms of signal, L3 within 1 second; reclaim itself is timed by NFR-46. L3 sheds in-process and terminates nothing | [runtime/memory-pressure](runtime/memory-pressure.md) |
-| NFR-14 | Bodies, attachments and blobs bounded by the configured cache budget, hard-capped | [storage/cache-and-blobs](storage/cache-and-blobs.md) |
+| NFR-14 | Bodies, attachments and blobs bounded by the configured cache budget — bytes or days since last opened, whichever binds first, across every account — hard-capped, with the live size reported | [storage/cache-and-blobs](storage/cache-and-blobs.md) |
 | NFR-15 | Network at idle at or under 1 KB per minute per account | [runtime/scheduling](runtime/scheduling.md) |
 | NFR-42 | Filter engine memory at or under 40 MB with standard lists loaded, in every build whether bundled or imported as custom rules; bound to window lifetime, dropped at L1 | [rendering/content-blocking](rendering/content-blocking.md) |
 | NFR-44 | Allocation-attribution overhead at or under 2% in release | [runtime/observability](runtime/observability.md) |

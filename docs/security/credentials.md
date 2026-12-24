@@ -14,11 +14,30 @@ refused by providers outright.
 
 ### Password and hybrid authentication
 
-**A generic IMAP account authenticates with a password, and Sift MUST NOT try to know what kind it is.**
-An application-specific password, a device password and an ordinary one are indistinguishable at the
-protocol, and a client that guesses gets it wrong for some provider. It is a secret the user supplied, it
-goes in the credential store under NFR-23 like every other, and the provider's own guidance is what tells
-the user which to generate.
+**A generic IMAP account and a JMAP account authenticate with a password, and Sift MUST NOT try to know
+what kind it is.** An application-specific password, a device password and an ordinary one are
+indistinguishable at the protocol, and a client that guesses gets it wrong for some provider. It is a
+secret the user supplied, it goes in the credential store under NFR-23 like every other, and the
+provider's own guidance is what tells the user which to generate.
+
+**Such an account is added by a server address, a user name and a password, and needs no OAuth client.**
+A self-hosted server has no fixed host and usually no client registration to offer, so the address is the
+person's to type, and it is recorded per account so a restart reconnects to it. The address and the user
+name are not secrets and live in the account registry; the password is an item in the credential store and
+nowhere else, and FR-4's erasure destroys it by the same enumeration as every other item. The address is
+HTTPS only, verified through the OS trust store (D-30): a plain `http` address is refused rather than
+upgraded. It is also the one host a connection may be made to on the person's own machine or network,
+because the person typed it rather than a sender choosing it ([D-123](../mail/providers/jmap.md)).
+
+**Adding such an account asks the server first, and saves nothing until it answers yes.** What was typed
+is read and refused where it cannot be used; then, off the main thread, Sift discovers the server's session
+as that user. Only once the server has accepted the password is the account created and the password
+written to the credential store, so a sign-in that fails leaves no account and no stored password. The add
+screen waits for the answer and stays open on a failure, saying which of a small set it was — the name did
+not resolve, no connection could be made, the certificate is not trusted, what answered is not a server of
+the kind chosen, the password was refused — in the shell's words (D-56). An account added without asking
+looked added and then failed every poll in silence, which is the defect this exists to prevent. The account
+starts read-only like every other (D-110).
 
 **Where a provider offers OAuth over IMAP, Sift uses it rather than a password.**
 [D-7](../mail/providers/gmail.md)'s Gmail design needs exactly this — it holds an IMAP connection as a
@@ -32,6 +51,19 @@ account enters *needs authentication* only on an explicit server-side rejection 
 never on a transport failure or an unparseable response, for the captive-portal reason that decision
 gives. A password changed on the server is therefore indistinguishable from a password revoked, which is
 correct — both need the user, and Sift does not need to know which.
+
+**A refused password stops the account asking.** A password is refused again on every attempt, and a
+server that counts failed sign-ins locks the account out for them, so once the server has refused it
+nothing more is sent until the person enters a new one. The new password replaces the stored item and the
+account is repaired in place: unlike a grant, there is nothing to replace, so no new account is added.
+A password account whose stored password is missing is in the same state, so FR-2's prompt asks for one
+rather than leaving removal as the only repair.
+
+**The refusal is held for the life of the process, not across a restart.** A launch presents the stored
+password once more, on its first sync, and latches again if it is refused. The password may have been
+changed back, or the server's lockout lifted, in the meantime, and a prompt carried across launches for an
+account that now works is a prompt the person learns to dismiss; the cost is one refused attempt per
+launch rather than one a minute.
 
 ### Credential items
 
@@ -95,9 +127,23 @@ it rather than treating it as an option.
 **The scope set is permanent, and it is smaller than it looks.** A scope string is baked into the
 verified client and into every existing user's grant, so widening it later forces the entire install base
 through re-consent. Each provider document records its own set. Two rules hold across all of them: the
-set is the minimum for read, search and the FR-13 intent set, and **no send or compose scope is ever
-requested**, which is [the no-send constraint](../product/scope.md) expressed where a reviewer can check
-it against an authorization screen rather than against a code path.
+set is the minimum for read, search, the FR-13 intent set, and reading the address of the mailbox the
+grant reaches ([D-89](../mail/accounts.md)), and **no scope is ever requested for
+sending or composing, and none wider than that minimum** — so a scope whose addition over the minimum
+is a submission path is refused, however its name reads.
+
+**Where a provider's minimum itself authorizes sending, the constraint moves to the code, and the
+provider document says so.** This rule once also promised that [the no-send constraint](../product/scope.md)
+would be checkable against an authorization screen. That promise was false for
+[Gmail](../mail/providers/gmail.md): no scope there reads content and applies labels without also
+authorizing send, so the narrowest scope that delivers FR-13 is a submission capability on the consent
+screen. The alternative — the read-only scope, with archive, label and trash absent — gives up the
+triage the product exists for, and the no-send constraint is written about code paths, not grants. So
+for such a provider the check a reviewer makes is the [D-13](../mail/provider-model.md) committed
+endpoint list: every send method in the published schema is absent from it, a test fails if one is
+added, and no submission protocol is spoken. A scope wider than the minimum is still refused even
+where the minimum can send, because it adds a path that list cannot bound — a mail protocol with its
+own submission channel.
 
 **Refresh is single-flight per account.** Push, delta, body fetch and queue flush run concurrently under
 [D-19](../architecture/overview.md), so an expired token produces several simultaneous refusals and, with
@@ -105,6 +151,22 @@ no coordination, several simultaneous refreshes. Against a provider that rotates
 second refresh presents a token the first has already spent, and the provider's correct response is to
 invalidate the grant — **so the uncoordinated implementation logs the user out by trying too hard.** One
 refresh at a time per account, with the others awaiting its result.
+
+**A token is refreshed when the provider refuses it, and the refused work is tried once more.** An access
+token lives about an hour and Sift runs for days, so refreshing only when an account is reconnected — at
+launch or sign-in — left every poll after the first hour failing until a restart (#240). The trigger is
+the provider's own refusal of the access token, not a clock: Sift keeps no expiry beside the token, and a
+refusal is the one signal that is right whichever way the provider's lifetime and the machine's clock
+disagree. A sync whose token is refused asks the broker for one refresh and, given a new token, walks
+again **once** — a second refusal after a fresh credential is not about the credential. The sync is the
+one place this happens because it is the one job every account runs every poll: a flush or a body fetch
+refused in between fails as it would have, and finds the renewed token after the next sync renews it. The refresh's request to the
+token endpoint is made with the application let go of, as every other round trip is
+([D-122](../architecture/lifecycle.md)); taking the single-flight slot, reading the refresh token and
+storing the new pair are held. A refresh that fails transiently latches nothing and is tried again on the
+next refusal; a denial latches *needs authentication*, after which the account's refusals stop asking
+the token endpoint until a person signs in again. A pair granted for an account removed while the
+request was out is discarded, never stored, because removal has already erased its credentials.
 
 **The write precedes the use, and the old pair is kept until the new one works.** The dangerous window is
 between receiving a rotated pair and durably storing it: a crash there leaves the provider having retired
@@ -133,6 +195,17 @@ assumption that is wrong unless the grant is revoked at the provider. So removal
 **MUST NOT** block on it, because a user removing an account while offline, or after the credential has
 already expired, must still be able to remove it; the local erasure FR-4 specifies is what is provable,
 and revocation is best-effort on top.
+
+**Revocation is withheld while another account may be on the same mailbox.** A grant belongs to a
+client and a person, not to a Sift account, and a provider that revokes a token revokes the grant it came
+from — so revoking on removal would sign out any other account on the same mailbox. That is exactly the
+state re-authentication produces under [D-89](../mail/accounts.md): the new sign-in is a second account on
+the mailbox, and the old one is removed after it. Each sign-in records the address the provider says the
+mailbox answers to, so removal revokes when every other account of the same provider is known to be a
+*different* mailbox, and withholds otherwise. Where either address is unknown — a provider that cannot
+say, or an account added before addresses were recorded — it takes the conservative answer. The cost is a
+grant left standing in that case; the person can still revoke it from the provider's own console, whereas
+an account signed out behind their back is a silent failure of the kind FR-2 exists to prevent.
 
 **The in-flight flow's secrets are held in memory and nowhere else.** The PKCE verifier and the state
 parameter exist before the account does, so they cannot live in an account store, and they are worthless

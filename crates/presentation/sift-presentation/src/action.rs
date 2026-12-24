@@ -37,6 +37,12 @@ pub enum Scope {
     Selection,
     /// Requires an open message.
     OpenMessage,
+    /// Requires an open message whose sender D-11 attests — FR-8's durable allowance keys on
+    /// that origin, and an unattested one has nothing trustworthy to key on (#198).
+    AttestedSender,
+    /// Requires a selection of exactly one message whose thread holds more than it — D-54's
+    /// native rows (#199). A message that is its own thread has nothing to expand.
+    Thread,
 }
 
 /// Whether anything behind this boundary can actually carry an action out.
@@ -88,6 +94,7 @@ pub enum MutationKind {
     PermanentlyDelete,
     MoveTo,
     Flag,
+    Unflag,
     MarkRead,
     MarkUnread,
     AddTag,
@@ -107,6 +114,7 @@ impl MutationKind {
             Self::PermanentlyDelete => Intent::PermanentlyDelete,
             Self::MoveTo => Intent::MoveTo { folder: 0 },
             Self::Flag => Intent::Flag,
+            Self::Unflag => Intent::Unflag,
             Self::MarkRead => Intent::MarkRead,
             Self::MarkUnread => Intent::MarkUnread,
             Self::AddTag => Intent::AddTag {
@@ -139,21 +147,18 @@ const fn mutate(id: &'static str, kind: MutationKind) -> Action {
 }
 
 /// An action the register declares and nothing can perform yet, with the reason.
+///
+/// The register holds none today — FR-9's raw source was the last (#213) — and the mechanism
+/// stays for the next action a shell is given before anything can perform it.
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "no action in the register is unperformable today")
+)]
 const fn not_yet(id: &'static str, scope: Scope, why: &'static str) -> Action {
     Action {
         id,
         scope,
         mutates: None,
-        reach: Reach::NotYet(why),
-    }
-}
-
-/// The same, for one of FR-13's intents whose gesture has no surface to supply its parameter.
-const fn mutate_not_yet(id: &'static str, kind: MutationKind, why: &'static str) -> Action {
-    Action {
-        id,
-        scope: Scope::Selection,
-        mutates: Some(kind),
         reach: Reach::NotYet(why),
     }
 }
@@ -167,16 +172,15 @@ pub const ACTIONS: &[Action] = &[
         "message.permanently-delete",
         MutationKind::PermanentlyDelete,
     ),
-    // **The parameter has nowhere to come from, for either shell.** A tag is a string a
-    // person types; a folder is one of a set, and no folder crosses this boundary — sync
-    // discovers them into the store and nothing lists them back. So this is the layer's gap
-    // rather than a missing picker, and it is absent until the folder list exists.
-    mutate_not_yet(
-        "message.move-to-folder",
-        MutationKind::MoveTo,
-        "no folder crosses this boundary yet, so there is no destination to move to",
-    ),
+    // The destination is the gesture's parameter: a folder is one of a set, and the set
+    // crosses the boundary as `sift_folders` (#196), so a shell offers a picker over it. The
+    // folder must be one of the message's own account's — the gesture refuses the rest.
+    mutate("message.move-to-folder", MutationKind::MoveTo),
     mutate("message.flag", MutationKind::Flag),
+    // Its own action rather than a toggle (#314): an identifier names one intent, and over a
+    // selection of mixed state a toggle would have to guess which. Absent where nothing in
+    // the selection is flagged, because then there is nothing for it to do.
+    mutate("message.unflag", MutationKind::Unflag),
     mutate("message.mark-read", MutationKind::MarkRead),
     mutate("message.mark-unread", MutationKind::MarkUnread),
     mutate("message.add-tag", MutationKind::AddTag),
@@ -190,53 +194,34 @@ pub const ACTIONS: &[Action] = &[
     act("read.previous-message", Scope::Window),
     act("read.next-unread", Scope::Window),
     act("read.previous-unread", Scope::Window),
-    not_yet(
-        "read.expand-thread",
-        Scope::Selection,
-        "the list presents no threads to expand — D-54's native rows are not built yet",
-    ),
-    not_yet(
-        "read.collapse-thread",
-        Scope::Selection,
-        "the list presents no threads to collapse — D-54's native rows are not built yet",
-    ),
-    not_yet(
-        "read.show-plain-text",
-        Scope::OpenMessage,
-        "the pipeline offers one rendering across this boundary, and it is the sanitized one",
-    ),
-    not_yet(
-        "read.show-raw-source",
-        Scope::OpenMessage,
-        "a raw payload never crosses this boundary; FR-33's debug view is what shows the stages",
-    ),
+    // D-54's native rows (#199): the shell lists the thread's members beneath its row
+    // through `sift_thread_rows`, and whether a thread is open is the shell's own state.
+    act("read.expand-thread", Scope::Thread),
+    act("read.collapse-thread", Scope::Thread),
+    // FR-9's two views, each drawn natively rather than through the body view. The plain-text
+    // view crosses as `sift_document_text`, the sanitized tree's text; the raw source as
+    // `sift_request_source`, D-126's one whole-message fetch, made only on this request.
+    act("read.show-plain-text", Scope::OpenMessage),
+    act("read.show-raw-source", Scope::OpenMessage),
     act("read.toggle-dark-transform", Scope::OpenMessage),
-    not_yet(
+    // FR-8's durable allowance, offered exactly where the blocked-content bar offers its own
+    // button: an open message whose stored authentication results attest the sender (#198).
+    // Absent otherwise, per D-98, because there is no sender to record the choice against.
+    act(
         "read.allow-remote-content-for-sender",
-        Scope::OpenMessage,
-        "the sender's origin is not attested, so there is no sender to record the choice against",
+        Scope::AttestedSender,
     ),
-    not_yet(
-        "read.find-in-message",
-        Scope::OpenMessage,
-        "finding inside a body needs a search surface the reader does not have, and the body \
-         view runs no script that could provide one",
-    ),
+    // D-116: the engine's own find, driven from a native field in the reader. It needs no
+    // script, which D-50 forbids in the body view, and no intent — nothing is mutated.
+    act("read.find-in-message", Scope::OpenMessage),
     // FR-41. These hand off to the platform's mail handler and construct nothing.
     act("read.reply", Scope::OpenMessage),
     act("read.reply-all", Scope::OpenMessage),
     act("read.forward", Scope::OpenMessage),
-    // Navigation.
-    not_yet(
-        "navigate.next-folder",
-        Scope::Window,
-        "no folder crosses this boundary yet — sync discovers them and nothing lists them",
-    ),
-    not_yet(
-        "navigate.previous-folder",
-        Scope::Window,
-        "no folder crosses this boundary yet — sync discovers them and nothing lists them",
-    ),
+    // Navigation. Stepping between folders moves a window's sidebar over the folders
+    // `sift_folders` lists (#196) — the shell's own work, like stepping between accounts.
+    act("navigate.next-folder", Scope::Window),
+    act("navigate.previous-folder", Scope::Window),
     act("navigate.next-account", Scope::Window),
     act("navigate.previous-account", Scope::Window),
     act("navigate.unified-inbox", Scope::Window),
@@ -248,11 +233,15 @@ pub const ACTIONS: &[Action] = &[
     act("search.begin", Scope::Window),
     act("search.clear", Scope::Window),
     act("search.narrow-to-account", Scope::Window),
-    not_yet(
-        "search.narrow-to-folder",
-        Scope::Window,
-        "no folder crosses this boundary yet, so there is nothing to narrow to",
-    ),
+    // A scope rather than a query term, like the account: the search entry points take the
+    // folder a window is looking at (#196).
+    act("search.narrow-to-folder", Scope::Window),
+    // FR-44's smart folders. Saving keeps the search in front of the window under a name the
+    // shell asks for; editing and removing act on the smart folder its sidebar has selected.
+    // None is an intent: they change what this installation keeps, never a mailbox.
+    act("search.save", Scope::Window),
+    act("search.edit-saved", Scope::Window),
+    act("search.remove-saved", Scope::Window),
     // Application.
     act("app.new-window", Scope::Application),
     act("app.close-window", Scope::Window),
@@ -260,6 +249,11 @@ pub const ACTIONS: &[Action] = &[
     act("app.pause-sync", Scope::Application),
     act("app.resume-sync", Scope::Application),
     act("app.add-account", Scope::Application),
+    // FR-4. **Not a mutation in D-98's sense**, which is why it carries no intent: it changes
+    // nothing in any mailbox. It erases what this installation holds, and the queue that every
+    // mailbox change passes through is one of the things it erases. The shell confirms, stating
+    // what is lost, and then crosses through `sift_request_forget_account` by identity.
+    act("app.remove-account", Scope::Application),
     act("app.open-settings", Scope::Application),
     act("app.open-message-debug-view", Scope::OpenMessage),
     act("app.open-runtime-panel", Scope::Application),
@@ -272,7 +266,18 @@ pub const ACTIONS: &[Action] = &[
 #[derive(Debug, Clone, Copy)]
 pub struct Context<'a> {
     pub selection_len: usize,
+    /// Whether the selection is exactly one message whose thread holds more than it.
+    pub selection_is_thread: bool,
+    /// Whether the selection was made in a list of search results rather than a folder's. A
+    /// shell reports it with the selection, because only the shell knows what its list shows.
+    pub selection_from_search: bool,
+    /// Whether any message in the selection reads as flagged, through the overlay — what
+    /// decides whether unflag has anything to do (#314).
+    pub selection_has_flagged: bool,
     pub has_open_message: bool,
+    /// Whether the open message's sender is attested, so FR-8's durable allowance has an
+    /// origin to key on. False wherever no message is open.
+    pub open_sender_attested: bool,
     pub has_window: bool,
     /// The **intersection** of the capabilities of every account in the selection.
     ///
@@ -300,8 +305,10 @@ impl Action {
             Scope::Window => ctx.has_window,
             Scope::Selection => ctx.selection_len > 0,
             Scope::OpenMessage => ctx.has_open_message,
+            Scope::AttestedSender => ctx.has_open_message && ctx.open_sender_attested,
+            Scope::Thread => ctx.selection_is_thread,
         };
-        if !scope_ok {
+        if !scope_ok || self.excluded_over_search_hits(ctx) || self.nothing_to_unflag(ctx) {
             return false;
         }
         match (self.mutates, ctx.capabilities) {
@@ -309,6 +316,25 @@ impl Action {
             (Some(_), None) => false,
             (None, _) => true,
         }
+    }
+
+    /// FR-17: an intent confirmed because nothing can undo it — permanent delete — is not
+    /// offered over **several** search results, where a wrong query and one confirmation would
+    /// destroy mail nobody read. A single hit is one message the user can see, as in a folder.
+    #[must_use]
+    pub fn excluded_over_search_hits(&self, ctx: &Context<'_>) -> bool {
+        ctx.selection_from_search
+            && ctx.selection_len > 1
+            && self
+                .mutates
+                .is_some_and(|kind| kind.representative().requires_confirmation())
+    }
+
+    /// Unflag over a selection where nothing reads as flagged has nothing to do, so it is
+    /// absent there (#314) rather than offered as a gesture that changes nothing.
+    #[must_use]
+    pub fn nothing_to_unflag(&self, ctx: &Context<'_>) -> bool {
+        self.mutates == Some(MutationKind::Unflag) && !ctx.selection_has_flagged
     }
 }
 
@@ -325,270 +351,4 @@ pub fn palette(ctx: &Context<'_>) -> Vec<&'static Action> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use sift_provider::capability::{
-        ArchiveSemantics, DeltaMechanism, IdStability, JunkReporting, LocationCardinality,
-        Magnitude, PushMechanism, SnippetSource, TagSupport, ThreadOperations, TrashSemantics,
-    };
-    use std::collections::BTreeSet;
-
-    fn caps(tags: TagSupport, junk: JunkReporting) -> Capabilities {
-        Capabilities {
-            location_cardinality: LocationCardinality::ExactlyOne,
-            tag_support: tags,
-            archive: ArchiveSemantics::MoveToSpecialUse,
-            trash: TrashSemantics::MoveToTrash,
-            permanent_delete: true,
-            thread_operations: ThreadOperations::ClientFanOut,
-            junk_reporting: junk,
-            delta: DeltaMechanism::FullScan,
-            push: PushMechanism::PollOnly,
-            id_stability: IdStability::StablePerFolder,
-            server_search: true,
-            max_batch_size: Magnitude::Unknown,
-            request_budget: Magnitude::Unknown,
-            snippet_source: SnippetSource::ClientDerived,
-            unrecognised: Vec::new(),
-        }
-    }
-
-    fn full<'a>(c: &'a Capabilities) -> Context<'a> {
-        Context {
-            selection_len: 1,
-            has_open_message: true,
-            has_window: true,
-            capabilities: Some(c),
-        }
-    }
-
-    #[test]
-    fn identifiers_are_unique() {
-        // They are an ABI surface: the harness invokes by them, the palette filters on
-        // them, and both shells bind to them. Two actions sharing one would make a keystroke
-        // ambiguous and a test unrepeatable.
-        let ids: BTreeSet<&str> = ACTIONS.iter().map(|a| a.id).collect();
-        assert_eq!(ids.len(), ACTIONS.len(), "two actions share an identifier");
-    }
-
-    #[test]
-    fn every_mutating_action_is_an_intent() {
-        // D-98: "the action set MUST NOT contain a mutation that is not an intent." One that
-        // was would be a write path outside the queue — no compensation, no undo, no
-        // crash consistency.
-        let c = caps(TagSupport::ReadWrite, JunkReporting::NativeReport);
-        for a in ACTIONS.iter().filter(|a| a.mutates.is_some()) {
-            let kind = a.mutates.expect("filtered");
-            assert!(
-                kind.representative().permitted_by(&c),
-                "{} is not an intent a capable account permits",
-                a.id
-            );
-        }
-    }
-
-    #[test]
-    fn every_intent_has_an_action() {
-        // The other direction: an intent with no action is a mutation the user cannot reach
-        // from the keyboard, which FR-24 forbids.
-        let mutating: BTreeSet<&str> = ACTIONS
-            .iter()
-            .filter_map(|a| a.mutates)
-            .map(|k| k.representative().name())
-            .collect();
-        for expected in [
-            "archive",
-            "delete-to-trash",
-            "permanently-delete",
-            "move-to",
-            "mark-read",
-            "mark-unread",
-            "flag",
-            "add-tag",
-            "remove-tag",
-            "report-junk",
-            "report-not-junk",
-        ] {
-            assert!(mutating.contains(expected), "no action issues `{expected}`");
-        }
-    }
-
-    #[test]
-    fn an_unavailable_action_is_absent_from_the_palette_rather_than_disabled() {
-        // D-98's recorded weakness, made observable: the palette changes shape between
-        // accounts, and this is where that happens.
-        let no_tags = caps(TagSupport::None, JunkReporting::NativeReport);
-        let visible: BTreeSet<&str> = palette(&full(&no_tags)).iter().map(|a| a.id).collect();
-        assert!(
-            !visible.contains("message.add-tag"),
-            "a tag action survived on an account without tags"
-        );
-        assert!(visible.contains("message.archive"));
-    }
-
-    #[test]
-    fn junk_actions_vanish_where_the_account_cannot_report() {
-        let none = caps(TagSupport::ReadWrite, JunkReporting::None);
-        let visible: BTreeSet<&str> = palette(&full(&none)).iter().map(|a| a.id).collect();
-        assert!(!visible.contains("message.report-junk"));
-        assert!(!visible.contains("message.report-not-junk"));
-    }
-
-    #[test]
-    fn scope_gates_before_capability_does() {
-        // An empty selection makes every selection-scoped action unavailable regardless of
-        // what the account can do.
-        let c = caps(TagSupport::ReadWrite, JunkReporting::NativeReport);
-        let empty = Context {
-            selection_len: 0,
-            has_open_message: false,
-            has_window: true,
-            capabilities: Some(&c),
-        };
-        assert!(!by_id("message.archive").unwrap().is_available(&empty));
-        assert!(!by_id("read.show-raw-source").unwrap().is_available(&empty));
-        // Application scope survives, because quitting does not need a selection.
-        assert!(by_id("app.quit").unwrap().is_available(&empty));
-    }
-
-    #[test]
-    fn application_actions_work_with_no_window_open() {
-        // Sift is resident with nothing on screen. Quitting, pausing and adding an account
-        // all have to work in that state — FR-25's whole distinction depends on it.
-        let nothing = Context {
-            selection_len: 0,
-            has_open_message: false,
-            has_window: false,
-            capabilities: None,
-        };
-        for id in [
-            "app.quit",
-            "app.pause-sync",
-            "app.add-account",
-            "app.command-palette",
-        ] {
-            assert!(
-                by_id(id).unwrap().is_available(&nothing),
-                "{id} needs a window"
-            );
-        }
-        assert!(!by_id("app.close-window").unwrap().is_available(&nothing));
-    }
-
-    #[test]
-    fn a_mutating_action_with_no_known_capabilities_is_unavailable() {
-        // The failure direction that matters: without knowing what the account can do, an
-        // action that writes must not be offered.
-        let unknown = Context {
-            selection_len: 1,
-            has_open_message: true,
-            has_window: true,
-            capabilities: None,
-        };
-        assert!(!by_id("message.archive").unwrap().is_available(&unknown));
-        assert!(
-            by_id("read.toggle-dark-transform")
-                .unwrap()
-                .is_available(&unknown),
-            "reading is not gated"
-        );
-    }
-
-    #[test]
-    fn an_action_nothing_can_perform_is_absent_whatever_the_account_declares() {
-        // D-98's rule is that an unavailable action is absent rather than greyed, and until
-        // `Reach` existed the mechanism could only express scope and capability — so an action
-        // no shell could carry out was offered everywhere and did nothing when pressed.
-        let everything = Context {
-            selection_len: 1,
-            has_open_message: true,
-            has_window: true,
-            capabilities: None,
-        };
-        for id in [
-            "read.show-raw-source",
-            "read.find-in-message",
-            "navigate.next-folder",
-            "search.narrow-to-folder",
-        ] {
-            let action = by_id(id).expect("in the register");
-            assert!(
-                matches!(action.reach, Reach::NotYet(_)),
-                "`{id}` should carry the reason it cannot be performed"
-            );
-            assert!(
-                !action.is_available(&everything),
-                "`{id}` is offered in a context that satisfies its scope"
-            );
-        }
-        // And the reason is a sentence rather than an empty marker: it is what a person
-        // adding the missing piece reads first.
-        for action in ACTIONS {
-            if let Reach::NotYet(why) = action.reach {
-                assert!(
-                    why.len() > 20,
-                    "`{}` says nothing about why it cannot be performed",
-                    action.id
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn the_harness_can_reach_every_action_by_identifier() {
-        // The property FR-24's testability claim rests on, and what makes the command-driven
-        // shell harness possible without UI automation.
-        for a in ACTIONS {
-            assert_eq!(by_id(a.id).map(|f| f.id), Some(a.id));
-        }
-        assert!(
-            by_id("message.compose").is_none(),
-            "there is no compose action, and never will be"
-        );
-    }
-
-    #[test]
-    fn nothing_in_the_register_composes_or_sends_a_message() {
-        // The no-send constraint, checked where a reviewer would look for it. FR-41's reply,
-        // reply-all and forward are present and hand off; nothing constructs a message.
-        // Matched on whole segments rather than substrings: "sender" legitimately contains
-        // "send", and a check that cannot tell those apart is one somebody deletes the first
-        // time it is wrong.
-        for a in ACTIONS {
-            for segment in a.id.split(['.', '-']) {
-                assert!(
-                    !matches!(
-                        segment,
-                        "compose" | "send" | "sends" | "draft" | "drafts" | "outbox"
-                    ),
-                    "{} looks like a send path",
-                    a.id
-                );
-            }
-        }
-        for handoff in ["read.reply", "read.reply-all", "read.forward"] {
-            assert!(
-                by_id(handoff).is_some(),
-                "{handoff} is FR-41's answer and is missing"
-            );
-        }
-    }
-
-    #[test]
-    fn undo_is_application_scoped_because_it_acts_over_a_group() {
-        // D-85's undo group rather than a message: a bulk operation is one undoable unit, and
-        // the record lives in this layer because a window shell dies with its window.
-        assert_eq!(
-            by_id("undo.last-gesture").unwrap().scope,
-            Scope::Application
-        );
-    }
-
-    #[test]
-    fn the_debug_surfaces_are_actions_rather_than_hidden_builds() {
-        // FR-33 and FR-34 ship in release behind a preference. They are reachable actions,
-        // because a surface that only exists in a debug build is the untested one.
-        assert!(by_id("app.open-message-debug-view").is_some());
-        assert!(by_id("app.open-runtime-panel").is_some());
-    }
-}
+mod tests;

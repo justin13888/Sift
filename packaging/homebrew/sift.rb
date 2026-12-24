@@ -1,3 +1,5 @@
+# typed: strict
+
 # The Homebrew Cask — D-33, D-45, D-62.
 #
 # **Owner: @justin13888**, recorded in `CODEOWNERS` — the named owner this file MUST have before
@@ -10,8 +12,8 @@
 # service and access-group names, a change to which breaks zap cleanup for every existing user.
 
 cask "sift" do
-  version "0.1.0"
-  sha256 :no_check
+  version "0.1.3"
+  sha256 "8a16c3506dec173037dd93c14424532d2ecc65ace850d8aac5ba3d64bfac0de5"
 
   url "https://github.com/justin13888/Sift/releases/download/v#{version}/Sift-#{version}.dmg"
   name "Sift"

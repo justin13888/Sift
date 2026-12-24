@@ -9,11 +9,64 @@
 //! It is not a scheduler. Nothing here sleeps, retries, or decides when to run again; a
 //! failure comes back classified, and D-25's wheel decides what to do with it. That is the
 //! same split D-87 draws for a stated delay, applied to every other failure too.
+//!
+//! # Where the store is reached from — D-122
+//!
+//! Every read and write of the account goes through a [`Hold`], and **no provider call is made
+//! inside one**. A caller that keeps the account behind a lock the shell's loop also takes
+//! releases it for every round trip, so a gesture waits for a store write rather than for a
+//! provider. Between two held steps the account may have been removed; the hold then answers
+//! [`None`], and the walk stops with [`RunError::Gone`] having written nothing further.
 
-use crate::ingest::{self, IngestError, PageReport};
+use crate::ingest::{self, IngestError, MoveWindow, PageReport};
 use sift_foundation::identity::LocalIdGenerator;
-use sift_provider::adapter::{Adapter, Change, Failure, RemoteFolderId, RemoteMessageId};
+use sift_provider::adapter::{
+    Adapter, Change, Failure, Provenance, Reason, RemoteFolderId, RemoteMessageId,
+};
 use sift_store::account::Account;
+use std::collections::BTreeSet;
+
+/// How the driver reaches the account's store — D-122.
+///
+/// Each call is one short, held step: the closure touches the store and nothing else. It is a
+/// trait rather than a `&mut Account` because the caller that matters holds the account inside
+/// the application, behind a lock, and must be able to let go of it between steps.
+pub trait Hold {
+    /// Run `step` against the account, or answer `None` where the account no longer exists.
+    fn with<R>(&mut self, step: impl FnOnce(&mut Account, &LocalIdGenerator) -> R) -> Option<R>;
+
+    /// NFR-52's budget for this account's envelopes and their index, in bytes — the sole bound
+    /// on D-53's backfill ([`crate::budget`]). `None` is no bound: what a caller with no
+    /// settings to read has.
+    fn envelope_budget(&self) -> Option<u64> {
+        None
+    }
+}
+
+/// An account the caller holds outright, for the whole walk.
+///
+/// What a caller with no lock to release uses — the harness, and the driver's own tests.
+#[derive(Debug)]
+pub struct Direct<'a> {
+    pub account: &'a mut Account,
+    pub ids: &'a LocalIdGenerator,
+}
+
+impl Hold for Direct<'_> {
+    fn with<R>(&mut self, step: impl FnOnce(&mut Account, &LocalIdGenerator) -> R) -> Option<R> {
+        Some(step(self.account, self.ids))
+    }
+}
+
+/// One held step whose store work can fail.
+fn held<H: Hold + ?Sized, R>(
+    hold: &mut H,
+    step: impl FnOnce(&mut Account, &LocalIdGenerator) -> Result<R, IngestError>,
+) -> Result<R, RunError> {
+    hold.with(step)
+        .ok_or(RunError::Gone)?
+        .map_err(RunError::Store)
+}
 
 /// What went wrong running a turn.
 #[derive(Debug)]
@@ -21,9 +74,13 @@ pub enum RunError {
     /// The provider failed, classified by the adapter that produced it.
     Provider {
         failure: Failure,
+        /// The kind, by name, for NFR-55's log. Nothing here branches on it.
+        reason: Reason,
         said: String,
     },
     Store(IngestError),
+    /// The account was removed between two held steps. Nothing after the removal was written.
+    Gone,
 }
 
 impl From<IngestError> for RunError {
@@ -35,8 +92,9 @@ impl From<IngestError> for RunError {
 impl core::fmt::Display for RunError {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
-            Self::Provider { failure, said } => write!(f, "{said} ({failure:?})"),
+            Self::Provider { failure, said, .. } => write!(f, "{said} ({failure:?})"),
             Self::Store(e) => write!(f, "{e}"),
+            Self::Gone => write!(f, "the account was removed while it was syncing"),
         }
     }
 }
@@ -47,6 +105,7 @@ where
 {
     RunError::Provider {
         failure: adapter.classify(&error),
+        reason: adapter.reason(&error),
         said: error.to_string(),
     }
 }
@@ -66,6 +125,25 @@ where
         .enumerate_folders()
         .map_err(|e| provider(adapter, e))?;
     Ok(ingest::reconcile_folders(&account.store, &folders)?)
+}
+
+/// [`discover_folders`] through a [`Hold`]: the enumeration is not held, the reconciliation is.
+///
+/// # Errors
+/// See [`RunError`].
+pub fn discover_folders_held<A: Adapter + ?Sized, H: Hold + ?Sized>(
+    adapter: &A,
+    hold: &mut H,
+) -> Result<ingest::FolderReport, RunError>
+where
+    A::Error: core::fmt::Display,
+{
+    let folders = adapter
+        .enumerate_folders()
+        .map_err(|e| provider(adapter, e))?;
+    held(hold, |account, _| {
+        ingest::reconcile_folders(&account.store, &folders)
+    })
 }
 
 /// One page of one folder's sync.
@@ -90,8 +168,53 @@ pub fn sync_one_page<A: Adapter + ?Sized>(
 where
     A::Error: core::fmt::Display,
 {
-    let cursor = ingest::cursor_of(&account.store, folder)?;
-    let page = match adapter.delta(remote, cursor.as_ref()) {
+    sync_one_page_held(adapter, &mut Direct { account, ids }, folder, remote)
+}
+
+/// [`sync_one_page`] through a [`Hold`] — D-122.
+///
+/// The three steps are held separately and the two round trips between them are not: the
+/// cursor and what is already known are read under one hold each, and the page, its rows and
+/// the next cursor are written under a third, in one transaction as before. The cursor read
+/// first is still the one the page is applied against, because nothing else writes it while
+/// this walk has the account's adapter.
+///
+/// # Errors
+/// See [`RunError`].
+pub fn sync_one_page_held<A: Adapter + ?Sized, H: Hold + ?Sized>(
+    adapter: &A,
+    hold: &mut H,
+    folder: i64,
+    remote: &RemoteFolderId,
+) -> Result<Turn, RunError>
+where
+    A::Error: core::fmt::Display,
+{
+    one_page(adapter, hold, folder, remote, &mut MoveWindow::default())
+}
+
+fn one_page<A: Adapter + ?Sized, H: Hold + ?Sized>(
+    adapter: &A,
+    hold: &mut H,
+    folder: i64,
+    remote: &RemoteFolderId,
+    window: &mut MoveWindow,
+) -> Result<Turn, RunError>
+where
+    A::Error: core::fmt::Display,
+{
+    let budget = hold.envelope_budget();
+    let (cursor, bound) = held(hold, |account, _| {
+        let cursor = ingest::cursor_of(&account.store, folder)?;
+        let bound = match budget {
+            Some(budget) => {
+                crate::budget::backfill_bound(&account.store, folder, cursor.as_ref(), budget)?
+            }
+            None => false,
+        };
+        Ok((cursor, bound))
+    })?;
+    let mut page = match adapter.delta(remote, cursor.as_ref()) {
         Ok(page) => page,
         Err(e) => {
             let error = provider(adapter, e);
@@ -103,16 +226,21 @@ where
                 ..
             } = &error
             {
-                ingest::mark_invalidated(&account.store, folder)?;
+                held(hold, |account, _| {
+                    ingest::mark_invalidated(&account.store, folder)
+                })?;
                 return Ok(Turn::Invalidated);
             }
             if let RunError::Provider {
                 failure: Failure::Permanent,
                 said,
+                ..
             } = &error
             {
                 // NFR-29: surfaced with its reason, never hidden.
-                ingest::mark_degraded(&account.store, folder, said)?;
+                held(hold, |account, _| {
+                    ingest::mark_degraded(&account.store, folder, said)
+                })?;
             }
             return Err(error);
         }
@@ -131,15 +259,49 @@ where
     }
     wanted.sort();
     wanted.dedup();
-    let present_unknown = ingest::unknown_to_us(&account.store, &wanted)?;
+    let unknown = held(hold, |account, _| {
+        ingest::unknown_to_us(&account.store, &wanted)
+    })?;
+    // NFR-52 has bound this folder's backfill: what the walk discovers and does not already
+    // hold is older than everything held, so its envelope is not asked for and no row is
+    // written for it. A delivery is never passed over, nor is anything already held.
+    let mut passed_over = 0;
+    if bound {
+        let before = page.changes.len();
+        page.changes.retain(|c| {
+            !matches!(c, Change::Present { id, provenance: Provenance::Discovered }
+                if unknown.contains(id))
+        });
+        passed_over = before - page.changes.len();
+    }
+    let present: BTreeSet<RemoteMessageId> = page
+        .changes
+        .iter()
+        .filter_map(|c| match c {
+            Change::Present { id, .. } => Some(id.clone()),
+            _ => None,
+        })
+        .collect();
+    let present_unknown: Vec<RemoteMessageId> = unknown
+        .iter()
+        .filter(|id| present.contains(*id))
+        .cloned()
+        .collect();
+    // A state change is asked about only for a message held: on one that is not, it has no
+    // row to land on, and its envelope would be fetched to be thrown away (#331).
     let flags_changed: Vec<RemoteMessageId> = page
         .changes
         .iter()
         .filter_map(|c| match c {
-            Change::FlagsChanged { id } => Some(id.clone()),
+            Change::FlagsChanged { id } if !unknown.contains(id) => Some(id.clone()),
             _ => None,
         })
         .collect();
+    // A presence and a state change for one message are one update: the presence carries the
+    // envelope the state change has it fetched, and writes the same flags and tags from it.
+    // An adapter that cannot tell a move here from a state change here says both (#331).
+    page.changes
+        .retain(|c| !matches!(c, Change::FlagsChanged { id } if present.contains(id)));
     let mut fetch = present_unknown;
     for id in flags_changed {
         if !fetch.contains(&id) {
@@ -147,7 +309,7 @@ where
         }
     }
 
-    let batch = adapter.capabilities().batch_size() as usize;
+    let batch = adapter.capabilities().fetch_batch_size() as usize;
     let mut envelopes = Vec::with_capacity(fetch.len());
     for chunk in fetch.chunks(batch.max(1)) {
         envelopes.extend(
@@ -157,7 +319,10 @@ where
         );
     }
 
-    let report = ingest::apply_page(&mut account.store, folder, &page, &envelopes, ids)?;
+    let mut report = held(hold, |account, ids| {
+        ingest::apply_page_within(&mut account.store, folder, &page, &envelopes, ids, window)
+    })?;
+    report.passed_over = passed_over;
     Ok(Turn::Applied {
         report,
         more: page.more,
@@ -194,14 +359,80 @@ pub fn sync_folder<A: Adapter + ?Sized>(
 where
     A::Error: core::fmt::Display,
 {
+    sync_folder_held(
+        adapter,
+        &mut Direct { account, ids },
+        folder,
+        remote,
+        max_pages,
+    )
+}
+
+/// [`sync_folder`] through a [`Hold`] — D-122.
+///
+/// # Errors
+/// See [`RunError`].
+pub fn sync_folder_held<A: Adapter + ?Sized, H: Hold + ?Sized>(
+    adapter: &A,
+    hold: &mut H,
+    folder: i64,
+    remote: &RemoteFolderId,
+    max_pages: usize,
+) -> Result<PageReport, RunError>
+where
+    A::Error: core::fmt::Display,
+{
+    let mut window = MoveWindow::for_account(adapter.capabilities().identifier_survives_a_move());
+    let walked = walk_folder(adapter, hold, folder, remote, max_pages, &mut window);
+    settled(hold, &mut window, walked)
+}
+
+/// Close a window whatever the round came to. A round that failed part-way still settles
+/// what it applied, so a departure whose arrival was applied before the failure is rejoined
+/// now rather than deleted by the next round, which will not see that arrival again. The
+/// round's own error is the one returned.
+///
+/// A window that does not hold has nothing to settle, and takes no held step for it.
+fn settled<H: Hold + ?Sized>(
+    hold: &mut H,
+    window: &mut MoveWindow,
+    walked: Result<PageReport, RunError>,
+) -> Result<PageReport, RunError> {
+    if !window.holds() {
+        return walked;
+    }
+    match walked {
+        Ok(mut total) => {
+            held(hold, |account, _| {
+                ingest::settle_moves(&mut account.store, window, &mut total)
+            })?;
+            Ok(total)
+        }
+        Err(error) => {
+            let _ = hold.with(|account, _| {
+                ingest::settle_moves(&mut account.store, window, &mut PageReport::default())
+            });
+            Err(error)
+        }
+    }
+}
+
+fn walk_folder<A: Adapter + ?Sized, H: Hold + ?Sized>(
+    adapter: &A,
+    hold: &mut H,
+    folder: i64,
+    remote: &RemoteFolderId,
+    max_pages: usize,
+    window: &mut MoveWindow,
+) -> Result<PageReport, RunError>
+where
+    A::Error: core::fmt::Display,
+{
     let mut total = PageReport::default();
     for _ in 0..max_pages {
-        match sync_one_page(adapter, account, folder, remote, ids)? {
+        match one_page(adapter, hold, folder, remote, window)? {
             Turn::Applied { report, more } => {
-                total.inserted += report.inserted;
-                total.updated += report.updated;
-                total.removed += report.removed;
-                total.delivered += report.delivered;
+                total.absorb(&report);
                 if !more {
                     break;
                 }
@@ -210,7 +441,8 @@ where
                 // D-84: a fresh cursor, a re-enumeration, and reconciliation. The stored
                 // cursor is cleared only by the recovery that replaces it, which is why the
                 // next turn starts from `None` and takes a new one before walking.
-                clear_cursor(account, folder)?;
+                hold.with(|account, _| clear_cursor(account, folder))
+                    .ok_or(RunError::Gone)??;
                 break;
             }
         }
@@ -230,14 +462,117 @@ pub fn clear_cursor(account: &Account, folder: i64) -> Result<(), RunError> {
     account
         .store
         .execute(
-            "UPDATE folder_sync_state SET cursor = NULL, state = 'Recovering' WHERE folder_id = ?1",
+            // A recovery is never held to NFR-52's latch: it finds what arrived while the
+            // cursor was dead, and marks all of it discovered.
+            "UPDATE folder_sync_state SET cursor = NULL, state = 'Recovering',
+                 backfill_position = NULL
+             WHERE folder_id = ?1",
             rusqlite::params![folder],
         )
         .map_err(|e| RunError::Store(IngestError::Store(e)))?;
     Ok(())
 }
 
+/// Resume the history walk NFR-52's budget stopped on a live folder, where the budget has since
+/// been raised and the store has room under it (#357) — [`crate::budget::history_to_resume`]
+/// says when.
+///
+/// It rides the account's own sync, which D-25's wheel fires, so it is never a loop of its
+/// own. It walks newest-first from where the budget stopped it, fetches the envelopes only of
+/// mail the account does not hold, writes them discovered, and stops again at the budget with
+/// the same latch. Only presence is taken from it: a removal or a state change on its pages is
+/// the live delta's to apply, and a page listed against an older cursor may be stale.
+///
+/// # Errors
+/// See [`RunError`].
+fn resume_history<A: Adapter + ?Sized, H: Hold + ?Sized>(
+    adapter: &A,
+    hold: &mut H,
+    folder: i64,
+    remote: &RemoteFolderId,
+    max_pages: usize,
+) -> Result<PageReport, RunError>
+where
+    A::Error: core::fmt::Display,
+{
+    let mut total = PageReport::default();
+    let Some(budget) = hold.envelope_budget() else {
+        return Ok(total);
+    };
+    for _ in 0..max_pages {
+        let Some(from) = held(hold, |account, _| {
+            crate::budget::history_to_resume(&account.store, folder, budget)
+        })?
+        else {
+            break;
+        };
+        let page = match adapter.delta(remote, from.as_ref()) {
+            Ok(page) => page,
+            Err(e) => {
+                let error = provider(adapter, e);
+                if let RunError::Provider {
+                    failure: Failure::CursorInvalidated,
+                    ..
+                } = &error
+                {
+                    // The position went stale: the next turn walks from the newest again,
+                    // and passes over everything already held on its way down.
+                    held(hold, |account, _| {
+                        let start = sift_provider::adapter::Cursor(Vec::new());
+                        crate::budget::history_walked(&account.store, folder, &start, true, budget)
+                    })?;
+                    break;
+                }
+                return Err(error);
+            }
+        };
+        let mut listed: Vec<RemoteMessageId> = page
+            .changes
+            .iter()
+            .filter_map(|c| match c {
+                Change::Present { id, .. } => Some(id.clone()),
+                _ => None,
+            })
+            .collect();
+        listed.sort();
+        listed.dedup();
+        let unknown = held(hold, |account, _| {
+            ingest::unknown_to_us(&account.store, &listed)
+        })?;
+        let batch = adapter.capabilities().fetch_batch_size() as usize;
+        let mut envelopes = Vec::with_capacity(unknown.len());
+        for chunk in unknown.chunks(batch.max(1)) {
+            envelopes.extend(
+                adapter
+                    .fetch_envelopes(chunk)
+                    .map_err(|e| provider(adapter, e))?,
+            );
+        }
+        envelopes.retain(|e| unknown.contains(&e.id));
+        let report = held(hold, |account, ids| {
+            ingest::apply_history_page(
+                &mut account.store,
+                folder,
+                &envelopes,
+                ids,
+                &page.next,
+                page.more,
+                budget,
+            )
+        })?;
+        total.absorb(&report);
+        if !page.more {
+            break;
+        }
+    }
+    Ok(total)
+}
+
 /// Sync every folder FR-43 says to watch.
+///
+/// The report is summed across folders, and FR-23 must not announce what arrived in a folder
+/// its rules leave out — so each of its arrivals keeps the folder it arrived in, and the count
+/// is not the thing a notification is decided on.
 ///
 /// # Errors
 /// See [`RunError`].
@@ -250,14 +585,40 @@ pub fn sync_account<A: Adapter + ?Sized>(
 where
     A::Error: core::fmt::Display,
 {
-    let watched = ingest::watched_folders(&account.store)?;
-    let mut total = PageReport::default();
-    for (folder, remote) in watched {
-        let report = sync_folder(adapter, account, folder, &remote, ids, max_pages_per_folder)?;
-        total.inserted += report.inserted;
-        total.updated += report.updated;
-        total.removed += report.removed;
-        total.delivered += report.delivered;
-    }
-    Ok(total)
+    sync_account_held(adapter, &mut Direct { account, ids }, max_pages_per_folder)
+}
+
+/// [`sync_account`] through a [`Hold`] — D-122.
+///
+/// # Errors
+/// See [`RunError`].
+pub fn sync_account_held<A: Adapter + ?Sized, H: Hold + ?Sized>(
+    adapter: &A,
+    hold: &mut H,
+    max_pages_per_folder: usize,
+) -> Result<PageReport, RunError>
+where
+    A::Error: core::fmt::Display,
+{
+    let watched = held(hold, |account, _| ingest::watched_folders(&account.store))?;
+    let mut window = MoveWindow::for_account(adapter.capabilities().identifier_survives_a_move());
+    let mut walk = || {
+        let mut total = PageReport::default();
+        for (folder, remote) in &watched {
+            let report = walk_folder(
+                adapter,
+                hold,
+                *folder,
+                remote,
+                max_pages_per_folder,
+                &mut window,
+            )?;
+            total.absorb(&report);
+            let resumed = resume_history(adapter, hold, *folder, remote, max_pages_per_folder)?;
+            total.absorb(&resumed);
+        }
+        Ok(total)
+    };
+    let walked = walk();
+    settled(hold, &mut window, walked)
 }

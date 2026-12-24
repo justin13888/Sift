@@ -12,11 +12,40 @@
 //! R-1's note deserves repeating beside this: P1 builds against JMAP, so **the first working
 //! client serves the smallest provider population** while the largest sits behind a
 //! verification process nobody has started.
+//!
+//! # What is built, and what is not yet
+//!
+//! The adapter speaks the whole of what Sift reads: session discovery, mailboxes, a walk and a
+//! changes feed, envelopes, structure, parts, the FR-13 intent set and FR-21's search — and
+//! the **event stream**, held once per [`watch`](sift_provider::adapter::Adapter::watch) as
+//! the doorbell that says a delta is worth taking now rather than at the next poll (#176).
+//!
+//! # Where the credential may go
+//!
+//! The account is a server address the person typed in, a user name and a password. The
+//! address is the adapter's [`wire::Origin`], taken from the caller, and it is **the only
+//! place the password is ever sent**: discovery follows a redirect only within it, and a
+//! session that names its API or downloads anywhere else is refused, not followed. HTTPS is
+//! the only scheme an origin can have.
+//!
+//! # No send path
+//!
+//! Every request declares exactly [`wire::USING`] — core and mail — and names only
+//! [`wire::METHODS`]. The submission capability is never declared and no submission or
+//! identity method is ever named; [`schema`]'s tests assert both over every request the
+//! adapter can build.
+
+pub mod adapter;
+pub mod schema;
+pub mod wire;
+
+pub use adapter::{Jmap, JmapError};
+pub use wire::Origin;
 
 use sift_provider::capability::{
-    ArchiveSemantics, Capabilities, DeltaMechanism, IdStability, JunkReporting,
-    LocationCardinality, Magnitude, PushMechanism, SnippetSource, TagSupport, ThreadOperations,
-    TrashSemantics,
+    ArchiveSemantics, AttachmentPresence, AuthenticationVerdict, Capabilities, DeltaMechanism,
+    IdStability, JunkReporting, LocationCardinality, Magnitude, PushMechanism, SnippetSource,
+    TagSupport, ThreadOperations, TrashSemantics,
 };
 
 /// What a JMAP account declares.
@@ -27,20 +56,29 @@ pub fn capabilities() -> Capabilities {
         // rather than a move.
         location_cardinality: LocationCardinality::OneOrMore,
         tag_support: TagSupport::ReadWrite,
+        tag_hierarchy: sift_provider::capability::TagHierarchy::Flat,
         archive: ArchiveSemantics::RemoveFromInbox,
         trash: TrashSemantics::MoveToTrash,
         permanent_delete: true,
         thread_operations: ThreadOperations::Native,
         junk_reporting: JunkReporting::NativeReport,
         delta: DeltaMechanism::ChangesQuery,
+        // The session's event stream, held by the application beside the poll (#176).
         push: PushMechanism::EventStream,
         id_stability: IdStability::StableGlobally,
-        server_search: true,
-        // Q-9. Declared unknown with a source rather than left absent, which is what lets
-        // the planner batch conservatively instead of refusing to batch.
-        max_batch_size: Magnitude::Unknown,
+        // The query's filter conditions cover every FR-20 operator, including a mailbox.
+        server_search: sift_provider::capability::ServerSearch::ALL,
+        // Q-9. Both declared unknown until the session is read; the adapter then plans
+        // against the limits the server states — the per-call get limit for fetches, the
+        // per-call set limit for mutations — which is what "fetched rather than assumed"
+        // means.
+        max_fetch_batch_size: Magnitude::Unknown,
+        max_mutation_batch_size: Magnitude::Unknown,
         request_budget: Magnitude::Unknown,
         snippet_source: SnippetSource::ProviderSupplied,
+        authentication_verdict: AuthenticationVerdict::WithEnvelope,
+        // The protocol's own `hasAttachment`, asked with every envelope at no extra cost.
+        attachment_presence: AttachmentPresence::WithEnvelope,
         unrecognised: Vec::new(),
     }
 }
@@ -65,15 +103,23 @@ mod tests {
         assert_eq!(c.location_cardinality, LocationCardinality::OneOrMore);
         assert_eq!(c.archive, ArchiveSemantics::RemoveFromInbox);
         assert_eq!(c.delta, DeltaMechanism::ChangesQuery);
-        assert_eq!(c.push, PushMechanism::EventStream);
         assert_eq!(c.id_stability, IdStability::StableGlobally);
     }
 
     #[test]
-    fn push_costs_one_connection_however_many_folders_are_watched() {
-        // The only provider where push is both good and practical: an event stream needing
-        // no publicly reachable endpoint.
+    fn the_declared_push_is_the_event_stream_over_one_connection() {
+        // #176: one stream watches the whole account, however many folders are watched.
+        assert_eq!(capabilities().push, PushMechanism::EventStream);
         assert_eq!(capabilities().connections_for(20), 1);
+    }
+
+    #[test]
+    fn the_table_agrees_with_the_document_that_owns_it() {
+        const DOC: &str = include_str!("../../../../docs/mail/providers/jmap.md");
+        assert!(
+            DOC.contains("| Push mechanism | **event stream**"),
+            "the document no longer declares the event stream the adapter holds"
+        );
     }
 
     #[test]
@@ -84,11 +130,11 @@ mod tests {
     #[test]
     fn q9_is_declared_unknown_rather_than_left_absent() {
         // Absent would mean unsupported, and the planner would refuse to batch at all.
-        assert_eq!(capabilities().max_batch_size, Magnitude::Unknown);
-        assert_eq!(
-            capabilities().batch_size(),
-            Capabilities::CONSERVATIVE_BATCH
-        );
+        let c = capabilities();
+        assert_eq!(c.max_fetch_batch_size, Magnitude::Unknown);
+        assert_eq!(c.max_mutation_batch_size, Magnitude::Unknown);
+        assert_eq!(c.fetch_batch_size(), Capabilities::CONSERVATIVE_BATCH);
+        assert_eq!(c.mutation_batch_size(), Capabilities::CONSERVATIVE_BATCH);
     }
 
     #[test]

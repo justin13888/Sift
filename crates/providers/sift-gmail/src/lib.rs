@@ -41,9 +41,9 @@ pub mod wire;
 pub use adapter::{Gmail, GmailError};
 
 use sift_provider::capability::{
-    ArchiveSemantics, Capabilities, DeltaMechanism, IdStability, JunkReporting,
-    LocationCardinality, Magnitude, MagnitudeSource, PushMechanism, SnippetSource, TagSupport,
-    ThreadOperations, TrashSemantics,
+    ArchiveSemantics, AttachmentPresence, AuthenticationVerdict, Capabilities, DeltaMechanism,
+    IdStability, JunkReporting, LocationCardinality, Magnitude, MagnitudeSource, PushMechanism,
+    ServerSearch, SnippetSource, TagHierarchy, TagSupport, ThreadOperations, TrashSemantics,
 };
 
 /// What a Gmail account declares.
@@ -54,6 +54,9 @@ pub fn capabilities() -> Capabilities {
         // User labels are tags. System labels are Locations, **except those another axis has
         // already claimed** — see `label::system_axis`.
         tag_support: TagSupport::ReadWrite,
+        // A user label named `Parent/Child` is nested beneath `Parent` in the provider's own
+        // clients, and the provider writes that nesting into the name, nowhere else (#341).
+        tag_hierarchy: TagHierarchy::Separated(label::HIERARCHY_SEPARATOR),
         archive: ArchiveSemantics::RemoveFromInbox,
         trash: TrashSemantics::MoveToTrash,
         // False, and the reason is the scope rather than the protocol. See `oauth`.
@@ -66,39 +69,74 @@ pub fn capabilities() -> Capabilities {
         // No doorbell. See `oauth`, and D-7 as amended.
         push: PushMechanism::PollOnly,
         id_stability: IdStability::StableGlobally,
-        server_search: true,
-        // Q-9, answered for this provider. See `BATCH_SIZE` for why it is the smaller of the
-        // two numbers the provider publishes.
-        max_batch_size: Magnitude::Known {
-            value: BATCH_SIZE,
+        // Every FR-20 operator but location. The provider's `in:` takes its own label
+        // vocabulary, and Sift's location term matches a semantic kind *or* a display name —
+        // `in:archive` names nothing here — so the term is applied locally to what the search
+        // returns rather than translated into something that means a different set.
+        server_search: ServerSearch {
+            location: false,
+            ..ServerSearch::ALL
+        },
+        // Q-9, answered for this provider: one row per limit. See `FETCH_BATCH_SIZE` and
+        // `MUTATION_BATCH_SIZE` for where each number comes from.
+        max_fetch_batch_size: Magnitude::Known {
+            value: FETCH_BATCH_SIZE,
             source: MagnitudeSource::Published,
         },
+        max_mutation_batch_size: Magnitude::Known {
+            value: MUTATION_BATCH_SIZE,
+            source: MagnitudeSource::ConservativeDefault,
+        },
         // **Still unknown, and deliberately.** The provider publishes a budget in quota
-        // units per second rather than in requests, and the units differ per method — a
-        // history page and a label change do not cost the same. Converting one into the
+        // units per user per minute rather than in requests, and the units differ per method
+        // — a history page and a label change do not cost the same. Converting one into the
         // other would be Sift inventing a number and calling it published, which is the
-        // failure D-12's rule 4 exists to prevent. It needs a measurement, which is #2.
+        // failure D-12's rule 4 exists to prevent. It needs a measurement.
         request_budget: Magnitude::Unknown,
         snippet_source: SnippetSource::ProviderSupplied,
+        authentication_verdict: AuthenticationVerdict::WithEnvelope,
+        // The metadata form the envelope is fetched in carries no structure.
+        attachment_presence: AttachmentPresence::WithBody,
         unrecognised: Vec::new(),
     }
 }
 
-/// The batch size this provider is planned against — Q-9, for one of the four.
+/// How many messages one envelope fetch names — Q-9's fetch row for this provider.
 ///
-/// **The smaller of two published numbers**, and the gap between them is a real observation
-/// about the capability model rather than a detail.
+/// Envelopes travel through the batch endpoint, whose hard cap is a hundred calls per
+/// request; the provider's own guidance for this API is fifty, to stay inside the rate
+/// limit. A maximum chosen to be throttled is not a maximum worth planning against, so fifty
+/// is what is declared, and its source is the provider's.
+pub const FETCH_BATCH_SIZE: u32 = 50;
+
+/// How many intents one mutation batch carries — Q-9's mutation row for this provider.
 ///
-/// The batch endpoint's hard cap is a hundred calls per request, and the provider's own
-/// guidance for this API is fifty, to stay inside the rate limit. A maximum chosen to be
-/// throttled is not a maximum worth planning against, so fifty is what is declared.
+/// **A conservative default, not the published limit, and deliberately (#328).** The provider's
+/// label-change call accepts a thousand identifiers, and [`Adapter::apply`] coalesces a batch's
+/// identical label changes onto it (#317), so fifty archives are one request. The thousand still
+/// loses, on three counts that each grow with the batch:
 ///
-/// The other number is larger: the label-change endpoint accepts a thousand identifiers in
-/// one call. The capability model has **one** row here, and it governs both envelope fetches
-/// and mutation batches — so a single value has to be the minimum over the operations it
-/// covers, and mutations pay for the tighter of the two. That is a capability the model does
-/// not have rather than a compromise this adapter made, and it is recorded on #2.
-pub const BATCH_SIZE: u32 = 50;
+/// - Trashing has no batch form: a batch of a thousand trashes would be a thousand round trips
+///   in sequence on a lent adapter.
+/// - A throttle hands back the whole batch. A flush drains a selection back to back, so the
+///   units it spends do not depend on the batch size; what does is that a rate limit part-way
+///   through returns every intent in the batch to pending, applied ones too, to be issued again
+///   from the first. The provider's published quota is six thousand units per user per minute
+///   and a trash costs twenty: fifty trashes fit in a sixth of a minute, while a thousand are
+///   more than three minutes, so each retry would be throttled again near the same member and
+///   never reach the tail.
+/// - A refused group is asked again one message at a time, so a refused thousand would be
+///   followed by a thousand single-message calls.
+///
+/// And since a flush drains its queue in back-to-back batches within one wheel fire, a bigger
+/// batch would not bring the last intent to the server sooner. On a bulk label change it would
+/// save nineteen requests in twenty — a thousand archives are twenty calls at fifty, one at a
+/// thousand — but those twenty spend a sixth of one minute's quota, which does not outweigh a
+/// trash batch that cannot finish. Fifty keeps the batch the fetch row's size, which is what
+/// every flush already issued.
+///
+/// [`Adapter::apply`]: sift_provider::adapter::Adapter::apply
+pub const MUTATION_BATCH_SIZE: u32 = 50;
 
 /// Whether the history feed is the only path by which change is applied.
 ///
@@ -129,6 +167,9 @@ mod tests {
         assert_eq!(c.delta, DeltaMechanism::HistoryCursor);
         assert_eq!(c.location_cardinality, LocationCardinality::OneOrMore);
         assert_eq!(c.id_stability, IdStability::StableGlobally);
+        // #341: user labels nest by `/`, so `Work/Clients` sits beneath `Work`.
+        assert_eq!(c.tag_hierarchy, TagHierarchy::Separated('/'));
+        assert_eq!(c.tag_hierarchy.path("Work/Clients"), ["Work", "Clients"]);
     }
 
     #[test]
@@ -165,16 +206,17 @@ mod tests {
     }
 
     #[test]
-    fn the_batch_size_is_published_rather_than_conservative() {
+    fn the_fetch_batch_size_is_published_rather_than_conservative() {
         // Q-9, answered for this provider. The conservative default is what an unknown
-        // magnitude plans against, and it costs five times the round trips on a backfill.
-        assert_eq!(capabilities().batch_size(), BATCH_SIZE);
+        // magnitude plans against, and it costs two and a half times the round trips on a
+        // backfill.
+        assert_eq!(capabilities().fetch_batch_size(), FETCH_BATCH_SIZE);
         assert_ne!(
-            capabilities().batch_size(),
+            capabilities().fetch_batch_size(),
             Capabilities::CONSERVATIVE_BATCH
         );
         assert!(matches!(
-            capabilities().max_batch_size,
+            capabilities().max_fetch_batch_size,
             Magnitude::Known {
                 source: MagnitudeSource::Published,
                 ..
@@ -183,8 +225,24 @@ mod tests {
     }
 
     #[test]
+    fn the_mutation_batch_size_is_declared_and_says_it_is_not_the_published_limit() {
+        // The label-change call's thousand is carried by the coalesced batch, but trashing has
+        // no batch form and a throttled batch of a thousand trashes would be handed back whole
+        // on every retry (#328), so the row declares less than the provider publishes and says
+        // it is a chosen default.
+        assert_eq!(capabilities().mutation_batch_size(), MUTATION_BATCH_SIZE);
+        assert_eq!(
+            capabilities().max_mutation_batch_size,
+            Magnitude::Known {
+                value: MUTATION_BATCH_SIZE,
+                source: MagnitudeSource::ConservativeDefault,
+            }
+        );
+    }
+
+    #[test]
     fn the_request_budget_is_still_unknown_and_says_so() {
-        // The provider publishes it in quota units per second, and the units differ per
+        // The provider publishes it in quota units per user per minute, and the units differ per
         // method. Converting one into the other would be Sift inventing a number and calling
         // it published.
         assert_eq!(capabilities().request_budget, Magnitude::Unknown);

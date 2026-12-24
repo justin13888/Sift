@@ -1,6 +1,6 @@
 # Search
 
-**Owns:** D-5, D-79, D-80, D-81, FR-19, FR-20, FR-21, NFR-5.
+**Owns:** D-5, D-79, D-80, D-81, D-130, FR-19, FR-20, FR-21, FR-44, NFR-5.
 
 ## D-5 — Local full-text search via the embedded database's FTS extension
 
@@ -117,6 +117,80 @@ differently from the layer that produces display text, a user can search for exa
 looking at and not find it — the two forms are visually identical and compare unequal. This is one
 setting agreeing across two documents, and it fails invisibly if it does not.
 
+**The reading of text is versioned, and a change to it rebuilds the index from its own text.** The index
+keeps the tokens each entry produced when it was written and reads every query with the running build,
+so a change to segmentation, folding, the trigram scripts or the normalization form would leave every
+existing entry matched one way and every query read another — the silent degradation D-80 names. The
+tokenizer therefore carries a version, bumped with any change to its output and held to that output by
+test, and each account's store records the version its index was built with. An account whose record is
+behind the running build is rebuilt from the text the index stores, which is D-80's reason for storing
+it: on the scheduler's next fire for that account, off the shell's loop, with no resynchronization
+(NFR-18) and nothing derived dropped (D-32). Until the rebuild finishes, a search that asks that
+account's index for text says the index is being rebuilt rather than returning a quietly partial answer.
+
+**Amended (#339): the rebuild runs in bounded steps, into a second index swapped in whole.** Its length
+grows with the account's text, and the application is held across every store call, so a rebuild done in
+one piece would stall every shell action for as long as it lasted. Each step re-reads at most
+[L-44](../limits.md) entries and is its own hold, so a shell action waits for one step rather than the
+rebuild, and a reader waiting on a body is served between steps. The live index cannot be rewritten
+piecewise, because the engine removes an entry's old tokens by re-reading its text with the running
+reading and so removes the wrong ones; the steps therefore fill a second index from the live one's
+stored text in entry order, and the step that copies the last entry swaps it in, in the same transaction
+that records the running version. Writes made meanwhile — an arrival, an envelope update, a deletion, a
+body written at first fetch — are carried into the entries the rebuild has already passed, and the rest
+are read when it reaches them. The second index and how far it has reached are in the store, so a
+rebuild resumes across a quit, and one begun for a reading that is no longer the running one is begun
+again. The live index answers every query until the swap, with the rebuilding caveat above.
+
+**Rejected (#350): prefix indexes of one and two characters.** Without them the engine answers a one- or
+two-character prefix by merging every term under it, and those keystrokes were the most expensive NFR-5's
+harness typed. Built at the full scale corpus and counted in sealed blocks read per keystroke, which does
+not depend on the disk, the prefix indexes about halved the pure one- and two-character keystrokes. They
+left the 95th percentile almost where it was, because the keystrokes just below them, operators combined
+with words across every account, cost nearly as much and gain nothing. They also grew the account files by
+about a fifth, which the envelope and index budget ([L-20](../limits.md)) would pay in envelopes kept. A
+reading on the reference environment that shows short prefixes breaching NFR-5 on their own reopens this;
+it is a store migration and the stepped rebuild above, since the declaration is fixed when the table is
+created.
+
+**Why an operator with a word read twice the word (#353).** A keystroke combining `is:unread` or `in:` with
+text keeps only the matches the operator also names. Which of a match's weight tiers are looked up row by
+row, and which are found by one walk of D-55's order index, was decided on each tier's size among every
+match, before that narrowing. A heavy tier large enough to walk for could therefore keep only a few
+hundred members, spread across the whole mailbox, and completing it walked most of the order index. That
+walk was the doubling, not the narrowing threshold or how `in:` is resolved per account. The tier's size
+is now decided again once it is narrowed. Counted the way #350 counted, at the full scale corpus on the
+development machine and not the reference environment, `is:unread b` fell from about 9,300 sealed blocks
+to about 6,400 against 6,100 for `b` alone. `in:inbox qu` fell from about 9,200 to about 6,100 against
+5,500 for `qu`, and the harness's 95th percentile fell from about 7,700 to about 6,700. What remains on
+`in:inbox` is the primary account, whose 50,000-message inbox is above the narrowing threshold, so its
+walk asks each member where it is filed. That threshold was placed where listing and asking cost the same
+in time, and it has not been measured in blocks (#355). Every figure here is a hypothesis under the
+[reference environment](../product/reference-environment.md).
+
+**Amended (#355): the narrowing threshold is placed where listing and asking read the same blocks.** An
+operator's source is listed from its own index only where it names few enough messages; above that, the
+walk asks each member it passes instead. Listing reads blocks in proportion to the source, about one per
+hundred messages, and asking reads about two per member passed, which a common source keeps few, so where
+the two meet follows the source's size more than its share of the mailbox. They were counted at the full scale corpus on the
+development machine, from a fresh launch per query, for every account's archive and the primary inbox —
+sources of 17,000 to 68,000 messages — with and without listing. Listing read fewer blocks for every
+source up to 57,000 messages: the primary account's `in:inbox quarterly` fell from about 2,800 to
+2,400 on its own and from about 34,900 to 31,100 typed a character at a time, and `is:read in:inbox` from
+about 2,100 to 1,000. At 51,000 messages, half its account, it gained a few percent. At 68,000, also half
+its account, it read more on six of seven queries, about 3,300 blocks more over their typing. The two
+meet near 60,000 for a source half its account; the primary archive, 57,000 messages and a third of its
+account, still gained, so a smaller share moves the meeting only a little later. The threshold moved
+from 20,000 to 60,000. A rule on the mailbox's size was not taken: no index gives an account's count
+without reading it, and the crossover followed the source's size more than its share. Only folder
+sources were counted; the unread listing is held to the same threshold because it reads only its
+partial index where a folder's also reads each location row, and asking it reads each passed message's
+row where asking a folder reads two index entries, so its crossover lies no earlier. What a keystroke
+holds while it narrows grows with the threshold: each listing of up to 60,000 identities is a table of
+about 2.2 MB, the set so far is narrowed in place beside the listing being read, and the peak is about
+5.6 MB, freed when the keystroke returns. The figures are block counts on the development machine, not
+the reference environment, and the threshold is a hypothesis like every other.
+
 **The ranking function is stated where it is used, not here.** Within one account the index's own scoring
 orders results; across accounts D-79 above ranks on corpus-independent features, and that boundary is
 where the choice of scoring function stops mattering.
@@ -134,9 +208,22 @@ revisited, this decision changes with it.
 The query grammar MUST support at minimum: sender, recipient, subject, attachment presence, unread state,
 location, before and after dates, and quoted phrases.
 
+The recipient operator asks about every recipient a message visibly names — To and Cc alike — because
+the mail one was copied on is as much one's own as the mail addressed to one. Both are the message's
+recipient text in the local index, so a message found only through its Cc is a local result rather than
+one that needs its server.
+
 Operators are part of the contract because they are how a triage-oriented client is actually driven — and
 they are how [bulk operations over search results](../mail/mutations.md) become useful rather than
 dangerous.
+
+**The grammar is visible as it is typed.** A query is never rejected — a term the parser does not
+understand is searched as text — so a mistyped operator and a search that found nothing look the same
+from the results alone. The presentation layer therefore lends a shell two things from the parser itself:
+the operator vocabulary, with the closed value set or value shape each operator takes, so completion can
+offer only what parses; and how each token of the query in the field will be read, so a token that will
+be searched as text is named beside the field before the search runs. Both are identified states rather
+than sentences ([D-56](../architecture/presentation-layer.md)); the shell supplies the words.
 
 ## FR-21 — Hybrid search and provenance
 
@@ -208,12 +295,96 @@ the relevance corpus shows the merged ranking is materially worse than the per-a
 retreat is not to normalize scores but to reconsider [D-6](data-model.md)'s per-account databases — which
 is the revisit D-6 already names, arriving from the search side.
 
+## FR-44 — Saved searches
+
+A search MUST be keepable under a name the user gives it, and shown in the sidebar as a **smart folder**
+that lists, beside its name, how many messages it matches. A smart folder can be renamed, its query and
+scope edited, moved within the smart folders' order, and removed; removing one changes nothing in any
+mailbox.
+
+**What is retained** is exactly what the user chose to keep: the query text as written, the name, and the
+scope — every account, one account, or one folder of one account, the same scopes FR-19 gives a typed
+search. An account is named by its identity, never its label, so a rename does not retarget the search;
+and a search scoped to an account is part of that account's policy, erased with it under
+[FR-4](../mail/accounts.md). Nothing else about a search is kept: not its results, not when it was run, not
+what was typed before it was saved.
+
+**Retaining it is the user's explicit act, and the one exception** to
+[privacy](../security/privacy.md)'s rule that queries are not retained. The exception is drawn by the act
+rather than by the query: a query the user typed and did not save is forgotten as it always was, and no
+history of queries is derived from the saved ones. The saved query is installation policy, held in the
+sealed registry beside the other installation-scoped decisions in
+[data model](data-model.md) — encrypted at rest like them, never a credential-store item, never written to
+the diagnostic log, and never sent anywhere.
+
+**Selecting a smart folder runs its query** with FR-20's grammar, FR-21's provenance and D-79's order, and
+the same scope — the search the user would have got by typing it, in the field where they can see and
+change it. The grammar is applied when the search runs rather than when it was saved, so a later build
+that reads an operator more fully reads a kept query more fully too. **Its server half runs only on
+selection**: FR-21's delegation is something a person asked for by opening the folder, and is never run
+for a count or in the background.
+
+## D-130 — A smart folder runs on selection, and its count rides a refresh that already happens
+
+**Chosen:** a smart folder runs its query when it is selected, and only then reaches a server. Its count is
+the **local** search alone, read to at most L-43 in [limits](../limits.md), and computed on the refresh
+that already redraws the folders' unread counts — which a wheel fire under
+[D-25](../runtime/scheduling.md) or a gesture causes. No count is kept between refreshes, so there is no
+cache to budget; and with no window open nothing draws a sidebar, so nothing counts.
+**Rejected:** a timer per saved search; re-evaluating every saved search on each sync whether or not
+anything shows it; keeping counts or result sets in memory between refreshes; storing the search on the
+provider as a server-side saved search or filter.
+
+**Why no timer of its own.** Every periodic task goes through the one coalesced scheduler, and a smart
+folder's count changes only when the mail under it does — which is a sync the wheel already fires, or a
+gesture the user made. A count refreshed on its own schedule would be a per-search loop by another name,
+and would add wakeups at idle in exact proportion to how organised a person is.
+
+**Why not the provider's saved searches.** Not every provider has them, and none of them speaks FR-20's
+grammar. Planning against them would put provider names above the
+adapter layer, give the same smart folder different results by account, and send the user's kept query to
+a server — a disclosure the local rule exists to avoid.
+
+**Why the count is bounded and local.** A count is drawn for every smart folder at once, on a refresh a
+person did not ask for. A server round trip per smart folder per refresh is a network cost nobody chose,
+under any [policy tier](../runtime/network-conditions.md); an unbounded local count is a refresh whose cost
+grows with the mailbox. Past L-43 the count says *more* rather than a number.
+
+**What it costs:** the count covers only what the local index can answer, so a smart folder whose matches
+are mostly in bodies nobody has opened (D-81 above)
+shows fewer than selecting it finds; and every refresh with a sidebar drawn re-runs one bounded local
+search per smart folder.
+
+**Contestable because:** a person with many smart folders over a large mailbox pays that refresh cost on
+every sync with a window open. If the reference environment shows the refresh visible, the retreat is a
+count kept between refreshes as a declared cache under [memory pressure](../runtime/memory-pressure.md),
+invalidated by the changes that already trigger the refresh — not a timer.
+
 ## NFR-5 — Latency
 
 Keystroke to results under 100 ms at p95 over 500,000 messages, measured on the
 [reference environment](../product/reference-environment.md) with a dedicated benchmark harness.
 
+**The harness.** It builds the scale corpus itself, deterministically from a seed: five accounts, one
+50,000-message inbox, the envelope population a first sync produces, and a stated share — a tenth, a
+hypothesis — of messages whose bodies have been opened and so indexed under D-81, with a share of
+subjects and bodies in scripts the index trigrams. Account files are sealed under keys drawn from the
+seed, so [D-42](encryption.md)'s page decryption sits under every read, and nothing touches the
+credential store or the network, so the harness runs unattended. It then types queries one character at a
+time against the application's own search over every account (FR-19), in classes — single words,
+several words, phrases, operator-only, operators mixed with words, one narrowed to the largest folder
+(FR-20), CJK text, and words only an opened body carries — and reports p50, p95 and p99 per class and
+overall. It follows the reference environment's protocol: five launches, each replaying the whole set,
+with each launch's first search and each first keystroke after the L2 shed reported apart as the two
+cold paths D-42 names. It fails when the overall p95, or either cold path's, exceeds 100 ms, naming the
+class that breached. A run at a hundredth of the size is a per-change gate; the full size is a
+continuous-tier one, which under [D-63](../build/verification.md) reports a series rather than a
+verdict until it runs on the reference rig. A figure it reports from any machine but the reference rig is that machine's, and
+says so; it neither confirms NFR-5 nor moves its number. Relevance is not measured here — that is the
+[relevance corpus](../product/relevance-corpus.md)'s.
+
 The index's memory use is a declared, budgeted cache like any other — see
-[memory pressure](../runtime/memory-pressure.md). Its use of **disk** is bounded by NFR-52 in
+[memory pressure](../runtime/memory-pressure.md). Its pages share each account's database page cache,
+whose budget is L-42 in [limits](../limits.md). Its use of **disk** is bounded by NFR-52 in
 [cache and blobs](cache-and-blobs.md), together with the envelopes it indexes; an index entry is evicted
 with its message row and never on its own, which is what preserves D-5's no-drift argument.

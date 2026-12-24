@@ -23,6 +23,8 @@
 //! the thread that would have to drain the delivery.
 
 pub mod gesture;
+mod tags;
+pub use tags::{Tag, TagNode};
 
 use std::collections::BTreeMap;
 
@@ -44,11 +46,24 @@ pub struct Generation(pub u64);
 /// An observation is **anchored on what it is looking at**, not on an integer range: a shell
 /// holding a range would have to recompute it on every notification, which is the polling
 /// D-18 rejected wearing different clothes.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Watching {
     /// One account's message list, or every account's merged, windowed to `limit`.
+    ///
+    /// `folder` narrows an account's list to one of its folders (#196), by D-83's local
+    /// identity. It means nothing without the account it belongs to, so it is ignored where
+    /// no account is named.
     Messages {
         account: Option<AccountId>,
+        folder: Option<i64>,
+        limit: u32,
+    },
+    /// The messages of one account carrying one tag, windowed to `limit` (#341). `tag` is the
+    /// name a gesture takes. A tag means something only within its account, so there is no
+    /// unified form.
+    Tagged {
+        account: AccountId,
+        tag: String,
         limit: u32,
     },
 }
@@ -160,6 +175,57 @@ impl Session {
         }
     }
 
+    /// FR-4 — remove an account, and every observation anchored on it with it.
+    ///
+    /// **Cancelled rather than left to deliver an empty window.** A registration anchored on
+    /// an identity that no longer exists can never show anything again, and one left live is
+    /// a projection recomputed on every signal for the life of the process on behalf of a list
+    /// that has nothing to draw. The unified inbox is not anchored on it and keeps running; it
+    /// simply stops containing the account's rows.
+    ///
+    /// Returns what was cancelled, so the boundary can drop the sinks behind them in the same
+    /// step — a sink with no registration is a callback nothing will ever call.
+    ///
+    /// # Errors
+    /// See [`App::forget_account`]. Nothing is cancelled where the removal was refused.
+    pub fn forget_account(
+        &mut self,
+        name: &str,
+    ) -> Result<(sift_app::Forgotten, Vec<ObservationId>), String> {
+        let (forgetting, anchored) = self.begin_forget(name)?;
+        let revocation = forgetting.erase()?;
+        let forgotten = self.app.finish_forget(forgetting, revocation)?;
+        Ok((forgotten, anchored))
+    }
+
+    /// FR-4's first held step (#271): the account closed and out of the application, and every
+    /// observation anchored on it cancelled — so nothing names it while its credentials and
+    /// files are erased with the session let go of. [`sift_app::Forgetting::erase`] and
+    /// [`App::finish_forget`] are the rest.
+    ///
+    /// # Errors
+    /// There is no such account. Nothing is cancelled where the removal was refused.
+    pub fn begin_forget(
+        &mut self,
+        name: &str,
+    ) -> Result<(sift_app::Forgetting, Vec<ObservationId>), String> {
+        let forgetting = self.app.begin_forget(name)?;
+        let gone = forgetting.id();
+        let anchored: Vec<ObservationId> = self
+            .observations
+            .iter()
+            .filter(|(_, r)| match r.watching {
+                Watching::Messages { account, .. } => account == Some(gone),
+                Watching::Tagged { account, .. } => account == gone,
+            })
+            .map(|(id, _)| ObservationId(*id))
+            .collect();
+        for id in &anchored {
+            self.cancel(*id);
+        }
+        Ok((forgetting, anchored))
+    }
+
     #[must_use]
     pub fn live(&self) -> usize {
         self.observations.len()
@@ -184,8 +250,17 @@ impl Session {
             let Some(registration) = self.observations.get(&id) else {
                 continue;
             };
-            let fresh = match registration.watching {
-                Watching::Messages { account, limit } => self.project_messages(account, limit)?,
+            let fresh = match &registration.watching {
+                Watching::Messages {
+                    account,
+                    folder,
+                    limit,
+                } => self.project_messages(*account, *folder, *limit)?,
+                Watching::Tagged {
+                    account,
+                    tag,
+                    limit,
+                } => self.project_tagged(*account, tag, *limit)?,
             };
 
             let Some(registration) = self.observations.get_mut(&id) else {
@@ -208,6 +283,9 @@ impl Session {
                     c ^= u64::from(r.has_attachments) << 3;
                     c ^= (r.pending.len() as u64) << 4;
                     c ^= u64::from(r.thread_count) << 8;
+                    // Above the thread count's 32 bits: a correction mark coming or going is
+                    // an update to the row (#334).
+                    c ^= u64::from(r.corrected) << 40;
                     c
                 },
             );
@@ -233,6 +311,7 @@ impl Session {
     fn project_messages(
         &self,
         account: Option<AccountId>,
+        folder: Option<i64>,
         limit: u32,
     ) -> Result<Vec<MessageRow>, String> {
         let mut merged: Vec<MessageRow> = Vec::new();
@@ -240,7 +319,10 @@ impl Session {
             if account.is_some_and(|wanted| wanted != open.id) {
                 continue;
             }
-            merged.extend(sift_app::rows::message_rows(open, limit)?);
+            merged.extend(match folder.filter(|_| account.is_some()) {
+                Some(folder) => sift_app::rows::folder_rows(open, folder, limit)?,
+                None => sift_app::rows::message_rows(open, limit)?,
+            });
         }
         // D-55, applied across accounts as well as within one. Identity breaks ties so the
         // order is total — without that, two messages sharing a millisecond would swap
@@ -252,6 +334,20 @@ impl Session {
         });
         merged.truncate(limit as usize);
         Ok(merged)
+    }
+
+    /// The rows one tag's observation is looking at (#341): the account's messages carrying
+    /// it, in the same order. An account no longer held lists nothing.
+    fn project_tagged(
+        &self,
+        account: AccountId,
+        tag: &str,
+        limit: u32,
+    ) -> Result<Vec<MessageRow>, String> {
+        match self.app.accounts().find(|(_, open)| open.id == account) {
+            Some((_, open)) => sift_app::rows::tag_rows(open, tag, limit),
+            None => Ok(Vec::new()),
+        }
     }
 }
 
@@ -272,6 +368,7 @@ mod tests {
         for _ in 0..100 {
             let id = s.observe(Watching::Messages {
                 account: None,
+                folder: None,
                 limit: 50,
             });
             assert_ne!(id.0, 0);
@@ -287,10 +384,12 @@ mod tests {
         let mut s = session();
         let a = s.observe(Watching::Messages {
             account: None,
+            folder: None,
             limit: 50,
         });
         let b = s.observe(Watching::Messages {
             account: None,
+            folder: None,
             limit: 50,
         });
         assert!(s.cancel(a));
@@ -305,6 +404,7 @@ mod tests {
         let mut s = session();
         let id = s.observe(Watching::Messages {
             account: None,
+            folder: None,
             limit: 50,
         });
         s.cancel(id);
@@ -322,10 +422,57 @@ mod tests {
         let mut s = session();
         s.observe(Watching::Messages {
             account: None,
+            folder: None,
             limit: 50,
         });
         assert!(s.poll().expect("poll").is_empty());
         assert!(s.poll().expect("poll").is_empty());
+    }
+
+    #[test]
+    fn a_folder_observation_delivers_only_that_folders_rows() {
+        // #196: selecting a folder in the sidebar scopes the list to it, by D-83's identity.
+        let mut s = session();
+        s.app_mut().add_account("a", "rich").expect("account");
+        let account = s.app_mut().account("a").expect("open");
+        account
+            .store
+            .store
+            .execute(
+                "INSERT INTO folder (id, remote_id, special_use, display_name, watched)
+                 VALUES (2, 'work', NULL, 'Work', 1)",
+                [],
+            )
+            .expect("folder");
+        let inbox = sift_foundation::identity::LocalId::from_u128(1);
+        let filed = sift_foundation::identity::LocalId::from_u128(2);
+        sift_app::insert_message(account, inbox, "in the inbox", 100).expect("insert");
+        sift_app::insert_message(account, filed, "filed", 200).expect("insert");
+        account
+            .store
+            .store
+            .execute(
+                "UPDATE message_location SET folder_id = 2 WHERE message_id = ?1",
+                [filed.to_bytes().to_vec()],
+            )
+            .expect("file it");
+        let id = account.id;
+
+        let observed = s.observe(Watching::Messages {
+            account: Some(id),
+            folder: Some(2),
+            limit: 50,
+        });
+        let deliveries = s.poll().expect("poll");
+        let window: Vec<_> = deliveries
+            .iter()
+            .find(|d| d.observation == observed)
+            .expect("a first delivery")
+            .window
+            .iter()
+            .map(|r| r.id)
+            .collect();
+        assert_eq!(window, [filed]);
     }
 
     #[test]
@@ -334,6 +481,7 @@ mod tests {
         s.app_mut().add_account("a", "rich").expect("account");
         s.observe(Watching::Messages {
             account: None,
+            folder: None,
             limit: 50,
         });
         let _ = s.poll().expect("poll");
@@ -341,5 +489,25 @@ mod tests {
             s.poll().expect("poll").is_empty(),
             "a quiet poll produced a delivery, so the list would repaint on every signal"
         );
+    }
+
+    #[test]
+    fn a_tags_observation_is_anchored_on_its_account_and_goes_with_it() {
+        // #341: a tag list is one account's, so removing the account cancels it.
+        let mut s = session();
+        s.app_mut().add_account("a", "rich").expect("account");
+        let id = s.app_mut().account("a").expect("open").id;
+        let tagged = s.observe(Watching::Tagged {
+            account: id,
+            tag: "Work".into(),
+            limit: 50,
+        });
+        assert!(
+            s.poll().expect("poll").is_empty(),
+            "nothing carries the tag"
+        );
+        let (_, cancelled) = s.begin_forget("a").expect("forget");
+        assert_eq!(cancelled, [tagged]);
+        assert_eq!(s.live(), 0);
     }
 }

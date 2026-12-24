@@ -35,7 +35,7 @@ Every request carries the [capability token](../rendering/webview-isolation.md) 
 | Is it first-party? | the synthetic origin, widened to known infrastructure only for attested senders | [D-11, D-37](../rendering/sender-origin.md) |
 | Does a heuristic block it regardless of list coverage? | the tracking-pixel and CSS-vector heuristics, each logging its reason | [FR-29](../rendering/content-blocking.md) |
 | May it be fetched *now*? | the active network policy tier, and the byte ceiling on a single fetch | [NFR-32, NFR-39](../runtime/network-conditions.md) |
-| What bytes are handed over? | original bytes after bounded structural validation; decode only when a classification is needed; vector images rasterized or refused | [D-29](../rendering/content-blocking.md) |
+| What bytes are handed over? | original bytes after bounded structural validation; decode only when a classification is needed, and only with a memory-safe decoder — a format without one is served unclassified; vector images rasterized or refused | [D-29](../rendering/content-blocking.md) |
 
 **Disagreement between the authority and the backstop is a bug**, and the
 [debug view](../runtime/observability.md) MUST surface it rather than silently taking either answer. That
@@ -131,6 +131,12 @@ against a dead token are the ordinary case rather than the exception. They are c
 generation discipline [D-66](view-protocol.md) applies at the shell boundary, and it is here for the same
 reason: the alternative is completing work into a context that has been destroyed.
 
+**A panic answers too.** The work behind an image request reads hostile bytes in the core under
+[D-29](../rendering/content-blocking.md#where-the-bytes-are-decoded), and no pipeline stage is on the
+stack when it runs, so that work is a [D-47](overview.md) catch boundary of its own. A panic caught there
+is answered *unavailable* with a caught panic as its reason, never with bytes the abandoned work had
+touched, and the request still receives its one answer.
+
 **Every request has an identity, and it is what makes the debug view possible.**
 [FR-33](../runtime/observability.md) requires enumerating *"every candidate URL, its verdict, the matching
 rule"*, which is not expressible without a per-request record. That record is per document and is
@@ -144,6 +150,50 @@ through, and a third answer that both shells and the debug view must render.
 loading on legitimate mail while set too high it fails to protect the pool it exists for. It also cannot
 distinguish a hostile message from an ornate one, so the protection is against resource exhaustion
 generally rather than against an adversary specifically.
+
+## What an allowed fetch is held to
+
+The broker decides a fetch and the application layer performs it: the rendering layer may not reach the
+network, so the broker defines the fetch it needs and the layer above supplies the transport. The
+decision, the slot, the validation and the bounds stay in the broker; only the socket is elsewhere.
+
+**Decided under the lock, performed outside it.** Answering a request grants the fetch — the remote
+address and a claim on one of the document's L-29 slots — and nothing more. The connection, the wait
+for a slot and the header validation all happen after the grant has left, on a thread that is neither
+the engine's nor the one holding the application's state, so a slow image host stalls neither the
+document's layout nor the store, the queue or search.
+
+**The tier decides it the way it decides every on-demand fetch.** An allowed image in the message a
+person is reading is a fetch that person asked for, so it follows the same rows as
+[server-side search](../runtime/network-conditions.md): permitted in Unrestricted, Conservative and
+Minimal, and refused while paused, behind a captive portal, and with no path. Paused means what it means
+for search: the tier, or the message's own account paused by the user under D-95, which the tier does not
+carry. Prefetch is a separate
+question with a separate answer — only Unrestricted, under NFR-32 — and the broker holds the two apart
+rather than letting a tier that permits the one imply the other. A refusal by the tier is a deterministic
+blocked answer, and the reader's withheld count says so.
+
+**Only the address, over TLS, to a sender's host.** A fetch carries no cookie, no referrer, and nothing
+naming Sift or its version, because each would let an image host tell one reader from another beyond
+what fetching the image already discloses. A cleartext address is fetched over TLS at the same host and
+path rather than in the clear, and fails rather than falling back. An address naming credentials, an
+address literal, a local name, or a port other than the scheme's own is refused: each reaches something
+on the reader's own network rather than a sender's image host, and a message is not permitted to aim the
+reader's machine at their printer.
+
+**Only the resource itself.** A redirect names an address none of the checks above has seen, so it is
+answered *unavailable* rather than followed — following it would be a fetch the broker never decided.
+The same holds for any answer that is not the resource: an error status, or a content coding that was
+not asked for.
+
+**What the engine is told the bytes are comes from the bytes.** The broker's
+[D-29](../rendering/content-blocking.md) validation identifies the format, and that identification — not
+the server's stated type — is what the engine receives, so the engine is never left to sniff past what
+the broker validated.
+
+**A load that ends without all its bytes fails rather than finishes.** Bytes already handed over are
+discarded by the engine with the failure; a truncated image drawn as though it were whole is a lie told
+to the reader.
 
 ## Three rules that are easy to get wrong
 

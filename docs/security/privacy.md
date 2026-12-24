@@ -69,6 +69,15 @@ entirely, so update traffic belongs to the platform's own channel and never to a
 connection. FR-26 in [process model](../architecture/process-model.md) is the requirement; this table is
 where its absence is observable.
 
+**What a remote-content fetch carries is the address and nothing that identifies the reader.** The
+request names a generic user agent shared by every installation and asks for an image; it carries no
+`Accept-Language`, no client hints, no cookie and no referrer. Its address loses the tracking parameters
+the bundled lists name — the [link-handling](../rendering/link-handling.md) rules — before it is
+requested, because a parameter whose only purpose is telling a sender which message brought the reader
+is no less a disclosure in an image request than in a link. Allowing a sender also does not allow an
+open report: [FR-29's heuristics](../rendering/content-blocking.md) still refuse a one-pixel or hidden
+image from an allowed sender.
+
 Remote content is blocked by default because every remote image in a message is a tracking beacon until
 proven otherwise — see [content blocking](../rendering/content-blocking.md). Prefetching an allowed image
 is itself the tracking event, which is why prefetch is gated on the same decision as display and is
@@ -89,9 +98,36 @@ that is **unverifiable in principle**: you cannot demonstrate the absence of a t
 and NFR-23 states plainly that credentials must never be in a crash dump. A mechanism whose compliance
 cannot be shown does not satisfy a requirement written that strongly.
 
-Disabling the platform's own crash collectors matters as much as what Sift itself captures. Those
-collectors write full dumps regardless of Sift's opt-in, so leaving them enabled would mean the guarantee
-holds only for the path Sift controls.
+What the platform collects matters as much as what Sift itself captures. A platform collector records a
+crash regardless of Sift's opt-in, so one left running means the guarantee holds only for the path Sift
+controls. Every collector that can be disabled from inside the process is disabled; one that cannot is
+stated to the user as a limitation of the guarantee, never implied to be inside it.
+
+**What the platform allows, which answers [Q-20](../open-questions.md) in part.** The collectors are two
+things, and only one of them can be switched off from inside the process. The operating system's core
+dump is governed by a per-process resource limit, and lowering that limit is not an operation the macOS
+sandbox mediates: Sift lowers it to zero, hard limit included, before anything else at launch, reads the
+result back rather than assuming it, and states it in the runtime panel and in every report it writes. The
+platform's crash reporter is the other, and no application can turn it off, sandboxed or not — it runs
+outside the process and is governed by the user's own analytics settings. What it records is not under
+Sift's control and is not covered by this decision: besides backtraces and the loaded libraries it keeps
+each thread's register state, whose values can be anything the process held at that instant, and
+application-specific text copied out of the process, such as a runtime's last error message. Nothing
+establishes that it carries no heap-derived data, so this decision does not claim it; the runtime panel
+states it as the limitation it is.
+That readback is how the answer is confirmed against the sandboxed Developer ID build: the release
+candidate's panel shows it.
+
+**What Sift's own report holds.** On a fatal signal — which is also how a panic that escapes
+[D-47](../architecture/overview.md)'s catch boundaries ends, because an escaping unwind aborts — the report
+records the crashing thread's backtrace and every other thread's, the signal and faulting address, the
+version, build number and source revision, the per-subsystem live bytes the core counts, and the identifier
+and load address of every image loaded — at launch or since — which is what offline symbolication against
+the release's kept debug symbols needs. It is assembled from text prepared before the crash, from the
+stacks, and from a read of the core's counters that allocates nothing and takes no lock, and the handler
+reads nothing from the heap, which is how the absence of heap memory is a property of the writer rather
+than of a pass over its output. Another thread contributes its program counter and the return addresses
+its stack holds, and no other register: a register can hold whatever the thread was working on.
 
 **What it costs:** memory-corruption bugs and NFR-19 failures on hostile MIME are exactly the class that
 backtraces alone diagnose poorly, and they are also the class least likely to be reproducible from a user
@@ -127,7 +163,11 @@ failures where it is already weakest.
 
 The save dialog is chosen over revealing the file in place because it works the same way inside the macOS
 sandboxes [D-45](../product/platform-baseline.md) requires and under Flatpak: the platform grants access
-to the location the user picked, and Sift needs no broader file access to hand the report over. The
+to the location the user picked, and Sift needs no broader file access to hand the report over. The macOS
+shell offers to show the file in Finder as well, because revealing a file in the application's own
+container needs no access it does not already have, and a tester collecting a report and the
+[NFR-55](../product/platform-baseline.md) log together wants the folder rather than one copy; the save
+dialog stays the path every shell offers. The
 retained report holds what D-35 allows and nothing else, so it adds no correspondence metadata to a data
 directory that is backed up and copied between machines.
 
@@ -144,7 +184,14 @@ before the first build that calls it ships, and its row would return to the egre
 ## Queries are not retained
 
 **Search queries MUST NOT be stored by default**, and neither policy scope in
-[data model](../storage/data-model.md) carries a row for them.
+[data model](../storage/data-model.md) carries a row for a query the user typed.
+
+**The one exception is a search the user saves** under [FR-44](../storage/search.md). Its query is kept
+because the person named it and asked for it to be kept — an explicit act, never inferred from use — and
+only the saved query, its name and its scope are kept: no record of when it ran, what it found, or what
+was typed before it. It is installation policy in the sealed registry, encrypted at rest like the rest of
+that scope, never a credential-store item, never a line of the diagnostic log, and never transmitted; a
+search scoped to an account is erased with that account. Removing the smart folder removes the query.
 
 A history of what someone searched their own mail for is correspondence metadata by this document's own
 definition — the clause that names domains explicitly is drawn narrower than the queries would be, since a

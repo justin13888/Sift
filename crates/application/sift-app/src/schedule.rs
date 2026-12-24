@@ -1,0 +1,227 @@
+//! D-25's one wheel: arming every account's periodic work on it, and the cheap half of a fire.
+
+use crate::{App, NewMail};
+use sift_foundation::identity::AccountId;
+use std::collections::BTreeMap;
+
+impl App {
+    /// Arm every account's periodic obligations on the one wheel.
+    ///
+    /// **Aligned, and both kinds on the same instant.** The poll and the flush for one
+    /// account land in one bucket, and every account's land on the same wall-clock multiple,
+    /// so five accounts at idle cost the fires of one. That is D-94's arithmetic made real:
+    /// an additional account is free as long as its work joins a fire that already exists.
+    ///
+    /// Idempotent by construction — it clears what it armed before re-arming, so a caller
+    /// that runs it after every account change cannot accumulate duplicate timers, which
+    /// would be a per-account sleep loop wearing the wheel's clothes.
+    pub fn arm_periodic(&mut self) {
+        use sift_scheduler::wheel::Work;
+
+        for id in std::mem::take(&mut self.armed) {
+            self.wheel.cancel(id);
+        }
+
+        let deadline = sift_scheduler::clock::next_aligned(
+            self.clock.as_ref(),
+            sift_foundation::limits::L30_SYNC_POLL,
+        );
+        let accounts: Vec<AccountId> = self.accounts.values().map(|a| a.id).collect();
+        for account in accounts {
+            self.armed
+                .push(self.wheel.arm(deadline, Some(account), Work::Sync));
+            self.armed.push(
+                self.wheel
+                    .arm(deadline, Some(account), Work::FlushMutations),
+            );
+        }
+
+        // **A held tier arms the wheel even with no accounts.** The governor's hysteresis is
+        // clocked by these fires, and arming only per account meant a fresh install with
+        // nothing added went to L3 under pressure and stayed there for the life of the
+        // process — every window destroyed, nothing to poll, and so nothing to bring it back.
+        // This work belongs to the installation rather than to an account, which is what
+        // `Maintenance` is for.
+        if self.governor.tier() > sift_governor::Tier::L0 {
+            self.armed
+                .push(self.wheel.arm(deadline, None, Work::Maintenance));
+        }
+    }
+
+    /// How long until the wheel's next fire, if anything is armed.
+    ///
+    /// The shell arms one platform timer for this and hands L-31 alongside it as the leeway,
+    /// which is the "this may fire late, batch it" hint D-25 exists to express. `None` means
+    /// nothing is scheduled and no timer should be armed at all — a resident process with
+    /// nothing to do takes no wakeups, which is the requirement rather than an optimisation.
+    #[must_use]
+    pub fn next_wake(&self) -> Option<core::time::Duration> {
+        let next = self.wheel.next_fire()?;
+        let now = self.clock.monotonic();
+        Some(next.since(now))
+    }
+
+    /// Fire everything due, do its work, and re-arm.
+    ///
+    /// A failure is recorded rather than propagated: one account that cannot reach its
+    /// provider must not stop the fire that four other accounts are sharing.
+    ///
+    /// This is [`App::begin_fire`] followed by [`App::perform`] for each item, in one call.
+    /// A caller that holds the application behind a lock — the boundary does — calls the two
+    /// halves itself, through [`App::perform_held`], so that the lock is held across store
+    /// work only and never across a provider round trip the fire makes (D-122).
+    pub fn tick(&mut self) -> TickReport {
+        let mut report = TickReport::default();
+        for due in self.begin_fire() {
+            self.perform(&due, &mut report);
+        }
+        report
+    }
+
+    /// The cheap half of a fire: take what is due off the wheel, re-tick the governor, and
+    /// re-arm. **No provider is reached from here**, so it is safe under a lock a main loop
+    /// also takes.
+    ///
+    /// Re-armed before the work rather than after it, which changes nothing observable: the
+    /// next aligned deadline is computed from the fire, not from when the work finished, and
+    /// the work does not change which accounts are armed.
+    pub fn begin_fire(&mut self) -> Vec<Due> {
+        use sift_scheduler::wheel::Work;
+
+        let fired = self.wheel.fire_due(self.clock.monotonic());
+        // D-52's dwells first, and here rather than as a `Due`: marking read is a queued intent
+        // and a journal row, which is store work and nothing a provider is asked for, so it
+        // belongs in the cheap half of the fire. The flush that issues it is the account's own.
+        for entry in fired.iter().filter(|e| e.kind == Work::ReadDwell) {
+            self.dwell_elapsed(entry.id);
+        }
+        let due: Vec<Due> = fired
+            .into_iter()
+            .filter_map(|entry| {
+                let account = entry.account?;
+                match entry.kind {
+                    Work::Sync => Some(Due::Sync(account)),
+                    Work::FlushMutations => Some(Due::Flush(account)),
+                    // The remaining kinds are armed by the paths that own them — a retry by
+                    // the backoff curve, a watch renewal by the provider that holds the
+                    // watch. Firing them from here would be this function deciding policy it
+                    // does not own.
+                    _ => None,
+                }
+            })
+            .collect();
+        // A ring's sync (#176) landing in the same window as the poll is one sync, not two:
+        // the second would walk a delta the first has just emptied.
+        let mut due = due;
+        let mut seen = std::collections::BTreeSet::new();
+        due.retain(|d| seen.insert(*d));
+        // D-80's rebuild rides the fire that reached the account rather than arming one of its
+        // own, and goes ahead of the account's sync so search stops saying so sooner. Asked of
+        // the store on each fire rather than latched at open, so a rebuild that failed is
+        // owed again and one that finished is never repeated.
+        let reindex: Vec<Due> = due
+            .iter()
+            .filter_map(|d| match d {
+                Due::Sync(id) => self.index_stale(*id).then_some(Due::Reindex(*id)),
+                _ => None,
+            })
+            .collect();
+        due.splice(0..0, reindex);
+        // **The wheel is the governor's clock.** The platform's pressure source is
+        // edge-triggered, so once the machine is calm nothing signals again — and the
+        // hysteresis releases one tier per call. Re-ticking here against the last level the
+        // platform reported is what lets L3 walk back to L0 one step at a time, as D-93
+        // requires, instead of stopping at the first step. Re-ticking against the *last*
+        // level rather than assuming calm is what keeps a still-critical system at L3.
+        if self.governor.tier() > sift_governor::Tier::L0 {
+            let pressure = self.last_pressure;
+            // Discarded deliberately, and this is the reason: on a wheel fire the tier is
+            // already at least what `last_pressure` demands — the entry point raised it when
+            // the signal arrived — so this call can only release, never deepen. There is no
+            // L3 to issue from here, and a branch pretending otherwise would be dead code
+            // carrying a host callback.
+            let _ = self.memory_pressure(pressure);
+        }
+        // L-34 on a fire that happens anyway, so a log nothing writes to still ages out
+        // without a timer of its own.
+        self.prune_diagnostic_log();
+
+        self.arm_periodic();
+        due
+    }
+
+    /// Whether `id`'s full-text index was built by a reading other than the running one, and
+    /// owes D-80's rebuild. A store that cannot say is not rebuilt on the strength of it.
+    pub(crate) fn index_stale(&self, id: AccountId) -> bool {
+        self.accounts
+            .values()
+            .find(|a| a.id == id)
+            .is_some_and(|a| matches!(sift_store::text::stale(&a.store.store), Ok(true)))
+    }
+
+    /// One L-44 step of D-80's rebuild of `id`'s index from its own stored text (#339). `None`
+    /// where the account is no longer open.
+    pub(crate) fn reindex(
+        &mut self,
+        id: AccountId,
+    ) -> Option<Result<sift_store::text::Rebuild, String>> {
+        let account = self.by_id(id)?;
+        Some(sift_store::text::rebuild_step(&account.store.store).map_err(|e| e.to_string()))
+    }
+}
+
+/// One account's work that a wheel fire found due — [`App::begin_fire`]'s output.
+///
+/// By identity rather than by label, because the work may run after the account it names was
+/// renamed or removed, and an identity is the one thing that cannot come to mean a different
+/// account in the meantime.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Due {
+    Sync(AccountId),
+    Flush(AccountId),
+    /// The account's full-text index was built by another reading of text, and is rebuilt
+    /// from its own stored text (D-80), one L-44 step per hold. Store work only: no provider
+    /// is reached.
+    Reindex(AccountId),
+}
+
+/// What one wheel fire did.
+///
+/// Reported rather than logged, because FR-34's runtime panel is what makes "an account Sift
+/// is only watching has sent nothing" a thing a user can see rather than infer.
+#[derive(Debug, Default, Clone)]
+pub struct TickReport {
+    pub synced: Vec<String>,
+    /// Envelopes the fire actually brought in. **The number that says mail arrived**, as
+    /// opposed to `synced`, which says only that the wheel reached the account.
+    pub inserted: usize,
+    pub flushed: Vec<String>,
+    /// Accounts whose full-text index this fire finished rebuilding under the running reading
+    /// (D-80) — swapped in, rather than only stepped.
+    pub reindexed: Vec<String>,
+    /// How many intents each mutation batch this fire's flushes issued carried, in the order
+    /// they went out — the batches one fire drains back to back (#317). A batch that issued
+    /// nothing is not one.
+    pub batches: Vec<usize>,
+    /// Accounts the wheel reached and did not poll, because the user paused them.
+    pub paused: Vec<String>,
+    pub failures: Vec<(String, String)>,
+    /// FR-23's new mail, **one entry per account** — coalesced on the tick rather than posted
+    /// per message, which costs no wakeup beyond the fire already being taken.
+    ///
+    /// Carried out of the fire rather than recomputed later, because it cannot be: "delivered
+    /// and unread at that moment" is a fact about this turn, and a fire whose announcement is
+    /// dropped has nothing afterwards to recover it from.
+    ///
+    /// Already filtered: quiet mode, each account's per-folder rule, and one entry per message
+    /// however many accounts it arrived in.
+    pub new_mail: Vec<NewMail>,
+    /// D-38's reconciliation notices from this fire's flushes: an intent the provider refused,
+    /// and how many messages it did not take effect on. Carried out for the reason `new_mail`
+    /// is — the refusal has settled, and nothing afterwards says it happened.
+    pub notices: Vec<sift_foundation::state::State>,
+    /// The D-44 digests `new_mail` has announced in this fire, and which account announced
+    /// each — FR-23's cross-account comparison. Held for one fire and no longer, so it is
+    /// bounded by what one fire brings in and writes nothing durable.
+    pub(crate) announced: BTreeMap<(u32, Vec<u8>), AccountId>,
+}

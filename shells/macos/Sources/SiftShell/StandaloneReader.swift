@@ -11,12 +11,20 @@ import CSift
 /// The document it opens is its own too, with its own D-28 token. Two windows showing two
 /// messages share no address space, which is the property the token exists to hold — and it
 /// holds across windows for the same reason it holds across navigations in one.
-final class StandaloneReader: NSWindowController {
+final class StandaloneReader: NSWindowController, NSWindowDelegate {
     private let reader = ReaderViewController()
     private let app: OpaquePointer
+    /// The message this window shows — so a second activation of the same notification raises
+    /// this window rather than opening another over the same message.
+    let message: SiftId
+    /// The application shell forgets this window when it closes (#358). Without it a reader the
+    /// person closed by hand stayed in `standaloneReaders`, holding its body view and WebKit
+    /// content process until the next L3 or quit.
+    var onClose: (() -> Void)?
 
     init(app: OpaquePointer, row: MessageRow) {
         self.app = app
+        self.message = row.id
         let window = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: 720, height: 860),
             styleMask: [.titled, .closable, .miniaturizable, .resizable],
@@ -24,10 +32,58 @@ final class StandaloneReader: NSWindowController {
         window.title = row.subject.isEmpty ? "(no subject)" : row.subject
         window.isReleasedWhenClosed = false
         super.init(window: window)
+        window.delegate = self
         window.contentViewController = reader
         window.setContentSize(NSSize(width: 720, height: 860))
         window.center()
         reader.show(row, app: app)
+    }
+
+    /// NFR-46 — **the reader goes with the window, whoever keeps the window** (#358).
+    ///
+    /// The same release `MainWindowController.windowWillClose` makes (#98): AppKit holds a
+    /// closed window object past its close, and a window holds its content — here the whole
+    /// of it is the reader, its body view and that view's WebKit content process. Detached on
+    /// the next turn, once the close has drawn its last frame, so what AppKit keeps is an
+    /// empty window. The delegate goes first, synchronously: the window outlives this
+    /// controller once the shell forgets it, and must not call back into a freed one.
+    func windowWillClose(_ notification: Notification) {
+        if let closing = window {
+            closing.delegate = nil
+            DispatchQueue.main.async { closing.contentViewController = nil }
+        }
+        onClose?()
+    }
+
+    /// D-122 — an account a call was refused for is back; this window's reader asks again for
+    /// a body whose open failed. Its body is otherwise queued, never refused (#258).
+    func accountReturned(_ account: SiftId) {
+        reader.accountReturned(account)
+    }
+
+    /// L2 — this window's body view goes now, and the window stays (#359).
+    func closeBodyForMemory() {
+        reader.closeBody(.memory)
+    }
+
+    /// `read.find-in-message` — FR-24, in this window's own reader (D-116).
+    func findInMessage() {
+        reader.beginFind()
+    }
+
+    /// `read.show-plain-text` — FR-9, in this window's own reader.
+    func showPlainText() {
+        reader.togglePlainText(app: app)
+    }
+
+    /// `read.show-raw-source` — FR-9 and D-126, in this window's own reader.
+    func showRawSource() {
+        reader.toggleRawSource(app: app)
+    }
+
+    /// `read.allow-remote-content-for-sender` — FR-8, in this window's own reader (#198).
+    func allowRemoteContentForSender() {
+        reader.allowRemoteContentForSender(app: app)
     }
 
     @available(*, unavailable)
@@ -60,7 +116,7 @@ final class MessageDebugWindow: NSWindowController {
         super.init(window: window)
 
         text.isEditable = false
-        text.font = .monospacedSystemFont(ofSize: 11, weight: .regular)
+        text.font = .monospaced(.body)
         let scroll = NSScrollView()
         scroll.documentView = text
         scroll.hasVerticalScroller = true
@@ -77,10 +133,44 @@ final class MessageDebugWindow: NSWindowController {
     /// its view navigates, and a debug window holding a revoked token would show a message the
     /// user has already moved on from — or nothing, with no way to tell which.
     func present(_ row: MessageRow) {
-        var document = SiftDocument()
-        guard sift_open_document(UnsafeMutablePointer(app), row.id, 0, &document) == Ok else {
+        // Asked, not waited for (#258): the window opens at once and fills when the layer
+        // answers on the main loop. Retained for the request, and released by its one answer.
+        text.string = "Loading\u{2026}"
+        showWindow(nil)
+        window?.makeKeyAndOrderFront(nil)
+        let context = Unmanaged.passRetained(self).toOpaque()
+        var ticket: UInt64 = 0
+        let status = sift_request_document(
+            UnsafeMutablePointer(app), row.id, 0, 0,
+            { context, ticket, status, _, document in
+                guard let context else { return }
+                let me = Unmanaged<MessageDebugWindow>.fromOpaque(context).takeRetainedValue()
+                me.opened(ticket: ticket, document: status == Ok ? document?.pointee : nil)
+            },
+            context, &ticket)
+        guard status == Ok else {
+            Unmanaged<MessageDebugWindow>.fromOpaque(context).release()
             text.string = "This message could not be rendered, so there is nothing to show."
-            showWindow(nil)
+            return
+        }
+        self.ticket = ticket
+        self.row = row
+    }
+
+    /// The request `present` made, and the message it was for. An answer to any other ticket
+    /// is for a message this window has moved on from, and its document is closed unread.
+    private var ticket: UInt64?
+    private var row: MessageRow?
+
+    /// The answer to `present`, on the main loop.
+    private func opened(ticket: UInt64, document: SiftDocument?) {
+        guard ticket == self.ticket, let row else {
+            if let document { close(SiftText.string(document.token)) }
+            return
+        }
+        self.ticket = nil
+        guard let document else {
+            text.string = "This message could not be rendered, so there is nothing to show."
             return
         }
         let token = SiftText.string(document.token)
@@ -136,11 +226,13 @@ final class MessageDebugWindow: NSWindowController {
         // Closed as soon as it has been read from. The token is per document and revoked at
         // navigation, and holding one open here would keep an address space alive for a
         // message nobody is looking at.
+        close(token)
+    }
+
+    private func close(_ token: String) {
         _ = SiftText.withBytes(token) { ptr, len in
             sift_close_document(UnsafeMutablePointer(app), ptr, len)
         }
-        showWindow(nil)
-        window?.makeKeyAndOrderFront(nil)
     }
 
     private func stages(_ token: String) -> [String] {

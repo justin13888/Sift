@@ -41,6 +41,8 @@
 
 use sift_foundation::limits::L15_TAG_NAME_CHARS;
 
+use crate::adapter::SearchTerm;
+
 /// How many locations a message can be in at once.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LocationCardinality {
@@ -59,6 +61,34 @@ pub enum TagSupport {
     ReadWrite,
 }
 
+/// How a tag's name says where it sits among the account's tags (#341).
+///
+/// **Declared by the adapter, never assumed above it.** A provider whose tags nest spells the
+/// nesting into the name with a separator, and only the adapter knows which character that is
+/// or whether there is one at all. A shell that split every name on `/` would nest one
+/// provider's tags correctly and break another's names apart.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TagHierarchy {
+    /// Tags are a flat set. A separator-looking character in a name is part of the name.
+    Flat,
+    /// A tag named `a<sep>b` sits beneath a tag named `a`.
+    Separated(char),
+}
+
+impl TagHierarchy {
+    /// The path from the top of the hierarchy down to `name`, one segment per level. A flat
+    /// set has one level, so every name is its own path. An empty segment (a separator at the
+    /// start or end, or two together) is kept rather than dropped, so two names that differ
+    /// only there are not drawn as one tag.
+    #[must_use]
+    pub fn path(self, name: &str) -> Vec<&str> {
+        match self {
+            Self::Flat => vec![name],
+            Self::Separated(separator) => name.split(separator).collect(),
+        }
+    }
+}
+
 /// What archiving means on this account.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ArchiveSemantics {
@@ -66,6 +96,10 @@ pub enum ArchiveSemantics {
     RemoveFromInbox,
     /// Move it to the archive special-use folder.
     MoveToSpecialUse,
+    /// The account has nowhere to archive to, so the archive intent is **absent** rather than
+    /// offered and refused (D-98) — a provider on which a message must stay in at least one
+    /// location, whose account has no archive location (#330).
+    None,
 }
 
 /// What deleting to trash means on this account.
@@ -93,7 +127,8 @@ pub enum JunkReporting {
     /// Only a move. Sift offers a move **labelled as what it is**, and MUST NOT present a
     /// report affordance that silently does something else.
     FolderMoveOnly,
-    /// Neither is offered. FR-39: absent, not approximated.
+    /// Neither is offered. FR-39: absent, not approximated — including on an account whose
+    /// report needs a junk location it does not have, refined from its folder list (#332).
     None,
 }
 
@@ -152,6 +187,32 @@ pub enum SnippetSource {
     None,
 }
 
+/// Where FR-28's verdict on a message's sender comes from — D-11's input.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AuthenticationVerdict {
+    /// Every envelope fetch carries it, so it is stored at ingest and nothing is asked later.
+    WithEnvelope,
+    /// Too costly for the envelope fetch, so it is read **one message at a time** through
+    /// [`Adapter::authentication`](crate::adapter::Adapter::authentication), once, wherever a
+    /// body is fetched — and behind an open from the body cache that found none (#269).
+    PerMessage,
+    /// The provider offers no verdict Sift can believe. Every sender's origin is null, and
+    /// nothing is ever asked for one.
+    None,
+}
+
+/// Where a message's attachment presence comes from — what FR-20's `has:attachment` is
+/// evaluated against locally.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AttachmentPresence {
+    /// Every envelope fetch says it, at no extra cost, so it is recorded at ingest and
+    /// `has:attachment` answers for every message the account holds, offline.
+    WithEnvelope,
+    /// Known only from the structure an open fetched. Until a message is opened its presence
+    /// is unknown, and a search that asks for it says so.
+    WithBody,
+}
+
 /// Rule 4 — a magnitude-valued capability.
 ///
 /// The alternative that was rejected is declaring it *unsupported*, which would make the
@@ -191,6 +252,104 @@ impl Magnitude {
         match self {
             Self::Known { value, .. } => value,
             Self::Unknown => conservative,
+        }
+    }
+}
+
+/// What an account's server-side search can evaluate — FR-21, and the "Server search" row.
+///
+/// **One flag per FR-20 operator, rather than one flag for the whole feature.** The providers
+/// do not agree: one takes every operator Sift's grammar has, another searches mail
+/// properties and has no notion of read state or folder. A single boolean would force the
+/// application to either send a term a provider cannot evaluate — which it silently ignores
+/// or refuses — or to know which provider it is talking to, which D-12 forbids.
+///
+/// A term whose flag is off is **applied locally to what the server returns**, and a report
+/// says so; it is never dropped. Rule 1 holds: a flag that is absent is `false`, which
+/// [`ServerSearch::NONE`] spells, and an account that declares nothing is not asked at all.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[allow(clippy::struct_excessive_bools)] // one per operator, which is the point
+pub struct ServerSearch {
+    /// Free words, anywhere in the message — including its body.
+    pub text: bool,
+    /// A quoted phrase, whose words must be adjacent.
+    pub phrase: bool,
+    pub sender: bool,
+    pub recipient: bool,
+    pub subject: bool,
+    pub attachment: bool,
+    pub unread: bool,
+    pub location: bool,
+    /// Received before and after a date.
+    pub dates: bool,
+}
+
+impl ServerSearch {
+    /// Nothing delegable. The account is not asked.
+    pub const NONE: Self = Self {
+        text: false,
+        phrase: false,
+        sender: false,
+        recipient: false,
+        subject: false,
+        attachment: false,
+        unread: false,
+        location: false,
+        dates: false,
+    };
+
+    /// Every operator FR-20 names.
+    pub const ALL: Self = Self {
+        text: true,
+        phrase: true,
+        sender: true,
+        recipient: true,
+        subject: true,
+        attachment: true,
+        unread: true,
+        location: true,
+        dates: true,
+    };
+
+    /// Whether this account can be asked to search at all.
+    ///
+    /// **Text is the question.** FR-21 exists to reach body text the local index does not
+    /// hold, and a server that can filter on flags but not on words cannot answer it — every
+    /// structured operator is already answered locally over every envelope.
+    #[must_use]
+    pub const fn offered(self) -> bool {
+        self.text
+    }
+
+    /// Whether this account evaluates `term` itself.
+    #[must_use]
+    pub const fn evaluates(self, term: &SearchTerm) -> bool {
+        match term {
+            SearchTerm::Word(_) => self.text,
+            SearchTerm::Phrase(_) => self.phrase,
+            SearchTerm::Sender(_) => self.sender,
+            SearchTerm::Recipient(_) => self.recipient,
+            SearchTerm::Subject(_) => self.subject,
+            SearchTerm::HasAttachment(_) => self.attachment,
+            SearchTerm::Unread(_) => self.unread,
+            SearchTerm::Location(_) => self.location,
+            SearchTerm::Before(_) | SearchTerm::After(_) => self.dates,
+        }
+    }
+
+    /// What two accounts can both delegate — the capability of a selection spanning them.
+    #[must_use]
+    pub const fn intersection(self, other: Self) -> Self {
+        Self {
+            text: self.text && other.text,
+            phrase: self.phrase && other.phrase,
+            sender: self.sender && other.sender,
+            recipient: self.recipient && other.recipient,
+            subject: self.subject && other.subject,
+            attachment: self.attachment && other.attachment,
+            unread: self.unread && other.unread,
+            location: self.location && other.location,
+            dates: self.dates && other.dates,
         }
     }
 }
@@ -277,6 +436,8 @@ pub struct Unrecognised {
 pub struct Capabilities {
     pub location_cardinality: LocationCardinality,
     pub tag_support: TagSupport,
+    /// Whether, and by what, a tag's name nests it beneath another (#341).
+    pub tag_hierarchy: TagHierarchy,
     pub archive: ArchiveSemantics,
     pub trash: TrashSemantics,
     pub permanent_delete: bool,
@@ -285,28 +446,48 @@ pub struct Capabilities {
     pub delta: DeltaMechanism,
     pub push: PushMechanism,
     pub id_stability: IdStability,
-    pub server_search: bool,
-    /// Q-9. All four adapters currently declare this `Unknown`.
-    pub max_batch_size: Magnitude,
+    /// Which FR-20 operators the provider's own search evaluates — FR-21.
+    pub server_search: ServerSearch,
+    /// Q-9, for reads: how many messages one envelope fetch may name.
+    pub max_fetch_batch_size: Magnitude,
+    /// Q-9, for writes: how many intents one FR-17 mutation batch may carry.
+    ///
+    /// A row of its own because providers publish the two limits separately and they
+    /// differ — a single row would have to be the minimum of both, and every bulk mutation
+    /// would pay for the tighter read limit.
+    pub max_mutation_batch_size: Magnitude,
     /// Requests per period, which lets D-87 pace *before* a throttle rather than reacting
     /// to one.
     pub request_budget: Magnitude,
     pub snippet_source: SnippetSource,
+    /// Where FR-28's verdict comes from — whether anything may ask for it per message.
+    pub authentication_verdict: AuthenticationVerdict,
+    /// Where `has:attachment`'s answer comes from — whether ingest can record it.
+    pub attachment_presence: AttachmentPresence,
     /// Rule 2: rows this build does not understand, kept rather than dropped.
     pub unrecognised: Vec<Unrecognised>,
 }
 
 impl Capabilities {
-    /// The conservative batch size used when Q-9 leaves the row unknown.
+    /// The conservative batch size used when either batch row is unknown.
     ///
     /// Small enough that no provider is known to refuse it, which is the only property it
-    /// needs until Q-9 supplies a real value per adapter.
+    /// needs: an adapter whose limit is learned at run time declares the row unknown until
+    /// it has learned it.
     pub const CONSERVATIVE_BATCH: u32 = 20;
 
-    /// The batch size to plan an FR-17 bulk operation against.
+    /// How many messages to name in one envelope fetch.
     #[must_use]
-    pub fn batch_size(&self) -> u32 {
-        self.max_batch_size.plan_against(Self::CONSERVATIVE_BATCH)
+    pub fn fetch_batch_size(&self) -> u32 {
+        self.max_fetch_batch_size
+            .plan_against(Self::CONSERVATIVE_BATCH)
+    }
+
+    /// How many intents to issue in one FR-17 mutation batch.
+    #[must_use]
+    pub fn mutation_batch_size(&self) -> u32 {
+        self.max_mutation_batch_size
+            .plan_against(Self::CONSERVATIVE_BATCH)
     }
 
     /// Whether the tag affordance is offered at all — FR-37.
@@ -330,6 +511,13 @@ impl Capabilities {
     pub const fn tagging_is_really_moving(&self) -> bool {
         matches!(self.location_cardinality, LocationCardinality::ExactlyOne)
             && matches!(self.tag_support, TagSupport::None)
+    }
+
+    /// Whether the archive intent exists on this account at all (#330). Absent, not offered
+    /// and then refused, where there is nowhere to archive to.
+    #[must_use]
+    pub const fn offers_archive(&self) -> bool {
+        !matches!(self.archive, ArchiveSemantics::None)
     }
 
     /// Whether a junk **report** affordance exists, as opposed to a move.
@@ -380,6 +568,24 @@ impl Capabilities {
         }
     }
 
+    /// Whether FR-28's verdict may be asked for one message at a time — the read an open, a
+    /// prefetch and a cached open's background lookup make. Where it may not, nothing asks:
+    /// the verdict came with the envelope, or there is none to have (#269).
+    #[must_use]
+    pub const fn reads_verdict_per_message(&self) -> bool {
+        matches!(
+            self.authentication_verdict,
+            AuthenticationVerdict::PerMessage
+        )
+    }
+
+    /// Whether ingest records every message's attachment presence, so `has:attachment` is
+    /// answered locally for mail nobody has opened.
+    #[must_use]
+    pub const fn records_attachments_at_ingest(&self) -> bool {
+        matches!(self.attachment_presence, AttachmentPresence::WithEnvelope)
+    }
+
     /// Rule 2, as a method: unrecognised rows are ignored and the account is not refused.
     #[must_use]
     pub fn is_usable(&self) -> bool {
@@ -388,349 +594,4 @@ impl Capabilities {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// The four declared tables, transcribed from the per-provider documents.
-    ///
-    /// These live in a test rather than in the adapter crates on purpose. D-12 sets the
-    /// test for whether this abstraction is right — *"if the abstraction needs
-    /// provider-name special-casing to accommodate them, the abstraction is wrong"* — and
-    /// the only way to run that test before the adapters exist is to declare what each
-    /// will say and check the planner copes with all four uniformly.
-    mod declared {
-        use super::super::*;
-
-        pub(super) fn jmap() -> Capabilities {
-            Capabilities {
-                location_cardinality: LocationCardinality::OneOrMore,
-                tag_support: TagSupport::ReadWrite,
-                archive: ArchiveSemantics::RemoveFromInbox,
-                trash: TrashSemantics::MoveToTrash,
-                permanent_delete: true,
-                thread_operations: ThreadOperations::Native,
-                junk_reporting: JunkReporting::NativeReport,
-                delta: DeltaMechanism::ChangesQuery,
-                push: PushMechanism::EventStream,
-                id_stability: IdStability::StableGlobally,
-                server_search: true,
-                max_batch_size: Magnitude::Unknown,
-                request_budget: Magnitude::Unknown,
-                snippet_source: SnippetSource::ProviderSupplied,
-                unrecognised: Vec::new(),
-            }
-        }
-
-        pub(super) fn graph() -> Capabilities {
-            Capabilities {
-                location_cardinality: LocationCardinality::ExactlyOne,
-                tag_support: TagSupport::ReadWrite,
-                archive: ArchiveSemantics::MoveToSpecialUse,
-                trash: TrashSemantics::MoveToTrash,
-                permanent_delete: true,
-                thread_operations: ThreadOperations::Native,
-                junk_reporting: JunkReporting::NativeReport,
-                delta: DeltaMechanism::DeltaLink,
-                push: PushMechanism::PollOnly,
-                id_stability: IdStability::UnstableOnMove,
-                server_search: true,
-                max_batch_size: Magnitude::Unknown,
-                request_budget: Magnitude::Unknown,
-                snippet_source: SnippetSource::ProviderSupplied,
-                unrecognised: Vec::new(),
-            }
-        }
-
-        pub(super) fn gmail() -> Capabilities {
-            Capabilities {
-                location_cardinality: LocationCardinality::OneOrMore,
-                tag_support: TagSupport::ReadWrite,
-                archive: ArchiveSemantics::RemoveFromInbox,
-                trash: TrashSemantics::MoveToTrash,
-                permanent_delete: true,
-                thread_operations: ThreadOperations::Native,
-                junk_reporting: JunkReporting::NativeReport,
-                delta: DeltaMechanism::HistoryCursor,
-                push: PushMechanism::IdleOnePerConnection,
-                id_stability: IdStability::StableGlobally,
-                server_search: true,
-                max_batch_size: Magnitude::Unknown,
-                request_budget: Magnitude::Unknown,
-                snippet_source: SnippetSource::ProviderSupplied,
-                unrecognised: Vec::new(),
-            }
-        }
-
-        /// The only one whose values are **probed rather than known**. This is the
-        /// pessimistic end of the range: a server advertising nothing useful.
-        pub(super) fn imap_minimal() -> Capabilities {
-            Capabilities {
-                location_cardinality: LocationCardinality::ExactlyOne,
-                tag_support: TagSupport::None,
-                archive: ArchiveSemantics::MoveToSpecialUse,
-                trash: TrashSemantics::FlagAndExpunge,
-                permanent_delete: true,
-                thread_operations: ThreadOperations::ClientFanOut,
-                junk_reporting: JunkReporting::None,
-                delta: DeltaMechanism::FullScan,
-                push: PushMechanism::PollOnly,
-                id_stability: IdStability::StablePerFolder,
-                server_search: true,
-                max_batch_size: Magnitude::Unknown,
-                request_budget: Magnitude::Unknown,
-                snippet_source: SnippetSource::ClientDerived,
-                unrecognised: Vec::new(),
-            }
-        }
-
-        pub(super) fn all() -> Vec<(&'static str, Capabilities)> {
-            vec![
-                ("jmap", jmap()),
-                ("graph", graph()),
-                ("gmail", gmail()),
-                ("imap-minimal", imap_minimal()),
-            ]
-        }
-    }
-
-    #[test]
-    fn every_declared_table_plans_without_special_casing() {
-        // D-12's own test for whether this abstraction is right. Every planner question is
-        // asked of every provider and every one answers — no branch anywhere needs to know
-        // which is which.
-        for (name, c) in declared::all() {
-            assert!(c.is_usable(), "{name} is not usable");
-            assert!(c.batch_size() > 0, "{name} plans a batch of nothing");
-            let _ = c.offers_tags();
-            let _ = c.offers_junk_report();
-            let _ = c.identifier_survives_a_move();
-            let _ = c.connections_for(3);
-            let _ = c.push_costs_radio_wakeups();
-        }
-    }
-
-    #[test]
-    fn q9_being_open_does_not_block_a_single_adapter() {
-        // All four declare the batch size unknown, and all four still plan. That is the
-        // whole of what rule 4 buys, and why Q-9 "no longer blocks an adapter from being
-        // written".
-        for (name, c) in declared::all() {
-            assert_eq!(c.max_batch_size, Magnitude::Unknown, "{name}");
-            assert_eq!(c.batch_size(), Capabilities::CONSERVATIVE_BATCH, "{name}");
-        }
-    }
-
-    #[test]
-    fn a_known_magnitude_is_used_and_an_unknown_one_is_conservative() {
-        let known = Magnitude::Known {
-            value: 1000,
-            source: MagnitudeSource::Published,
-        };
-        assert_eq!(known.plan_against(20), 1000);
-        assert_eq!(Magnitude::Unknown.plan_against(20), 20);
-    }
-
-    #[test]
-    fn the_tag_affordance_follows_the_capability_rather_than_the_provider() {
-        // D-12's stated example: "no tag support means no tag affordance; location
-        // cardinality of exactly one means 'add tag' renders as 'move to folder'".
-        assert!(declared::jmap().offers_tags());
-        assert!(!declared::imap_minimal().offers_tags());
-        assert!(declared::imap_minimal().tagging_is_really_moving());
-        assert!(!declared::jmap().tagging_is_really_moving());
-    }
-
-    #[test]
-    fn junk_reporting_is_absent_rather_than_approximated() {
-        // FR-39. A server with no junk support offers neither affordance, and a server with
-        // only a folder offers a move *labelled as a move* — never a report button that
-        // silently does something else.
-        let none = declared::imap_minimal();
-        assert!(!none.offers_junk_report() && !none.offers_junk_move());
-
-        let mut move_only = declared::imap_minimal();
-        move_only.junk_reporting = JunkReporting::FolderMoveOnly;
-        assert!(
-            !move_only.offers_junk_report(),
-            "a move was presented as a report"
-        );
-        assert!(move_only.offers_junk_move());
-    }
-
-    #[test]
-    fn the_one_provider_whose_identifiers_do_not_survive_a_move_is_visible_as_a_capability() {
-        // "The single most important fact about this adapter" is a capability rather than a
-        // provider name, which is what lets the sync engine ask about it without knowing
-        // who it is talking to.
-        assert!(!declared::graph().identifier_survives_a_move());
-        for name in ["jmap", "gmail", "imap-minimal"] {
-            let c = declared::all()
-                .into_iter()
-                .find(|(n, _)| *n == name)
-                .unwrap()
-                .1;
-            assert!(c.identifier_survives_a_move(), "{name}");
-        }
-    }
-
-    #[test]
-    fn the_connection_budget_is_spent_by_the_push_mechanism() {
-        // L-23 is 16 for the whole installation, and this is what decides how many folders
-        // may be watched at all when a provider cannot watch several over one connection.
-        assert_eq!(
-            declared::gmail().connections_for(3),
-            3,
-            "one connection per mailbox"
-        );
-        assert_eq!(
-            declared::jmap().connections_for(3),
-            1,
-            "one stream for all of them"
-        );
-        assert_eq!(
-            declared::graph().connections_for(3),
-            0,
-            "polling holds nothing open"
-        );
-
-        let mut notify = declared::imap_minimal();
-        notify.push = PushMechanism::NotifyManyOverOne;
-        assert_eq!(
-            notify.connections_for(10),
-            1,
-            "NOTIFY must be preferred for this reason"
-        );
-    }
-
-    #[test]
-    fn five_accounts_watching_three_folders_each_fits_the_connection_budget() {
-        // The arithmetic L-23 is derived from, run against the declared tables rather than
-        // asserted in prose: "five accounts watching three folders each, plus one for
-        // on-demand work".
-        let budget = u32::from(sift_foundation::limits::L23_CONNECTIONS as u16);
-        let on_demand = 1;
-        let accounts = 5;
-        let watched_folders = 3;
-
-        for (name, c) in declared::all() {
-            let held = c.connections_for(watched_folders) * accounts + on_demand;
-            assert!(
-                held <= budget,
-                "{name} would hold {held} connections against a budget of {budget}"
-            );
-        }
-
-        // The mechanism that spends the most is one connection per watched mailbox, and it
-        // is exactly what the budget was sized for — which is why NOTIFY "MUST be preferred
-        // where available" and why, where neither is, Sift watches only the inbox and
-        // refreshes other folders lazily on navigation.
-        assert_eq!(
-            declared::gmail().connections_for(watched_folders) * accounts + on_demand,
-            budget,
-            "the budget is no longer the arithmetic it was derived from"
-        );
-    }
-
-    #[test]
-    fn a_failed_probe_leaves_the_last_successful_answer_standing() {
-        // Rule 5. A server that timed out has not told us it stopped supporting anything,
-        // and treating silence as a retraction would strip an account's capabilities on a
-        // bad network — which is the same mistake D-88 refuses to make about credentials.
-        let mut probed = Probed::observed(TagSupport::ReadWrite, 1_000);
-        probed.failed();
-        assert_eq!(probed.get(), TagSupport::ReadWrite);
-        assert!(probed.was_observed());
-    }
-
-    #[test]
-    fn a_capability_that_genuinely_went_away_is_reported_as_changed() {
-        // So that NFR-29 can surface it, and so that an intent already queued against it is
-        // quarantined rather than executed or discarded.
-        let mut probed = Probed::observed(TagSupport::ReadWrite, 1_000);
-        assert!(
-            probed.succeeded(TagSupport::None, 2_000),
-            "the loss was not reported"
-        );
-        assert!(
-            !probed.succeeded(TagSupport::None, 3_000),
-            "an unchanged probe reported a change"
-        );
-    }
-
-    #[test]
-    fn absence_at_first_contact_and_absence_after_success_are_not_the_same_thing() {
-        let never = Probed::declared(TagSupport::None);
-        let mut lost = Probed::observed(TagSupport::ReadWrite, 1_000);
-        lost.succeeded(TagSupport::None, 2_000);
-        assert_eq!(never.get(), lost.get(), "the values agree");
-        assert!(!never.was_observed());
-        assert!(
-            lost.was_observed(),
-            "the two absences are stored as the same thing"
-        );
-    }
-
-    #[test]
-    fn an_unrecognised_capability_is_ignored_rather_than_fatal() {
-        // Rule 2, and deliberately the opposite of D-66's rule at the shell boundary, where
-        // an unknown discriminant is a *build* failure. The difference is justified: both
-        // sides of that boundary ship in one binary, and a stored capability set does not.
-        let mut c = declared::jmap();
-        c.unrecognised.push(Unrecognised {
-            row: "quantum-threading".to_owned(),
-            value: "entangled".to_owned(),
-        });
-        assert!(
-            c.is_usable(),
-            "the account was refused over a row nobody understands"
-        );
-        assert_eq!(c.batch_size(), Capabilities::CONSERVATIVE_BATCH);
-        assert_eq!(
-            c.unrecognised.len(),
-            1,
-            "the row was dropped rather than preserved"
-        );
-    }
-
-    #[test]
-    fn a_tag_name_is_bounded_by_l15_and_excludes_control_characters() {
-        let c = declared::jmap();
-        assert!(c.accepts_tag_name("work"));
-        assert!(!c.accepts_tag_name(""));
-        assert!(!c.accepts_tag_name(&"x".repeat(L15_TAG_NAME_CHARS as usize + 1)));
-        assert!(!c.accepts_tag_name("work\u{0007}"));
-        assert!(
-            c.accepts_tag_name(&"x".repeat(L15_TAG_NAME_CHARS as usize)),
-            "the bound is inclusive"
-        );
-    }
-
-    #[test]
-    fn a_server_with_no_efficient_delta_is_visible_as_one() {
-        // NFR-29: where resync cost is proportional to mailbox size rather than change
-        // volume, Sift must degrade explicitly and visibly rather than quietly being slow.
-        assert_eq!(declared::imap_minimal().delta, DeltaMechanism::FullScan);
-        for name in ["jmap", "graph", "gmail"] {
-            let c = declared::all()
-                .into_iter()
-                .find(|(n, _)| *n == name)
-                .unwrap()
-                .1;
-            assert_ne!(c.delta, DeltaMechanism::FullScan, "{name}");
-        }
-    }
-
-    #[test]
-    fn only_client_derived_snippets_risk_marking_a_mailbox_read() {
-        // The named hazard: fetching body text without the peek form sets the seen flag, so
-        // a backfill-derived snippet would mark an entire mailbox read.
-        assert_eq!(
-            declared::imap_minimal().snippet_source,
-            SnippetSource::ClientDerived
-        );
-        assert_eq!(
-            declared::jmap().snippet_source,
-            SnippetSource::ProviderSupplied
-        );
-    }
-}
+mod tests;

@@ -1,6 +1,6 @@
 # Every command this project needs, defined once.
 #
-# `mise run <task>` is the single spelling of each command: the dev loop, the five
+# `mise run <task>` is the single spelling of each command: the dev loop, the six
 # architecture gates, the two blessing paths, both shells, and the live probes. CI calls
 # these same tasks (`.github/workflows/per-change.yml`), and the git hooks call them too
 # (`hk.pkl`), so a gate's flags live here and nowhere else.
@@ -9,16 +9,21 @@
 # under `mise-tasks/`.
 
 [tools]
-# Pinned to an exact release rather than floating `stable`, so rustc, rustfmt and clippy
-# resolve identically here and on a runner. **This must stay equal to `rust-toolchain.toml`'s
-# channel**: rustup reads that file at every cargo invocation and wins, so a pin here alone
-# would be decorative. Bump both together, deliberately.
+# The latest stable, the same channel `rust-toolchain.toml` names. Under mise this entry is what
+# selects the toolchain (mise exports `RUSTUP_TOOLCHAIN` for it, which beats the file); outside
+# mise rustup reads the file. Both name `stable`, so they cannot disagree and there is nothing
+# to bump. A lint a new stable introduces is fixed when it lands.
 #
 # This is the *development* toolchain and has nothing to do with the floor. The floor is
 # `rust-version` in Cargo.toml, and `mise run check-floor` is what holds it.
 #
 # `profile = "default"` takes rustfmt and clippy from rustup's component set.
-rust = { version = "1.96.0", profile = "default" }
+#
+# `targets` must stay equal to `rust-toolchain.toml`'s. Installing them here completes the
+# toolchain before any `cargo:` tool below builds. Left to rustup's on-demand install, every
+# `cargo:` tool mise builds in parallel downloads the same missing target into one shared
+# path, and the installs race and fail.
+rust = { version = "stable", profile = "default", targets = "aarch64-apple-darwin,x86_64-apple-darwin" }
 
 # Gates 1 and 2 of the dependency policy (`mise run deny`), configured in deny.toml. The
 # aqua backend ships prebuilt binaries, so no source build. Pinned so a new advisory-schema
@@ -37,6 +42,11 @@ hk = "1.57.0"
 # default-features off, so it vendors libgit2 with no openssl or system deps. mise caches
 # the compiled binary.
 "cargo:convco" = "0.7.1"
+
+# NFR-40 method 4's driver (`mise run fuzz`), built from source like convco. It is the cargo
+# subcommand only: the fuzz targets themselves build on the dated nightly `mise-tasks/fuzz`
+# installs (D-120), never on the stable toolchain above.
+"cargo:cargo-fuzz" = "0.13.2"
 
 # D-61 gives the macOS bundle to the platform's own toolchain, and `shells/macos/project.yml`
 # is the committed spec XcodeGen turns into that project. Pinned for the same reason as the
@@ -70,9 +80,8 @@ postinstall = "hk install --mise || true"
 description = "Build the whole workspace"
 run = "cargo build --workspace"
 
-[tasks.test]
-description = "Run the tests (whole workspace; matches CI)"
-run = "cargo test --workspace"
+# `test` is a script (mise-tasks/test) rather than a line: it runs the workspace's tests under a
+# temporary directory of its own and fails if any test left a scratch directory in it (#137).
 
 [tasks.test-fault]
 description = "Test the store with fault injection on (NFR-16, NFR-17, FR-18)"
@@ -151,10 +160,14 @@ run = "cargo xtask header"
 description = "Traceability — every requirement is named somewhere in the source"
 run = "cargo xtask trace"
 
+[tasks.lines]
+description = "#297 — no tracked source file over 800 lines, past a ratchet list that only shrinks"
+run = "cargo xtask lines"
+
 [tasks.gates]
-description = "All five architecture gates in one process (short-circuits on the first)"
-# CI keeps them as five separate steps so a failure names the gate; this is the local
-# convenience, and it is one process rather than five cargo invocations.
+description = "All six architecture gates in one process (short-circuits on the first)"
+# CI keeps them as six separate steps so a failure names the gate; this is the local
+# convenience, and it is one process rather than six cargo invocations.
 run = "cargo xtask all"
 
 [tasks.rule-coverage]
@@ -197,7 +210,7 @@ description = "The fast local sweep: formatting, lints, tests, and the architect
 depends = ["fmt-check", "clippy", "test", "gates"]
 
 [tasks.ci]
-description = "Everything per-change.yml runs, locally"
+description = "Everything per-change.yml runs, locally, plus the body-view probe on a macOS host"
 depends = [
   "fmt-check",
   "clippy",
@@ -207,8 +220,10 @@ depends = [
   "deps",
   "header",
   "trace",
+  "lines",
   "deny",
   "check-floor",
+  "fuzz",
 ]
 # The macOS shell leg is the one part that cannot run everywhere — D-61 gives the bundle to
 # the platform toolchain, and "CI needs a macOS host for even a smoke build" is a stated cost
@@ -216,6 +231,8 @@ depends = [
 run = '''
 if [ "$(uname -s)" = "Darwin" ]; then
     mise run macos
+    mise run body-view-probe
+    mise run account-status-probe
 else
     echo "ci: skipping the macOS shell leg (D-61 — it needs a macOS host)"
 fi
@@ -225,6 +242,11 @@ fi
 
 # `macos` is four steps in two toolchains and a platform guard, so it lives in mise-tasks/ too.
 # `mise run macos -- --run` builds the bundle and then launches it.
+#
+# `release-rc` lives there as well: `mise run release-rc -- <version>` makes the Cask channel's
+# universal, notarized and stapled DMG on the release machine and writes the Cask's checksum.
+# It publishes nothing, and — holding D-63's signing credentials — is never part of `check`,
+# `ci`, a hook or a workflow.
 
 [tasks.linux]
 description = "Build the Linux shell with the toolkit (D-61 — Cargo owns this binary)"
@@ -285,12 +307,36 @@ cargo build -q --release -p sift-soak --bins
 "${CARGO_TARGET_DIR:-target}/release/sift-soak" overhead "$@"
 '''
 
+[tasks.bench-search]
+description = "NFR-5 — keystroke search latency over the scale corpus; fails over 100 ms p95. Args: [--divide N] [--launches N] [--seed N] [--opened PERCENT]"
+# The scale corpus is built into the benchmark's own scratch directory, sealed under keys drawn
+# from the seed — no credential store, no network, no container of anybody's — then typed
+# queries are replayed against `App::search` a keystroke at a time. Release, because NFR-5 is a
+# property of release. `--divide 100` is the per-change smoke CI runs; the full size is the
+# continuous tier's. The figure is the machine's it ran on, which the run prints first.
+run = '''
+dir="${CARGO_TARGET_DIR:-target}/bench-search"
+rm -rf "$dir"
+cargo run -q --release -p sift-soak --bin sift-bench-search -- --dir "$dir" "$@"
+'''
+
 # ── The footprint protocol (Q-12) ────────────────────────────────────────────
 #
-# `measure-footprint` is a script in mise-tasks/: it builds the Release bundle, runs it against a
-# scratch container and a scratch keychain, drives it through NFR-9's state, the reading peak and
-# L3 by signal, and reports D-16's `phys_footprint` for Sift and every engine process it owns.
-# macOS only, and one architecture per run (D-46). Launches a window, so it is never a hook.
+# `measure-footprint` is a script in mise-tasks/: it builds the Release bundle, runs a copy of it
+# over the scratch session and the recorded corpus, drives it through NFR-9's state, the reading
+# peak and L3 by signal, and reports D-16's `phys_footprint` for Sift and every engine process it
+# owns. macOS only, and one architecture per run (D-46). Launches a window, so it is never a hook.
+
+# ── Fuzzing (NFR-40 method 4, D-120) ─────────────────────────────────────────
+#
+# `fuzz` is a script in mise-tasks/: the reproducible per-change leg CI runs, a fixed number of
+# executions from a fixed seed. `fuzz-continuous` is the same targets unbounded, for the
+# continuous tier. Both take target names (`sanitize`, `parse`); FUZZ_RUNS and FUZZ_SECONDS
+# set the bounds.
+
+[tasks.fuzz-continuous]
+description = "NFR-40 method 4 — fuzz until stopped (FUZZ_SECONDS bounds it), keeping the corpus. Args: [sanitize] [parse]"
+run = "{{config_root}}/mise-tasks/fuzz --continuous"
 
 # ── Live probes ───────────────────────────────────────────────────────────────
 #
@@ -304,6 +350,20 @@ run = "cargo run -p sift-gmail --example reach"
 [tasks.gmail-schema]
 description = "D-13 — check the committed endpoint list against the live discovery document"
 run = "cargo run -p sift-gmail --example schema-check"
+
+[tasks.graph-schema]
+description = "D-13 — check the committed Graph endpoint list against the live published metadata"
+run = "cargo run -p sift-graph --example schema-check"
+
+[tasks.relevance-eval]
+description = "#24 — score D-79's ranking against a recorded relevance corpus. Args: --root DIR CORPUS"
+# Not networked, but it reads a real mailbox and a corpus that exists only on the machine of the
+# person who recorded it, so it belongs with these rather than in CI. A figure, never a gate:
+# it exits zero however the ranking does. Quit the application first. Recording the corpus is
+# `mise run harness -- --root DIR "search <q>" "relevance record CORPUS #n <q>"`, conventionally
+# into ~/something.relevance.tsv — outside the tree, and .gitignore'd by that suffix inside it.
+# The protocol is docs/product/relevance-corpus.md.
+run = "cargo run -q --release -p sift-app --example relevance-eval --"
 
 [tasks.http-probe]
 description = "Probe a host and path over the HTTP client (defaults to the Gmail discovery document)"

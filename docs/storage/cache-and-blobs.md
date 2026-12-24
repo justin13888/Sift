@@ -20,12 +20,40 @@ They were previously described as retained *indefinitely*, and that was the one 
 set contradicted its own hard constraint. See NFR-52.
 
 **Bodies and attachments are bounded.** Default budget: 90 days or 2 GB, whichever binds first, evicted
-least-recently-used. The budget is user-configurable.
+retired-first and then least-recently-opened under D-102. The budget is user-configurable.
 
 The ninety days is wall-clock age and the last-use ordering is recorded on the same clock, so that the two
 halves of one policy cannot disagree after a time correction. This is the opposite choice from the
 [timing wheel](../runtime/scheduling.md), and deliberately: a retention policy is about calendar time,
 while a deadline is about elapsed time.
+
+## The body cache
+
+**What an open fetches is kept, and nothing else** — save D-73's prefetch, which on an unmetered network
+fetches what an open *would* fetch for a few of the newest unread inbox messages and keeps it the same
+way, as a body nobody has opened yet. A body is cached because somebody read it (D-73): the
+entry holds the provider's description of the message's parts and the bytes of the parts the open
+actually asked for — the chosen body, and the wrapper part a sealed message needs told apart. Never an
+attachment, which is fetched only when asked for. The next open of the message reads the entry and asks the
+provider nothing, which is what makes FR-12's offline read true for a message once opened. An entry that
+cannot be read back is a miss and is dropped, because the cache may discard anything.
+
+**Each entry carries a last-opened time and a retired mark.** The time is wall-clock, the clock the ninety
+days is measured on. The mark says the message is held only in Archive or Trash, or in no folder at all —
+mail the person has put away — and it is recomputed from where the message is after every sync.
+
+**Bodies are inlined in the account database rather than written to the blob store.** A body part is
+bounded by [L-1](../limits.md), which is the small-part case the blob store's own description inlines; the
+account database is already sealed page by page under [D-76](encryption.md), so a cached body is encrypted
+at rest exactly as the envelope beside it is. Inside that database the bodies are kept apart from the
+message rows, so the envelope reads that list scrolling makes never pass over one, and they go with their
+message when NFR-52 evicts it. Attachments, which L-1 does not bound, remain the blob store's.
+
+**The cache reports itself** — live bytes, entries, budget, hits, misses and evictions — in the same
+report every declared cache gives, read by the runtime panel and the harness. **It has nothing for the
+[pressure governor](../runtime/memory-pressure.md) to shed**: its entries are on disk and none is held in
+memory beyond the open that read it. Its figure is a disk figure for the same reason, and is not counted in
+the memory residual.
 
 ## Blob store
 
@@ -51,7 +79,10 @@ reference count already recorded there — see [data model](data-model.md). The 
 cache is a read-through cache over that record, declared and budgeted and sheddable like any other; the
 record beneath it is not. It is a few bytes per distinct image, it is evicted with the blob it describes
 rather than on its own schedule, and it is encrypted under the per-installation secret with the rest of
-the index under [D-43](encryption.md).
+the index under [D-43](encryption.md). A recorded outcome that is not a classification — no safe
+decoder, a failed or refused decode, a caught panic — is not a function of the bytes alone, so it is held
+with the build that reached it and is re-attempted once by any other build, as
+[D-29](../rendering/content-blocking.md) states.
 
 Reference counting is what makes [account removal](../mail/accounts.md) correct rather than approximate.
 
@@ -176,7 +207,9 @@ something about their intent.
 **Previewing an attachment through the platform's own preview facility is permitted and preferred over
 building one.** It decodes hostile bytes out of process, in a component maintained by the platform, which
 is strictly better than the alternative of teaching Sift to render more formats. This is a *different*
-decode path from the classification decode [Q-14](../open-questions.md) is about, and does not wait on it.
+decode path from the classification decode [Q-14](../open-questions.md) was about, and the memory-safe
+constraint [D-29](../rendering/content-blocking.md#where-the-bytes-are-decoded) places on that decode does
+not reach it.
 Dragging an attachment out to the file system is likewise permitted, and MUST carry NFR-49's provenance
 marking exactly as a save does — it is the same act of writing sender-controlled bytes to disk.
 
@@ -206,12 +239,15 @@ in its own table, which they were previously absent from.
 ## D-102 — Eviction spares what is live, and a fetch is staged before it is addressed
 
 **Chosen:** eviction skips any message carrying a pending overlay or a queued intent, and any message
-currently open; it runs in batches down to a low-water mark rather than per insertion; a thread's
+currently open; among the rest it takes **retired** messages — held only in Archive or Trash, or in no
+folder — before anything else, and then the least recently opened; it runs in batches down to a low-water
+mark rather than per insertion, after every sync's store step and after a write that takes the cache past
+its budget; a thread's
 aggregate figures describe the messages still held, and a thread with none is retired. A fetch is staged
 outside the content-addressed store and enters it only when complete; concurrent requests for the same
 content coalesce; and a transfer is checked against its declared length.
-**Rejected:** evicting purely by age and budget; evicting one row per insertion; writing partial content
-into the store under a provisional address.
+**Rejected:** evicting purely by age and budget; least-recently-opened alone, blind to where a message is;
+evicting one row per insertion; writing partial content into the store under a provisional address.
 
 **Why eviction has to see live state.** NFR-52 below evicts envelopes *"oldest-first"*, which is correct
 about ordering and silent about exceptions — and two of them are load-bearing. A message with a queued
@@ -225,11 +261,23 @@ user is reading is the second: evicting it while it is on screen is a defect a u
 [L-17](../limits.md) and an open message is one per window, so the spared set is small and self-draining
 — unlike a general pinning mechanism, which is why there is not one.
 
+**Why retired mail goes first.** Least-recently-opened alone treats a message the person archived an
+hour ago as more worth keeping than one in their inbox they opened yesterday, which is backwards: putting
+mail in Archive or Trash is the person saying they are done with it, and it is the one signal about future
+reads the store already holds. A retired body that is wanted again is an ordinary FR-12 fetch, not a loss.
+Within the retired set, and then within the rest, the order is least recently opened.
+**A prefetched body nobody has opened has no last-opened time** (D-73), so it goes before every body
+somebody did open, and its age is measured from when it was stored; the open that reads it gives it one.
+
 **Why batches and a low-water mark.** NFR-52 says eviction is *"driven by the budget rather than by a
 periodic sweep"*, which taken literally means a store at its cap evicts on every insert — during
 [D-53](../mail/sync-engine.md)'s backfill, that is an eviction per envelope for as long as the backfill
 runs. Evicting in batches down below the cap gives the same bound with a fraction of the work, and it is
-the same hysteresis argument [D-93](../runtime/memory-pressure.md) makes for shed tiers.
+the same hysteresis argument [D-93](../runtime/memory-pressure.md) makes for shed tiers. For the body cache
+the low-water mark is 90% of the budget, a hypothesis like every number here. A pass runs after every
+sync's store step, which is when retired marks change; and after a write that takes the cache over its
+budget, so the cap holds while sync is paused or the network is gone — the low-water mark is what keeps
+that second trigger from becoming a pass per open.
 
 **A thread describes what is held.** [Data model](data-model.md) gives a thread a message count and a
 last activity, and eviction changes both. They describe the messages the account still holds, and a
@@ -249,6 +297,11 @@ D-77 says there is one. Staging outside the store and moving in on completion ke
 invariant — every file in it is complete and named by what it contains — and makes an interrupted fetch
 leave nothing the store has to reason about. Interrupted stages are collected by the same pass that
 collects orphans under D-77.
+
+**A body enters the cache only once its open has fetched it whole**, which is the staging rule applied to
+the body cache: an open that fails part-way writes no entry, so there is never a partial body to read back.
+Two concurrent opens of one message write the same entry twice rather than coalescing, which costs a
+duplicate transfer and never a damaged entry, because the write replaces rather than appends.
 
 **Concurrent requests for the same content coalesce**, because two accounts holding the same attachment
 is the case [D-22](encryption.md)'s deduplication exists for and is exactly when both are likely to want
@@ -291,6 +344,10 @@ product, quietly, as a side effect of a storage-efficiency decision.
 "exclude the store and not the queue" is not an operation that exists while both live in one database.
 [D-74](data-model.md) splits them, and this decision is what forced the split.
 
+**Cached bodies are inside the excluded half.** The body cache lives in the account's store file, the
+discardable one, so the store's exclusion covers it and it adds no third scope. A restore therefore brings
+back an account with no cached bodies, which is the state this decision already describes.
+
 **What it costs:** two exclusion scopes rather than one, and a restore that produces an account with
 pending mutations and no cached bodies — a state that must be correct, and which the cache-is-not-the-
 source-of-truth framing at the top of this document already requires it to be.
@@ -317,6 +374,18 @@ is — and every browser already does this, so an attachment that arrives by mai
 
 Where a platform offers no equivalent mechanism, that MUST be stated in the interface rather than assumed
 away: the user is then relying on FR-10's warning alone, and deserves to know it.
+
+**On macOS the shell applies the marking itself, and does not rely on the sandbox to.** After every save it
+reads the written file's quarantine properties back, sets them through the platform's own file-metadata
+interface where they are absent, and reads them back again. A marking the platform already applied is left
+as it is. A file that still carries none is reported to the user in the save's outcome, which is this
+section's "stated in the interface" for the case where the platform refuses. Whether the sandbox would
+have marked the file unaided is therefore not load-bearing — it differs between build shapes (see
+[platform baseline](../product/platform-baseline.md)) — but it was checked on the Developer ID build, and
+there the sandbox **does** mark a file the process writes before the shell looks, so the shell's own
+marking is a backstop that changes nothing on that channel. `mise run keychain-access-probe` repeats the
+check on the exported bundle, for a file in the process's own container; the QA checklist checks a file
+saved through the panel into a directory the user chose.
 
 ## FR-12 — Offline read, and honest state
 
@@ -369,6 +438,43 @@ about is a store you cannot throw away.
 those envelopes, and few bodies. That is a real disappointment and it is the honest one, since the
 alternative was to have downloaded their mail on cellular to prepare for it.
 
+**Amended — what opportunistic prefetch is.** The "plus" above was a direction with no shape, and it now
+has one. **After a sync whose walk succeeded, while that sync still holds the account**, Sift fetches the
+bodies of the account's newest unread inbox messages that are not already cached and were received within
+[L-39](../limits.md) of now — at most [L-38](../limits.md) per sync, newest first, leaving out any message
+a queued intent names. It fetches
+**exactly what an open would**: the structure and the one part stage 2 chooses, through the same fetch path,
+never an attachment. It runs only in the **Unrestricted** tier, which is [NFR-32](../runtime/network-conditions.md)
+read as a gate rather than restated; only while the memory governor holds no shed tier, because prefetch is
+the first work worth dropping under pressure; and only while the cache is under the low-water mark
+D-102 above evicts down to,
+so what prefetch adds never costs a body somebody opened. All of this is asked again **before every fetch**,
+since any of it can change while a round trip is out.
+
+A throttle, a transport failure or a refused credential **ends the run at once**: the next sync is the
+retry, on the schedule that already exists, and a provider asking Sift to slow down is not answered with
+the next request. A failure about one message skips that message. Each run that began writes one
+diagnostic line — bodies, bytes, and a fixed word for why it stopped — and nothing that names mail.
+
+**A prefetched body is not a read.** It is stored with no last-opened time, so under the budget it goes
+before every body a person opened, and it ages from when it was stored; the open that reads it is what
+gives it one, exactly as the cache's other entries get theirs. A message opened while its prefetch was out
+is kept as the open kept it. And **a person's open comes first**: each fetch is one round trip with the
+application let go of on either side ([D-122](../architecture/lifecycle.md)), L-38 bounds how long
+the account stays held for it, and an open queued behind the run (D-122 as amended by #258) is served
+before the next prefetch fetch, through the conversation the run already has — so it waits for the one
+fetch in flight, never for the run.
+
+**Amended (#287) — prefetch settles.** L-38 bounds one run and nothing bounded what the runs reach
+together: each sync took the next L-38 uncached unread bodies, so a large unread backlog was fetched
+continuously, a poll at a time, until the cache's mark or the governor stopped it. L-39's recency window is
+that bound. Once the unread mail inside it is cached a run finds nothing and does not begin, and an older
+unread message is fetched the way every uncached body is, when somebody opens it.
+
+**This does not reintroduce a floor.** L-38 bounds a sync's prefetch rather than promising a corpus; a
+cache at its mark, a metered network or a pressured machine prefetches nothing, and the state a person sees
+for an unfetched body is still FR-12's honest *not cached*.
+
 **Contestable because:** "read it before you lose signal" is a workflow users should not have to know,
 and a small floor — the current folder's visible screen, say — would cover most of the disappointment for
 little data. The reason it is not here is that any floor makes offline a promise, and a promise makes the
@@ -377,7 +483,10 @@ cache undiscardable, which is the property the rest of the design spends.
 ## NFR-14, NFR-52 — Two budgets, and together they are the whole of disk
 
 **NFR-14.** Bodies, attachments and the blob store MUST stay within the user-configured cache budget to
-within 5%, and the cap MUST be **enforced, never advisory**. A cache that grows forever is not a cache.
+within 5%, and the cap MUST be **enforced, never advisory**. A cache that grows forever is not a cache. The
+budget is per installation, across every account, in bytes and in days since last opened, whichever binds
+first; eviction follows D-102's order, and the cache MUST report its live size. The only excess permitted is
+D-102's spared set, and it is reported rather than hidden.
 
 **NFR-52.** Envelopes, the message rows carrying them, and their
 [full-text index](search.md) entries MUST stay within a second declared, user-configurable budget,
@@ -405,6 +514,32 @@ the message row itself goes does its index entry go with it.
 
 Eviction MUST be driven by the budget rather than by a periodic sweep hoping to keep up, and blob
 collection MUST run as part of eviction rather than as a separate hoped-for pass.
+
+**The budget is per account, and it is measured rather than estimated.** Each account's store is its own
+database and [D-53](../mail/sync-engine.md) makes the budget the bound on *that account's* first sync, so
+one account's history does not compete with another's. What counts is the space the account's database
+actually occupies, less the bodies NFR-14 already bounds — a per-message estimate would drift from the disk
+it claims to describe. The backfill stops writing at the budget rather than writing and then evicting: a
+folder's newest-first walk that has reached it can only find mail older than everything that walk has
+written, which is what eviction would take first of it. The stop is the folder's, so a folder whose first
+walk begins with the account already at its budget — one watched after the rest were synced — holds none of
+its history, even mail newer than the oldest held elsewhere: what arrives in it afterwards is held as ever,
+and its history is a server search away. Stopping instead at a received-time horizon across the account
+would need every listed message's envelope fetched to learn its time, which is the request the stop exists
+to save. **Raising the budget resumes the history the stop passed over**: the stop is kept on the folder with
+the budget that made it, and once the budget is larger than that and the account has room under it, the
+account's next sync — fired by the [single scheduler](../runtime/scheduling.md) like any other — walks the
+rest of that history newest-first from where it stopped, fetching only what is not held and marking all of
+it discovered, and stops again just under the new budget. Room alone does not resume it: room under the
+budget that made the stop was made by evicting the oldest mail held, which is exactly what the walk would
+fetch back. Everything else that adds mail — a delivery, a recovery, a server-search hit taken in — is
+evicted oldest-first, in a batch after the account's sync and after a server search's ingest, under
+D-102's exceptions and its low-water mark; the hits a search is about to show are spared with them. While
+[D-81](search.md)'s rebuild holds the index twice, neither the stop nor the pass acts: the second copy is
+gone when the rebuild swaps it in, and history evicted to make room for it would never be walked again.
+The budget has a floor, [L-20](../limits.md)'s eighth: eviction runs down to whatever is configured and an
+evicted message comes back only by being searched for, so a mistaken small value is refused rather than
+allowed to empty an account's local history.
 
 **What this costs the user is legibility, and it is owed to them.** An account whose oldest envelopes have
 been evicted is no longer complete, and local search over it no longer covers everything the provider

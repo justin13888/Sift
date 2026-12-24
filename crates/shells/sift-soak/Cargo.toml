@@ -31,9 +31,18 @@ path = "src/main.rs"
 name = "sift-soak-baseline"
 path = "src/baseline.rs"
 
+# NFR-5's search-latency benchmark (#296), under the tagging allocator a release ships.
+[[bin]]
+name = "sift-bench-search"
+path = "src/bin/bench_search.rs"
+
 [dependencies]
 sift-alloc.workspace = true
 sift-app.workspace = true
+# NFR-26's scale corpus, written into the application's own accounts for NFR-5's benchmark.
+sift-corpus.workspace = true
+# The L2 shed NFR-5's benchmark measures the first keystroke after (D-42).
+sift-governor.workspace = true
 sift-foundation.workspace = true
 sift-observe.workspace = true
 sift-session.workspace = true

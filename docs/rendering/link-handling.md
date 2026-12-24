@@ -38,7 +38,14 @@ event, which is the same trap as image prefetch — see [content blocking](conte
 destination is not locally recoverable, Sift MUST say so rather than guess.
 
 Tracking query parameters MUST be stripped using the removal rules already carried by the filter lists,
-rather than a bespoke parameter list.
+rather than a bespoke parameter list. The bundled email list, which Sift curates under
+[D-112](../product/platforms-and-distribution.md), carries those rules for the common campaign and
+click-attribution parameters, and a public list's rules join them when one is vendored. Only a rule
+that holds for every host and names a parameter literally, or by a literal prefix, is applied; one
+scoped to a host or written as an arbitrary pattern is skipped rather than approximated, because
+removing a parameter a rule did not name can break the destination. The same rules apply to the
+address of an allowed remote resource before the broker fetches it — see
+[privacy](../security/privacy.md).
 
 ## FR-42 — Unsubscribing is shown, never performed
 

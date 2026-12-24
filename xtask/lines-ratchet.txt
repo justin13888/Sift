@@ -1,0 +1,19 @@
+# The ratchet list of `cargo xtask lines` (#297): no tracked source file over 800 lines.
+#
+# Every file below was over the limit when the gate landed, recorded at the line count it
+# had then. An entry may only go down: a listed file that grows fails the gate, and so does
+# an entry whose file is back within the limit or no longer exists, so the split that brings
+# a file under the limit removes its line here in the same change. Nothing new is added.
+#
+# This file is edited by hand. There is deliberately no bless path: regenerating it from the
+# tree would let growth through as a regeneration.
+#
+# The list must be empty before 0.1.4 ships.
+#
+# The rule is D-128, recorded in docs/build/verification.md.
+#
+# An exclusion is written `exclude PATH REASON`. Only a generated or vendored file qualifies,
+# and the reason says which it is. None does today.
+#
+# Format: `COUNT PATH`, sorted by path.
+

@@ -1,0 +1,126 @@
+{
+  "request": {
+    "methodCalls": [
+      [
+        "Email/get",
+        {
+          "accountId": "d333333",
+          "ids": [
+            "uaaaaaf",
+            "maaaaad"
+          ],
+          "properties": [
+            "id",
+            "threadId",
+            "mailboxIds",
+            "keywords",
+            "size",
+            "receivedAt",
+            "sentAt",
+            "messageId",
+            "inReplyTo",
+            "references",
+            "subject",
+            "from",
+            "to",
+            "cc",
+            "preview",
+            "hasAttachment",
+            "header:Authentication-Results:asText:all"
+          ]
+        },
+        "e"
+      ]
+    ],
+    "using": [
+      "urn:ietf:params:jmap:core",
+      "urn:ietf:params:jmap:mail"
+    ]
+  },
+  "response": {
+    "methodResponses": [
+      [
+        "Email/get",
+        {
+          "accountId": "d333333",
+          "list": [
+            {
+              "from": [
+                {
+                  "email": "statements@bank.example.test",
+                  "name": "Statements"
+                }
+              ],
+              "hasAttachment": false,
+              "header:Authentication-Results:asText:all": [],
+              "id": "uaaaaaf",
+              "inReplyTo": null,
+              "keywords": {
+                "$hasnoattachment": true
+              },
+              "mailboxIds": {
+                "a": true
+              },
+              "messageId": [
+                "new-1@bank.example.test"
+              ],
+              "preview": "Your statement is ready. Reference numbat.\n",
+              "receivedAt": "2023-11-17T10:00:00Z",
+              "references": null,
+              "sentAt": "2023-11-17T10:00:00Z",
+              "size": 283,
+              "subject": "Something new",
+              "threadId": "f",
+              "to": [
+                {
+                  "email": "someone@example.test",
+                  "name": null
+                }
+              ]
+            },
+            {
+              "from": [
+                {
+                  "email": "news@letters.example.test",
+                  "name": "Newsletter"
+                }
+              ],
+              "hasAttachment": false,
+              "header:Authentication-Results:asText:all": [],
+              "id": "maaaaad",
+              "inReplyTo": null,
+              "keywords": {
+                "$flagged": true,
+                "$hasnoattachment": true,
+                "$seen": true
+              },
+              "mailboxIds": {
+                "a": true
+              },
+              "messageId": [
+                "news-1@letters.example.test"
+              ],
+              "preview": "This week: nothing at all happened.\n",
+              "receivedAt": "2023-11-15T08:00:00Z",
+              "references": null,
+              "sentAt": "2023-11-15T08:00:00Z",
+              "size": 276,
+              "subject": "A newsletter",
+              "threadId": "d",
+              "to": [
+                {
+                  "email": "someone@example.test",
+                  "name": null
+                }
+              ]
+            }
+          ],
+          "notFound": [],
+          "state": "sba"
+        },
+        "e"
+      ]
+    ],
+    "sessionState": "12a06551"
+  }
+}

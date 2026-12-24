@@ -27,22 +27,81 @@ use sift_provider::adapter::Envelope;
 ///
 /// It changes when any input to [`digest`] changes — including how one is normalized, which
 /// is the change most likely to be made without noticing it is one.
-pub const DIGEST_RULE_VERSION: u32 = 1;
+///
+/// Version 2 made the subject's whitespace insignificant — R-5's measurement found that a
+/// relay's refold, an inserted fold space or stripped trailing spaces diverged the digest
+/// on mail that was otherwise unchanged.
+pub const DIGEST_RULE_VERSION: u32 = 2;
 
 /// The domain this hash is used in. Present so that a digest can never be confused with a
 /// content address, which is the same primitive over the same store.
 const CONTEXT: &str = "sift 2026 message join digest v1";
 
+/// D-44's normalization tuple: the four inputs to [`digest`], exactly as it hashes them.
+///
+/// Public so that R-5's measurement compares the **same** normalized values the digest
+/// is taken over, element by element. A measurement that re-derived them would be
+/// measuring its own copy of the rule.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Tuple {
+    /// The originator address, as the adapter recovered it.
+    pub from: Option<String>,
+    /// The sender's `Date` header, in milliseconds. Second precision is all the header has.
+    pub origination_date_millis: Option<u64>,
+    /// The subject, normalized under NFR-54.
+    pub subject: Option<String>,
+    /// `References` then `In-Reply-To`, in order.
+    pub references: Vec<String>,
+}
+
+/// The normalized tuple for one envelope, under [`DIGEST_RULE_VERSION`].
+#[must_use]
+pub fn tuple(envelope: &Envelope) -> Tuple {
+    Tuple {
+        from: envelope.from.clone(),
+        origination_date_millis: envelope.origination_date_millis,
+        subject: envelope.subject.as_deref().map(subject_key),
+        references: envelope.references.clone(),
+    }
+}
+
+/// The subject as the digest compares it.
+///
+/// Normalized under NFR-54, so that two spellings of one subject agree — which is the whole
+/// reason the normalizer lives in the foundation rather than in the presentation layer.
+///
+/// Whitespace is then insignificant: every run is one space and the ends are trimmed.
+/// Folding a long field is permitted at any whitespace and unfolding restores the fold's own
+/// character, so a relay that folds with a tab hands back a tab where the sender wrote a
+/// space; non-compliant folders insert a space, and gateways strip trailing ones. None of
+/// those is a different message. Whitespace becomes a space **before** the normalizer runs,
+/// because the normalizer deletes a tab as a control character and would join two words.
+fn subject_key(raw: &str) -> String {
+    let spaced: String = raw
+        .chars()
+        .map(|c| if c.is_whitespace() { ' ' } else { c })
+        .collect();
+    normalize::for_index(&spaced)
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 /// D-44's corroborating digest.
 ///
 /// Over the originator address, the origination date, the **normalized** subject and the
-/// reference chain — the four things `docs/mail/identity.md` names.
+/// reference chain — the four things D-44 in `docs/storage/data-model.md` names. See
+/// [`tuple`].
 ///
 /// A field that is absent contributes its absence rather than an empty string, because
 /// "no subject" and "a subject that is empty" are different messages and a digest that
 /// could not tell them apart would corroborate a join between them.
 #[must_use]
 pub fn digest(envelope: &Envelope) -> [u8; 32] {
+    digest_of(&tuple(envelope))
+}
+
+fn digest_of(tuple: &Tuple) -> [u8; 32] {
     let mut hasher = blake3::Hasher::new_derive_key(CONTEXT);
     let mut field = |tag: u8, value: Option<&str>| {
         hasher.update(&[tag]);
@@ -57,23 +116,16 @@ pub fn digest(envelope: &Envelope) -> [u8; 32] {
             }
         }
     };
-    field(1, envelope.from.as_deref());
+    field(1, tuple.from.as_deref());
     field(
         2,
-        envelope
+        tuple
             .origination_date_millis
             .map(|m| m.to_string())
             .as_deref(),
     );
-    // Normalized under NFR-54, so that two spellings of one subject agree — which is the
-    // whole reason the normalizer lives in the foundation rather than in the presentation
-    // layer.
-    let subject = envelope
-        .subject
-        .as_deref()
-        .map(|s| normalize::for_index(s).as_str().to_owned());
-    field(3, subject.as_deref());
-    for reference in &envelope.references {
+    field(3, tuple.subject.as_deref());
+    for reference in &tuple.references {
         field(4, Some(reference));
     }
     *hasher.finalize().as_bytes()
@@ -143,9 +195,203 @@ pub fn resolve(incoming: (&[u8; 32], u32), candidates: &[(&[u8], u32)]) -> Resol
     }
 }
 
+/// One side of a move, as the store holds it: what D-44 scopes, narrows and corroborates on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Side<'a> {
+    /// The provider's conversation identifier — D-44's scope. `None` is no scope at all.
+    pub conversation: Option<&'a str>,
+    /// `Message-ID`. Narrows, never keys.
+    pub internet_message_id: Option<&'a str>,
+    /// The stored digest.
+    pub digest: &'a [u8],
+    /// The rule version stored beside it — D-104.
+    pub rule_version: u32,
+}
+
+/// Rejoin the messages that arrived in a window to the messages that departed from it —
+/// D-44's move join, for an account whose identifiers do not survive a move.
+///
+/// One [`Resolution`] per arrival, in order. `One(d)` names the index in `departed` whose
+/// identity the arrival takes.
+///
+/// 1. **Scope.** Only a departure in the arrival's own conversation is a candidate. An
+///    arrival with no conversation has no scope, and a join with no scope is a scan.
+/// 2. **Narrow.** Where both carry a `Message-ID`, a different one is a different message.
+///    Where either lacks one, nothing is narrowed: absence is neither a match nor a mismatch.
+/// 3. **Corroborate, then resolve** — [`resolve`], so ambiguity is distinct messages.
+/// 4. **A departure claimed twice is claimed by nobody.** Two arrivals each resolving to the
+///    same departure is the same ambiguity seen from the other side, and choosing between them
+///    would be the guess D-44 forbids.
+#[must_use]
+pub fn rejoin(arrivals: &[Side<'_>], departed: &[Side<'_>]) -> Vec<Resolution> {
+    let mut resolved: Vec<(Resolution, usize)> = arrivals
+        .iter()
+        .map(|arrival| {
+            let Some(scope) = arrival.conversation else {
+                return (Resolution::Distinct { near_misses: 0 }, 0);
+            };
+            let in_scope: Vec<usize> = departed
+                .iter()
+                .enumerate()
+                .filter(|(_, d)| d.conversation == Some(scope))
+                .filter(
+                    |(_, d)| match (arrival.internet_message_id, d.internet_message_id) {
+                        (Some(arriving), Some(left)) => arriving == left,
+                        _ => true,
+                    },
+                )
+                .map(|(index, _)| index)
+                .collect();
+            // A digest of the wrong width is not a digest this rule wrote, and corroborates
+            // nothing.
+            let Ok(digest) = <&[u8; 32]>::try_from(arrival.digest) else {
+                return (
+                    Resolution::Distinct {
+                        near_misses: in_scope.len(),
+                    },
+                    in_scope.len(),
+                );
+            };
+            let candidates: Vec<(&[u8], u32)> = in_scope
+                .iter()
+                .map(|&i| (departed[i].digest, departed[i].rule_version))
+                .collect();
+            let resolution = match resolve((digest, arrival.rule_version), &candidates) {
+                Resolution::One(k) => Resolution::One(in_scope[k]),
+                distinct @ Resolution::Distinct { .. } => distinct,
+            };
+            (resolution, in_scope.len())
+        })
+        .collect();
+
+    let mut claims = vec![0usize; departed.len()];
+    for (resolution, _) in &resolved {
+        if let Resolution::One(d) = resolution {
+            claims[*d] += 1;
+        }
+    }
+    for (resolution, in_scope) in &mut resolved {
+        if let Resolution::One(d) = resolution
+            && claims[*d] > 1
+        {
+            *resolution = Resolution::Distinct {
+                near_misses: *in_scope,
+            };
+        }
+    }
+    resolved.into_iter().map(|(r, _)| r).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn side<'a>(
+        conversation: Option<&'a str>,
+        message_id: Option<&'a str>,
+        digest: &'a [u8],
+    ) -> Side<'a> {
+        Side {
+            conversation,
+            internet_message_id: message_id,
+            digest,
+            rule_version: DIGEST_RULE_VERSION,
+        }
+    }
+
+    #[test]
+    fn an_unambiguous_move_rejoins_the_departure_it_corroborates() {
+        let d = digest(&envelope());
+        let other = [9u8; 32];
+        let departed = [
+            side(Some("c1"), Some("<a@x>"), &d),
+            // Same conversation, different message: narrowed out.
+            side(Some("c1"), Some("<b@x>"), &d),
+            // Same message identifier, different conversation: out of scope, never scanned.
+            side(Some("c2"), Some("<a@x>"), &d),
+            // In scope, and the digest refuses it.
+            side(Some("c1"), None, &other),
+        ];
+        assert_eq!(
+            rejoin(&[side(Some("c1"), Some("<a@x>"), &d)], &departed),
+            vec![Resolution::One(0)]
+        );
+    }
+
+    #[test]
+    fn a_duplicated_message_in_one_conversation_resolves_to_distinct_messages() {
+        // Two departures both match and both corroborate: choosing one is a guess.
+        let d = digest(&envelope());
+        let departed = [
+            side(Some("c1"), Some("<a@x>"), &d),
+            side(Some("c1"), Some("<a@x>"), &d),
+        ];
+        let arrival = side(Some("c1"), Some("<a@x>"), &d);
+        assert_eq!(
+            rejoin(&[arrival, arrival], &departed),
+            vec![
+                Resolution::Distinct { near_misses: 2 },
+                Resolution::Distinct { near_misses: 2 }
+            ]
+        );
+    }
+
+    #[test]
+    fn a_departure_two_arrivals_claim_is_claimed_by_neither() {
+        // The same ambiguity from the other side: one message left, two identical ones came.
+        let d = digest(&envelope());
+        let departed = [side(Some("c1"), Some("<a@x>"), &d)];
+        let arrival = side(Some("c1"), Some("<a@x>"), &d);
+        assert_eq!(
+            rejoin(&[arrival, arrival], &departed),
+            vec![
+                Resolution::Distinct { near_misses: 1 },
+                Resolution::Distinct { near_misses: 1 }
+            ]
+        );
+    }
+
+    #[test]
+    fn an_arrival_with_no_conversation_is_never_rejoined() {
+        let d = digest(&envelope());
+        let departed = [side(Some("c1"), Some("<a@x>"), &d)];
+        assert_eq!(
+            rejoin(&[side(None, Some("<a@x>"), &d)], &departed),
+            vec![Resolution::Distinct { near_misses: 0 }]
+        );
+    }
+
+    #[test]
+    fn a_departure_under_another_rule_version_is_a_near_miss_not_a_join() {
+        // D-104: not comparable is not evidence.
+        let d = digest(&envelope());
+        let mut old = side(Some("c1"), Some("<a@x>"), &d);
+        old.rule_version = DIGEST_RULE_VERSION - 1;
+        assert_eq!(
+            rejoin(&[side(Some("c1"), Some("<a@x>"), &d)], &[old]),
+            vec![Resolution::Distinct { near_misses: 1 }]
+        );
+    }
+
+    #[test]
+    fn a_missing_message_identifier_narrows_nothing() {
+        let d = digest(&envelope());
+        let departed = [side(Some("c1"), None, &d)];
+        assert_eq!(
+            rejoin(&[side(Some("c1"), Some("<a@x>"), &d)], &departed),
+            vec![Resolution::One(0)]
+        );
+    }
+
+    #[test]
+    fn a_digest_of_the_wrong_width_corroborates_nothing() {
+        let d = digest(&envelope());
+        let departed = [side(Some("c1"), None, &d)];
+        assert_eq!(
+            rejoin(&[side(Some("c1"), None, &d[..16])], &departed),
+            vec![Resolution::Distinct { near_misses: 1 }]
+        );
+    }
 
     fn envelope() -> Envelope {
         Envelope {
@@ -223,6 +469,42 @@ mod tests {
         let mut sneaked = envelope();
         sneaked.subject = Some("A sub\u{200b}ject".into());
         assert_eq!(digest(&plain), digest(&sneaked));
+    }
+
+    #[test]
+    fn whitespace_in_a_subject_is_insignificant_but_words_are_not_joined() {
+        // R-5: a refold with a tab, an inserted fold space and stripped trailing spaces
+        // each diverged the version-1 digest on mail that was otherwise unchanged.
+        let mut plain = envelope();
+        plain.subject = Some("A long subject".into());
+        for variant in [
+            "A long\tsubject",
+            "A long  subject",
+            "A long subject  ",
+            "  A long subject",
+            "A long\u{3000}subject",
+        ] {
+            let mut other = envelope();
+            other.subject = Some(variant.into());
+            assert_eq!(digest(&plain), digest(&other), "{variant:?}");
+        }
+        // The tab becomes a space before the normalizer deletes it as a control, so it
+        // separates two words rather than joining them.
+        let mut joined = envelope();
+        joined.subject = Some("A longsubject".into());
+        assert_ne!(digest(&plain), digest(&joined));
+    }
+
+    #[test]
+    fn a_whitespace_only_subject_is_empty_and_still_not_absent() {
+        let mut blank = envelope();
+        blank.subject = Some("   ".into());
+        let mut empty = envelope();
+        empty.subject = Some(String::new());
+        let mut absent = envelope();
+        absent.subject = None;
+        assert_eq!(digest(&blank), digest(&empty));
+        assert_ne!(digest(&blank), digest(&absent));
     }
 
     #[test]

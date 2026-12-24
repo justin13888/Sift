@@ -1,6 +1,6 @@
 //! Every numeric bound Sift enforces at runtime, in one place.
 //!
-//! Owns L-1 through L-29. See `docs/limits.md`.
+//! Owns L-1 through L-44. See `docs/limits.md`.
 //!
 //! # Why this is a register rather than a scattered set of constants
 //!
@@ -103,6 +103,15 @@ pub const L8_ATTRS_PER_ELEMENT: u64 = 256;
 /// The bound on D-27's cascade, which is the pass most likely to miss NFR-41.
 pub const L9_CSS_DECLARATIONS: u64 = 100_000;
 
+/// L-35 · Policy passes the sanitizer makes before refusing a document whose output will
+/// not settle — D-121.
+///
+/// The first pass and the ones over its own reparsed output. One re-pass settles every
+/// instability the fuzzing has found so far; the margin is for constructions it has not.
+/// Each pass is a full parse, walk and serialization, so a document that never settles
+/// costs this many before it is refused to the raw view.
+pub const L35_SANITIZE_PASSES: u64 = 4;
+
 // ---------------------------------------------------------------------------
 // Resource limits — asserted by the broker, *before* a decoder is handed bytes.
 // ---------------------------------------------------------------------------
@@ -149,6 +158,13 @@ pub const L23_CONNECTIONS: u64 = 16;
 /// rewinds to, so it trades round trips against work repeated after an interruption.
 pub const L26_BACKFILL_PAGE: u64 = 500;
 
+/// L-32 · Messages one account's server-side search returns per query — FR-21.
+///
+/// Each hit the store does not hold costs one envelope fetch and one ingested row, so this
+/// bounds what a single search can add; bodies are never fetched for it. A search that
+/// reaches the bound says the server may hold more rather than implying it was exhaustive.
+pub const L32_SERVER_SEARCH_HITS: u64 = 50;
+
 /// L-29 · Concurrent resource loads per rendered document.
 ///
 /// The bound D-91 requires so that one message with several hundred fetching positions
@@ -180,6 +196,15 @@ pub const L15_TAG_NAME_CHARS: u64 = 256;
 /// default describe the same product rather than two.
 pub const L20_ENVELOPE_INDEX_BUDGET: u64 = GIB;
 
+/// The least envelope and index budget a setting may hold — an eighth of L-20, part of L-20.
+///
+/// NFR-52's pass evicts down to whatever the setting says, and an evicted message comes back
+/// only through FR-21's server search. A mistaken small value — a zero, or megabytes typed as
+/// bytes — would empty an account's local history at its next sync, so a value under this is
+/// refused when it is set and read as this where one was stored anyway. Roughly 65,000
+/// messages at L-20's two kilobytes apiece.
+pub const L20_ENVELOPE_INDEX_BUDGET_FLOOR: u64 = L20_ENVELOPE_INDEX_BUDGET / 8;
+
 /// L-25 · Characters in a header-derived display value.
 ///
 /// Over display names, subjects, folder and tag names and attachment names. Chosen as the
@@ -194,6 +219,43 @@ pub const L25_DISPLAY_CHARS: u64 = 998;
 /// snippet is a summary Sift derives rather than content it renders. Bounds the envelope,
 /// which NFR-52 budgets and which is retained far longer than any body.
 pub const L16_SNIPPET_CHARS: u64 = 280;
+
+/// L-33 · Bytes of the local diagnostic log, across both of its segments — NFR-55.
+///
+/// Two segments, each bounded at half; appending past that closes the current one and
+/// discards the previous, so eviction is oldest-first and the files never exceed this. Counted
+/// on disk. The log's memory is the Logging row of the attribution partition, not this.
+pub const L33_DIAGNOSTIC_LOG_BYTES: u64 = 4 * MIB;
+
+/// L-36 · Bytes of a message's raw source fetched for FR-9's raw view — D-126.
+///
+/// The one whole-message fetch the fetch discipline permits, and only on the person's own
+/// request. **Refused rather than truncated**: a source cut short is one whose end the sender
+/// chose, and a partial source shown as the source is the dishonesty FR-12 rejects. The same
+/// figure as L-1, the most text Sift hands any single view; the structure, the plain-text
+/// view and each attachment stay reachable for a message past it.
+pub const L36_RAW_SOURCE_BYTES: u64 = 8 * MIB;
+
+/// L-42 · Bytes of page cache one account's databases hold in memory — NFR-5's declared cache.
+///
+/// Store and journal together, the full-text index's pages included. Near what the engine
+/// would hold by default, so search keeps the cache it was measured with; stated, so five
+/// accounts cost five times a known figure and memory pressure has something to release.
+pub const L42_ACCOUNT_PAGE_CACHE: u64 = 4 * MIB;
+
+/// L-43 · Matches a smart folder's count reads before it says there are more — FR-44.
+///
+/// A count is a local search the sidebar runs for every saved search on the refresh that
+/// already redraws the folders' unread counts, so this bounds what that refresh costs however
+/// large a match set grows. Past it the count says *more than this* rather than a number.
+pub const L43_SAVED_SEARCH_COUNT: u64 = 99;
+
+/// L-44 · Index entries one step of a full-text index rebuild re-reads — D-81, #339.
+///
+/// Each step is one transaction and one hold of the application, so this bounds how long a
+/// shell action waits behind a rebuild rather than the account's whole text. The entries past
+/// it wait for the next step.
+pub const L44_REBUILD_STEP_ENTRIES: u64 = 200;
 
 // ---------------------------------------------------------------------------
 // Time limits. Bounds on behaviour, not performance targets: a target belongs to its
@@ -280,6 +342,56 @@ pub const L30_SYNC_POLL: Duration = Duration::from_secs(60);
 /// it" hint D-25 exists to express, and it is handed to the platform timer as its leeway.
 /// Larger means fewer wakeups and later work.
 pub const L31_WHEEL_SLACK: Duration = Duration::from_secs(5);
+
+/// L-37 · Consecutive transport failures, while the network path is up, before an account is
+/// D-49's *server unreachable*.
+///
+/// A name that did not resolve, no address that answered, a connection refused or timed out.
+/// **Two**, so one dropped poll is not a condition and a server only a VPN reaches shows within
+/// two polls of L-30 — about two minutes. Any exchange the server answers clears it.
+pub const L37_UNREACHABLE_AFTER: u64 = 2;
+
+/// L-38 · Bodies D-73's opportunistic prefetch fetches after one sync of one account.
+///
+/// The newest unread inbox messages not already cached, and only in the Unrestricted tier
+/// (NFR-32). Small, so a prefetch is a handful of round trips that ends well inside one poll
+/// of L-30, and so what it adds to the body cache is a sliver of NFR-14's budget rather than
+/// a fill. What is beyond it is not queued: the next sync's prefetch reaches it, if it is still
+/// unread and still uncached. A hypothesis, like every number here.
+pub const L38_PREFETCH_BODIES_PER_SYNC: u64 = 25;
+
+/// L-39 · Age beyond which a message is no longer a candidate for D-73's opportunistic
+/// prefetch.
+///
+/// Counted from the message's received time back from now. L-38 bounds one run; this bounds
+/// what all of them together reach, so once the unread inbox mail inside the window is cached
+/// a run finds nothing and does not begin, rather than walking an unread backlog L-38 bodies
+/// per poll until the cache budget or the memory governor stops it (#287). A week, so a
+/// morning's or a weekend's mail is ready to read before the trip, and a backlog left unread
+/// for longer is fetched when somebody opens it. A hypothesis, like every number here.
+pub const L39_PREFETCH_RECENCY: Duration = Duration::from_secs(7 * 24 * 60 * 60);
+
+/// L-40 · Longest a provider's change stream is held waiting for a change before it ends.
+///
+/// The stream is asked for with no keep-alive, because a ping is a socket wake and NFR-11
+/// counts it; so the hold is the only thing that notices a connection a network silently
+/// dropped, and ending it is a wakeup of its own. Under L-27's thirty-minute reasoning, for the
+/// same reason: one uncoalesced wake per account per half hour, and a dead connection found
+/// within the hold. The poll at L-30 carries on beside the stream, so a stream lost early
+/// costs latency and never mail (#176). A hypothesis, like every number here.
+pub const L40_STREAM_HOLD: Duration = Duration::from_secs(29 * 60);
+
+/// L-41 · Least time between two of D-129's re-checks of one account's messages held in no
+/// location, made after a sync. A day, so a hit the server deleted leaves local search within
+/// one, for one envelope request per batch. A hypothesis, like every number here.
+pub const L41_LOCATIONLESS_RECHECK: Duration = Duration::from_secs(24 * 60 * 60);
+
+/// L-34 · Age beyond which a line of the local diagnostic log is deleted — NFR-55.
+///
+/// A segment is closed once its first line is half this old and deleted once its last line
+/// is, which together keep no line longer than this; both are checked whenever the log is
+/// opened or written.
+pub const L34_DIAGNOSTIC_LOG_RETENTION: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 
 // ---------------------------------------------------------------------------
 // The register.
@@ -441,6 +553,12 @@ pub const ALL: &[Limit] = &[
         bounds: "CSS declarations resolved across all stylesheets and style attributes",
         consequence: RejectToRawView,
     },
+    Limit {
+        id: "L-35",
+        magnitude: Count(L35_SANITIZE_PASSES),
+        bounds: "sanitizer policy passes before a document whose output will not settle is refused",
+        consequence: RejectToRawView,
+    },
     // Resource limits.
     Limit {
         id: "L-10",
@@ -577,6 +695,78 @@ pub const ALL: &[Limit] = &[
         bounds: "the scheduler's coalescing window, handed to the platform timer as leeway",
         consequence: Deadline,
     },
+    Limit {
+        id: "L-32",
+        magnitude: Count(L32_SERVER_SEARCH_HITS),
+        bounds: "messages one account's server-side search returns per query",
+        consequence: Capacity,
+    },
+    Limit {
+        id: "L-33",
+        magnitude: Bytes(L33_DIAGNOSTIC_LOG_BYTES),
+        bounds: "bytes of the local diagnostic log, across both of its segments",
+        consequence: Capacity,
+    },
+    Limit {
+        id: "L-36",
+        magnitude: Bytes(L36_RAW_SOURCE_BYTES),
+        bounds: "bytes of a message's raw source fetched for the raw view",
+        consequence: Refuse,
+    },
+    Limit {
+        id: "L-42",
+        magnitude: Bytes(L42_ACCOUNT_PAGE_CACHE),
+        bounds: "bytes of page cache one account's databases hold in memory",
+        consequence: Capacity,
+    },
+    Limit {
+        id: "L-43",
+        magnitude: Count(L43_SAVED_SEARCH_COUNT),
+        bounds: "matches a smart folder's count reads before it says there are more",
+        consequence: Capacity,
+    },
+    Limit {
+        id: "L-44",
+        magnitude: Count(L44_REBUILD_STEP_ENTRIES),
+        bounds: "index entries one step of a full-text index rebuild re-reads",
+        consequence: Queue,
+    },
+    Limit {
+        id: "L-37",
+        magnitude: Count(L37_UNREACHABLE_AFTER),
+        bounds: "consecutive transport failures before an account is server unreachable",
+        consequence: Capacity,
+    },
+    Limit {
+        id: "L-38",
+        magnitude: Count(L38_PREFETCH_BODIES_PER_SYNC),
+        bounds: "bodies opportunistic prefetch fetches after one sync of one account",
+        consequence: Capacity,
+    },
+    Limit {
+        id: "L-39",
+        magnitude: Time(L39_PREFETCH_RECENCY),
+        bounds: "age beyond which a message is no longer a candidate for opportunistic prefetch",
+        consequence: Deadline,
+    },
+    Limit {
+        id: "L-40",
+        magnitude: Time(L40_STREAM_HOLD),
+        bounds: "longest a change stream is held waiting for a change",
+        consequence: Deadline,
+    },
+    Limit {
+        id: "L-41",
+        magnitude: Time(L41_LOCATIONLESS_RECHECK),
+        bounds: "least time between two re-checks of an account's messages in no location",
+        consequence: Deadline,
+    },
+    Limit {
+        id: "L-34",
+        magnitude: Time(L34_DIAGNOSTIC_LOG_RETENTION),
+        bounds: "age beyond which a line of the local diagnostic log is deleted",
+        consequence: Deadline,
+    },
 ];
 
 /// Look a limit up by identifier.
@@ -586,195 +776,4 @@ pub fn get(id: &str) -> Option<&'static Limit> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use std::collections::BTreeSet;
-
-    #[test]
-    fn the_register_holds_every_identifier_the_document_owns_exactly_once() {
-        // docs/limits.md says it owns L-1 through L-31. A gap here means a bound that
-        // exists in the specification and is enforced by nothing, or the reverse.
-        let ids: BTreeSet<&str> = ALL.iter().map(|l| l.id).collect();
-        assert_eq!(ids.len(), ALL.len(), "an identifier appears twice");
-        for n in 1..=31 {
-            let id = format!("L-{n}");
-            assert!(
-                ids.contains(id.as_str()),
-                "{id} is in docs/limits.md and not here"
-            );
-        }
-        assert_eq!(
-            ALL.len(),
-            31,
-            "an identifier is here and not in docs/limits.md"
-        );
-    }
-
-    #[test]
-    fn every_parse_limit_rejects_the_message_rather_than_truncating_it() {
-        // The rule docs/limits.md exists to state. Truncating hands the sanitizer's
-        // output contract to the attacker: the sender chooses the document's structure by
-        // choosing where the cap falls.
-        for id in [
-            "L-1", "L-2", "L-3", "L-4", "L-5", "L-6", "L-7", "L-8", "L-9",
-        ] {
-            let l = get(id).expect("present");
-            assert_eq!(
-                l.consequence,
-                Consequence::RejectToRawView,
-                "{id} bounds a parse and must reject to the raw view"
-            );
-        }
-    }
-
-    #[test]
-    fn only_derived_summaries_truncate() {
-        // "One exception, and it is not a message." The snippet is a summary Sift derives
-        // for the list; the display value is a header rendered into native chrome. Neither
-        // is a document, so neither can be a parse differential. Anything else truncating
-        // is the mistake this test exists to catch.
-        let truncating: BTreeSet<&str> = ALL
-            .iter()
-            .filter(|l| l.consequence == Consequence::Truncate)
-            .map(|l| l.id)
-            .collect();
-        assert_eq!(truncating, BTreeSet::from(["L-16", "L-25"]));
-    }
-
-    #[test]
-    fn no_resource_limit_is_handed_over_partially() {
-        for id in ["L-10", "L-11", "L-12", "L-14"] {
-            assert_eq!(
-                get(id).expect("present").consequence,
-                Consequence::Blocked,
-                "{id}"
-            );
-        }
-    }
-
-    #[test]
-    fn the_register_agrees_with_the_constants() {
-        // The register is a second statement of each number and could drift from the
-        // first. It cannot drift silently.
-        assert_eq!(
-            get("L-1").unwrap().magnitude,
-            Magnitude::Bytes(L1_BODY_PART_BYTES)
-        );
-        assert_eq!(
-            get("L-7").unwrap().magnitude,
-            Magnitude::Count(L7_DOM_NODES)
-        );
-        assert_eq!(
-            get("L-11").unwrap().magnitude,
-            Magnitude::Pixels(L11_DECODE_PIXELS)
-        );
-        assert_eq!(
-            get("L-16").unwrap().magnitude,
-            Magnitude::Chars(L16_SNIPPET_CHARS)
-        );
-        assert_eq!(
-            get("L-17").unwrap().magnitude,
-            Magnitude::Time(L17_INTENT_EXPIRY)
-        );
-    }
-
-    #[test]
-    fn a_vector_image_is_bounded_by_what_it_rasterizes_into() {
-        // L-12 is stated as "the same 40 megapixels" rather than as its own number, and
-        // the two moving apart would be a silent widening of the decode-bomb bound.
-        assert_eq!(L12_RASTER_PIXELS, L11_DECODE_PIXELS);
-    }
-
-    #[test]
-    fn the_generator_is_handed_the_boundary_rather_than_guessing_it() {
-        let l = get("L-8").expect("present");
-        assert_eq!(l.boundary(), Some([255, 256, 257]));
-        // A duration is not something an input generator produces.
-        assert_eq!(get("L-22").unwrap().boundary(), None);
-    }
-
-    #[test]
-    fn a_limit_is_an_inclusive_maximum() {
-        let l = get("L-3").expect("present");
-        assert!(!l.exceeded_by(L3_MIME_DEPTH), "the stated value is legal");
-        assert!(l.exceeded_by(L3_MIME_DEPTH + 1), "one more is not");
-    }
-
-    #[test]
-    fn every_limit_says_what_it_bounds() {
-        for l in ALL {
-            assert!(l.bounds.len() > 10, "{} does not say what it bounds", l.id);
-        }
-    }
-
-    #[test]
-    fn the_backfill_page_is_smaller_than_the_envelope_budget_can_hold() {
-        // L-26 is the granularity a resumed backfill rewinds to. A page larger than the
-        // budget could hold would make D-53's first sync unable to complete a single page.
-        let per_message_estimate = 2 * KIB;
-        assert!(L26_BACKFILL_PAGE * per_message_estimate < L20_ENVELOPE_INDEX_BUDGET);
-    }
-}
-
-#[cfg(test)]
-mod agrees_with_the_specification {
-    //! `docs/limits.md` and this register are two statements of the same twenty-nine
-    //! numbers, and the project's working rule is that changing a decision means changing
-    //! two places — "leaving the two disagreeing is a defect". This is that defect made
-    //! into a test failure.
-    //!
-    //! Compiled in with `include_str!` rather than read at runtime, so the check runs
-    //! wherever the tests run and fails loudly if the document is moved or renamed.
-
-    use super::*;
-    use std::collections::BTreeSet;
-
-    const DOC: &str = include_str!("../../../../docs/limits.md");
-
-    /// Identifiers as the document's tables write them: `| **L-7** | ...`.
-    fn ids_in_doc() -> BTreeSet<String> {
-        DOC.lines()
-            .filter_map(|line| {
-                let rest = line.strip_prefix("| **L-")?;
-                let n = rest.split("**").next()?;
-                n.parse::<u32>().ok().map(|n| format!("L-{n}"))
-            })
-            .collect()
-    }
-
-    #[test]
-    fn every_limit_in_the_document_is_enforced_here() {
-        let doc = ids_in_doc();
-        assert!(
-            !doc.is_empty(),
-            "no identifiers parsed — has the table format changed?"
-        );
-        let register: BTreeSet<String> = ALL.iter().map(|l| l.id.to_owned()).collect();
-
-        let missing: Vec<_> = doc.difference(&register).collect();
-        assert!(
-            missing.is_empty(),
-            "in docs/limits.md and enforced by nothing: {missing:?}\n\
-             A new limit arrives in the register, not beside the code that enforces it."
-        );
-
-        let extra: Vec<_> = register.difference(&doc).collect();
-        assert!(
-            extra.is_empty(),
-            "enforced here and absent from docs/limits.md: {extra:?}\n\
-             A bound the document does not carry is invisible to the two other consumers \
-             that must assert it."
-        );
-    }
-
-    #[test]
-    fn the_document_still_states_the_rejection_rule() {
-        // The rule this whole module is shaped by. If it is ever softened in the document,
-        // the Consequence assignments here stop being justified and must be revisited
-        // rather than quietly left as they are.
-        assert!(
-            DOC.contains("Exceeding a limit rejects; it does not truncate"),
-            "docs/limits.md no longer states the rejection rule this register encodes"
-        );
-    }
-}
+mod tests;

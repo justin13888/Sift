@@ -24,15 +24,243 @@
 #include <stdlib.h>
 
 /**
+ * The account's server is not unreachable.
+ */
+#define SIFT_UNREACHABLE_NONE 0
+
+/**
+ * The server's host name did not resolve — a mistyped address, or a name only a VPN or
+ * another network resolves.
+ */
+#define SIFT_UNREACHABLE_NAME_UNRESOLVED 1
+
+/**
+ * The name resolved and no address it named accepted a connection: refused, or timed out.
+ */
+#define SIFT_UNREACHABLE_NO_ADDRESS_ANSWERED 2
+
+/**
+ * A connection was made and dropped before the server answered, at a point none of the
+ * values below names: the request could not be written, reading the answer failed, or an
+ * answer began and broke off.
+ */
+#define SIFT_UNREACHABLE_NO_ANSWER 3
+
+/**
+ * A connection was made and the secure connection over it could not be set up — a protocol
+ * the server would not agree to, or a close during the handshake. The certificate was not the
+ * cause; an untrusted one is told apart before this (#284).
+ */
+#define SIFT_UNREACHABLE_SECURE_CONNECTION_FAILED 4
+
+/**
+ * The server closed or reset the connection without sending any answer (#284).
+ */
+#define SIFT_UNREACHABLE_CLOSED_WITHOUT_ANSWER 5
+
+/**
+ * The request was sent and no answer began before the transport stopped waiting (#284).
+ */
+#define SIFT_UNREACHABLE_NO_ANSWER_IN_TIME 6
+
+/**
+ * The account's server has not refused it.
+ */
+#define SIFT_REFUSED_NONE 0
+
+/**
+ * The provider's API is turned off for the application Sift signs in as — the application's
+ * switch, not the person's.
+ */
+#define SIFT_REFUSED_SERVICE_DISABLED 1
+
+/**
+ * Refused for another stated reason, such as a policy on the account.
+ */
+#define SIFT_REFUSED_OTHER 2
+
+/**
+ * The server accepted the sign-in, and the account was added.
+ */
+#define SIFT_SIGN_IN_ADDED 0
+
+/**
+ * The server's host name did not resolve — a typing mistake, or a name only a VPN or another
+ * network resolves.
+ */
+#define SIFT_SIGN_IN_NAME_UNRESOLVED 1
+
+/**
+ * The name resolved and no connection could be made, or it ended before an answer.
+ */
+#define SIFT_SIGN_IN_UNREACHABLE 2
+
+/**
+ * The server's certificate is not trusted by the platform (D-30).
+ */
+#define SIFT_SIGN_IN_CERTIFICATE_UNTRUSTED 3
+
+/**
+ * Something answered, but not as a mail server of the kind chosen.
+ */
+#define SIFT_SIGN_IN_NOT_A_SERVER 4
+
+/**
+ * The server refused the user name and password.
+ */
+#define SIFT_SIGN_IN_PASSWORD_REFUSED 5
+
+/**
+ * The server answered with trouble of its own, or asked for time.
+ */
+#define SIFT_SIGN_IN_SERVER_TROUBLE 6
+
+/**
+ * The server accepted the sign-in, and the account or its password could not be stored.
+ */
+#define SIFT_SIGN_IN_NOT_STORED 7
+
+/**
+ * Anything else.
+ */
+#define SIFT_SIGN_IN_FAILED 8
+
+/**
  * Sift's own store.
  */
 #define SIFT_SOURCE_LOCAL 0
 
 /**
- * The provider answered. Not reachable yet; the label exists because a merge that does not
- * distinguish the two is the mistake FR-21 is about.
+ * The provider's search found it and Sift's own index did not — usually a word in a body
+ * nobody has opened. Only [`sift_search_server`]'s answer carries it; the label exists
+ * because a merge that does not distinguish the two is the mistake FR-21 is about.
  */
 #define SIFT_SOURCE_SERVER 1
+
+/**
+ * An operator whose value is any text — a name, an address, a word.
+ */
+#define SIFT_QUERY_VALUES_TEXT 0
+
+/**
+ * An operator whose value is one of the words in its `choices`, and nothing else.
+ */
+#define SIFT_QUERY_VALUES_ONE_OF 1
+
+/**
+ * An operator whose value is a date, written `YYYY-MM-DD`.
+ */
+#define SIFT_QUERY_VALUES_DATE 2
+
+/**
+ * An operator whose value is a folder: its role (`inbox`) or its name, quoted where it has
+ * spaces — the names [`sift_folders`] lists.
+ */
+#define SIFT_QUERY_VALUES_FOLDER 3
+
+/**
+ * A word, searched for everywhere.
+ */
+#define SIFT_TOKEN_TEXT 0
+
+/**
+ * A quoted phrase.
+ */
+#define SIFT_TOKEN_PHRASE 1
+
+/**
+ * An operator and a value it accepts.
+ */
+#define SIFT_TOKEN_OPERATOR 2
+
+/**
+ * An operator with nothing after its colon — a query still being typed, searched as the word.
+ */
+#define SIFT_TOKEN_NEEDS_VALUE 3
+
+/**
+ * `name:value` where `name` is no operator: searched as text.
+ */
+#define SIFT_TOKEN_UNKNOWN_OPERATOR 4
+
+/**
+ * An operator with a value it does not accept (`is:flagged`, `before:yesterday`): searched
+ * as text.
+ */
+#define SIFT_TOKEN_UNACCEPTED_VALUE 5
+
+/**
+ * An opening quote with no closing one: the words after it are searched as words.
+ */
+#define SIFT_TOKEN_UNCLOSED_QUOTE 6
+
+/**
+ * A usable path.
+ */
+#define SIFT_REACH_ONLINE 0
+
+/**
+ * A path that carries packets but not to the provider — D-96.
+ */
+#define SIFT_REACH_PORTAL 1
+
+/**
+ * A path that is up but restricted — one that needs a connection brought up first, say.
+ */
+#define SIFT_REACH_LIMITED 2
+
+/**
+ * No path at all.
+ */
+#define SIFT_REACH_OFFLINE 3
+
+#define SIFT_LINK_WIRED 0
+
+#define SIFT_LINK_WIFI 1
+
+#define SIFT_LINK_CELLULAR 2
+
+#define SIFT_LINK_TETHERED 3
+
+#define SIFT_LINK_VPN 4
+
+/**
+ * A report, not a failure: D-14's *when nothing resolves, report unknown*.
+ */
+#define SIFT_LINK_UNKNOWN 5
+
+#define SIFT_METERED_YES 0
+
+#define SIFT_METERED_NO 1
+
+#define SIFT_METERED_UNKNOWN 2
+
+/**
+ * D-58's tiers, as [`sift_network_tier`] reports them.
+ */
+#define SIFT_TIER_UNRESTRICTED 0
+
+#define SIFT_TIER_CONSERVATIVE 1
+
+#define SIFT_TIER_MINIMAL 2
+
+#define SIFT_TIER_OFFLINE_PORTAL 3
+
+#define SIFT_TIER_OFFLINE_NO_PATH 4
+
+#define SIFT_TIER_PAUSED 5
+
+/**
+ * [`sift_network_override`]'s answer where the user has given this network no tier, and
+ * [`sift_set_network_override`]'s argument for handing it back to detection.
+ */
+#define SIFT_OVERRIDE_NONE 100
+
+/**
+ * [`sift_network_override`]'s answer where the network last reported has no identity, so no
+ * answer could be remembered for it — a shell offers no override there.
+ */
+#define SIFT_OVERRIDE_UNAVAILABLE 101
 
 /**
  * A boolean.
@@ -45,6 +273,57 @@
 #define SIFT_SETTING_NUMBER 1
 
 #define SIFT_SETTING_TEXT 2
+
+/**
+ * [`sift_reader_attention`]: the whole document finished loading in the body view.
+ */
+#define SIFT_ATTENTION_RENDERED 0
+
+/**
+ * [`sift_reader_attention`]: the reader moved to another message, or closed.
+ */
+#define SIFT_ATTENTION_LEFT 1
+
+/**
+ * [`sift_reader_attention`]: the reader's window resigned key.
+ */
+#define SIFT_ATTENTION_UNFOCUSED 2
+
+/**
+ * [`sift_reader_attention`]: the reader's window became key.
+ */
+#define SIFT_ATTENTION_FOCUSED 3
+
+/**
+ * The message's content is readable, and `html` is its body.
+ */
+#define SIFT_SEALED_NONE 0
+
+/**
+ * The content is encrypted to a key Sift does not hold.
+ */
+#define SIFT_SEALED_ENCRYPTED 1
+
+/**
+ * The content sits inside an opaque S/MIME signature Sift does not unwrap. **Not
+ * encrypted**, and a shell that says it is misdescribes the message.
+ */
+#define SIFT_SEALED_SIGNED 2
+
+/**
+ * No scheme is known.
+ */
+#define SIFT_SCHEME_UNKNOWN 0
+
+/**
+ * S/MIME.
+ */
+#define SIFT_SCHEME_SMIME 1
+
+/**
+ * OpenPGP.
+ */
+#define SIFT_SCHEME_OPENPGP 2
 
 /**
  * The declared media type is an executable one.
@@ -76,7 +355,9 @@
  * and no unwind may cross this boundary, so the shell has to be able to tell "this failed
  * in a way the design anticipated" from "this failed in a way it did not". Collapsing
  * them would make every panic look like an ordinary parse failure, which D-47 forbids
- * explicitly.
+ * explicitly. A fourth, [`SiftStatus::Busy`], is a call refused rather than failed: the
+ * shell asks again, which it does not do after a failure. A fifth,
+ * [`SiftStatus::Throttled`], is the provider's refusal rather than the layer's, with a delay.
  */
 typedef enum {
   /**
@@ -95,6 +376,23 @@ typedef enum {
    * as an ordinary failure.
    */
   Panicked = 2,
+  /**
+   * The account the call needs is talking to its provider on the worker's behalf, so
+   * nothing was done and out-parameters are not written — D-122.
+   *
+   * **Refused rather than waited for**, because every entry point that returns this is
+   * called from the shell's main loop, and the job holding the account may take a sync's
+   * whole turn. It is not a failure: asking again succeeds once the account is back, and
+   * the layer says when that is through the `account_returned` host callback (D-67).
+   */
+  Busy = 3,
+  /**
+   * The provider asked Sift to wait before asking again — a throttle, or a service that
+   * said it is unavailable for a stated time (#258). Carried beside the delay it asked for
+   * by the answers that can meet it; the shell asks again after that delay, which it does
+   * not do after a failure.
+   */
+  Throttled = 4,
 } SiftStatus;
 
 /**
@@ -144,7 +442,76 @@ typedef struct {
 } SiftStr;
 
 /**
- * The six callbacks the shell registers, once, at initialization.
+ * A message row, as the list receives it.
+ *
+ * **Fixed layout, and the text fields are pointers into layer-owned storage valid for the
+ * duration of the delivery.** A shell that needs a value beyond the callback copies it.
+ *
+ * D-66 excluded the alternative arithmetically: FR-6's ten fields against NFR-6's
+ * 10,000-row fling is a hundred thousand boundary crossings per fling, versus one delivery.
+ */
+typedef struct {
+  /**
+   * D-78's local identity. Stable for as long as the message exists in that account, and
+   * therefore usable as a key for selection, undo rendering and notification
+   * click-through.
+   */
+  SiftId id;
+  SiftId account;
+  /**
+   * Server-assigned received time — what D-55 orders on.
+   */
+  uint64_t received_millis;
+  /**
+   * The sender's `Date` header. **Displayed only.**
+   */
+  uint64_t origination_millis;
+  /**
+   * Normalized under NFR-54 before it got here. Validity is established once, where
+   * normalization happens, and is **not re-checked by the shell**.
+   */
+  SiftStr sender;
+  SiftStr subject;
+  SiftStr snippet;
+  uint8_t unread;
+  uint8_t flagged;
+  uint8_t has_attachments;
+  /**
+   * Marked rather than joined — D-4.
+   */
+  uint8_t duplicate_across_accounts;
+  /**
+   * D-38's correction (#334): the provider refused one of Sift's own writes to this
+   * message, and the refusal put the row back where the server has it. Non-zero until the
+   * reader has rendered the message (`SIFT_ATTENTION_RENDERED`) or a gesture acts on it
+   * again. A flag rather than words:
+   * the shell marks the row in its own terms, by a means reduced motion does not suppress
+   * (D-56).
+   */
+  uint8_t corrected;
+  uint32_t thread_count;
+} SiftMessageRow;
+
+/**
+ * A contiguous, borrowed array of fixed-layout records.
+ *
+ * The alternative — an opaque row handle with a per-field accessor — was excluded
+ * arithmetically rather than on taste. FR-6's list row carries about ten fields, and
+ * NFR-6 requires 60 fps with **zero dropped frames over a 10,000-row fling**. That is a
+ * hundred thousand boundary crossings per fling, against one delivery.
+ *
+ * # Safety
+ *
+ * Borrowed for the duration of the delivery. Each record's text fields are [`SiftStr`]
+ * pointing into layer-owned storage with the same lifetime.
+ */
+typedef struct {
+  const SiftMessageRow *ptr;
+  size_t len;
+} SiftRows_SiftMessageRow;
+
+/**
+ * The ten callbacks the shell registers, once, at initialization.
  *
  * Every field is required. There is no "optional callback": a shell that cannot destroy
  * its windows cannot honour L3, and a shell that cannot raise re-authentication has an
@@ -189,7 +556,9 @@ typedef struct {
    * **A notification was activated** — FR-23.
    *
    * Opens that message, which under FR-25 may mean opening a window on a process that
-   * has none.
+   * has none. The identifiers are the ones [`Self::new_mail`] carried; a shell reads the
+   * row back with `sift_message_row`, because an activation may arrive on a relaunched
+   * process that holds nothing else about it.
    */
   void (*notification_activated)(HostContext, SiftId account, SiftId message);
   /**
@@ -200,6 +569,11 @@ typedef struct {
    * position in its `ALL`, and under D-66 the shell handles it **exhaustively at build
    * time** — there is no runtime fallback for an unrecognised value and one must not be
    * added.
+   *
+   * **Also called, with the condition unchanged, when what a shell draws beside it
+   * changed** — the minute the account last synced, or its *server unreachable* reason
+   * (#250). Both change only at the main-loop hop that ends a sync, so this adds no wakeup;
+   * a shell redraws the account's status from `sift_accounts` either way.
    */
   void (*account_condition_changed)(HostContext, SiftId account, uint32_t condition);
   /**
@@ -215,6 +589,66 @@ typedef struct {
    * comment**.
    */
   void (*authorization_callback)(HostContext, SiftStr url);
+  /**
+   * **New mail arrived** — FR-23.
+   *
+   * One call per account per wheel fire that brought any in — coalesced on the tick the
+   * scheduler was already taking rather than posted per message, so it costs no wakeup of
+   * its own. `delivered` is FR-23's count: delivered by a delta and unread at that moment,
+   * never anything a backfill or a recovery merely discovered.
+   *
+   * `newest` holds the most recently received of them, or no row where it is no longer
+   * visible — put away between the arrival and the announcement — and then there is nothing
+   * for a notification to open. Its strings are borrowed for the call, under D-66's rule.
+   *
+   * Why this is not an observation: FR-23 exists for when there is no window, and an
+   * observation belongs to one. The authorization a platform may require before the first
+   * notification is the shell's to ask for.
+   */
+  void (*new_mail)(HostContext, SiftId account, uint32_t delivered, SiftRows_SiftMessageRow newest);
+  /**
+   * **An account a call was refused for is back** — D-122.
+   *
+   * A call that needs an account's provider — opening a body, its source, its attachments,
+   * writing one, the runtime panel's flush — is refused with `SiftStatus::Busy` while a job
+   * has that account's adapter out, rather than waiting for the job on the shell's loop.
+   * This says when to ask again: once per account, on the main-loop hop after the job that
+   * had it gives it back, and only where something was refused for it.
+   *
+   * Why this is not an observation: the calls it answers are not observations, and a
+   * standalone reader that was refused has none to be told through.
+   */
+  void (*account_returned)(HostContext, SiftId account);
+  /**
+   * **A write the provider refused** — D-38, the state register's reconciliation notice.
+   *
+   * Sift's own action did not take effect: the provider refused `intent` — its stable
+   * identifier, such as `archive` — on `count` messages of `account`, and settling the
+   * refusal put each row back where the server has it. The shell names what did not take
+   * effect in its own words, without animation, so the notice is the same under reduced
+   * motion. `intent` is borrowed for the call (D-66).
+   *
+   * From any flush — the wheel's, which sends almost every intent with nobody looking, and
+   * the runtime panel's — once per account and intent per main-loop hop, the counts of the
+   * flushes since the last one added. Never where nothing was refused, so it costs nothing at
+   * idle. Why this is not an observation: a refusal is announced whether or not a window is
+   * open to draw it, and it cannot be recomputed once the intent has settled.
+   */
+  void (*reconciliation_notice)(HostContext, SiftId account, SiftStr intent, uint32_t count);
+  /**
+   * **Destroy every body view** — L2 in memory pressure (#359).
+   *
+   * Every window stays open; every body view goes, its document closed first and its
+   * engine content process with the last of them — the largest single allocation a window
+   * has, which is what L2 exists to reclaim. A reader that was showing a message keeps its
+   * envelope and says the body was closed to free memory; the next message shown makes a
+   * body view again, as the first one after a window opens does.
+   *
+   * Issued where the governor's own list sheds the body view and keeps the windows — a
+   * climb into L2. A climb into L3 issues [`Self::destroy_every_window`] alone, because the
+   * body views go with their windows. Never awaited, for L3's reason.
+   */
+  void (*destroy_every_body_view)(HostContext);
 } SiftHostCallbacks;
 
 /**
@@ -227,6 +661,10 @@ typedef void (*SiftRun)(uint64_t ticket);
  *
  * **It must not run it inline.** Running it inline would deliver a callback from inside the
  * call that produced it, which is the reentrancy D-48 forbids outright.
+ *
+ * **It is called from any thread**, and that is the point of it: a sync finishes on the
+ * layer's worker, and this is how its completion reaches the main loop. On macOS that is
+ * `DispatchQueue.main.async`, which is safe from anywhere.
  */
 typedef void (*SiftSchedule)(void *context, SiftRun run, uint64_t ticket);
 
@@ -240,6 +678,9 @@ typedef void (*SiftSchedule)(void *context, SiftRun run, uint64_t ticket);
  *
  * On macOS this is a dispatch source timer with an explicit leeway; on Linux, an
  * absolute-mode timer file descriptor.
+ *
+ * **Called from any thread**, like [`SiftSchedule`]: the re-arm after a wheel fire happens
+ * where the fire's work finished, which is the layer's worker.
  */
 typedef void (*SiftArmTimer)(void *context,
                              SiftRun run,
@@ -275,14 +716,24 @@ typedef struct {
    */
   SiftArmTimer arm_timer;
   /**
-   * The OAuth client this bundle was configured with — empty where there is none.
+   * The OAuth clients this bundle was configured with, one `kind=client` per line — empty
+   * where there are none.
+   *
+   * **Keyed by the register's opaque kind string, never by a provider name.** D-12 keeps
+   * the name out of this boundary; a kind is a string the layer hands out through
+   * `sift_providers` and takes back, and a shell copies it from its bundle without reading
+   * it. One client per kind, because an identifier one identity platform issued means
+   * nothing to another. A kind with none is absent from the add-account choices.
    *
    * **Configuration, not a secret.** A public client's identifier appears in every
    * authorization URL it generates, which is why PKCE exists; D-88 forbids an embedded
    * secret outright. It is stated once, here, rather than repeated at every call, because
    * the layer needs it for three things a shell should not be answering separately.
+   *
+   * Neither a kind nor a client identifier contains a newline or `=`, so this needs no
+   * escaping.
    */
-  SiftStr oauth_client_id;
+  SiftStr oauth_clients;
   /**
    * Every URI scheme this shell's bundle claims, separated by newlines — D-36 and D-109.
    *
@@ -299,6 +750,16 @@ typedef struct {
    * A URI scheme cannot contain a newline, so this needs no escaping.
    */
   SiftStr registered_schemes;
+  /**
+   * D-35 and Q-20 — `1` where the shell lowered the core-dump limit to zero and read it back
+   * as zero, `0` otherwise, including where it did not try.
+   *
+   * **Measured by the shell, recorded by the layer.** The limit has to be lowered before
+   * anything else at launch, which is before the layer exists; the layer's part is writing
+   * the answer into NFR-55's log with the launch, so the readback is kept beside every
+   * later line rather than only on a panel nobody had open.
+   */
+  uint8_t core_dumps_disabled;
 } SiftInit;
 
 /**
@@ -336,6 +797,30 @@ typedef struct {
 } SiftGesture;
 
 /**
+ * D-40's junk-reporting capability, as a shell words the junk affordance from it (#313).
+ *
+ * A declared capability, never a provider name: a shell words *native report* as a report and
+ * *folder move only* as a move, and offers neither for *none*.
+ *
+ * A `#[repr(transparent)]` newtype with constants rather than a C enum, because cbindgen
+ * emits an enum as both a tagged type and a typedef and Swift then sees the name twice.
+ */
+typedef uint32_t SiftJunkReporting;
+/**
+ * A report distinct from moving to the junk folder, which trains the provider's
+ * classifier. Worded as a report.
+ */
+#define SiftJunkReporting_NATIVE_REPORT 0
+/**
+ * Only a move to the junk folder. Worded as a move, and never as a report (FR-39).
+ */
+#define SiftJunkReporting_FOLDER_MOVE_ONLY 1
+/**
+ * Neither: the junk actions are absent (FR-39).
+ */
+#define SiftJunkReporting_NONE 2
+
+/**
  * The gesture that undo would reverse.
  */
 typedef struct {
@@ -355,10 +840,15 @@ typedef struct {
    * so unlike every other borrowed string here it outlives any document.
    */
   SiftStr intent;
+  /**
+   * D-40's value over the selection the gesture acted on, so a junk report is worded as a
+   * report or as a move by what its accounts declared then, not by the selection now (#313).
+   */
+  SiftJunkReporting junk_reporting;
 } SiftUndoable;
 
 /**
- * D-49's eight conditions, in precedence order. Lower is worse.
+ * D-49's ten conditions, in precedence order. Lower is worse.
  *
  * A `#[repr(transparent)]` newtype with constants rather than a C enum, because cbindgen
  * emits an enum as both a tagged type and a typedef and Swift then sees the name twice.
@@ -382,22 +872,32 @@ typedef uint32_t SiftCondition;
  */
 #define SiftCondition_PAUSED_BY_DATA_CAP 3
 /**
+ * The account's server could not be reached on L-37 consecutive syncs while the network
+ * was up (#250). [`SiftAccount::unreachable`] says how.
+ */
+#define SiftCondition_SERVER_UNREACHABLE 4
+/**
+ * The account's server answered and refused it access for a reason that holds for the
+ * whole account. [`SiftAccount::refused`] says which.
+ */
+#define SiftCondition_ACCESS_REFUSED 5
+/**
  * **Progress, not a fault.** The user action is nothing, and presenting it as a fault
  * would be dishonest.
  */
-#define SiftCondition_RECOVERING 4
+#define SiftCondition_RECOVERING 6
 /**
  * NFR-29. A capability went away, or resynchronization has no efficient path.
  */
-#define SiftCondition_DEGRADED 5
+#define SiftCondition_DEGRADED 7
 /**
  * A quarantined intent, or triage held on an account that is watched but not written to.
  */
-#define SiftCondition_ATTENTION 6
+#define SiftCondition_ATTENTION 8
 /**
  * Draws nothing.
  */
-#define SiftCondition_HEALTHY 7
+#define SiftCondition_HEALTHY 9
 
 /**
  * One account, as a shell needs to see it.
@@ -436,6 +936,42 @@ typedef struct {
    * Intents recorded and held because writes are not authorized. Zero once they are.
    */
   uint32_t held;
+  /**
+   * Every intent not yet settled with the provider, held or not — what
+   * [`sift_request_forget_account`] would discard.
+   *
+   * FR-4's confirmation states it **before** removal: D-32 notes a queued mutation is the
+   * one thing a resync cannot restore, so removing an account with triage still pending is
+   * the one removal that loses something the provider does not also hold.
+   */
+  uint32_t queued;
+  /**
+   * Why the server is unreachable, where the condition is [`SiftCondition::SERVER_UNREACHABLE`]
+   * — one of the `SIFT_UNREACHABLE_*` values; [`SIFT_UNREACHABLE_NONE`] otherwise (#250).
+   */
+  uint32_t unreachable;
+  /**
+   * Whether a job has the account's adapter out right now — a sync or a flush talking to
+   * its server (D-122).
+   */
+  uint8_t syncing;
+  /**
+   * Whether the network path was last reported as no path at all. The network's, not the
+   * account's (D-49), so every row carries the same value; it is here so a shell draws one
+   * status per account from one read.
+   */
+  uint8_t network_offline;
+  /**
+   * When the account last synced successfully, in seconds since the Unix epoch by the wall
+   * clock — zero where it has not since launch.
+   */
+  int64_t last_synced;
+  /**
+   * Why the server refused the account, where the condition is
+   * [`SiftCondition::ACCESS_REFUSED`] — one of the `SIFT_REFUSED_*` values;
+   * [`SIFT_REFUSED_NONE`] otherwise.
+   */
+  uint32_t refused;
 } SiftAccount;
 
 /**
@@ -455,6 +991,86 @@ typedef struct {
   const SiftAccount *ptr;
   size_t len;
 } SiftRows_SiftAccount;
+
+/**
+ * One folder of one account, as a shell lists it — #196.
+ *
+ * **Sync discovered these and nothing listed them back**, so no shell could draw a folder,
+ * offer one as a move's destination, step between them, or narrow a search to one. The
+ * identity is D-83's local one: it is what `message.move-to-folder` takes as its parameter,
+ * what [`sift_observe_messages`] and [`sift_search`] take as their `folder`, and it means
+ * something only within the account it was listed for.
+ */
+typedef struct {
+  /**
+   * D-83's local identity. Never zero, so zero can mean *no folder* wherever one is taken.
+   */
+  int64_t id;
+  /**
+   * What the provider calls it, normalized under NFR-54 when it was discovered.
+   */
+  SiftStr name;
+  /**
+   * FR-5's semantic role — `Inbox`, `Archive`, `Sent`, `Trash`, `Spam` or `Drafts` — or
+   * empty where the provider declared none. **A shell chooses an icon by this, never by the
+   * name**: an inbox called `Posteingang` is still the inbox.
+   */
+  SiftStr role;
+  /**
+   * Whether FR-43's watched set includes it — whether Sift holds its mail to list. A move
+   * may go to any folder; a list is worth drawing only for a watched one.
+   */
+  uint8_t watched;
+  /**
+   * Whether the provider declares it one of its own standard folders, whether or not it has
+   * a `role` (#285): a mail category tab, or a server role FR-5 has no word for.
+   */
+  uint8_t system;
+  /**
+   * How deep it sits in the tree: zero at the top (#285).
+   */
+  uint32_t depth;
+  /**
+   * The `id` of the folder it sits beneath, always one listed before it, or zero at the top.
+   */
+  int64_t parent;
+  /**
+   * How many of the messages Sift holds in it are unread, counting a message marked read
+   * as read from the moment it is marked.
+   */
+  uint32_t unread;
+} SiftFolder;
+
+/**
+ * A contiguous, borrowed array of fixed-layout records.
+ *
+ * The alternative — an opaque row handle with a per-field accessor — was excluded
+ * arithmetically rather than on taste. FR-6's list row carries about ten fields, and
+ * NFR-6 requires 60 fps with **zero dropped frames over a 10,000-row fling**. That is a
+ * hundred thousand boundary crossings per fling, against one delivery.
+ *
+ * # Safety
+ *
+ * Borrowed for the duration of the delivery. Each record's text fields are [`SiftStr`]
+ * pointing into layer-owned storage with the same lifetime.
+ */
+typedef struct {
+  const SiftFolder *ptr;
+  size_t len;
+} SiftRows_SiftFolder;
+
+/**
+ * The answer to account work a shell asked for — [`sift_request_open`],
+ * [`sift_request_authorization`], [`sift_request_forget_account`] and
+ * [`sift_request_set_password`] — delivered on the shell's main loop (D-48), exactly once for
+ * the ticket the call wrote (#271).
+ *
+ * `status` is [`SiftStatus::Ok`] where the work was done, and otherwise
+ * [`SiftStatus::Failed`] or [`SiftStatus::Panicked`]. `account` is the account the work
+ * added or removed, and zero where it names none. D-48's rule holds inside: receive, record,
+ * return.
+ */
+typedef void (*SiftAnswerCallback)(void *context, uint64_t ticket, SiftStatus status, SiftId account);
 
 /**
  * What one turn of the flush did.
@@ -503,46 +1119,42 @@ typedef struct {
 } SiftFlush;
 
 /**
- * A message row, as the list receives it.
+ * The answer to [`sift_request_flush`], delivered on the shell's main loop (D-48).
  *
- * **Fixed layout, and the text fields are pointers into layer-owned storage valid for the
- * duration of the delivery.** A shell that needs a value beyond the callback copies it.
+ * `status` is [`SiftStatus::Ok`] with `flush` non-null; [`SiftStatus::Busy`] where another job
+ * had the account's adapter out, after which the `account_returned` host callback says when to
+ * ask again; or [`SiftStatus::Failed`]. `flush` is valid for the callback only (D-66).
+ */
+typedef void (*SiftFlushCallback)(void *context,
+                                  uint64_t ticket,
+                                  SiftStatus status,
+                                  const SiftFlush *flush);
+
+/**
+ * One choice in the add-account surface.
  *
- * D-66 excluded the alternative arithmetically: FR-6's ten fields against NFR-6's
- * 10,000-row fling is a hundred thousand boundary crossings per fling, versus one delivery.
+ * **A shell renders it and hands the kind back; it never reads either.** `kind` is the
+ * register's opaque string and `display_key` is a state identifier the shell translates —
+ * D-56 and D-68 keep Sift's own prose, a provider's display name included, out of every layer
+ * below the shell. So no shell names a provider in logic: it looks up a label by key and
+ * passes the kind to [`sift_begin_authorization`].
  */
 typedef struct {
+  SiftStr kind;
+  SiftStr display_key;
   /**
-   * D-78's local identity. Stable for as long as the message exists in that account, and
-   * therefore usable as a key for selection, undo rendering and notification
-   * click-through.
+   * D-71 — whether this bundle claims the scheme this kind's client returns on. A choice
+   * that cannot receive its callback is still listed, so the shell can say *why* it cannot
+   * begin; beginning it is refused either way.
    */
-  SiftId id;
-  SiftId account;
+  uint8_t scheme_registered;
   /**
-   * Server-assigned received time — what D-55 orders on.
+   * FR-1 — whether this kind is added by server address, user name and password through
+   * [`sift_add_password_account`] rather than by a browser sign-in. Such a kind has no
+   * callback, so `scheme_registered` is zero for it and means nothing.
    */
-  uint64_t received_millis;
-  /**
-   * The sender's `Date` header. **Displayed only.**
-   */
-  uint64_t origination_millis;
-  /**
-   * Normalized under NFR-54 before it got here. Validity is established once, where
-   * normalization happens, and is **not re-checked by the shell**.
-   */
-  SiftStr sender;
-  SiftStr subject;
-  SiftStr snippet;
-  uint8_t unread;
-  uint8_t flagged;
-  uint8_t has_attachments;
-  /**
-   * Marked rather than joined — D-4.
-   */
-  uint8_t duplicate_across_accounts;
-  uint32_t thread_count;
-} SiftMessageRow;
+  uint8_t takes_password;
+} SiftProvider;
 
 /**
  * A contiguous, borrowed array of fixed-layout records.
@@ -558,9 +1170,64 @@ typedef struct {
  * pointing into layer-owned storage with the same lifetime.
  */
 typedef struct {
-  const SiftMessageRow *ptr;
+  const SiftProvider *ptr;
   size_t len;
-} SiftRows_SiftMessageRow;
+} SiftRows_SiftProvider;
+
+/**
+ * The answer to [`sift_add_password_account`], delivered on the shell's main loop.
+ *
+ * `outcome` is one of the `SIFT_SIGN_IN_*` values. `account` is the account added, zero
+ * unless the outcome is [`SIFT_SIGN_IN_ADDED`]. `address` is the mailbox address the server
+ * stated — empty where it stated none, which is not a failure. Valid for the callback only
+ * (D-66). D-48's rule holds inside: receive, record, return.
+ */
+typedef void (*SiftSignInCallback)(void *context, uint32_t outcome, SiftId account, SiftStr address);
+
+/**
+ * A contiguous, borrowed array of fixed-layout records.
+ *
+ * The alternative — an opaque row handle with a per-field accessor — was excluded
+ * arithmetically rather than on taste. FR-6's list row carries about ten fields, and
+ * NFR-6 requires 60 fps with **zero dropped frames over a 10,000-row fling**. That is a
+ * hundred thousand boundary crossings per fling, against one delivery.
+ *
+ * # Safety
+ *
+ * Borrowed for the duration of the delivery. Each record's text fields are [`SiftStr`]
+ * pointing into layer-owned storage with the same lifetime.
+ */
+typedef struct {
+  const uint32_t *ptr;
+  size_t len;
+} SiftRows_u32;
+
+/**
+ * Where the next page of a search starts — #293. A shell hands it back to
+ * [`sift_search_more`] as it was handed out, and reads nothing in it.
+ *
+ * A place in D-79's merged order rather than a count of rows already shown, so mail that
+ * arrives or is archived between pages shifts neither a repeat nor a gap into the next one.
+ */
+typedef struct {
+  /**
+   * Non-zero where the next page starts after the result below; zero where it starts from
+   * the top, because the page held no local result to start after.
+   */
+  uint8_t placed;
+  /**
+   * The field credit that result was ordered on.
+   */
+  uint8_t weight;
+  /**
+   * That result's received time, in milliseconds since the epoch.
+   */
+  uint64_t received_millis;
+  /**
+   * That result's identity.
+   */
+  SiftId message;
+} SiftSearchCursor;
 
 /**
  * What a search found, and what it understood.
@@ -581,10 +1248,166 @@ typedef struct {
    */
   SiftStr caveats;
   /**
-   * How many accounts could have been asked to search server-side, and were not.
+   * How many accounts could have been asked to search server-side, and were not. Non-zero
+   * is the shell's cue to call [`sift_search_server`]; always zero in that call's answer.
    */
   uint32_t delegable_accounts;
+  /**
+   * Where each row came from — [`SIFT_SOURCE_LOCAL`] or [`SIFT_SOURCE_SERVER`] — in step
+   * with `rows`. Beside them rather than in them, so a result row stays byte-identical to a
+   * list row and a shell draws both with one code path.
+   */
+  SiftRows_u32 sources;
+  /**
+   * How many accounts' servers were asked and did not answer. Always zero from
+   * [`sift_search`]. Non-zero is the shell's cue to offer asking again: the caveats say
+   * which, and why, and this says that asking again is worth offering.
+   */
+  uint32_t failed_accounts;
+  /**
+   * Non-zero where more local matches exist past these rows (#293). A shell shows the count
+   * as incomplete — "200 messages" read as all of them is the mistake — and asks
+   * [`sift_search_more`] for the next page when the list reaches its end.
+   */
+  uint8_t more;
+  /**
+   * Where the next page starts, for [`sift_search_more`]. Meaningful only where `more` is
+   * non-zero.
+   */
+  SiftSearchCursor next;
 } SiftSearch;
+
+/**
+ * The server half's answer, delivered on the shell's main loop.
+ *
+ * `generation` is the one [`sift_search_server`] handed back; a shell that asked again since
+ * will not receive this one, but it may compare anyway. `status` is [`SiftStatus::Ok`] with
+ * the merged result, or an error with an empty one. D-48's rule holds inside: receive,
+ * record, return.
+ */
+typedef void (*SiftSearchCallback)(void *context,
+                                   uint64_t generation,
+                                   SiftStatus status,
+                                   SiftSearch result);
+
+/**
+ * One operator name FR-20's grammar accepts.
+ *
+ * These are words of the query language, not of prose: the same in every locale, and what
+ * the parser itself matches against, so a shell that completes from them cannot offer one the
+ * search would read as text. Describing an operator to a person is the shell's job (D-56).
+ */
+typedef struct {
+  /**
+   * The name, without its colon.
+   */
+  SiftStr name;
+  /**
+   * What its value is drawn from — one of the `SIFT_QUERY_VALUES_*` constants.
+   */
+  uint32_t values;
+  /**
+   * For [`SIFT_QUERY_VALUES_ONE_OF`], every accepted value, one per line; empty otherwise.
+   */
+  SiftStr choices;
+  /**
+   * Non-zero for the name to offer. An alias (`sender` for `from`) is accepted where typed
+   * and not worth offering beside the name it duplicates.
+   */
+  uint8_t canonical;
+} SiftQueryOperator;
+
+/**
+ * A contiguous, borrowed array of fixed-layout records.
+ *
+ * The alternative — an opaque row handle with a per-field accessor — was excluded
+ * arithmetically rather than on taste. FR-6's list row carries about ten fields, and
+ * NFR-6 requires 60 fps with **zero dropped frames over a 10,000-row fling**. That is a
+ * hundred thousand boundary crossings per fling, against one delivery.
+ *
+ * # Safety
+ *
+ * Borrowed for the duration of the delivery. Each record's text fields are [`SiftStr`]
+ * pointing into layer-owned storage with the same lifetime.
+ */
+typedef struct {
+  const SiftQueryOperator *ptr;
+  size_t len;
+} SiftRows_SiftQueryOperator;
+
+/**
+ * One token of a query, and how the search will read it.
+ */
+typedef struct {
+  /**
+   * Byte offset of the token in the UTF-8 query the shell passed.
+   */
+  size_t start;
+  /**
+   * Its length in bytes.
+   */
+  size_t len;
+  /**
+   * One of the `SIFT_TOKEN_*` constants.
+   */
+  uint32_t reading;
+  /**
+   * For an unknown operator, the operator name it is probably a typo of; for an unaccepted
+   * value, the accepted value it is probably a typo of; empty where nothing is close. A word
+   * of the grammar, so a shell may show it as it is.
+   */
+  SiftStr suggestion;
+} SiftQueryToken;
+
+/**
+ * A contiguous, borrowed array of fixed-layout records.
+ *
+ * The alternative — an opaque row handle with a per-field accessor — was excluded
+ * arithmetically rather than on taste. FR-6's list row carries about ten fields, and
+ * NFR-6 requires 60 fps with **zero dropped frames over a 10,000-row fling**. That is a
+ * hundred thousand boundary crossings per fling, against one delivery.
+ *
+ * # Safety
+ *
+ * Borrowed for the duration of the delivery. Each record's text fields are [`SiftStr`]
+ * pointing into layer-owned storage with the same lifetime.
+ */
+typedef struct {
+  const SiftQueryToken *ptr;
+  size_t len;
+} SiftRows_SiftQueryToken;
+
+/**
+ * D-14's report: what the platform's path monitor observed, as the shell read it.
+ *
+ * **Facts, not a tier.** The shell reports what its monitor says and the layer resolves the
+ * tier, so the six rows of D-58's table are decided once for both shells rather than twice.
+ * An ordinal the layer does not know is refused, never read as a permissive default.
+ */
+typedef struct {
+  /**
+   * One of the `SIFT_REACH_*` values.
+   */
+  uint32_t reachability;
+  /**
+   * One of the `SIFT_LINK_*` values.
+   */
+  uint32_t link;
+  /**
+   * One of the `SIFT_METERED_*` values. Unknown is the answer wherever the platform did not
+   * resolve one — D-14 forbids guessing *not metered*.
+   */
+  uint32_t metered;
+  /**
+   * The platform's own low-data or constrained mode.
+   */
+  uint8_t constrained;
+  /**
+   * A stable identity for this network, for FR-35's override; empty where the platform
+   * offers none.
+   */
+  SiftStr network_identity;
+} SiftNetworkConditions;
 
 /**
  * One setting, as D-101 enumerates it.
@@ -595,8 +1418,8 @@ typedef struct {
    */
   SiftStr key;
   /**
-   * Which requirement or decision owns it, so a settings screen can say *why* a thing is
-   * there and a reviewer can find the argument rather than the value.
+   * Which requirement or decision owns it, so a reviewer can find the argument rather than
+   * the value. For the specification only: D-101 keeps identifiers out of the settings window.
    */
   SiftStr owner;
   /**
@@ -846,7 +1669,145 @@ typedef struct {
    * Whether FR-42's destination exists. Read it with [`sift_document_unsubscribe`].
    */
   uint8_t has_unsubscribe;
+  /**
+   * Nonzero where the body opened from the cache before its sender's FR-28 verdict was
+   * stored, so it was drawn under a null origin and the verdict is being read behind it
+   * (#269). Ask what it changes with [`sift_request_verdict`].
+   */
+  uint8_t verifying;
+  /**
+   * D-39's *message is encrypted and unreadable* state: [`SIFT_SEALED_NONE`],
+   * [`SIFT_SEALED_ENCRYPTED`] or [`SIFT_SEALED_SIGNED`].
+   *
+   * Anything but none means `html` holds nothing of the message, and the reader shows the
+   * state in its place, in its own words (D-56). The raw source and the attachment list
+   * are read by message rather than through this document — [`sift_request_source`] and
+   * [`sift_request_attachments`] — so both still work.
+   */
+  uint32_t sealed;
+  /**
+   * The state's parameter: [`SIFT_SCHEME_SMIME`] or [`SIFT_SCHEME_OPENPGP`], and
+   * [`SIFT_SCHEME_UNKNOWN`] where nothing is sealed.
+   */
+  uint32_t scheme;
 } SiftDocument;
+
+/**
+ * The answer to [`sift_request_document`], delivered on the shell's main loop (D-48).
+ *
+ * `ticket` is the one the request returned. `status` is [`SiftStatus::Ok`] with `document`
+ * non-null; [`SiftStatus::Throttled`] with `retry_after_millis` the delay the provider asked
+ * for, after which the shell may ask again; or [`SiftStatus::Failed`] — which is also how a
+ * request a newer one from the same `context` superseded is answered, so a shell that
+ * compares tickets discards it. `document` is null unless the status is `Ok`.
+ *
+ * **The document stays open** until [`sift_close_document`], exactly as an open always has:
+ * its strings outlive the callback, and a shell that drops one must close its token. Receive,
+ * record, return — D-48.
+ */
+typedef void (*SiftDocumentCallback)(void *context,
+                                     uint64_t ticket,
+                                     SiftStatus status,
+                                     uint64_t retry_after_millis,
+                                     const SiftDocument *document);
+
+/**
+ * What a sender's FR-28 verdict, read after its body was drawn, changes for the reader (#269).
+ */
+typedef struct {
+  /**
+   * Nonzero where "always load from this sender" now has an attested sender to key on. The
+   * document on screen is judged by the verdict from now on, so the bar's button acts on it
+   * without the body being opened again.
+   */
+  uint8_t may_always_allow;
+  /**
+   * Nonzero where the verdict permits content the document on screen was drawn withholding
+   * — the one case to open the body again, because only a new document can load what the
+   * body view was already refused. Zero means the body stays as it is.
+   */
+  uint8_t permits_more;
+} SiftReconsidered;
+
+/**
+ * The answer to [`sift_request_verdict`]: as [`SiftDocumentCallback`], with what the verdict
+ * changes, valid for the callback only (D-66). Null unless `Ok`.
+ */
+typedef void (*SiftVerdictCallback)(void *context,
+                                    uint64_t ticket,
+                                    SiftStatus status,
+                                    uint64_t retry_after_millis,
+                                    const SiftReconsidered *reconsidered);
+
+/**
+ * The answer to [`sift_request_source`]: as [`SiftDocumentCallback`], with the message's
+ * whole source as inert text, valid for the callback only (D-66). Null unless `Ok`.
+ */
+typedef void (*SiftSourceCallback)(void *context,
+                                   uint64_t ticket,
+                                   SiftStatus status,
+                                   uint64_t retry_after_millis,
+                                   SiftStr source);
+
+/**
+ * One attachment, as FR-10 lists it. Nothing here has been downloaded.
+ */
+typedef struct {
+  /**
+   * The identifier a save takes. Opaque above the adapter.
+   */
+  SiftStr part;
+  /**
+   * What the sender declared. Advisory, and one of three sources.
+   */
+  SiftStr media_type;
+  /**
+   * The sender's name, normalized for chrome under NFR-54.
+   */
+  SiftStr display_name;
+  /**
+   * The name a save would derive under NFR-53. Shown beside the sender's where they
+   * differ, because a name that changed silently is one the user did not agree to.
+   */
+  SiftStr file_name;
+  /**
+   * What the provider says it costs. Advisory: L-13 bounds what is transferred.
+   */
+  uint64_t declared_size;
+  /**
+   * [`SIFT_WARN_DECLARED`], [`SIFT_WARN_EXTENSION`] and [`SIFT_WARN_DISAGREES`], or-ed.
+   * Non-zero means FR-10's explicit warning is required before opening.
+   */
+  uint32_t warning;
+} SiftAttachment;
+
+/**
+ * A contiguous, borrowed array of fixed-layout records.
+ *
+ * The alternative — an opaque row handle with a per-field accessor — was excluded
+ * arithmetically rather than on taste. FR-6's list row carries about ten fields, and
+ * NFR-6 requires 60 fps with **zero dropped frames over a 10,000-row fling**. That is a
+ * hundred thousand boundary crossings per fling, against one delivery.
+ *
+ * # Safety
+ *
+ * Borrowed for the duration of the delivery. Each record's text fields are [`SiftStr`]
+ * pointing into layer-owned storage with the same lifetime.
+ */
+typedef struct {
+  const SiftAttachment *ptr;
+  size_t len;
+} SiftRows_SiftAttachment;
+
+/**
+ * The answer to [`sift_request_attachments`]: as [`SiftDocumentCallback`], with FR-10's
+ * rows, valid for the callback only (D-66). Empty unless `Ok`.
+ */
+typedef void (*SiftAttachmentsCallback)(void *context,
+                                        uint64_t ticket,
+                                        SiftStatus status,
+                                        uint64_t retry_after_millis,
+                                        SiftRows_SiftAttachment rows);
 
 /**
  * One refused fetching position, and the rule that refused it.
@@ -931,56 +1892,6 @@ typedef struct {
 } SiftRows_SiftLink;
 
 /**
- * One attachment, as FR-10 lists it. Nothing here has been downloaded.
- */
-typedef struct {
-  /**
-   * The identifier a save takes. Opaque above the adapter.
-   */
-  SiftStr part;
-  /**
-   * What the sender declared. Advisory, and one of three sources.
-   */
-  SiftStr media_type;
-  /**
-   * The sender's name, normalized for chrome under NFR-54.
-   */
-  SiftStr display_name;
-  /**
-   * The name a save would derive under NFR-53. Shown beside the sender's where they
-   * differ, because a name that changed silently is one the user did not agree to.
-   */
-  SiftStr file_name;
-  /**
-   * What the provider says it costs. Advisory: L-13 bounds what is transferred.
-   */
-  uint64_t declared_size;
-  /**
-   * [`SIFT_WARN_DECLARED`], [`SIFT_WARN_EXTENSION`] and [`SIFT_WARN_DISAGREES`], or-ed.
-   * Non-zero means FR-10's explicit warning is required before opening.
-   */
-  uint32_t warning;
-} SiftAttachment;
-
-/**
- * A contiguous, borrowed array of fixed-layout records.
- *
- * The alternative — an opaque row handle with a per-field accessor — was excluded
- * arithmetically rather than on taste. FR-6's list row carries about ten fields, and
- * NFR-6 requires 60 fps with **zero dropped frames over a 10,000-row fling**. That is a
- * hundred thousand boundary crossings per fling, against one delivery.
- *
- * # Safety
- *
- * Borrowed for the duration of the delivery. Each record's text fields are [`SiftStr`]
- * pointing into layer-owned storage with the same lifetime.
- */
-typedef struct {
-  const SiftAttachment *ptr;
-  size_t len;
-} SiftRows_SiftAttachment;
-
-/**
  * NFR-53's plan: where an attachment would be written, resolved and shown before the write.
  */
 typedef struct {
@@ -1014,6 +1925,20 @@ typedef struct {
 } SiftSaveOutcome;
 
 /**
+ * The answer to [`sift_request_attachment_save`]: as [`SiftDocumentCallback`], with what was
+ * written, valid for the callback only (D-66). Null unless `Ok`.
+ *
+ * **A save is never superseded.** Each is a file somebody confirmed by its path, so a second
+ * save from the same context does not make the first stale, and every save is answered with
+ * what it did.
+ */
+typedef void (*SiftSaveCallback)(void *context,
+                                 uint64_t ticket,
+                                 SiftStatus status,
+                                 uint64_t retry_after_millis,
+                                 const SiftSaveOutcome *outcome);
+
+/**
  * What the broker said about one resource load.
  *
  * Three answers, kept apart. "Sift refused this" and "this did not arrive" are different
@@ -1045,11 +1970,223 @@ typedef uint32_t SiftResourceAnswer;
 #define SiftResourceAnswer_UNAVAILABLE 2
 
 /**
+ * An allowed resource on its way to the body view. Opaque to a shell.
+ *
+ * Owns everything the fetch needs and **nothing of the layer's**: no session, no pointer back
+ * to the application. So a stream can be read on any thread, outlives nothing it depends on,
+ * and is untouched by a shutdown that happens while it is being read — the layer's part ended
+ * when the broker granted it.
+ */
+typedef struct {
+  uint8_t _private[0];
+} SiftResourceStream;
+
+/**
+ * One tag a shell offers to choose from (#312).
+ */
+typedef struct {
+  /**
+   * What to draw: normalized and isolated under NFR-54, like every name that crosses here.
+   * Whoever can label a message chooses it.
+   */
+  SiftStr name;
+  /**
+   * What to hand [`sift_invoke_action`] as `message.add-tag`'s or `message.remove-tag`'s
+   * parameter. **Never drawn.** It is the same name without the isolation, which would
+   * otherwise become part of a tag created from it.
+   */
+  SiftStr value;
+} SiftTag;
+
+/**
+ * A contiguous, borrowed array of fixed-layout records.
+ *
+ * The alternative — an opaque row handle with a per-field accessor — was excluded
+ * arithmetically rather than on taste. FR-6's list row carries about ten fields, and
+ * NFR-6 requires 60 fps with **zero dropped frames over a 10,000-row fling**. That is a
+ * hundred thousand boundary crossings per fling, against one delivery.
+ *
+ * # Safety
+ *
+ * Borrowed for the duration of the delivery. Each record's text fields are [`SiftStr`]
+ * pointing into layer-owned storage with the same lifetime.
+ */
+typedef struct {
+  const SiftTag *ptr;
+  size_t len;
+} SiftRows_SiftTag;
+
+/**
+ * One row of an account's tag tree, as a sidebar draws it (#341).
+ */
+typedef struct {
+  /**
+   * The row's own part of the name, below its parent's: normalized and isolated under
+   * NFR-54, like [`SiftTag`]'s `name`.
+   */
+  SiftStr name;
+  /**
+   * The whole name, as [`sift_observe_tag`] and a tag gesture take it. **Never drawn.**
+   */
+  SiftStr value;
+  /**
+   * How deep it sits: zero at the top. Its parent is the nearest row before it one level
+   * up.
+   */
+  uint32_t depth;
+  /**
+   * Nonzero where a message carries this tag. Zero where the row is there only because a
+   * tag nested beneath it is: it holds no messages of its own, and is not somewhere to go.
+   */
+  uint8_t carried;
+} SiftTagNode;
+
+/**
+ * A contiguous, borrowed array of fixed-layout records.
+ *
+ * The alternative — an opaque row handle with a per-field accessor — was excluded
+ * arithmetically rather than on taste. FR-6's list row carries about ten fields, and
+ * NFR-6 requires 60 fps with **zero dropped frames over a 10,000-row fling**. That is a
+ * hundred thousand boundary crossings per fling, against one delivery.
+ *
+ * # Safety
+ *
+ * Borrowed for the duration of the delivery. Each record's text fields are [`SiftStr`]
+ * pointing into layer-owned storage with the same lifetime.
+ */
+typedef struct {
+  const SiftTagNode *ptr;
+  size_t len;
+} SiftRows_SiftTagNode;
+
+/**
+ * One saved search, as a shell draws it as a smart folder — FR-44.
+ */
+typedef struct {
+  /**
+   * Its identity: never zero, and never issued twice.
+   */
+  int64_t id;
+  /**
+   * What the user called it.
+   */
+  SiftStr name;
+  /**
+   * The query as the user wrote it — what a shell puts in its search field and hands
+   * [`sift_search`] when the smart folder is selected.
+   */
+  SiftStr query;
+  /**
+   * The account it is narrowed to, as [`sift_accounts`] lists it, or zero for every account
+   * — [`sift_search`]'s `account`.
+   */
+  SiftId account;
+  /**
+   * The folder of that account it is narrowed to, as [`sift_folders`] lists it, or zero for
+   * all of them — [`sift_search`]'s `folder`.
+   */
+  int64_t folder;
+  /**
+   * How many messages it matches locally, at most L-43.
+   */
+  uint32_t matches;
+  /**
+   * One where more match than `matches` says — L-43 reached, so a shell draws a floor.
+   */
+  uint8_t more;
+  /**
+   * One where it could not be counted: its account or folder is gone, or the store refused.
+   * `matches` and `more` are zero, and a shell draws no count rather than a zero.
+   */
+  uint8_t uncounted;
+} SiftSavedSearch;
+
+/**
+ * A contiguous, borrowed array of fixed-layout records.
+ *
+ * The alternative — an opaque row handle with a per-field accessor — was excluded
+ * arithmetically rather than on taste. FR-6's list row carries about ten fields, and
+ * NFR-6 requires 60 fps with **zero dropped frames over a 10,000-row fling**. That is a
+ * hundred thousand boundary crossings per fling, against one delivery.
+ *
+ * # Safety
+ *
+ * Borrowed for the duration of the delivery. Each record's text fields are [`SiftStr`]
+ * pointing into layer-owned storage with the same lifetime.
+ */
+typedef struct {
+  const SiftSavedSearch *ptr;
+  size_t len;
+} SiftRows_SiftSavedSearch;
+
+/**
+ * Which step refused the launch's open — #231. What the shell words the startup alert from,
+ * and nothing a person wrote: D-56 leaves every word to the shell.
+ *
+ * A `#[repr(transparent)]` newtype with constants rather than a C enum, for the reason
+ * [`SiftJunkReporting`] is one.
+ */
+typedef uint32_t SiftOpenRefusal;
+/**
+ * The open was not refused, or has not been answered.
+ */
+#define SiftOpenRefusal_NONE 0
+/**
+ * The container's directory could not be made.
+ */
+#define SiftOpenRefusal_ROOT 1
+/**
+ * The credential store could not be read, or held no usable installation secret (D-71).
+ */
+#define SiftOpenRefusal_CREDENTIAL_STORE 2
+/**
+ * The registry — the record of which accounts exist — did not open, did not authenticate
+ * under the installation secret, or could not be read.
+ */
+#define SiftOpenRefusal_REGISTRY 3
+/**
+ * An account's key could not be read.
+ */
+#define SiftOpenRefusal_ACCOUNT_KEY 4
+/**
+ * An account's own files did not open or authenticate (D-73), or could not be read.
+ */
+#define SiftOpenRefusal_ACCOUNT_STORE 5
+/**
+ * An account's journal could not be read back into its queue.
+ */
+#define SiftOpenRefusal_JOURNAL 6
+
+/**
+ * The launch's refused open, as [`sift_open_refusal`] reads it.
+ */
+typedef struct {
+  /**
+   * Which step refused.
+   */
+  SiftOpenRefusal reason;
+  /**
+   * Whether [`sift_request_set_aside_registry`] would be taken: the registry refused, and
+   * no account's files are beside it, so setting it aside loses nothing. Never set for any
+   * other reason.
+   */
+  uint8_t can_set_aside;
+} SiftOpenRefused;
+
+/**
  * Initialize the layer.
  *
  * The shell supplies its host callbacks **once**, here — D-67's set is process-scoped and
  * is unregistered only at shutdown, because a host callback has no observation and therefore
  * no generation to discard by.
+ *
+ * **It opens nothing** (#271). Opening the container reads every account's key from the
+ * credential store and opens every account's files, and a launch that did that here made the
+ * shell's loop wait for it before anything was drawn. The layer is handed back at once over
+ * an application with no accounts; the shell draws its starting state and asks for the open
+ * with [`sift_request_open`], whose answer says the accounts are there — or that the launch
+ * is refused. Until that answer, a shell calls nothing that changes the application: what it
+ * calls reads one with no accounts, and the open replaces it.
  *
  * # Safety
  * `out` must be a valid writable pointer to a `*mut SiftApp`.
@@ -1132,6 +2269,93 @@ uint32_t sift_account_count(SiftApp *app);
 SiftStatus sift_accounts(SiftApp *app, SiftRows_SiftAccount *out);
 
 /**
+ * Every folder of one account that the provider still enumerates — #196.
+ *
+ * The rows are the tree walked depth first (#285): each folder is followed by everything
+ * beneath it, and carries its `depth` and `parent`. Within a level, folders with a role come
+ * first in a fixed order, then the provider's other standard folders, then the rest by name
+ * regardless of case. A retired folder (D-83) is not listed, because it is not somewhere a
+ * message can go. The rows are borrowed like every other row array here, and the text behind
+ * them lives in the layer until the next call replaces it. An account this installation does
+ * not hold is an error.
+ *
+ * # Safety
+ * `app` and `out` must be valid.
+ */
+SiftStatus sift_folders(SiftApp *app, SiftId account, SiftRows_SiftFolder *out);
+
+/**
+ * Open the container the launch named, and everything the last run left in it — on the
+ * layer's worker (#271).
+ *
+ * **Returns at once.** The accounts are read from the registry, each one's key from the
+ * credential store, and each one's files opened sealed with its queue rebuilt from its journal
+ * — none of it on the shell's loop, which draws its starting state meanwhile. The answer
+ * arrives through `callback` once, on the shell's main loop: `Ok` once the accounts are there
+ * to list and the wheel is armed for them, `Failed` for a **refused launch**.
+ *
+ * A refused launch rather than a degraded one, as it always was: an empty application over a
+ * container that is there would look like the person's mail had gone, and a scratch root
+ * beside it would quietly start a second installation. D-71's rule is the same shape — a
+ * security guarantee that is absent refuses.
+ *
+ * Asked once per layer. `Failed` from this call itself means it was already asked, or the
+ * layer is shutting down.
+ *
+ * # Safety
+ * `app` and `ticket` must be valid; `context` must stay valid until the callback for this
+ * ticket has returned.
+ */
+SiftStatus sift_request_open(SiftApp *app,
+                             SiftAnswerCallback callback,
+                             void *context,
+                             uint64_t *ticket);
+
+/**
+ * FR-4 — remove an account, by D-89's identity: its files, its credentials, its per-account
+ * settings, and everything in this process that still names it — on the layer's worker
+ * (#271).
+ *
+ * **By identity rather than by label**, unlike every other account-taking entry point here.
+ * A confirmation is on screen for as long as the person reading it likes, and a label can come
+ * to mean a different account in the meantime — a re-authentication that adds the same
+ * mailbox again is exactly that. The one call that cannot be undone takes the one handle that
+ * cannot be reused.
+ *
+ * **Returns at once**, and the answer arrives through `callback` on the shell's main loop.
+ * Erasing reaches the credential store and the disk, so none of it is made on the loop.
+ *
+ * # The teardown, in order
+ *
+ * A job already running for this account is not waited for: a sync or a flush holds the
+ * session only across its store steps (D-122), so its next one finds no account with this
+ * identity, writes nothing, and drops the adapter it was lent. The first held step closes the
+ * account, re-arms the wheel without it, cancels the observations anchored on it and forgets
+ * what this boundary remembered about it — the last condition told, new mail not yet
+ * announced — so no callback names it again. Then, with the session let go of, its
+ * credentials and files are erased; then its registry rows go, in one transaction.
+ *
+ * **This is the confirmed call.** It removes; asking is the shell's, through D-98's
+ * `app.remove-account`, and the confirmation states what is lost from [`SiftAccount`]'s
+ * `queued` before this is reached.
+ *
+ * # Revocation
+ *
+ * Where it is possible and safe, the account's grant is then revoked at the provider — on the
+ * worker, after the erasure, and never in its way. The answer does not wait for it and does
+ * not report on it: the account is gone whether or not the provider answers.
+ *
+ * # Safety
+ * `app` and `ticket` must be valid; `context` must stay valid until the callback for this
+ * ticket has returned.
+ */
+SiftStatus sift_request_forget_account(SiftApp *app,
+                                       SiftId account,
+                                       SiftAnswerCallback callback,
+                                       void *context,
+                                       uint64_t *ticket);
+
+/**
  * Authorize, or withdraw authorization for, writes to one account.
  *
  * **An account is added watching and nothing else**, and this is the only thing that changes
@@ -1152,17 +2376,31 @@ SiftStatus sift_set_writes_enabled(SiftApp *app,
                                    uint8_t enabled);
 
 /**
- * Send what is queued for one account, once.
+ * Ask for what is queued for one account to be sent, once — FR-34's runtime panel (#262).
  *
- * **This blocks the calling thread**, which is a limitation rather than a design, and the same
- * one [`sift_sync_account`] carries: the work belongs on a worker under D-19, and moving it
- * there changes nothing a shell can see because every delivery already arrives through D-48's
- * hop rather than out of this call.
+ * **Returns at once.** The flush runs on the layer's worker, holding the session only across
+ * the queue work and never across its round trip (D-122), and its answer arrives through
+ * `callback` on the shell's main loop, exactly once for the ticket written to `ticket`. The
+ * flush a person never asked for — the wheel's, once a minute — runs on the same worker (#49);
+ * this is the panel's deliberate one.
+ *
+ * Two asks for one account before its flush begins are one flush, and both are answered with
+ * it. One asked once a flush of that account is already out is answered by another, so what
+ * was queued after the first began is sent too.
+ *
+ * A label no account has is answered as failed, on the worker, as a sync's is. `Failed` from
+ * this call itself means the label is not UTF-8 or the layer is shutting down.
  *
  * # Safety
- * `app` and `out` must be valid; `label` must point to `label_len` bytes of UTF-8.
+ * `app` and `ticket` must be valid; `label` must point to `label_len` bytes of UTF-8;
+ * `context` must stay valid until the callback for this ticket has returned.
  */
-SiftStatus sift_flush_account(SiftApp *app, const uint8_t *label, size_t label_len, SiftFlush *out);
+SiftStatus sift_request_flush(SiftApp *app,
+                              const uint8_t *label,
+                              size_t label_len,
+                              SiftFlushCallback callback,
+                              void *context,
+                              uint64_t *ticket);
 
 /**
  * FR-15 — reverse the last reversible gesture.
@@ -1189,19 +2427,36 @@ SiftStatus sift_undo_last(SiftApp *app, SiftGesture *out);
  * to stop two shells growing two answers to a question like that, so the derivation stays in
  * `sift-foundation` and this is how a shell reaches it.
  *
- * It is derived from the client this installation was configured with, which the layer was
- * given at initialization — so a shell that asks this and a flow that declares a redirect
- * cannot answer differently.
+ * It is derived from the client this installation was configured with **for `kind`**, which
+ * the layer was given at initialization — so a shell that asks this and a flow that declares
+ * a redirect cannot answer differently. Two kinds can require two different schemes.
  *
  * A shell needs it to tell the platform which scheme a callback will arrive on. It is empty
- * where no client is configured, and a shell must not begin an authorization in that case.
+ * where no client is configured for the kind, and a shell must not begin an authorization in
+ * that case.
  *
  * The string lives in the layer until the next call that asks for one.
  *
  * # Safety
+ * `app` and `out` must be valid; `kind` must point to `kind_len` bytes of UTF-8.
+ */
+SiftStatus sift_callback_scheme(SiftApp *app, const uint8_t *kind, size_t kind_len, SiftStr *out);
+
+/**
+ * Every provider this installation can add an account of, in the register's order: the
+ * browser sign-ins first, then the kinds added by password.
+ *
+ * A browser kind with no client configured is **absent**, not offered and broken — the rule
+ * the capability model applies to every other affordance. A kind added by password has no
+ * client to be missing, so it is always listed.
+ *
+ * The rows are borrowed until the next call; the text they point at is the register's and
+ * lives for the process.
+ *
+ * # Safety
  * `app` and `out` must be valid.
  */
-SiftStatus sift_callback_scheme(SiftApp *app, SiftStr *out);
+SiftStatus sift_providers(SiftApp *app, SiftRows_SiftProvider *out);
 
 /**
  * D-36 — begin an authorization, and hand back the address to open in a browser.
@@ -1214,32 +2469,144 @@ SiftStatus sift_callback_scheme(SiftApp *app, SiftStr *out);
  * verifier behind it is: PKCE binds the exchange to the process that started it, and a shell
  * holding the state would be a shell that could be asked to complete a flow it did not begin.
  *
- * The client is the one this installation was configured with, stated at initialization. It
- * is not a parameter because it was one: a shell repeating it at every call is a shell that
- * can disagree with the bundle it is running out of.
+ * `kind` is one a [`sift_providers`] row handed out. The client is the one this installation
+ * was configured with for it, stated at initialization. It is not a parameter because it
+ * was one: a shell repeating it at every call is a shell that can disagree with the bundle it
+ * is running out of. A kind this build does not have, or has no client for, is refused.
  *
  * # Safety
- * `app` and `out` must be valid.
+ * `app` and `out` must be valid; `kind` must point to `kind_len` bytes of UTF-8.
  */
-SiftStatus sift_begin_authorization(SiftApp *app, SiftStr *out);
+SiftStatus sift_begin_authorization(SiftApp *app,
+                                    const uint8_t *kind,
+                                    size_t kind_len,
+                                    SiftStr *out);
 
 /**
- * Finish an authorization from the address the system handed back, and add the account.
+ * Finish an authorization from the address the system handed back, and add the account —
+ * on the layer's worker (#271).
  *
  * The callback arrives through the registered URI scheme — **not a socket**, because NFR-24
  * admits none for any purpose. It is also one of only two local attack surfaces Sift has, so
- * a callback whose state matches no flow in progress is discarded without comment: D-88's
- * state parameter is doing real work here rather than being ceremony.
+ * a callback whose state matches no flow in progress is answered as failed and nothing else:
+ * D-88's state parameter is doing real work here rather than being ceremony.
+ *
+ * **Returns at once.** The code is redeemed at the token endpoint, the pair stored in the
+ * credential store and the mailbox's address asked for with the session let go of; only the
+ * account's creation is held. The answer arrives through `callback` on the shell's main loop,
+ * with the account added. `Failed` from this call itself means a string is not UTF-8, no
+ * browser sign-in was begun, or the layer is shutting down.
  *
  * # Safety
- * `app` and `out` must be valid; both strings must point to their lengths in UTF-8.
+ * `app` and `ticket` must be valid; both strings must point to their lengths in UTF-8;
+ * `context` must stay valid until the callback for this ticket has returned.
  */
-SiftStatus sift_complete_authorization(SiftApp *app,
-                                       const uint8_t *callback,
-                                       size_t callback_len,
-                                       const uint8_t *display_name,
-                                       size_t display_name_len,
-                                       SiftId *out);
+SiftStatus sift_request_authorization(SiftApp *app,
+                                      const uint8_t *callback_url,
+                                      size_t callback_url_len,
+                                      const uint8_t *display_name,
+                                      size_t display_name_len,
+                                      SiftAnswerCallback callback,
+                                      void *context,
+                                      uint64_t *ticket);
+
+/**
+ * FR-1 — add an account of a kind reached at a server the person names, as a user name with a
+ * password, **once the server has accepted them** (#248).
+ *
+ * `kind` is one a [`sift_providers`] row handed out with `takes_password` set. The server
+ * address is what the person typed: an HTTPS address with a host and at most a port, which
+ * the layer normalises — a plain `http` address is refused.
+ *
+ * **Two answers.** The return is about what was typed: `Ok` means it was usable and the
+ * server is being asked; `Failed` means the kind is not added by password, the address, user
+ * name or password is unusable, or the label is taken — nothing is sent and nothing is
+ * stored. The server's answer arrives later through `callback`, on the shell's main loop
+ * (D-48), with one of the `SIFT_SIGN_IN_*` outcomes: the main loop never waits on the
+ * network for it.
+ *
+ * **On the worker, the server is asked first** — its session discovered as this user, with
+ * the application released (D-122) — and only once it has accepted the sign-in is the
+ * account created and the password written to the credential store (D-88, NFR-23). A sign-in
+ * the server did not accept adds nothing and stores nothing. The account starts read-only
+ * (D-110); ask for its first sync with [`sift_sync_account`] once the answer says it was
+ * added.
+ *
+ * One sign-in at a time: a newer call, or [`sift_cancel_sign_in`], supersedes one still being
+ * checked, and a superseded sign-in neither answers nor adds its account.
+ *
+ * # Safety
+ * `app` must be valid; every string must point to its length in UTF-8. `context` must stay
+ * valid until the answer arrives or [`sift_cancel_sign_in`] returns.
+ */
+SiftStatus sift_add_password_account(SiftApp *app,
+                                     const uint8_t *kind,
+                                     size_t kind_len,
+                                     const uint8_t *server,
+                                     size_t server_len,
+                                     const uint8_t *username,
+                                     size_t username_len,
+                                     const uint8_t *password,
+                                     size_t password_len,
+                                     const uint8_t *display_name,
+                                     size_t display_name_len,
+                                     SiftSignInCallback callback,
+                                     void *context);
+
+/**
+ * Stop waiting for a password sign-in — the add window closed, or the person went back.
+ *
+ * After this returns no answer is delivered, so a shell may free the context it handed
+ * [`sift_add_password_account`]; and a sign-in whose server has not yet answered **adds no
+ * account** when it does. A sign-in already added before this call stays added — the
+ * account list says so. Synchronous for the reason [`sift_cancel_search`] is.
+ *
+ * # Safety
+ * `app` must be valid.
+ */
+SiftStatus sift_cancel_sign_in(SiftApp *app);
+
+/**
+ * FR-2 for an account added by password — enter a new one, for an account whose password its
+ * server refused, or that was changed there — on the layer's worker (#271).
+ *
+ * It replaces the stored password and ends *needs authentication*. **Returns at once**: the
+ * write to the credential store is made with the session let go of, and the answer arrives
+ * through `callback` on the shell's main loop. Nothing is sent to the server: the next sync,
+ * on the worker, is what learns whether it accepts the password. The answer is `Failed`
+ * where there is no such account, it does not sign in with a password, the password is
+ * empty, or the credential store refused. `Failed` from this call itself means a string is
+ * not UTF-8 or the layer is shutting down.
+ *
+ * # Safety
+ * `app` and `ticket` must be valid; `label` and `password` must point to their lengths in
+ * UTF-8; `context` must stay valid until the callback for this ticket has returned.
+ */
+SiftStatus sift_request_set_password(SiftApp *app,
+                                     const uint8_t *label,
+                                     size_t label_len,
+                                     const uint8_t *password,
+                                     size_t password_len,
+                                     SiftAnswerCallback callback,
+                                     void *context,
+                                     uint64_t *ticket);
+
+/**
+ * D-89 — the label of another account that appears to be the same mailbox as this one, or
+ * empty where none does.
+ *
+ * Asked by a shell at the end of a sign-in, so it can say *this mailbox appears to be already
+ * configured* and let the person keep both or remove the other. **A warning, never a
+ * refusal**: the account has already been added, and an address match is corroboration
+ * rather than proof (D-44). Where several match, the first by label is named — the warning
+ * is that one exists, and removing it raises FR-4's own confirmation.
+ *
+ * The text lives in the layer until the next call replaces it.
+ *
+ * # Safety
+ * `app` and `out` must be valid; `label` must point to `label_len` bytes of UTF-8.
+ */
+SiftStatus sift_same_mailbox(SiftApp *app, const uint8_t *label, size_t label_len, SiftStr *out);
 
 /**
  * FR-19, FR-20 and FR-21 — search, with the interpretation the user is shown.
@@ -1250,12 +2617,21 @@ SiftStatus sift_complete_authorization(SiftApp *app,
  * spelling it as an operator would mean parsing, translating and explaining a word for
  * something the shell already knows.
  *
+ * `folder` narrows it further, to one of that account's folders as [`sift_folders`] listed
+ * it, and zero is all of them (#196). A folder with no account, or one the account does not
+ * have, is an error rather than an empty result.
+ *
  * **The interpretation crosses the boundary as a result, not as a debug aid.** A query that
  * found nothing and one that was misread look identical from the results alone, and
  * `form:alice` is a plausible typo for `from:alice`. So is the caveat list: empty results and
  * unsearched fields also look identical, and a person who searches `has:attachment`, gets
  * nothing, and concludes they have no attachments has been misled by a filter that was never
  * evaluated.
+ *
+ * **It takes the session, and waits for no provider to take it** (#262): a server half
+ * running on the worker ([`sift_search_server`]) holds the session only across its store
+ * steps and lets go of it for every round trip (D-122), so this call waits for a store read
+ * at most.
  *
  * # Safety
  * `app` and `out` must be valid; the strings must point to their lengths in UTF-8.
@@ -1264,8 +2640,210 @@ SiftStatus sift_search(SiftApp *app,
                        const uint8_t *query,
                        size_t query_len,
                        SiftId account,
+                       int64_t folder,
                        uint32_t limit,
                        SiftSearch *out);
+
+/**
+ * The next page of a search — #293.
+ *
+ * Takes what [`sift_search`] took, and the `next` of the result whose page this follows,
+ * whichever half answered it. Returns the local results that come after it in the same D-79
+ * order, with their own `more` and `next`, so a shell that reaches the end of its list asks
+ * for the next page with the cursor it was last handed — and stops where `more` is zero.
+ *
+ * **It supersedes nothing.** A server half still out is not cancelled, and its answer, when it
+ * arrives, is the first page again: a shell asks for the next page once the server half has
+ * answered or was never asked, and appends what this returns. The rows replace the previous
+ * search's in the layer's keeping, as every search's do, so a shell copies them out first.
+ *
+ * # Safety
+ * As [`sift_search`].
+ */
+SiftStatus sift_search_more(SiftApp *app,
+                            const uint8_t *query,
+                            size_t query_len,
+                            SiftId account,
+                            int64_t folder,
+                            SiftSearchCursor after,
+                            uint32_t limit,
+                            SiftSearch *out);
+
+/**
+ * FR-17 — select **every** hit of a search, not only the rows a shell has drawn (#294).
+ *
+ * Takes what [`sift_search`] took, and `shown`: every row the shell's list holds for this
+ * query, server results among them. The selection becomes every local match of the query in
+ * D-79's order, however many pages that is, then each shown row the walk did not reach that
+ * is still a result — in scope, not hidden by a queued gesture, and answering the query's
+ * state terms now. It is marked as made over search results, as [`sift_select_hits`] marks
+ * it, so permanent delete is absent over it. A gesture then acts on all of it as one undo
+ * group, and the flush batches it to each account's declared size.
+ *
+ * `out_count` is how many messages were selected — what a shell says the next action
+ * applies to. An account the installation does not hold is an error, and so is a store that
+ * refused; the selection is then left as it was.
+ *
+ * # Safety
+ * `app` and `out_count` must be valid; the query must point to its length in UTF-8, and
+ * `shown` to `shown_count` identifiers.
+ */
+SiftStatus sift_select_every_hit(SiftApp *app,
+                                 const uint8_t *query,
+                                 size_t query_len,
+                                 SiftId account,
+                                 int64_t folder,
+                                 const SiftId *shown,
+                                 size_t shown_count,
+                                 uint32_t *out_count);
+
+/**
+ * FR-21 — the server half of a search, run on the layer's worker (#49, D-19).
+ *
+ * Takes what [`sift_search`] took, the folder scope included, and **returns at once**: the
+ * provider is asked on the worker, never on the shell's loop, so this call itself never waits
+ * for a server. A shell calls this after drawing the local half, when that half's
+ * `delegable_accounts` is non-zero. The answer — the local and server results merged under
+ * D-79, each row labelled by `sources` — arrives through `callback` on the shell's main loop
+ * by D-48's hop, with the `generation` written to `out_generation` here.
+ *
+ * **A newer search supersedes this one's delivery.** The next [`sift_search`], the next call
+ * here, and [`sift_cancel_search`] each make this answer stale, and a stale answer is never
+ * delivered — so a provider that answers an older query after a person typed another never
+ * replaces the fresher local rows. The work itself is not interrupted once begun; a request
+ * superseded before the worker reached it is never sent at all.
+ *
+ * **Nothing on the shell's loop waits for it** (#182, #262). The worker holds the session
+ * only for the plan, the store reads, the ingest of what was found and the merge, and lets go
+ * of it for the provider's search request and every envelope fetch (D-122), so the next
+ * keystroke's [`sift_search`], a selection or a gesture waits for a store step at most — never
+ * for a slow server. Each held step finds its account again by identity, so an account removed
+ * while its request was out contributes nothing and its half is reported skipped; and a query
+ * changed meanwhile makes this answer stale, which is never delivered.
+ *
+ * The callback's status is [`SiftStatus::Ok`] with the merged result, or an error with an
+ * empty one where the store refused — the local rows the shell already shows stand. A
+ * provider that fails or is held back by the tier is not an error: the result says so in its
+ * caveats. Everything it borrows is valid for the callback only (D-66).
+ *
+ * # Safety
+ * `app` and `out_generation` must be valid; the query must point to its length in UTF-8.
+ * `context` must stay valid until the delivery arrives or [`sift_cancel_search`] returns.
+ */
+SiftStatus sift_search_server(SiftApp *app,
+                              const uint8_t *query,
+                              size_t query_len,
+                              SiftId account,
+                              int64_t folder,
+                              uint32_t limit,
+                              SiftSearchCallback callback,
+                              void *context,
+                              uint64_t *out_generation);
+
+/**
+ * Stop waiting for the server half — FR-21.
+ *
+ * After this returns, no answer to any request made before it is delivered, so a shell may
+ * free the context it handed [`sift_search_server`]. Called when a search is cleared and when
+ * the view that asked goes away. Synchronous for the reason [`sift_cancel_observation`] is:
+ * a delivery computed before the cancel finds nothing to call.
+ *
+ * # Safety
+ * `app` must be valid.
+ */
+SiftStatus sift_cancel_search(SiftApp *app);
+
+/**
+ * FR-20's vocabulary — every operator name the search accepts, canonical names first.
+ *
+ * Does not take the session, so it never waits on a sync or a server search. The rows are
+ * borrowed like every other row array here, and live in the layer until the next call.
+ *
+ * # Safety
+ * `app` and `out` must be valid.
+ */
+SiftStatus sift_query_operators(SiftApp *app, SiftRows_SiftQueryOperator *out);
+
+/**
+ * FR-20 — how each token of a query will be read, before it is run.
+ *
+ * [`sift_search`] never rejects a query: a term it does not understand is searched as text,
+ * which is right for the results and wrong for the person typing, because `form:alice` read
+ * as a word looks exactly like a search that found nothing. This is the other half, cheap
+ * enough for every keystroke — it parses and nothing else, and does not take the session, so
+ * it never waits on a sync or a server search.
+ *
+ * The rows are borrowed like every other row array here and live in the layer until the next
+ * call. The offsets are into the bytes passed.
+ *
+ * # Safety
+ * `app` and `out` must be valid; the query must point to its length in UTF-8.
+ */
+SiftStatus sift_check_query(SiftApp *app,
+                            const uint8_t *query,
+                            size_t query_len,
+                            SiftRows_SiftQueryToken *out);
+
+/**
+ * Record what the platform's path monitor observed — D-14, NFR-30.
+ *
+ * **The only way the network reaches the application.** Until a shell calls this the layer
+ * plans against Conservative, NFR-30's rule for an unknown metered state; after it, against
+ * the tier D-58's table resolves from the report — or, where the report carries a network
+ * identity the user gave a tier, against that ([`sift_set_network_override`], FR-35). A shell
+ * calls it once at launch with the
+ * monitor's first answer and again on every change. Pause is not read from here: D-95 makes
+ * it per account, and each account's own pause is consulted where it applies. Nor is FR-36's
+ * cap: it is per account too (`PausedByDataCap` is an account condition), its default is no
+ * cap, and nothing yet evaluates one, so the installation's tier is resolved as never over it.
+ *
+ * **It takes the session**, so a report made while the worker runs a server search
+ * ([`sift_search_server`]) waits on the shell's loop until that round trip ends.
+ *
+ * What changes with it: FR-21's server half is skipped, with a caveat, wherever the tier
+ * forbids it — with no path, behind a portal — instead of being attempted and failing; and
+ * the resource broker follows the same tier.
+ *
+ * # Safety
+ * `app` must be valid; the identity must point to its length in UTF-8.
+ */
+SiftStatus sift_set_network_conditions(SiftApp *app, SiftNetworkConditions conditions);
+
+/**
+ * FR-35 — give the network last reported a tier of the user's choosing, which wins over
+ * detection there every time (NFR-35), or hand it back to detection.
+ *
+ * `tier` is [`SIFT_TIER_UNRESTRICTED`], [`SIFT_TIER_CONSERVATIVE`], [`SIFT_TIER_MINIMAL`] or
+ * [`SIFT_OVERRIDE_NONE`]. The override corrects detection's guess about cost, never
+ * reachability: with no path or behind a portal the tier stays offline, and pause is the
+ * account's (D-95). **Persisted by network identity before it is applied**, so it is planned
+ * against at once and again whenever that network returns, across restarts.
+ *
+ * Fails, and changes nothing, for any other ordinal, where the network has no identity, or
+ * where the registry refused the answer.
+ *
+ * # Safety
+ * `app` must be valid.
+ */
+SiftStatus sift_set_network_override(SiftApp *app, uint32_t tier);
+
+/**
+ * FR-35's override for the network last reported: one of the `SIFT_TIER_*` values it can
+ * hold, [`SIFT_OVERRIDE_NONE`] where detection decides, or [`SIFT_OVERRIDE_UNAVAILABLE`]
+ * where the network has no identity to key one on.
+ *
+ * # Safety
+ * `app` and `out` must be valid.
+ */
+SiftStatus sift_network_override(SiftApp *app, uint32_t *out);
+
+/**
+ * The tier the application is planning against — one of the `SIFT_TIER_*` values.
+ *
+ * # Safety
+ * `app` and `out` must be valid.
+ */
+SiftStatus sift_network_tier(SiftApp *app, uint32_t *out);
 
 /**
  * D-101's settings: every one, with its scope, its default and what it currently holds.
@@ -1362,6 +2940,25 @@ SiftStatus sift_queue(SiftApp *app,
 SiftStatus sift_memory(SiftApp *app, SiftRows_SiftSubsystemBytes *out);
 
 /**
+ * D-35's per-subsystem counters, as text, for a fatal-signal handler to copy into its report.
+ *
+ * Writes `name live_bytes` lines into `out` — every subsystem in FR-34's order, then the
+ * attributed total — and returns how many bytes it wrote. A line that does not fit whole is
+ * left out with everything after it. A null `out` writes nothing and returns zero.
+ *
+ * **The one entry point a signal handler may call.** It takes no `SiftApp`, because the
+ * counters are the allocator's and outlive the layer, and a handler cannot know whether the
+ * layer it would name is mid-teardown. It allocates nothing, takes no lock, touches no
+ * thread-local and has no reachable panic, so it is safe to call from a handler on any thread
+ * at any moment — including one that interrupted the allocator itself, where a torn reading
+ * is the worst it can return.
+ *
+ * # Safety
+ * `out` must be null or valid for `capacity` bytes of writes.
+ */
+size_t sift_crash_counters(uint8_t *out, size_t capacity);
+
+/**
  * FR-33's debug view: which stages ran, over a document already open.
  *
  * Available in release builds behind a preference, per FR-33 — the gating is the shell's,
@@ -1406,7 +3003,7 @@ SiftStatus sift_annunciator(SiftApp *app, SiftAnnunciator *out);
 SiftStatus sift_action_available(SiftApp *app, const uint8_t *id, size_t id_len, uint8_t *out);
 
 /**
- * D-99's selection, set from the shell.
+ * D-99's selection, set from the shell, in a folder's list rather than a search's.
  *
  * Keyed on **identity**, never on index: a row that moves under a selection is the same
  * message, and a selection that followed the index would silently retarget the gesture.
@@ -1415,6 +3012,36 @@ SiftStatus sift_action_available(SiftApp *app, const uint8_t *id, size_t id_len,
  * `app` must be valid; `ids` must point to `count` identifiers.
  */
 SiftStatus sift_select(SiftApp *app, const SiftId *ids, size_t count);
+
+/**
+ * [`sift_select`] for rows picked in a list of **search results** — FR-17 (#294).
+ *
+ * Whether a selection was made over search results is the shell's fact, since only the shell
+ * knows what its list is showing; it travels with the selection so permanent delete is
+ * absent over several hits, whatever the accounts declare. [`sift_select_every_hit`] selects
+ * all of a query's hits rather than the rows picked.
+ *
+ * # Safety
+ * As [`sift_select`].
+ */
+SiftStatus sift_select_hits(SiftApp *app, const SiftId *ids, size_t count);
+
+/**
+ * What a reader reports about the message in front of it — D-52's mark-read dwell (#261).
+ *
+ * `state` is one of the `SIFT_ATTENTION_` constants. The dwell starts only once the body view
+ * has reported the **whole** document loaded (`RENDERED`) in a focused window; `UNFOCUSED`
+ * pauses it, `FOCUSED` resumes the remainder, and `LEFT` cancels it. When it runs out the
+ * message gets FR-13's mark-read intent. **The shell owns no timer for this**: the layer arms
+ * a one-shot on its own wheel and brings the platform timer forward to meet it.
+ *
+ * A reader that never reports `RENDERED` — a failed or a superseded load — never marks
+ * anything read, and that is the point.
+ *
+ * # Safety
+ * `app` must be valid.
+ */
+SiftStatus sift_reader_attention(SiftApp *app, SiftId message, uint32_t state);
 
 /**
  * Tell the layer whether a window exists.
@@ -1440,11 +3067,21 @@ SiftStatus sift_set_window_present(SiftApp *app, uint8_t present);
  * [`sift_cancel_observation`] takes. It is not a generation and the two are not
  * interchangeable.
  *
+ * `folder` narrows an account's list to one of its folders, as [`sift_folders`] listed it,
+ * and zero is the whole account (#196). A folder under the unified anchor is an error: its
+ * identity means something only within one account.
+ *
+ * **A new observation's window starts empty**, and every delivery is a change against the
+ * window last delivered — so the first fills it, and a scope that holds nothing delivers
+ * nothing at all. A shell that re-observes to show another account or folder starts its list
+ * from empty rather than keeping the rows of the observation it cancelled (#249).
+ *
  * # Safety
  * `app` and `out` must be valid.
  */
 SiftStatus sift_observe_messages(SiftApp *app,
                                  SiftId anchor,
+                                 int64_t folder,
                                  uint32_t count,
                                  SiftRowsCallback callback,
                                  void *context,
@@ -1508,9 +3145,18 @@ SiftStatus sift_add_replayed_account(SiftApp *app,
  * Folders first, because a delta needs somewhere to put what it finds and D-83 assigns local
  * identity on discovery rather than on first use.
  *
- * **This blocks the calling thread**, which is a limitation rather than a design: the work
- * belongs on a worker under D-19, and moving it there changes nothing a shell can see
- * because every delivery already arrives through D-48's hop rather than from this call.
+ * **It returns at once; the walk runs on the layer's worker** — D-19, #49. What it found
+ * arrives the way every delivery does, through D-48's hop, so a shell sees the same thing it
+ * saw when this blocked, without its loop stopping for a provider in the meantime.
+ *
+ * `Ok` means the sync is queued, not that it succeeded — and not that the label names an
+ * account, which is only known where the sync runs. A failure is not returned from here.
+ * What it changed about the account — that it needs authentication, say — reaches the shell
+ * as a D-49 condition on the delivery that follows, the way the wheel's own failures do; a
+ * transient one is tried again by the next fire. Asking again while a sync for the same
+ * account is still queued asks once.
+ *
+ * It does not take the session lock, so it does not wait on a sync already running.
  *
  * # Safety
  * `app` must be valid; `label` must point to `label_len` bytes of UTF-8.
@@ -1518,15 +3164,131 @@ SiftStatus sift_add_replayed_account(SiftApp *app,
 SiftStatus sift_sync_account(SiftApp *app, const uint8_t *label, size_t label_len);
 
 /**
- * Open a message's body: fetch its chosen part and run the seven stages over it.
+ * One message's list row, by identity alone — FR-23's activation.
  *
- * The document stays open until [`sift_close_document`] revokes its token, because the body
- * view asks for resources after the HTML has been handed over.
+ * **What makes a message addressable from a cold start.** A notification carries identifiers
+ * and nothing else across a relaunch, and a reader needs the row a list would have handed it:
+ * subject and sender to title the window, attachments to show. With no window there is no
+ * list to find it in, so the shell asks here.
+ *
+ * The row is read through D-51's overlay like the list's, so a message put away since the
+ * notification was posted — or removed by the server — is `Failed`, and the shell opens
+ * Sift rather than a reader over something the list no longer shows. The strings are held by
+ * the layer until the next call.
  *
  * # Safety
  * `app` and `out` must be valid.
  */
-SiftStatus sift_open_document(SiftApp *app, SiftId message, uint8_t dark, SiftDocument *out);
+SiftStatus sift_message_row(SiftApp *app, SiftId message, SiftMessageRow *out);
+
+/**
+ * The thread a message belongs to, oldest first — D-54's native rows (#199).
+ *
+ * What a shell draws beneath a row it expands: every message of that row's thread, the row
+ * itself among them, read through D-51's overlay like the list. Each record is a list row,
+ * so a shell draws a member with the code that draws the list. A message that is its own
+ * thread lists itself; one no account holds lists nothing. At most `limit` rows are read.
+ *
+ * The rows and their text are held by the layer until the next call replaces them. Whether a
+ * thread is shown open is the shell's own state: nothing here records it.
+ *
+ * # Safety
+ * `app` and `out` must be valid.
+ */
+SiftStatus sift_thread_rows(SiftApp *app,
+                            SiftId message,
+                            uint32_t limit,
+                            SiftRows_SiftMessageRow *out);
+
+/**
+ * Ask for a message's body: its chosen part, run through the seven stages (#258).
+ *
+ * **Returns at once, and never waits on a provider.** A body the cache holds is rendered and
+ * answered on the next hop with no provider asked and no adapter lent. Otherwise the request
+ * is queued for whoever has the account: a job that has it lent — a sync between its pages, a
+ * flush or a server search between its round trips — serves it through the conversation it
+ * already has open, and otherwise the worker borrows the account for it alone. It is never
+ * refused as busy (D-122 as amended).
+ *
+ * The answer arrives through `callback`, on the shell's main loop, exactly once for the
+ * ticket written to `ticket`. A newer request with the same `context` supersedes this one,
+ * which is then answered as failed, and its document — where one was rendered — revoked
+ * rather than handed over. A shell may therefore retain `context` for the request and release
+ * it in the callback.
+ *
+ * `dark` asks for the dark transform. `increased_contrast` is the system's increased-contrast
+ * preference, which raises the threshold the transform's contrast repair targets. Each is
+ * nonzero for true.
+ *
+ * # Safety
+ * `app` and `ticket` must be valid; `context` must stay valid until the callback for this
+ * ticket has returned.
+ */
+SiftStatus sift_request_document(SiftApp *app,
+                                 SiftId message,
+                                 uint8_t dark,
+                                 uint8_t increased_contrast,
+                                 SiftDocumentCallback callback,
+                                 void *context,
+                                 uint64_t *ticket);
+
+/**
+ * Ask what a message's FR-28 verdict changes, for a document that arrived with `verifying`
+ * set (#269).
+ *
+ * The read itself is already queued — the cached open queued it — and this takes it over
+ * rather than adding a second, so a shell may ask for every such document. As
+ * [`sift_request_document`] otherwise: it returns at once, is answered exactly once through
+ * `callback` on the main loop, and a newer request with the same `context` supersedes it.
+ * Answered at once where the verdict is stored already.
+ *
+ * # Safety
+ * As [`sift_request_document`].
+ */
+SiftStatus sift_request_verdict(SiftApp *app,
+                                SiftId message,
+                                SiftVerdictCallback callback,
+                                void *context,
+                                uint64_t *ticket);
+
+/**
+ * FR-9's raw view: ask for a message's whole RFC 5322 source — D-126's one whole-message
+ * fetch, made now because the person asked to see it (#258).
+ *
+ * As [`sift_request_document`]: it returns at once, is queued for whoever has the account,
+ * and is answered once through `callback` on the main loop. **Inert text, never markup** — a
+ * shell draws it as text in a native view and never hands it to the body view, so N-1 and the
+ * no-script rule hold by construction. Bytes that are not UTF-8 arrive replaced.
+ *
+ * Refused past L-36 rather than truncated, and where the provider has no whole-message form.
+ * Read by message rather than through a document, so a sealed message has a source like any
+ * other. Nothing is kept: the text is the callback's, and asking again fetches again.
+ *
+ * # Safety
+ * As [`sift_request_document`].
+ */
+SiftStatus sift_request_source(SiftApp *app,
+                               SiftId message,
+                               SiftSourceCallback callback,
+                               void *context,
+                               uint64_t *ticket);
+
+/**
+ * FR-10's list: ask for a message's attachments (#258).
+ *
+ * **Read from the structure its open already fetched** where a document of the message is
+ * open, and answered on the next hop with nothing asked of anyone — which is the case a reader
+ * asks in, under the body it just drew. Otherwise queued, as [`sift_request_document`] is,
+ * for the structure alone: nothing is downloaded.
+ *
+ * # Safety
+ * As [`sift_request_document`].
+ */
+SiftStatus sift_request_attachments(SiftApp *app,
+                                    SiftId message,
+                                    SiftAttachmentsCallback callback,
+                                    void *context,
+                                    uint64_t *ticket);
 
 /**
  * FR-29's disclosure: every refused position in an open document, and the rule behind it.
@@ -1557,6 +3319,12 @@ SiftStatus sift_document_withheld(SiftApp *app,
  * it was not given, and cannot key an allowance on one that authenticated nothing. Where
  * there is nothing to key on this **fails**, and the interface must not have offered the
  * control: `SiftDocument::may_always_allow` is what says so before it is pressed.
+ *
+ * **Answered in the call, because it is bounded** (#262). `durable` zero touches memory
+ * only. `durable` non-zero writes one row to the account's own store — a single statement,
+ * keyed on the origin so that a repeat writes nothing — which is the same size of store write
+ * a triage gesture makes to journal its intent before it returns (D-51). Neither reaches a
+ * provider, and the session it takes is held by no job across a round trip (D-122).
  *
  * # Safety
  * `app` must be valid; `token` must point to `token_len` bytes of UTF-8.
@@ -1618,18 +3386,25 @@ SiftStatus sift_document_unsubscribe(SiftApp *app,
                                      SiftLink *out);
 
 /**
- * FR-10's list. **Nothing is downloaded** — this reads the structure the sync already has.
+ * FR-9's plain-text view of an open document: the text a reader sees, read back from the
+ * sanitized tree with a line break wherever a block begins or ends.
  *
- * The rows are held per message and replaced on each call, so a shell that lists twice sees
- * the second listing rather than two.
+ * **Inert text, never markup.** A shell draws it as text in a native view and never hands it
+ * to the body view, so N-1 and the no-script rule hold by construction rather than by
+ * escaping. It is the same text D-81 indexes, so the view and the search agree on what the
+ * message says. Empty where the message is sealed (D-39), which the shell already knows from
+ * `SiftDocument::sealed`.
+ *
+ * The string borrows from the document and is valid until [`sift_close_document`], the
+ * same lifetime as the HTML it was read from.
  *
  * # Safety
- * `app` and `out` must be valid.
+ * `app` and `out` must be valid; `token` must point to `token_len` bytes of UTF-8.
  */
-SiftStatus sift_message_attachments(SiftApp *app, SiftId message, SiftRows_SiftAttachment *out);
+SiftStatus sift_document_text(SiftApp *app, const uint8_t *token, size_t token_len, SiftStr *out);
 
 /**
- * Resolve where an attachment would be written. **Writes nothing.**
+ * Resolve where an attachment would be written. **Writes nothing, and asks no provider.**
  *
  * Two calls rather than one, because the requirement is that the exact path be shown
  * *before* the write. One call that saved and then reported would satisfy every test and
@@ -1637,6 +3412,13 @@ SiftStatus sift_message_attachments(SiftApp *app, SiftId message, SiftRows_SiftA
  *
  * The directory is the user's and comes from the platform's own chooser; Sift decides only
  * the name, and decides it under NFR-53.
+ *
+ * **Read from the structure the message's open document holds** (#262): a shell lists
+ * attachments under the body it drew, so that structure is in hand whenever Save can be
+ * pressed, and nothing here reaches a provider. A message with no open document fails. What
+ * is left is bounded and local — the directory checked, and at most the disambiguation
+ * bound's name probes inside it — which is why this one is answered in the call rather than
+ * through a request.
  *
  * # Safety
  * `app` and `out` must be valid; `part` and `directory` must point to their lengths in UTF-8.
@@ -1650,19 +3432,33 @@ SiftStatus sift_plan_attachment_save(SiftApp *app,
                                      SiftSavePlan *out);
 
 /**
- * Fetch the part and write it to the planned path.
+ * Fetch the planned part and write it to the planned path (#262).
+ *
+ * **Returns at once, and never waits on a provider or a disk.** The save is queued like a
+ * body ([`sift_request_document`]): whoever has the account serves it — a sync between its
+ * pages, through the conversation it has open, or the worker borrowing the account for it
+ * alone — and both the fetch and the write are made with the session let go of. It is never
+ * refused as busy. The answer arrives through `callback`, on the shell's main loop, exactly
+ * once for the ticket written to `ticket`: `Ok` with what was written, `Throttled` with the
+ * provider's delay, or `Failed`.
  *
  * **Nothing is overwritten**, and that is held at the syscall rather than by a check — a
  * check before a write is a race, and the file that appears between the two is the one
  * somebody cared about.
  *
- * The plan is consumed, so one plan writes one file. A shell that wants a second copy asks
- * for a second plan, which resolves a second path.
+ * The plan is consumed by this call, so one plan writes at most one file. A shell that wants
+ * a second copy, or to try again after a failure, asks for a second plan, which resolves — and
+ * shows — a second path.
  *
  * # Safety
- * `app` and `out` must be valid.
+ * `app` and `ticket` must be valid; `context` must stay valid until the callback for this
+ * ticket has returned.
  */
-SiftStatus sift_write_attachment(SiftApp *app, uint64_t plan, SiftSaveOutcome *out);
+SiftStatus sift_request_attachment_save(SiftApp *app,
+                                        uint64_t plan,
+                                        SiftSaveCallback callback,
+                                        void *context,
+                                        uint64_t *ticket);
 
 /**
  * Close a document: revoke its token and release what was held for it.
@@ -1693,6 +3489,82 @@ SiftStatus sift_resolve_resource(SiftApp *app,
                                  SiftResourceAnswer *out);
 
 /**
+ * Answer one address under the internal scheme and, where the answer is the bytes, hand back
+ * a stream to read them from.
+ *
+ * **Fast, and safe on the engine's own thread**: this is the decision and the grant, taken
+ * under the session and nothing more. The fetch is [`sift_resource_begin`]'s, which the shell
+ * calls off that thread — D-91's rule that the engine's delivery thread never waits on the
+ * network.
+ *
+ * `*out_stream` is set for `BYTES` and only then, and the shell owns it until it passes it to
+ * [`sift_resource_close`]. For `BLOCKED` and `UNAVAILABLE` it is null.
+ *
+ * # Safety
+ * `app`, `out_answer` and `out_stream` must be valid; `url` must point to `url_len` bytes of
+ * UTF-8.
+ */
+SiftStatus sift_resource_open(SiftApp *app,
+                              const uint8_t *url,
+                              size_t url_len,
+                              SiftResourceAnswer *out_answer,
+                              SiftResourceStream **out_stream);
+
+/**
+ * Fetch and validate a granted resource, and say what it is.
+ *
+ * **Blocking** — the slot wait, the connection, and D-29's header validation all happen here,
+ * bounded by the load's deadline — so a shell calls it off the engine's thread. On success
+ * `*out_mime` is the media type **the bytes** establish, never the one the server claimed,
+ * and is static. On failure the resource was blocked or did not arrive, and the stream is
+ * finished: a shell answers the engine with a failure, and closes it.
+ *
+ * # Safety
+ * `stream` must have come from [`sift_resource_open`] and not been closed, and no other call
+ * may be using it; `out_mime` must be valid.
+ */
+SiftStatus sift_resource_begin(SiftResourceStream *stream, SiftStr *out_mime);
+
+/**
+ * Read the next bytes of a begun stream into `buf`. `*out_len` is zero at the end.
+ *
+ * **Blocking**, like [`sift_resource_begin`]. A failure means the load ended without its
+ * bytes — the document was revoked, the deadline passed, a bound was crossed by what arrived,
+ * or the body ended early — and the bytes already handed over are to be discarded rather
+ * than drawn: a truncated image shown as though it were whole is a lie told to the reader.
+ *
+ * # Safety
+ * As [`sift_resource_begin`]; `buf` must point to `buf_len` writable bytes and `out_len` must
+ * be valid.
+ */
+SiftStatus sift_resource_read(SiftResourceStream *stream,
+                              uint8_t *buf,
+                              size_t buf_len,
+                              size_t *out_len);
+
+/**
+ * Release a stream, whatever state it is in. Closing null is not a failure.
+ *
+ * This is what gives back the document's slot and drops the connection, so a shell closes
+ * every stream it was handed — including one whose load it abandoned because the engine
+ * stopped asking for it.
+ *
+ * # Safety
+ * `stream` must be null or have come from [`sift_resource_open`] and not been closed, and no
+ * other call may be using it. It must not be used afterwards.
+ */
+SiftStatus sift_resource_close(SiftResourceStream *stream);
+
+/**
+ * How many resource loads per document the broker lets run at once — L-29.
+ *
+ * A shell that dispatches more than this onto its own threads has them wait inside
+ * [`sift_resource_begin`] for a slot. That is correct and bounded, but a thread parked there
+ * is a thread; a shell that queues its own work to this width parks none.
+ */
+uint32_t sift_resource_concurrency(void);
+
+/**
  * How many actions the register holds.
  *
  * Exposed so a shell can assert at build time that it handles every one — D-66 makes an
@@ -1708,5 +3580,195 @@ uint32_t sift_action_count(void);
  * `out` must be a valid writable pointer.
  */
 SiftStatus sift_action_id(uint32_t index, SiftStr *out);
+
+/**
+ * FR-37 — every tag a message in the selection carries, once each (#312).
+ *
+ * What *Remove Tag…* offers, so a person chooses a tag the selection has rather than typing
+ * one: a typed name nothing carries is a removal that settles as success and changes
+ * nothing. Read through the overlay (D-51), so a removal still on its way is not offered
+ * again and a pending addition is. Ordered by value without regard to case.
+ *
+ * The rows are borrowed like every other row array here. Their text lives in the layer until
+ * the next call to this or to [`sift_account_tags`] replaces it.
+ *
+ * # Safety
+ * `app` and `out` must be valid.
+ */
+SiftStatus sift_selection_tags(SiftApp *app, SiftRows_SiftTag *out);
+
+/**
+ * FR-37 — every tag one account's messages carry, once each (#312).
+ *
+ * What *Add Tag…* offers before a person types a new name. A tag a pending addition is
+ * applying is included; one no stored message carries is not. Ordered and borrowed as
+ * [`sift_selection_tags`]'s rows are. An account this installation does not hold is an error.
+ *
+ * # Safety
+ * `app` and `out` must be valid.
+ */
+SiftStatus sift_account_tags(SiftApp *app, SiftId account, SiftRows_SiftTag *out);
+
+/**
+ * FR-37's tags of one account, as a tree — #341.
+ *
+ * [`sift_account_tags`]'s tags, walked depth first: each followed by the tags nested beneath
+ * it, siblings ordered by name without regard to case. **Nested by the separator the
+ * account's adapter declares**, and listed flat where it declares none, so a shell assumes
+ * no separator of its own. A tag nested beneath a name no message carries brings a row for
+ * that name, with `carried` zero.
+ *
+ * The rows are borrowed like every other row array here. Their text lives in the layer until
+ * the next call to this replaces it. An account this installation does not hold is an error.
+ *
+ * # Safety
+ * `app` and `out` must be valid.
+ */
+SiftStatus sift_account_tag_tree(SiftApp *app, SiftId account, SiftRows_SiftTagNode *out);
+
+/**
+ * Observe the messages of one account carrying one tag — D-18, scoped as #341 asks.
+ *
+ * [`sift_observe_messages`] in every respect but the scope: the same callback, the same
+ * windowed deliveries, the same synchronous [`sift_cancel_observation`], and the same rule
+ * that a new observation starts empty. `tag` is a row's `value` from
+ * [`sift_account_tag_tree`], as UTF-8. The list is the account's messages carrying exactly
+ * that tag, newest first, leaving out those in Trash or Spam, read through the pending
+ * overlay. A tag nested beneath it is a tag of its own and is not included.
+ *
+ * The zero anchor is an error: a tag means something only within one account. Removing the
+ * account cancels the observation, as it cancels every one anchored on it.
+ *
+ * # Safety
+ * `app` and `out` must be valid; `tag` must point to `tag_len` bytes.
+ */
+SiftStatus sift_observe_tag(SiftApp *app,
+                            SiftId account,
+                            const uint8_t *tag,
+                            size_t tag_len,
+                            uint32_t count,
+                            SiftRowsCallback callback,
+                            void *context,
+                            SiftObservation *out);
+
+/**
+ * D-40 — the junk-reporting capability over the current selection (#313).
+ *
+ * The intersection of the selected messages' accounts' values (D-99), so a selection that
+ * spans an account that reports and one that only moves is worded as a move. With nothing
+ * selected, or no account holding the selection, it is [`SiftJunkReporting::NONE`], which
+ * is also when [`sift_action_available`] reports both junk actions absent.
+ *
+ * # Safety
+ * `app` and `out` must be valid.
+ */
+SiftStatus sift_selection_junk_reporting(SiftApp *app, SiftJunkReporting *out);
+
+/**
+ * FR-44 — every saved search, in the user's order, each with its count (D-130).
+ *
+ * **The count is computed here, by this call**, as the local search alone read to L-43; the
+ * server is never asked, nothing is kept between calls, and nothing is armed. A shell asks on
+ * the refresh that already redraws its folders' unread counts — after a wheel fire, or a
+ * gesture — so a smart folder costs no wakeup of its own.
+ *
+ * The rows are borrowed like every other row array here, and the text behind them lives in
+ * the layer until the next call replaces it.
+ *
+ * # Safety
+ * `app` and `out` must be valid.
+ */
+SiftStatus sift_saved_searches(SiftApp *app, SiftRows_SiftSavedSearch *out);
+
+/**
+ * FR-44 — keep a search as a smart folder, last in the order, and write its identity.
+ *
+ * The scope is [`sift_search`]'s: `account` zero is every account, and `folder` zero is every
+ * folder of it. A blank name or query, an account the installation does not hold, a folder
+ * without an account or not of it, and a store that refused are each an error, and nothing
+ * is kept.
+ *
+ * # Safety
+ * `app` and `out_id` must be valid; both strings must point to their lengths in UTF-8.
+ */
+SiftStatus sift_save_search(SiftApp *app,
+                            const uint8_t *name,
+                            size_t name_len,
+                            const uint8_t *query,
+                            size_t query_len,
+                            SiftId account,
+                            int64_t folder,
+                            int64_t *out_id);
+
+/**
+ * FR-44 — rename a saved search, change its query, or change its scope. It keeps its place.
+ *
+ * Refused as [`sift_save_search`] refuses, and where there is no such search.
+ *
+ * # Safety
+ * As [`sift_save_search`], with no out-parameter.
+ */
+SiftStatus sift_edit_saved_search(SiftApp *app,
+                                  int64_t id,
+                                  const uint8_t *name,
+                                  size_t name_len,
+                                  const uint8_t *query,
+                                  size_t query_len,
+                                  SiftId account,
+                                  int64_t folder);
+
+/**
+ * FR-44 — forget a saved search. Nothing in any mailbox changes, and one already gone is not
+ * an error.
+ *
+ * # Safety
+ * `app` must be valid.
+ */
+SiftStatus sift_remove_saved_search(SiftApp *app, int64_t id);
+
+/**
+ * FR-44 — move a saved search to place `to` in the order, counted from zero, the others
+ * closing up around it. A place past the end is the end.
+ *
+ * # Safety
+ * `app` must be valid.
+ */
+SiftStatus sift_move_saved_search(SiftApp *app, int64_t id, uint32_t to);
+
+/**
+ * Why the launch's open was refused — #231.
+ *
+ * Read after [`sift_request_open`], or [`sift_request_set_aside_registry`], answered
+ * [`SiftStatus::Failed`]: the answer carries no reason, and this is where the alert finds
+ * one. [`SiftOpenRefusal::NONE`] where the open has not been refused.
+ *
+ * # Safety
+ * `app` and `out` must be valid.
+ */
+SiftStatus sift_open_refusal(SiftApp *app, SiftOpenRefused *out);
+
+/**
+ * #231's way forward from a registry the launch could not open: rename it, with the engine's
+ * files beside it, to `installation.registry.unreadable-<seconds>`, then open the container
+ * again — on the layer's worker, answered through `callback` like [`sift_request_open`].
+ *
+ * **Never deletes anything.** The registry is renamed in place and kept, and only while no
+ * account's files are in the container: the registry is the one record of them, and a fresh
+ * one beside them would make them files nobody can open. The worker checks that again before
+ * it renames, so an account file that appeared since the refusal is still refused.
+ *
+ * `Ok` once the container is open, empty of accounts, and the rest of the launch can follow;
+ * `Failed` where nothing was set aside or the open that followed was refused too —
+ * [`sift_open_refusal`] then says why. `Failed` from this call itself means the open was not
+ * refused at the registry with nothing to lose, or the layer is shutting down.
+ *
+ * # Safety
+ * `app` and `ticket` must be valid; `context` must stay valid until the callback for this
+ * ticket has returned.
+ */
+SiftStatus sift_request_set_aside_registry(SiftApp *app,
+                                           SiftAnswerCallback callback,
+                                           void *context,
+                                           uint64_t *ticket);
 
 #endif  /* SIFT_ABI_H */
