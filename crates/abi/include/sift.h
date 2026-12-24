@@ -2074,7 +2074,7 @@ typedef uint32_t SiftResourceAnswer;
  * An allowed resource on its way to the body view. Opaque to a shell.
  *
  * Owns everything the fetch needs and **nothing of the layer's**: no session, no pointer back
- * to the application. So a stream can be read on any thread, outlives nothing it depends on,
+ * to the application, only a share of which way images are to leave. So a stream can be read on any thread, outlives nothing it depends on,
  * and is untouched by a shutdown that happens while it is being read — the layer's part ended
  * when the broker granted it.
  */

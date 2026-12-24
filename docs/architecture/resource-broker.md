@@ -319,6 +319,11 @@ the rule exists at all: it stops a *sender* from choosing where the user's machi
 can name the proxy. The address comes from the settings registry, is typed by the user, and is never taken
 from a document, a link or a server's answer.
 
+**The setting is read when a fetch leaves, not when it was allowed.** An image can wait out
+[D-134](#d-134--a-messages-images-can-wait-one-random-time-before-they-are-asked-for)'s delay or a slot
+between the two, and a proxy set meanwhile carries it. A fetch already connected when the setting changes
+finishes on the connection it has.
+
 **It never falls back.** A direct fetch made because the proxy is down would show the sender the address the
 user set the proxy to hide, at the moment the user is least likely to notice. A setting or a login that
 cannot be read stops the fetch in the same way.

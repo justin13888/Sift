@@ -74,7 +74,7 @@ fn answer_code(answer: &sift_broker::broker::Answer) -> SiftResourceAnswer {
 /// An allowed resource on its way to the body view. Opaque to a shell.
 ///
 /// Owns everything the fetch needs and **nothing of the layer's**: no session, no pointer back
-/// to the application. So a stream can be read on any thread, outlives nothing it depends on,
+/// to the application, only a share of which way images are to leave. So a stream can be read on any thread, outlives nothing it depends on,
 /// and is untouched by a shutdown that happens while it is being read — the layer's part ended
 /// when the broker granted it.
 #[derive(Debug)]
@@ -85,7 +85,8 @@ pub struct SiftResourceStream {
 
 /// Where one stream is. Behind [`SiftResourceStream`].
 pub(super) enum Fetching {
-    /// Decided and granted, with the way it will leave (D-135); nothing is on the wire yet.
+    /// Decided and granted, with where to read which way it leaves when it does (D-135);
+    /// nothing is on the wire yet.
     Granted(
         sift_broker::broker::Grant,
         sift_app::document::proxied::ImageRoute,

@@ -233,6 +233,8 @@ pub struct App {
     /// What a message's images are resolved and dialled with — the platform's, outside this
     /// crate's unit tests.
     image_network: document::proxied::Network,
+    /// Which way a message's images leave, shared with the fetches granted and not yet made.
+    current_image_route: document::proxied::CurrentRoute,
     /// How a token account's adapter is built — [`bearer_connect`], outside this crate's unit
     /// tests.
     bearer: BearerConnect,
@@ -460,6 +462,7 @@ impl App {
             credentials: Credentials(std::sync::Arc::new(sift_credentials::store::Platform)),
             token_transport: token_transport(),
             image_network: document::proxied::Network::default(),
+            current_image_route: document::proxied::CurrentRoute::default(),
             bearer: bearer_connect(),
             server_connect: signin::server_connect(),
             next_intent: 0,

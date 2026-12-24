@@ -158,6 +158,30 @@ fn with_a_proxy_set_an_image_is_asked_of_the_proxy_alone() {
     assert_eq!(net.dialled()[1..], ["93.184.216.34:443"]);
 }
 
+/// The way out is chosen when the fetch leaves, not when it was granted: D-134 can hold it for
+/// longer than it takes to set a proxy.
+#[test]
+fn an_image_held_before_the_proxy_was_set_goes_through_it() {
+    for down in [false, true] {
+        let root = Root::new(if down { "held-down" } else { "held" });
+        let (net, _hearing) = Net::new(down);
+        let mut app = over(&root, &net, &Arc::default());
+        app.image_delay_for_test = Some(std::time::Duration::from_secs(30));
+        let token = allowed(&mut app, &[IMAGE]);
+        let grant = app.grant_resource(&address(&token, 0)).expect("allowed");
+        assert!(grant.is_held());
+        let route = app.image_route();
+        let load = std::thread::spawn(move || fetch_resource(grant, route).err());
+
+        app.set_setting(IMAGE_PROXY, PROXY).expect("set");
+        assert!(net.untouched(), "it left while it was held");
+        assert!(app.resources.release(&token));
+        load.join().expect("thread").expect("nothing is served");
+        assert_eq!(net.dialled(), ["127.0.0.1:3128"], "it went direct");
+        assert_eq!(app.undelivered_images(&token).len(), usize::from(down));
+    }
+}
+
 #[test]
 fn a_proxy_that_is_down_is_never_gone_round_and_the_reader_is_told() {
     let root = Root::new("down");

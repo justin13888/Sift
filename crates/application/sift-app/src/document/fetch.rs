@@ -221,8 +221,8 @@ pub(crate) fn fetch_source(
 /// The deadline starts once D-134's delay, where there is one, is over — which it waits for
 /// here too.
 ///
-/// `route` is [`App::image_route`]'s, taken with the grant: directly, or through the proxy the
-/// person set and no other way (D-135).
+/// `route` is [`App::image_route`]'s, taken with the grant and read once the waiting is over:
+/// directly, or through the proxy the person has set by then and no other way (D-135).
 ///
 /// # Errors
 /// The blocked or unavailable answer the request gets instead of the bytes.
