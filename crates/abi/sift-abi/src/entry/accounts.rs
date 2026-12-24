@@ -529,6 +529,43 @@ fn forget_now(layer: &Layer, wanted: u128) -> Result<u128, ()> {
     Ok(wanted)
 }
 
+/// Replace the installation's own secret — D-43's discard-and-refill (#154).
+///
+/// The secret addresses and seals the shared store of downloaded message files, so replacing
+/// it **discards that store** and the provider refills it as messages are opened. The record
+/// of accounts, their write authorisations and every setting are under the same secret and are
+/// kept: they are sealed again under the new one before the old one is destroyed.
+///
+/// **A shell MUST word it as a discard and a refill, never as a rotation** (D-76), and MUST
+/// confirm it first; this is the confirmed call.
+///
+/// **Returns at once**, and the answer arrives through `callback` on the shell's main loop, its
+/// account always zero. `Failed` means it was not finished and nothing recorded was lost; where
+/// it had begun, the next launch finishes it.
+///
+/// # Safety
+/// `app` and `ticket` must be valid; `context` must stay valid until the callback for this
+/// ticket has returned.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sift_request_discard_and_refill(
+    app: *mut SiftApp,
+    callback: SiftAnswerCallback,
+    context: *mut c_void,
+    ticket: *mut u64,
+) -> SiftStatus {
+    unsafe {
+        guard_out(ticket, || {
+            let layer = layer(app).ok_or(())?;
+            ask_worker(
+                layer,
+                crate::layer::AccountRequest::DiscardAndRefill,
+                callback,
+                context,
+            )
+        })
+    }
+}
+
 /// The account work the shell asked for, on the worker, in the order asked — each answered
 /// through the hop as it is done, so a slow one does not hold back the answer to the one
 /// before it.
@@ -561,6 +598,11 @@ pub(super) fn accounts_now(layer: &Layer) {
                 .map_err(|_| ())
             }
             crate::layer::AccountRequest::SetAsideRegistry => set_aside_now(layer).map(|()| 0),
+            crate::layer::AccountRequest::DiscardAndRefill => {
+                sift_app::App::discard_and_refill_held(&mut crate::layer::Held::new(layer))
+                    .map(|()| 0)
+                    .map_err(|_| ())
+            }
         }));
         let (status, account) = match answered {
             Ok(Ok(account)) => (SiftStatus::Ok, account),

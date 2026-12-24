@@ -87,6 +87,11 @@ extension ApplicationShell {
             let shown = (windows.first(where: \.isKey) ?? windows.first)?.shownAccount
             confirmRemoval(of: shown.flatMap { $0.same(as: .zero) ? nil : $0 })
             return
+        case "app.discard-and-refill":
+            // D-43 (#154). The shell's own work, as removing an account is: no intent, and a
+            // confirmation in prose only a shell may write.
+            confirmDiscardAndRefill()
+            return
         case "app.open-settings":
             guard let app else { return }
             let window = settingsWindow ?? SettingsWindow(app: app)

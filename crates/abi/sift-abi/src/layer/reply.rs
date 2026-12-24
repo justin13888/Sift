@@ -93,6 +93,8 @@ pub(crate) enum AccountRequest {
     SetPassword { label: String, password: String },
     /// Set aside the registry the launch's open refused, and open again (#231).
     SetAsideRegistry,
+    /// Replace the installation secret, as a discard-and-refill (#154).
+    DiscardAndRefill,
 }
 
 /// Names the work and nothing it carries: a callback holds a code, and a password is one.
@@ -104,6 +106,7 @@ impl core::fmt::Debug for AccountRequest {
             Self::Forget(_) => "Forget",
             Self::SetPassword { .. } => "SetPassword",
             Self::SetAsideRegistry => "SetAsideRegistry",
+            Self::DiscardAndRefill => "DiscardAndRefill",
         })
     }
 }

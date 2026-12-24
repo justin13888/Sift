@@ -45,6 +45,11 @@ final class SettingsWindow: NSWindowController {
 
     let networkNote = SettingsPane.note("")
 
+    /// The Privacy tab's discard-and-refill (#154): its button, and the line under it.
+    lazy var discardButton: NSButton = makeDiscardButton()
+
+    let discardNote = SettingsPane.note("")
+
     init(app: OpaquePointer) {
         self.app = app
         tabs.tabStyle = .toolbar
@@ -106,6 +111,8 @@ final class SettingsWindow: NSWindowController {
                         pane.section($0.name, note: "These go with this account when you remove it.")
                     } ?? pane.section()
                     for row in group.rows { add(row, account: group.owner?.name, to: form) }
+                    // The installation's, so it stays above every account's group.
+                    if topic == .privacy, group.owner == nil { fillDiscard(pane) }
                 }
             }
         }
