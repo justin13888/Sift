@@ -96,7 +96,7 @@ pub(crate) struct AccountRequests {
 
 /// One piece of account work (#271).
 ///
-/// **No `Debug`, deliberately**: a callback holds a code, and a password is one.
+/// Its `Debug` is written out below: a callback holds a code, and a password is one.
 pub(crate) enum AccountRequest {
     /// Open the container the launch named.
     Open,
@@ -116,10 +116,27 @@ pub(crate) enum AccountRequest {
     SetAsideRegistry,
     /// Replace the installation secret, as a discard-and-refill (#154).
     DiscardAndRefill,
+    /// Save the image proxy's login, or remove it where both are empty (D-135).
+    SetImageProxyLogin { user: String, password: String },
 }
 
 /// Who a piece of account work is answered to: the ticket, and what it came to.
 pub(crate) type AccountSink = Box<dyn FnOnce(u64, AccountAnswer) + Send>;
+
+/// Names the work and nothing it carries: a callback holds a code, and a password is one.
+impl core::fmt::Debug for AccountRequest {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str(match self {
+            Self::Open => "Open",
+            Self::Authorize { .. } => "Authorize",
+            Self::Forget(_) => "Forget",
+            Self::SetPassword { .. } => "SetPassword",
+            Self::SetAsideRegistry => "SetAsideRegistry",
+            Self::DiscardAndRefill => "DiscardAndRefill",
+            Self::SetImageProxyLogin { .. } => "SetImageProxyLogin",
+        })
+    }
+}
 
 /// Who each body request is answered to (#258).
 ///
@@ -264,3 +281,19 @@ pub(crate) struct Flow {
 /// Where one observation's batches go. Shared rather than boxed, because it is called for as
 /// long as the observation lives and with no lock held.
 pub(crate) type Sink = Arc<dyn Fn(ObservationId, Generation, &[MessageRow]) + Send + Sync>;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A request waits in the layer's queue with the login inside it, and what a log or a crash
+    /// report could print of it is its name.
+    #[test]
+    fn a_waiting_login_is_not_shown() {
+        let request = AccountRequest::SetImageProxyLogin {
+            user: "someone".to_owned(),
+            password: "secret".to_owned(),
+        };
+        assert_eq!(format!("{request:?}"), "SetImageProxyLogin");
+    }
+}

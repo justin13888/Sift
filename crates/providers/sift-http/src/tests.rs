@@ -259,7 +259,7 @@ impl rustls::sign::Signer for Unsigned {
 }
 
 #[derive(Debug)]
-struct Unproven;
+pub(crate) struct Unproven;
 
 impl rustls::server::ResolvesServerCert for Unproven {
     fn resolve(

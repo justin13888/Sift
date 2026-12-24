@@ -33,8 +33,11 @@ impl Layer {
 
 /// A load of a grant a test made with a broker of its own.
 #[must_use]
-pub fn resource_load(grant: sift_broker::broker::Grant) -> crate::ResourceLoad {
-    crate::ResourceLoad(crate::resources::Fetching::Granted(grant))
+pub fn resource_load(
+    grant: sift_broker::broker::Grant,
+    route: sift_app::document::proxied::ImageRoute,
+) -> crate::ResourceLoad {
+    crate::ResourceLoad(crate::resources::Fetching::Granted(grant, route))
 }
 
 /// See the module's own words. The fields are the layer's, by reference.

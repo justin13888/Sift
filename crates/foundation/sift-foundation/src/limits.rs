@@ -1,6 +1,6 @@
 //! Every numeric bound Sift enforces at runtime, in one place.
 //!
-//! Owns L-1 through L-46. See `docs/limits.md`.
+//! Owns L-1 through L-49. See `docs/limits.md`.
 //!
 //! # Why this is a register rather than a scattered set of constants
 //!
@@ -171,6 +171,12 @@ pub const L32_SERVER_SEARCH_HITS: u64 = 50;
 /// cannot saturate the pool the store, the queue and search share. **Requests beyond it
 /// queue rather than fail.**
 pub const L29_DOC_CONCURRENCY: u64 = 8;
+
+/// L-48 · Bytes held for fetches that allowed requests share — D-133.
+///
+/// A bound on memory rather than on what can be fetched: a resource larger than this is
+/// streamed to whoever is reading it and shared with nobody new.
+pub const L48_SHARED_IMAGE_BYTES: u64 = 8 * MIB;
 
 // ---------------------------------------------------------------------------
 // Storage and display limits.
@@ -349,6 +355,17 @@ pub const L30_SYNC_POLL: Duration = Duration::from_secs(60);
 /// four polls leave room under both. A whole multiple of [`L30_SYNC_POLL`], so a poll always
 /// lands on a fire the flush already takes. A hypothesis, like every number here.
 pub const L46_MINIMAL_POLL: Duration = Duration::from_secs(15 * 60);
+
+/// L-47 · How long after it began a remote fetch may be shared with another request — D-133.
+///
+/// Counted from the start of the fetch and never extended by use, so an image a sender
+/// changes is seen changed within this long however often it is drawn.
+pub const L47_SHARE_WINDOW: Duration = Duration::from_secs(5 * 60);
+
+/// L-49 · The longest delay drawn before a message's allowed images are asked for — D-134.
+///
+/// The upper end of a uniform draw. L-31 adds to it, because the wheel ends the delay.
+pub const L49_IMAGE_DELAY: Duration = Duration::from_secs(30);
 
 /// L-31 · The scheduler's coalescing window.
 ///

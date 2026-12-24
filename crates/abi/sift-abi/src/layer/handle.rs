@@ -9,11 +9,13 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
-use sift_layer::model::{Cursor, Folder, MessageRow, Operator, Setting, Tag, TagNode, TokenCheck};
+use sift_layer::model::{
+    CacheReport, Cursor, Folder, MessageRow, Operator, Setting, Tag, TagNode, TokenCheck, Withheld,
+};
 use sift_layer::{Account, CountedSearch, Failed, Layer, OpenDocument, Provider, Queued};
 
 use crate::entry::{
-    SiftAccount, SiftFolder, SiftLink, SiftMessageRow, SiftProvider, SiftQueryOperator,
+    SiftAccount, SiftCache, SiftFolder, SiftLink, SiftMessageRow, SiftProvider, SiftQueryOperator,
     SiftQueryToken, SiftQueued, SiftSavedSearch, SiftSetting, SiftSubsystemBytes, SiftTag,
     SiftTagNode, SiftWithheld, extend, extend_rows,
 };
@@ -35,6 +37,7 @@ pub(crate) struct Handle {
     pub(crate) account_setting: Text,
     pub(crate) queue: Table<Queued, SiftQueued<'static>>,
     pub(crate) memory: Table<(&'static str, i64), SiftSubsystemBytes<'static>>,
+    pub(crate) caches: Table<CacheReport, SiftCache<'static>>,
     pub(crate) stages: Table<String, SiftStr<'static>>,
     pub(crate) tags: Table<Tag, SiftTag<'static>>,
     pub(crate) tag_tree: Table<TagNode, SiftTagNode<'static>>,
@@ -65,6 +68,7 @@ impl Handle {
             account_setting: Text::default(),
             queue: Table::default(),
             memory: Table::default(),
+            caches: Table::default(),
             stages: Table::default(),
             tags: Table::default(),
             tag_tree: Table::default(),
@@ -87,7 +91,7 @@ impl Handle {
     pub(crate) unsafe fn lend_document<R>(
         &self,
         open: Arc<OpenDocument>,
-        rows: impl FnOnce(&LentDocument) -> &[R],
+        rows: impl FnOnce(&mut LentDocument) -> &[R],
     ) -> Result<SiftRows<'static, R>, Failed> {
         let mut documents = self.documents.lock()?;
         let held = documents
@@ -158,13 +162,16 @@ pub(crate) struct LentDocument {
     pub(crate) withheld: Vec<SiftWithheld<'static>>,
     /// D-90's display-versus-target pairs, held for the same reason.
     pub(crate) links: Vec<SiftLink<'static>>,
+    /// Each different answer given about what the image proxy did not deliver, with the rows it
+    /// was given as (D-135).
+    undelivered: Vec<(Vec<SiftWithheld<'static>>, Vec<Withheld>)>,
     _document: Arc<OpenDocument>,
 }
 
 impl LentDocument {
     /// # Safety
     /// The rows must not outlive what is returned.
-    unsafe fn of(open: Arc<OpenDocument>) -> Self {
+    pub(crate) unsafe fn of(open: Arc<OpenDocument>) -> Self {
         // SAFETY: the rows borrow from the document behind the `Arc`, which does not move and
         // is let go of after them.
         let withheld = open.document.withheld.iter();
@@ -175,8 +182,34 @@ impl LentDocument {
         Self {
             withheld,
             links,
+            undelivered: Vec::new(),
             _document: open,
         }
+    }
+
+    /// The rows for the images the proxy did not deliver.
+    ///
+    /// Added to what is held rather than put in its place, because a shell may still be reading
+    /// an earlier answer. The same images for the same reasons are the same rows, so asking
+    /// again keeps nothing more.
+    pub(crate) fn undelivered(&mut self, missing: Vec<Withheld>) -> &[SiftWithheld<'static>] {
+        fn says(w: &Withheld) -> [&str; 4] {
+            [&w.element, &w.attribute, &w.displayed, &w.rule]
+        }
+        let known = self
+            .undelivered
+            .last()
+            .is_some_and(|(_, last)| last.iter().map(says).eq(missing.iter().map(says)));
+        if !known {
+            // SAFETY: the rows borrow from `missing`, which is kept beside them and never
+            // changed. Growing the list moves neither one's own allocation.
+            let rows = missing
+                .iter()
+                .map(|w| unsafe { SiftWithheld::of(w) })
+                .collect();
+            self.undelivered.push((rows, missing));
+        }
+        self.undelivered.last().map_or(&[], |(rows, _)| rows)
     }
 }
 

@@ -220,8 +220,11 @@ fn a_stream_whose_document_went_fails_before_it_fetches() {
         .expect("allowed");
     assert!(broker.revoke(&token));
 
-    let stream = Box::into_raw(Box::new(sift_layer::testing::resource_load(grant)))
-        .cast::<SiftResourceStream>();
+    let stream = Box::into_raw(Box::new(sift_layer::testing::resource_load(
+        grant,
+        sift_app::App::new().image_route(),
+    )))
+    .cast::<SiftResourceStream>();
     let mut mime = SiftStr::new("");
     let mut len = 0usize;
     let mut buf = [0u8; 4];
@@ -674,6 +677,26 @@ fn memory_is_reported_per_subsystem_and_the_total_is_reported_beside_it() {
     let listed = unsafe { rows.as_slice() };
     assert_eq!(listed.len(), sift_subsystem::Subsystem::ALL.len() + 1);
     assert_eq!(text(listed[listed.len() - 1].name), "attributed");
+    let _ = unsafe { sift_shutdown(app) };
+}
+
+/// FR-34's *every cache's statistics*, and D-133's window among them with its budget.
+#[test]
+fn every_declared_cache_is_reported_with_its_budget() {
+    let app = start(drop_it, ignored_root());
+    let mut rows = SiftRows::empty();
+    assert_eq!(unsafe { sift_caches(app, &raw mut rows) }, SiftStatus::Ok);
+    // SAFETY: the table is held by the layer.
+    let listed = unsafe { rows.as_slice() };
+    let shared = listed
+        .iter()
+        .find(|c| text(c.name) == "shared-images")
+        .expect("declared with nothing in it");
+    assert_eq!(shared.live_bytes, 0);
+    assert_eq!(
+        shared.budget_bytes,
+        sift_foundation::limits::L48_SHARED_IMAGE_BYTES
+    );
     let _ = unsafe { sift_shutdown(app) };
 }
 

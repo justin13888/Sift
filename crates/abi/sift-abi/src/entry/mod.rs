@@ -345,6 +345,8 @@ mod open_document;
 pub use open_document::*;
 mod resource;
 pub use resource::*;
+mod image_proxy;
+pub use image_proxy::*;
 mod actions;
 pub use actions::*;
 mod tags;
@@ -353,6 +355,8 @@ mod junk;
 pub use junk::*;
 mod saved;
 pub use saved::*;
+mod caches;
+pub use caches::*;
 mod set_aside;
 pub use set_aside::*;
 

@@ -85,6 +85,7 @@ pub mod model {
     pub use sift_governor::{Pressure, Tier as PressureTier};
     pub use sift_net::condition::{Conditions, LinkClass, Metered, Reachability};
     pub use sift_net::tier::Tier;
+    pub use sift_observe::cache::Report as CacheReport;
     pub use sift_provider::capability::JunkReporting;
     pub use sift_session::{Generation, ObservationId, Tag, TagNode};
 }

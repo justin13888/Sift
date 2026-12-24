@@ -1977,6 +1977,7 @@ dependencies = [
  "sift-foundation",
  "sift-governor",
  "sift-net",
+ "sift-observe",
  "sift-presentation",
  "sift-provider",
  "sift-runtime",

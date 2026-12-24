@@ -50,10 +50,11 @@ enum SettingsTopic: Int, CaseIterable {
             return .accounts
         case "render.dark-transform", "read.mark-read-dwell-millis", "render.sender-dark-choices":
             return .reading
-        case "blocking.standard-lists", "blocking.email-list", "render.sender-allowlist":
+        case "blocking.standard-lists", "blocking.email-list", "privacy.image-delay",
+            "render.sender-allowlist":
             return .privacy
         case "network.single-fetch-ceiling-bytes", "network.data-cap-bytes",
-            "network.accounting-window-days":
+            "network.accounting-window-days", "network.image-proxy":
             return .network
         default:
             return .general
@@ -72,10 +73,13 @@ enum SettingsTopic: Int, CaseIterable {
         case "network.single-fetch-ceiling-bytes": return "Ask before downloading more than, in bytes"
         case "blocking.standard-lists": return "Use the standard blocking lists"
         case "blocking.email-list": return "Use the bundled mail blocking list"
+        case "privacy.image-delay":
+            return "Wait a random time, up to 30 seconds, before loading a message\u{2019}s images"
         case "render.dark-transform": return "Adapt messages to dark mode"
         case "read.mark-read-dwell-millis": return "Mark as read after, in milliseconds (0 for never)"
         case "network.data-cap-bytes": return "Data limit, in bytes (0 for none)"
         case "network.accounting-window-days": return "Data limit period, in days"
+        case "network.image-proxy": return "Load images through"
         case "notify.quiet-mode": return "Quiet mode — post no notifications"
         case "notify.new-mail-in-inbox": return "Notify about new mail in the inbox"
         case "debug.message-view": return "Show the message details window"

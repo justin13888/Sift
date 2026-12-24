@@ -18,6 +18,14 @@ final class BlockedContentBar: NSView {
     private let detail = NSStackView()
     private let loadOnce = NSButton()
     private let alwaysAllow = NSButton()
+    /// D-134: that the images the message may load are being held, and for how long at most.
+    /// Here, beside what was withheld, because a sentence about waiting that a sender could
+    /// draw is one a sender would.
+    private let held = NSTextField(labelWithString: "")
+    /// The longest hold the bar is saying, in seconds; zero once nothing is held.
+    private(set) var heldSeconds: UInt32 = 0
+    /// What only says what was withheld, hidden where nothing was.
+    private var withheldViews: [NSView] = []
 
     /// Load the withheld resources for this document only.
     var onLoadOnce: (() -> Void)?
@@ -71,7 +79,12 @@ final class BlockedContentBar: NSView {
         top.alignment = .centerY
         top.spacing = 8
 
-        let stack = NSStackView(views: [top, detail])
+        held.font = .preferredFont(forTextStyle: .callout)
+        held.textColor = .secondaryLabelColor
+        held.lineBreakMode = .byTruncatingTail
+        withheldViews = [top]
+
+        let stack = NSStackView(views: [held, top, detail])
         stack.orientation = .vertical
         stack.alignment = .leading
         stack.spacing = 6
@@ -86,25 +99,42 @@ final class BlockedContentBar: NSView {
         ])
     }
 
-    /// Draw the bar for one document, or hide it where nothing was withheld.
+    /// Draw the bar for one document, or hide it where nothing was withheld and nothing is held.
+    ///
+    /// `held` is the longest, in seconds, that the document's allowed images wait before they are
+    /// asked for (D-134), and zero where they do not.
     ///
     /// `mayAlwaysAllow` is false where nothing authenticated the message. The durable-allowance
     /// button is then **removed rather than disabled**: an allowance keyed on nothing would
     /// apply to every sender, which is the opposite of what the button says it does.
-    func show(app: OpaquePointer, token: String, blocked: UInt32, mayAlwaysAllow: Bool) {
-        guard blocked > 0 else {
-            isHidden = true
+    func show(
+        app: OpaquePointer, token: String, blocked: UInt32, held seconds: UInt32,
+        mayAlwaysAllow: Bool
+    ) {
+        heldSeconds = seconds
+        // D-135: what was allowed and the image proxy did not deliver, which is known only once
+        // the document has loaded.
+        let undelivered = BlockedContentBar.rows(app: app, token: token, from: sift_document_undelivered)
+        let bar = ImageWords.bar(
+            blocked: Int(blocked), undelivered: undelivered.count, heldSeconds: seconds,
+            mayAlwaysAllow: mayAlwaysAllow)
+        held.isHidden = bar.held == nil
+        held.stringValue = bar.held ?? ""
+        withheldViews.forEach { $0.isHidden = bar.missing == nil }
+        detail.isHidden = bar.missing == nil || disclosure.state != .on
+        isHidden = bar.isHidden
+        guard let missing = bar.missing else {
+            setAccessibilityLabel(held.stringValue)
             return
         }
-        isHidden = false
-        summary.stringValue =
-            blocked == 1
-            ? "1 remote resource not loaded"
-            : "\(blocked) remote resources not loaded"
-        alwaysAllow.isHidden = !mayAlwaysAllow
+        summary.stringValue = missing
+        alwaysAllow.isHidden = !bar.offersAlwaysAllow
+        loadOnce.title = bar.load
+        loadOnce.toolTip = bar.loadHelp
 
         detail.arrangedSubviews.forEach { $0.removeFromSuperview() }
-        for row in BlockedContentBar.withheld(app: app, token: token) {
+        let withheld = BlockedContentBar.rows(app: app, token: token, from: sift_document_withheld)
+        for row in withheld + undelivered {
             let label = NSTextField(labelWithString: row)
             label.font = .monospaced(.caption1)
             label.textColor = .secondaryLabelColor
@@ -114,14 +144,28 @@ final class BlockedContentBar: NSView {
         setAccessibilityLabel("\(summary.stringValue). Details available.")
     }
 
+    /// The document finished loading, so every image it may load was let go and answered: stop
+    /// saying they are held, and count the ones the image proxy did not deliver.
+    func imagesAnswered(
+        app: OpaquePointer, token: String, blocked: UInt32, mayAlwaysAllow: Bool
+    ) {
+        show(app: app, token: token, blocked: blocked, held: 0, mayAlwaysAllow: mayAlwaysAllow)
+    }
+
     /// Read the disclosure's rows from the layer.
     ///
     /// The rows borrow from the open document and are valid until it is closed, so each one is
     /// copied into a Swift string here rather than held.
-    private static func withheld(app: OpaquePointer, token: String) -> [String] {
+    private static func rows(
+        app: OpaquePointer, token: String,
+        from read: (
+            UnsafeMutablePointer<SiftApp>?, UnsafePointer<UInt8>?, Int,
+            UnsafeMutablePointer<SiftRows_SiftWithheld>?
+        ) -> SiftStatus
+    ) -> [String] {
         var rows = SiftRows_SiftWithheld()
         let ok = SiftText.withBytes(token) { ptr, len in
-            sift_document_withheld(UnsafeMutablePointer(app), ptr, len, &rows) == Ok
+            read(UnsafeMutablePointer(app), ptr, len, &rows) == Ok
         }
         guard ok, let ptr = rows.ptr, rows.len > 0 else { return [] }
         return (0..<rows.len).map { index in

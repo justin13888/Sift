@@ -1,10 +1,12 @@
 //! D-28's resource loads: the broker's answer for one address, and the stream behind it.
 
 use sift_app::document::ResourceStream;
+use sift_app::document::proxied::ImageRoute;
 use sift_broker::broker::{Answer, Grant};
 
 use crate::Failed;
 use crate::layer::Layer;
+use crate::post::hasten_timer;
 
 /// The broker's answer, as the engine's scheme handler acts on it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -43,14 +45,16 @@ pub struct ResourceLoad(pub(crate) Fetching);
 
 #[derive(Debug)]
 pub(crate) enum Fetching {
-    Granted(Grant),
+    /// Decided and granted, with where to read which way it leaves when it does (D-135);
+    /// nothing is on the wire yet.
+    Granted(Grant, ImageRoute),
     Open(Box<ResourceStream>),
     Finished,
 }
 
 impl ResourceLoad {
-    /// Connect, and answer the media type the content was sniffed as. **Blocking**, so never
-    /// on the shell's loop (#262).
+    /// Connect, and answer the media type the content was sniffed as. **Blocking**, D-134's
+    /// delay included, so never on the shell's loop (#262).
     ///
     /// # Errors
     /// The load was already begun, or the far side refused or could not be reached.
@@ -59,10 +63,11 @@ impl ResourceLoad {
     /// In a debug build, on the shell's loop.
     pub fn begin(&mut self) -> Result<&'static str, Failed> {
         sift_foundation::shell_loop::assert_off("ResourceLoad::begin");
-        let Fetching::Granted(grant) = core::mem::replace(&mut self.0, Fetching::Finished) else {
+        let Fetching::Granted(grant, route) = core::mem::replace(&mut self.0, Fetching::Finished)
+        else {
             return Err(Failed);
         };
-        let open = sift_app::document::fetch_resource(grant).map_err(|_| Failed)?;
+        let open = sift_app::document::fetch_resource(grant, route).map_err(|_| Failed)?;
         let mime = open.format().mime();
         self.0 = Fetching::Open(Box::new(open));
         Ok(mime)
@@ -112,9 +117,20 @@ impl Layer {
         &self,
         address: &str,
     ) -> Result<Result<ResourceLoad, ResourceAnswer>, Failed> {
-        let granted = self.locked()?.app_mut().grant_resource(address);
+        let granted = {
+            let mut session = self.locked()?;
+            let app = session.app_mut();
+            app.grant_resource(address)
+                .map(|grant| (grant, app.image_route()))
+        };
         Ok(match granted {
-            Ok(grant) => Ok(ResourceLoad(Fetching::Granted(grant))),
+            Ok((grant, route)) => {
+                if grant.is_held() {
+                    // D-134: the end of the delay may be sooner than the next poll.
+                    hasten_timer(self);
+                }
+                Ok(ResourceLoad(Fetching::Granted(grant, route)))
+            }
             Err(refused) => Err(ResourceAnswer::of(&refused)),
         })
     }

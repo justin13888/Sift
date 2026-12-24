@@ -267,6 +267,9 @@ impl SiftDocument<'static> {
             token: SiftStr::new(token),
             fetching_positions: count(document.fetching_positions),
             blocked: count(document.blocked),
+            images_held_seconds: document
+                .images_held
+                .map_or(0, |d| u32::try_from(d.as_secs()).unwrap_or(u32::MAX)),
             links: count(document.links.len()),
             may_always_allow: u8::from(document.may_always_allow),
             has_unsubscribe: u8::from(document.unsubscribe.is_some()),

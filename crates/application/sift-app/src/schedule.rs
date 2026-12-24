@@ -170,6 +170,11 @@ impl App {
         for entry in fired.iter().filter(|e| e.kind == Work::ReadDwell) {
             self.dwell_elapsed(entry.id);
         }
+        // D-134's releases here too: letting go is a flag and a wake, and a document's images
+        // must not wait behind an account's round trip as well.
+        for entry in fired.iter().filter(|e| e.kind == Work::ImageRelease) {
+            self.release_images(entry.id);
+        }
         let due: Vec<Due> = fired
             .into_iter()
             .filter_map(|entry| {
@@ -220,6 +225,9 @@ impl App {
         // L-34 on a fire that happens anyway, so a log nothing writes to still ages out
         // without a timer of its own.
         self.prune_diagnostic_log();
+        // L-47 the same way: a request expires what it finds, and this is for the bytes no
+        // later request comes to find.
+        self.resources.expire_shared(std::time::Instant::now());
 
         self.mark_polled(&due);
         self.arm_periodic();

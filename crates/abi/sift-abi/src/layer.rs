@@ -12,6 +12,8 @@ mod chost;
 mod handle;
 
 pub(crate) use chost::CHost;
+#[cfg(test)]
+pub(crate) use handle::LentDocument;
 pub(crate) use handle::{Handle, SearchResult};
 
 /// Run a scheduled item. The shell calls this, on its main loop, with the ticket it was given.

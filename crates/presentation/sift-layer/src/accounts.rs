@@ -269,6 +269,23 @@ impl Layer {
         self.ask_worker(AccountRequest::SetPassword { label, password }, answer)
     }
 
+    /// Save the login for the image proxy now set, or — with both empty — remove it (D-135).
+    /// The answer names no account.
+    ///
+    /// # Errors
+    /// The layer is shutting down.
+    pub fn request_image_proxy_login(
+        &self,
+        user: String,
+        password: String,
+        answer: impl FnOnce(u64, AccountAnswer) + Send + 'static,
+    ) -> Result<u64, Failed> {
+        self.ask_worker(
+            AccountRequest::SetImageProxyLogin { user, password },
+            answer,
+        )
+    }
+
     /// Why the launch's open was last refused, and whether the registry could be set aside
     /// (#231). `None` where it was not.
     ///
@@ -395,6 +412,11 @@ pub(crate) fn accounts_now(layer: &Layer) {
                     .map_err(|_| Failed)
             }
             AccountRequest::SetAsideRegistry => set_aside_now(layer).map(|()| None),
+            AccountRequest::SetImageProxyLogin { user, password } => {
+                sift_app::App::set_image_proxy_login_held(&mut Held::new(layer), &user, &password)
+                    .map(|()| None)
+                    .map_err(|_| Failed)
+            }
             AccountRequest::DiscardAndRefill => {
                 sift_app::App::discard_and_refill_held(&mut Held::new(layer))
                     .map(|()| None)

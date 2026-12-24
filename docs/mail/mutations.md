@@ -205,7 +205,8 @@ opening a thread marks read only the messages actually shown. The dwell defaults
 [limits](../limits.md) and is configurable, including off.
 
 **Rendered means the whole document finished loading** in the body view — every subresource the broker
-answered included — for the document the reader is showing now. Not the request for the body, not the
+answered included, and one it held under [D-134](../architecture/resource-broker.md) only once it was let
+go and answered — for the document the reader is showing now. Not the request for the body, not the
 handover of its HTML, and never a load that failed, was cut short, or was superseded by a later one. A
 message whose open failed, was refused, or is still on its way has not been rendered, and the dwell does
 not start. The dwell starts at that point and only while the reader's window is focused; it pauses when the

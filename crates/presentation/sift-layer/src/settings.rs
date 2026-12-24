@@ -7,6 +7,7 @@ use sift_foundation::identity::LocalId;
 use sift_governor::{Pressure, Tier as PressureTier};
 use sift_net::condition::Conditions;
 use sift_net::tier::Tier;
+use sift_observe::cache::Report as CacheReport;
 use sift_subsystem::Subsystem;
 
 use crate::jobs::ask_filter_build;
@@ -57,6 +58,14 @@ pub fn memory() -> Vec<(&'static str, i64)> {
 }
 
 impl Layer {
+    /// FR-34's *every cache's statistics*: each cache held in memory, with the budget it declared.
+    ///
+    /// # Errors
+    /// The session is poisoned.
+    pub fn caches(&self) -> Result<Vec<CacheReport>, Failed> {
+        Ok(self.locked()?.app().declared_caches().reports().to_vec())
+    }
+
     /// D-14's report of what the platform's path monitor observed. **Facts, not a tier**: the
     /// layer resolves D-58's.
     ///

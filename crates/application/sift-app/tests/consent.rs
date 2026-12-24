@@ -116,6 +116,15 @@ fn with_a_window_open_loading_once_actually_fetches() {
         "what the reader is told was withheld is not what the requests were answered"
     );
     assert!(loaded > 0, "consent was given and nothing loaded");
+    // D-135: these are what an image proxy's failure is later named from, by position.
+    assert!(before.allowed.is_empty(), "a refused image was kept");
+    assert_eq!(after.allowed.len(), loaded);
+    for (position, _) in &after.allowed {
+        assert!(matches!(
+            app.resolve_resource(&address(&after.token, *position), None),
+            Answer::Bytes { .. }
+        ));
+    }
 }
 
 /// Every internal-scheme address in the document a shell is handed, in document order.
@@ -195,8 +204,8 @@ fn after_allowing_the_addresses_in_the_document_serve_the_image_bytes() {
         let Ok(grant) = app.grant_resource(address) else {
             continue;
         };
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-        let mut stream = sift_broker::stream::open(grant, &mut OneImage(image.clone()), deadline)
+        let allowed = std::time::Duration::from_secs(5);
+        let mut stream = sift_broker::stream::open(grant, &mut OneImage(image.clone()), allowed)
             .expect("an allowed image is served");
         assert_eq!(stream.format().mime(), "image/png");
         let mut bytes = Vec::new();

@@ -4,7 +4,7 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use sift_app::document::Document;
+use sift_app::document::{Document, Withheld};
 use sift_foundation::identity::LocalId;
 
 use crate::Failed;
@@ -52,6 +52,20 @@ impl Layer {
     /// None is.
     pub fn document(&self, token: &str) -> Result<Arc<OpenDocument>, Failed> {
         self.documents.lock()?.get(token).cloned().ok_or(Failed)
+    }
+
+    /// D-135's disclosure: the images an open document was allowed and its proxy did not
+    /// deliver, each with why in place of a rule. Known only once the fetches are answered, so
+    /// a shell asks when the body has loaded.
+    ///
+    /// # Errors
+    /// No such document is open.
+    pub fn undelivered_images(&self, token: &str) -> Result<Vec<Withheld>, Failed> {
+        let faults = self.locked()?.app().undelivered_images(token);
+        Ok(undelivered(
+            &self.document(token)?.document.allowed,
+            &faults,
+        ))
     }
 
     /// FR-8 — the user allows this message's remote content: for the open message, or
@@ -131,5 +145,42 @@ impl Layer {
             app.open_message = None;
         }
         app.close_document(token).then_some(()).ok_or(Failed)
+    }
+}
+
+/// The allowed images that `faults` names, by position, each saying why in place of a rule.
+fn undelivered(allowed: &[(usize, Withheld)], faults: &[(usize, &'static str)]) -> Vec<Withheld> {
+    faults
+        .iter()
+        .filter_map(|(position, why)| {
+            let (_, image) = allowed.iter().find(|(at, _)| at == position)?;
+            Some(Withheld {
+                rule: (*why).to_owned(),
+                ..image.clone()
+            })
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_undelivered_image_is_named_with_the_proxys_reason() {
+        let image = |address: &str| Withheld {
+            element: "img".to_owned(),
+            attribute: "src".to_owned(),
+            displayed: address.to_owned(),
+            rule: String::new(),
+        };
+        let allowed = [(0, image("a.test/1")), (4, image("a.test/2"))];
+        let named = undelivered(
+            &allowed,
+            &[(4, "the proxy is down"), (9, "not in this one")],
+        );
+        assert_eq!(named.len(), 1);
+        assert_eq!(named[0].displayed, "a.test/2");
+        assert_eq!(named[0].rule, "the proxy is down");
     }
 }

@@ -65,7 +65,7 @@ const fn answer_code(answer: ResourceAnswer) -> SiftResourceAnswer {
 /// An allowed resource on its way to the body view. Opaque to a shell.
 ///
 /// Owns everything the fetch needs and **nothing of the layer's**: no session, no pointer back
-/// to the application. So a stream can be read on any thread, outlives nothing it depends on,
+/// to the application, only a share of which way images are to leave. So a stream can be read on any thread, outlives nothing it depends on,
 /// and is untouched by a shutdown that happens while it is being read — the layer's part ended
 /// when the broker granted it.
 #[derive(Debug)]
@@ -121,11 +121,12 @@ pub unsafe extern "C" fn sift_resource_open(
 
 /// Fetch and validate a granted resource, and say what it is.
 ///
-/// **Blocking** — the slot wait, the connection, and D-29's header validation all happen here,
-/// bounded by the load's deadline — so a shell calls it off the engine's thread. On success
-/// `*out_mime` is the media type **the bytes** establish, never the one the server claimed,
-/// and is static. On failure the resource was blocked or did not arrive, and the stream is
-/// finished: a shell answers the engine with a failure, and closes it.
+/// **Blocking** — D-134's delay, the slot wait, the connection, and D-29's header validation
+/// all happen here, bounded by the delay's own longest and then the load's deadline — so a
+/// shell calls it off the engine's thread. On success `*out_mime` is the media type **the
+/// bytes** establish, never the one the server claimed, and is static. On failure the resource
+/// was blocked or did not arrive, and the stream is finished: a shell answers the engine with a
+/// failure, and closes it.
 ///
 /// # Safety
 /// `stream` must have come from [`sift_resource_open`] and not been closed, and no other call

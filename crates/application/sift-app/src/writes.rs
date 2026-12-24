@@ -73,7 +73,11 @@ impl App {
             .container
             .as_mut()
             .ok_or("this session has no container, so a setting would not survive it")?;
-        container.set_setting(key, value)
+        let set = container.set_setting(key, value);
+        if key == crate::document::proxied::IMAGE_PROXY {
+            self.reroute_images();
+        }
+        set
     }
 
     /// What an account setting currently holds — the recorded value, or D-101's default.

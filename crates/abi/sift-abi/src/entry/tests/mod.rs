@@ -4,6 +4,7 @@ mod conditions;
 mod discard;
 mod documents;
 mod engine;
+mod image_proxy;
 mod lending;
 mod lifecycle;
 mod network;

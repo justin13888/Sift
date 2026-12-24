@@ -45,6 +45,9 @@ final class SettingsWindow: NSWindowController {
 
     let networkNote = SettingsPane.note("")
 
+    /// The Network tab's image proxy, and the login beside it (D-135).
+    lazy var imageProxy = ImageProxyForm(app: app)
+
     /// The Privacy tab's discard-and-refill (#154): its button, and the line under it.
     lazy var discardButton: NSButton = makeDiscardButton()
 

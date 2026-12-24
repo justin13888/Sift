@@ -37,9 +37,16 @@ extension SettingsWindow {
         form.addRow(control: networkNote)
         refreshNetwork()
 
-        guard !rows.isEmpty else { return }
-        let limits = pane.section()
-        for row in rows { add(row, account: nil, to: limits) }
+        // The proxy's row has a login beside it, so it is drawn as a section of its own.
+        let isProxy = { (row: SiftSetting) in SiftText.string(row.key) == ImageProxyForm.key }
+        let plain = rows.filter { !isProxy($0) }
+        if !plain.isEmpty {
+            let limits = pane.section()
+            for row in plain { add(row, account: nil, to: limits) }
+        }
+        if let proxy = rows.first(where: isProxy) {
+            imageProxy.fill(pane, value: SiftText.string(proxy.value))
+        }
     }
 
     /// Redraw the network section alone — the path monitor calls this on every change.

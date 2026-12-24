@@ -23,6 +23,12 @@ pub struct SiftDocument<'a> {
     /// How many were refused. For the reader's **native** chrome — a count drawn inside the
     /// document is one a sender can counterfeit, and so is a control drawn inside it.
     pub blocked: u32,
+    /// The longest, in seconds, that the images this document may load are held before they are
+    /// asked for (D-134), or zero where nothing is held.
+    ///
+    /// For the reader's native chrome, for the reason `blocked` is. The hold is over by the
+    /// time the body view finishes loading, so a shell stops saying so then.
+    pub images_held_seconds: u32,
     /// How many navigation targets the body carries.
     pub links: u32,
     /// Whether "always load from this sender" has anything to key a durable allowance on.

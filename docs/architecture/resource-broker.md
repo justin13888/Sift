@@ -2,7 +2,7 @@
 
 The one component every byte the body view loads must pass through.
 
-**Owns:** D-91. Its other rules are stated by the documents that own the requirements they
+**Owns:** D-91, D-133, D-134, D-135. Its other rules are stated by the documents that own the requirements they
 serve, and this page gathers them in one place because they are otherwise spread across five. Where this
 page and an owning document appear to disagree, the owner wins — see
 [docs/README](../README.md) on one owner per identifier.
@@ -195,6 +195,165 @@ the broker validated.
 discarded by the engine with the failure; a truncated image drawn as though it were whole is a lie told
 to the reader.
 
+## D-133 — One fetch is shared by every message that asks for the same address
+
+**Chosen:** the bytes of an allowed fetch are shared with every allowed request for the **exact same
+address** that arrives within L-47 of the fetch beginning. They are held in memory only, within L-48, and
+reach every request as they arrive. The decision is never shared: each request is decided under its own
+document's token, sender and account before it can join anything.
+**Rejected:** a fetch per message; a disk cache of remote images; matching addresses after normalising
+them; a window that use extends.
+
+**Why.** Two messages from one sender usually carry the same logo, and opening a conversation asked for
+it once per message. Every one of those requests tells the image host that this reader is reading, at
+that second. One request says it once, and the second message draws sooner.
+
+**The key is the address, untouched.** Two addresses that differ in one byte are two resources until a
+server says otherwise, and a message handed bytes it did not name is worse than a second request. A
+sender who puts a recipient's identifier in every address therefore gains and loses nothing here.
+
+**Allowed means allowed for this message.** A request reaches the window only by way of its own grant, so
+an address fetched for a sender the user allowed is still refused to a message from a sender they did
+not, and that message learns nothing of the bytes being held. Withdrawing an allowance needs no purge for
+the same reason: what is held can only be reached by asking again, and asking again is refused.
+
+**The window, L-47, counts from the start of the fetch and is never extended.** An image the sender
+changes is then seen changed within that long, however often it is drawn. It ends at the next request or
+the next fire the [wheel](../runtime/scheduling.md) takes anyway, whichever is first; it has no timer of
+its own.
+
+**The budget, L-48, bounds memory rather than what can be fetched.** Where the next bytes do not fit, room
+is made in one order: finished fetches nobody is reading, oldest first; then the bytes that every message
+reading a fetch has already had, after which nobody new may join it, because its beginning is gone. What
+is left is unread by somebody, and the fetch waits for them. An image larger than the budget is therefore
+streamed as it was before this decision, and shared with nobody new. An address longer than any image
+host accepts is answered *unavailable*, because addresses are held within the same budget.
+
+**It is released whole** at the first [shed tier](../runtime/memory-pressure.md), and when the last window
+closes. A fetch still being read finishes for the messages reading it.
+
+**Revocation is per message.** A message torn down is answered *unavailable* at once and leaves. The fetch
+goes on while any other message waits on it, whichever of them asked first, and is cancelled when the last
+one leaves. Each message keeps its own L-29 slot and its own deadline.
+
+**A failure answers everyone waiting and is not kept**, so the next message to ask makes its own attempt.
+
+**What it costs:** up to L-48 of memory while a window is open and a component with several readers of one
+connection, where the slowest reader can hold back the others once the budget is full.
+
+**Contestable because:** both numbers are guesses, and an image host that means to answer two messages
+differently at one address will be seen to answer once.
+
+## D-134 — A message's images can wait one random time before they are asked for
+
+**Chosen:** an installation setting, **off by default**, holds a document's allowed fetches for one delay
+drawn uniformly between zero and L-49, shared by every fetch that document makes. The broker holds them;
+the application's one [timing wheel](../runtime/scheduling.md) ends the hold. D-91's deadline runs from
+the release, and the document counts as rendered only once the held fetches are released and answered.
+**Rejected:** on by default; a delay for each image; holding the document's text as well; a timer for each
+message.
+
+**What it is for, and how little that is.** An image request tells the sender's host when the message was
+opened, to the second. With the delay it says a time that is late by an amount nobody can subtract. **It
+blurs the open time and hides nothing else**: the request still says that the message was opened, by which
+address, and roughly when. Anyone who needs more than that leaves the images blocked.
+
+**One draw for the document, not one for each image.** With independent draws the first request to arrive
+is the smallest of many, and a message with many images would have almost no delay at all. One draw also
+means the message fills in at once rather than over half a minute.
+
+**The wheel adds to the draw and never shortens it.** The hold ends on the wheel's next fire after the draw,
+up to L-31 later, so the images leave within L-49 plus L-31 of being asked for. The same slack means the
+moments of release are coarser than the draws are. The broker ends the hold itself at that sum if the
+wheel has not, because a fire waits behind whatever work is already under way, and a reader who was told
+a longest wait has to be told the truth.
+
+**Being held is not being unavailable.** A held fetch has not begun, so the time it is given to arrive in
+has not begun either, and it holds none of the document's L-29 slots. The delay alone never fails an image.
+
+**The hold is not a second decision.** What was allowed when the request came is let go when the delay ends.
+Tearing the document down cancels it: the held requests are answered *unavailable*, nothing is sent, and
+nothing is left on the wheel.
+
+**[D-52](../mail/mutations.md)'s dwell needs no new rule.** It starts when the body view has loaded the
+whole document, and every request it made has been answered by then — a shared one at once, a held one
+after its release. So a message whose images are held is marked read later, and one the reader leaves
+before they come is not marked read at all.
+
+**The reader's chrome says the images are held, and for how long at most.** Never the document, for the
+reason every other affordance is native: a sender could draw the same sentence.
+
+**What it costs:** with the setting on, every message with allowed images takes up to L-49 plus L-31 to
+finish loading, and up to L-29 waiting threads for each message on screen.
+
+**Contestable because:** the bound is a guess at what a reader will put up with, and a longer one would
+blur more.
+
+## D-135 — Images can go through a proxy the user set, or not at all
+
+**Chosen:** one installation setting, **empty by default**, holds the address of a SOCKS5 or HTTP `CONNECT`
+proxy. While it is set, every image fetch goes through that proxy. The proxy looks up the image host's
+name, its login lives only in the OS credential store, and a proxy that cannot be used makes the image
+*unavailable*. Nothing else Sift does uses it.
+**Rejected:** taking the system's proxy settings or discovering one; resolving the name on this machine;
+falling back to a direct fetch; one proxy for all of Sift's traffic; a proxy for each account.
+
+**What it is for.** An allowed image tells the sender's host the reader's network address. Behind a proxy
+the host sees the proxy's address instead. The proxy in turn learns which image hosts were asked and how
+much came back. It does not learn which image, because the connection it carries is encrypted end to end
+between Sift and the host. The user chooses whom to tell.
+
+**Only what the user typed is used.** A system setting or a discovered one can be put there by a network
+the machine happens to join, which would hand the image hosts of the user's mail to whoever runs it.
+
+**The proxy resolves the name, and Sift does not.** A lookup made here would tell the reader's own resolver
+every host the proxy was set to hide. The cost is one check: where Sift connects itself it refuses a name
+that leads to a private address, and here it never sees the address. **Whether a name may reach a private
+address is then the proxy's to decide**, on the proxy's network. What a message may *name* does not change:
+an address literal, a local name and any port but the default are refused before the proxy is asked, even
+where the proxy itself is on this machine.
+
+**The proxy's own address is the one destination exempt from the public-address rule.** A proxy is commonly
+run on the user's own machine or network, so its address may be a private one. That is safe for the reason
+the rule exists at all: it stops a *sender* from choosing where the user's machine connects, and no message
+can name the proxy. The address comes from the settings registry, is typed by the user, and is never taken
+from a document, a link or a server's answer.
+
+**The setting is read when a fetch leaves, not when it was allowed.** An image can wait out
+[D-134](#d-134--a-messages-images-can-wait-one-random-time-before-they-are-asked-for)'s delay or a slot
+between the two, and a proxy set meanwhile carries it. A fetch already connected when the setting changes
+finishes on the connection it has.
+
+**It never falls back.** A direct fetch made because the proxy is down would show the sender the address the
+user set the proxy to hide, at the moment the user is least likely to notice. A setting or a login that
+cannot be read stops the fetch in the same way.
+
+**The reader is told why.** An image the proxy did not deliver joins the count of what was not loaded, with
+a reason that names the setting. Without it the user sees missing pictures and no cause. An image whose own
+host failed is not counted there, because the proxy did its part.
+
+**A login belongs to one address.** It is saved with the address it was entered for and is sent to no other,
+so changing the proxy never gives the new one the old one's password. An address that contains a login is
+refused, because the address is a setting and settings are not where [credentials](../security/credentials.md)
+may be. A login sent to an HTTP or SOCKS5 proxy is not encrypted on its way there, which is a property of
+both protocols; it is why a proxy belongs on this machine, on a trusted network or behind a tunnel.
+
+**Mail does not use it.** Synchronization, sign-in and token requests go to hosts that already know who the
+user is, so a proxy hides nothing from them and could only fail or observe. The proxy is an argument of the
+one call an image fetch makes, not a property of the transport, so no other request can pick it up.
+
+**No shell takes part.** A shell shows the setting and hands over a login once. The core reads both and
+makes the fetch ([D-17](shell-boundary.md)).
+
+**One thing goes round it that Sift does not control.** The operating system checks each host's certificate
+([D-30](../mail/provider-model.md)), and may ask the certificate's issuer whether it was revoked. That
+request is the system's own and does not use this proxy. It tells the issuer which certificate was
+checked, never the image or the message.
+
+**What it costs:** another party the images depend on, and a setup a user can get wrong.
+
+**Contestable because:** a user who sets a system-wide proxy may expect Sift to use it, and Sift does not.
+
 ## Three rules that are easy to get wrong
 
 **Prefetching is the tracking event.** If the broker fetches a remote image ahead of display, that fetch
@@ -210,16 +369,20 @@ exceeds one resolves to the same deterministic blocked answer a denied load does
 hostile-input posture of the [pipeline](../rendering/pipeline.md) continues after sanitization, not where
 it relaxes.
 
-**Nothing here is a cache exemption.** The in-memory classification cache is declared, budgeted, and
-sheddable like every other — see [memory pressure](../runtime/memory-pressure.md). What makes an image
-classified *once ever* is not that cache but the durable record beneath it in the shared blob index, which
-the cache reads through to — see [cache and blobs](../storage/cache-and-blobs.md).
+**Nothing here is a cache exemption.** The in-memory classification cache and
+[D-133](#d-133--one-fetch-is-shared-by-every-message-that-asks-for-the-same-address)'s shared fetches are
+declared, budgeted, and sheddable like every other — see [memory pressure](../runtime/memory-pressure.md).
+What makes an image classified *once ever* is not that cache but the durable record beneath it in the
+shared blob index, which the cache reads through to — see
+[cache and blobs](../storage/cache-and-blobs.md).
 
 ## Egress
 
 The broker is the only component that fetches remote content, and it does so **only** for resources the
 user has explicitly allowed. That row of the [egress table](../security/privacy.md) is this component; a
-fetch from anywhere else in the core for a message resource is a defect.
+fetch from anywhere else in the core for a message resource is a defect. Where
+[D-135](#d-135--images-can-go-through-a-proxy-the-user-set-or-not-at-all)'s proxy is set, the proxy is the
+only host the broker's fetches connect to.
 
 ## Related
 

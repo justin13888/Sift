@@ -16,6 +16,8 @@ workspace = true
 [dependencies]
 sift-foundation.workspace = true
 sift-subsystem.workspace = true
+# What a cache reports of itself, for FR-34's panel.
+sift-observe.workspace = true
 # D-24's tags around the worker's jobs, and FR-34's per-subsystem live bytes.
 sift-alloc.workspace = true
 # D-19's blocking pool, where a sync and a wheel fire's work run instead of on the shell's loop.

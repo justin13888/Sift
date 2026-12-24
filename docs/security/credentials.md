@@ -26,8 +26,9 @@ person's to type, and it is recorded per account so a restart reconnects to it. 
 name are not secrets and live in the account registry; the password is an item in the credential store and
 nowhere else, and FR-4's erasure destroys it by the same enumeration as every other item. The address is
 HTTPS only, verified through the OS trust store (D-30): a plain `http` address is refused rather than
-upgraded. It is also the one host a connection may be made to on the person's own machine or network,
-because the person typed it rather than a sender choosing it ([D-123](../mail/providers/jmap.md)).
+upgraded. A connection may be made to it on the person's own machine or network, because the person typed
+it rather than a sender choosing it ([D-123](../mail/providers/jmap.md)); the only other such address is
+the image proxy's ([D-135](../architecture/resource-broker.md)).
 
 **Adding such an account asks the server first, and saves nothing until it answers yes.** What was typed
 is read and refused where it cannot be used; then, off the main thread, Sift discovers the server's session
@@ -77,6 +78,15 @@ go with accounts.
 Keying on the account's identity rather than on its address is what makes an item survive the address
 changing, and is why D-89 exists. An item whose account no longer exists is recognisable by that key
 alone, so **FR-4's erasure can be asserted by enumeration** rather than believed.
+
+**The installation has items of its own under the same scheme**, keyed on a reserved identity that no account
+can have: its secret (D-43), and the login for the image proxy where the user saved one
+([D-135](../architecture/resource-broker.md)). The proxy login is one item of its own kind. It holds the
+address it was entered for beside the user name and password, so it is never sent to another proxy. The
+address without the login is an ordinary setting. The item is read only when an image is fetched, is
+written and removed only when the user asks, and appears in no database, log or crash report, as NFR-23
+requires of every other. Removing an account does not touch it, and uninstalling with cleanup removes it
+with the rest, because that deletes by service name rather than by kind.
 
 ### When the credential store goes away mid-session
 

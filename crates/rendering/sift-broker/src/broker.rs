@@ -5,16 +5,22 @@ use sift_block::engine::Authority;
 use sift_block::heuristic::Finding;
 use sift_block::origin::{Infrastructure, Origin};
 use sift_foundation::limits::L29_DOC_CONCURRENCY;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::Instant;
 
+mod delay;
+mod proxied;
 mod refusal;
+mod share;
 #[cfg(test)]
 mod tests;
 
+pub use proxied::ProxyFault;
 pub(crate) use refusal::transferred_bound;
 use refusal::{Gate, refusal};
+pub use share::Shared;
+pub(crate) use share::{Reader, Window};
 
 /// One of exactly three answers.
 ///
@@ -85,6 +91,10 @@ pub enum Unavailable {
     NotFetchable,
     /// A blob failed to authenticate and was discarded.
     DecryptFailed,
+    /// The person set a proxy for images and it did not deliver this one (D-135). Told apart
+    /// because it is their own setting at fault, so the reader is told; and never followed by
+    /// a direct fetch.
+    Proxy(ProxyFault),
 }
 
 /// What is known about one position at request time.
@@ -145,7 +155,8 @@ pub struct Request {
 #[derive(Debug, Default)]
 pub(crate) struct Slots {
     state: Mutex<SlotState>,
-    /// Signalled when a slot is given back and when the document is revoked.
+    /// Signalled when a slot is given back, when the document's delay ends, and when it is
+    /// revoked.
     changed: Condvar,
 }
 
@@ -153,6 +164,13 @@ pub(crate) struct Slots {
 pub(crate) struct SlotState {
     pub(crate) in_flight: usize,
     revoked: bool,
+    /// D-134's delay, shared by every fetch under the document.
+    hold: delay::Hold,
+    /// The positions the image proxy did not deliver, and why — at most one to a position.
+    undelivered: BTreeMap<usize, ProxyFault>,
+    /// The positions that ran out of time. Whether the proxy is why depends on the rest of the
+    /// document, so it is asked when the reader's count is.
+    late: BTreeSet<usize>,
 }
 
 impl Slots {
@@ -183,7 +201,12 @@ pub struct Grant {
     pub url: String,
     /// What the message declared about the resource's length, where it said.
     pub declared_length: Option<u64>,
+    /// Which of the document's positions this is for.
+    position: usize,
     slots: Arc<Slots>,
+    /// Where the bytes of a fetch already made for this address are, if they are anywhere.
+    /// Reached only through a grant, so only by a request that was itself allowed (D-133).
+    pub(crate) window: Arc<Window>,
     /// Whether this grant holds a slot, so that dropping it gives back exactly what it took.
     held: bool,
 }
@@ -260,6 +283,8 @@ pub struct Broker {
     /// Each entry is `(scope, key)`: an allowance belongs to the account it was granted in,
     /// and applies only to documents [`Broker::scope`] placed in that account.
     allowed_origins: Vec<(String, String)>,
+    /// The fetches allowed requests share — D-133.
+    window: Arc<Window>,
 }
 
 impl Broker {
@@ -270,6 +295,7 @@ impl Broker {
             tier_permits_fetch: true,
             tier_permits_prefetch: true,
             allowed_origins: Vec::new(),
+            window: Arc::default(),
         }
     }
 
@@ -346,6 +372,8 @@ impl Broker {
             // Every fetch under it learns at its next read, and every one queued for a slot
             // wakes to answer `Revoked` rather than waiting for a slot that means nothing now.
             document.slots.revoke();
+            // And so does every one waiting on bytes another document's fetch is reading.
+            self.window.wake();
             true
         })
     }
@@ -445,6 +473,25 @@ impl Broker {
             document.slots.revoke();
         }
         self.documents.clear();
+        self.window.wake();
+    }
+
+    /// What the shared fetches hold now — D-133.
+    #[must_use]
+    pub fn shared(&self) -> Shared {
+        self.window.counts()
+    }
+
+    /// Give up every shared fetch the window has run out for. The window has no timer of its
+    /// own: this is called on fires the wheel takes anyway, and every request does it too.
+    pub fn expire_shared(&self, now: Instant) {
+        self.window.expire(now);
+    }
+
+    /// Release the shared fetches' bytes, under memory pressure or once no window is left to
+    /// draw them. A fetch still being read keeps only what its own readers have not had.
+    pub fn release_shared(&self) {
+        self.window.shed();
     }
 
     /// Whether this document carries a one-off allowance.
@@ -501,7 +548,7 @@ impl Broker {
         infrastructure: &Infrastructure,
     ) -> Answer {
         match self.decide(request, authority, infrastructure) {
-            Ok((_, position)) => Answer::Bytes {
+            Ok((_, _, position)) => Answer::Bytes {
                 length: position.declared_length.unwrap_or(0),
             },
             Err(refused) => refused,
@@ -524,11 +571,13 @@ impl Broker {
         authority: &Authority,
         infrastructure: &Infrastructure,
     ) -> Result<Grant, Answer> {
-        let (document, position) = self.decide(request, authority, infrastructure)?;
+        let (document, index, position) = self.decide(request, authority, infrastructure)?;
         Ok(Grant {
+            position: index,
             url: position.url.clone(),
             declared_length: position.declared_length,
             slots: Arc::clone(&document.slots),
+            window: Arc::clone(&self.window),
             held: false,
         })
     }
@@ -539,7 +588,7 @@ impl Broker {
         request: &Request,
         authority: &Authority,
         infrastructure: &Infrastructure,
-    ) -> Result<(&Document, &Position), Answer> {
+    ) -> Result<(&Document, usize, &Position), Answer> {
         // 1. Is this address valid for this view at all? D-28.
         let Some(address) = Address::parse(&request.url) else {
             return Err(Answer::Unavailable(Unavailable::UnknownAddress));
@@ -568,7 +617,7 @@ impl Broker {
         ) {
             return Err(Answer::Blocked(reason));
         }
-        Ok((document, position))
+        Ok((document, address.position, position))
     }
 
     /// How many fetches under a live document hold a slot right now. `None` for a token

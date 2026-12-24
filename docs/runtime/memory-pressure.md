@@ -76,7 +76,7 @@ reflects it.
 | Tier | Trigger | Action | Target |
 |---|---|---|---|
 | **L0** | normal | steady state | NFR-9 — at or under 150 MB, window open |
-| **L1** | mild | drop decoded-image caches, rendered-body caches, and prefetch queues; release the filter engine | L0 less the filter engine and those caches |
+| **L1** | mild | drop decoded-image caches, rendered-body caches, the remote fetches messages share ([D-133](../architecture/resource-broker.md)), and prefetch queues; release the filter engine | L0 less the filter engine and those caches |
 | **L2** | warning | destroy the body view; drop parsed-MIME caches; release database memory; shrink the search index cache | L1 less the body view and those caches; **never below the NFR-8 floor, because a window is still live** |
 | **L3** | critical | destroy every window and every window shell's view hierarchy, leaving the application shell that owns the always-on surface; drop every remaining cache to its floor; collect the allocator; repaint from cold on next activation | toolkit residue plus the resident floor — the NFR-8 state with every cache at its floor |
 
