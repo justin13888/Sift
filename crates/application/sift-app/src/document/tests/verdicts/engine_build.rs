@@ -221,3 +221,96 @@ fn a_verdict_that_arrives_before_the_engine_waits_for_it() {
         }
     );
 }
+
+/// A body allowed once and refused only for the engine's absence, whose sender's verdict is
+/// still to be read — and whose read then fails, in each of the ways a request can. The engine
+/// arrives all the same, so the reader is still told to open the body again: whether it comes
+/// back after the failure or before it.
+#[test]
+fn a_verdict_read_that_fails_leaves_the_body_waiting_for_the_engine() {
+    type Fail = fn(&mut App, LocalId);
+    let failures: [(&str, usize, Fail); 3] = [
+        ("the read panicked", 1, |app, _| {
+            let account = app.account("mail").expect("open");
+            let inner = account.adapter.take().expect("connected");
+            account.adapter = Some(Box::new(Offering {
+                capabilities: inner.capabilities().clone(),
+                inner,
+                report: Err(()),
+                asked: std::sync::Arc::default(),
+                panics: true,
+            }));
+        }),
+        ("the message could not be asked about", 1, |app, id| {
+            app.account("mail")
+                .expect("open")
+                .store
+                .store
+                .execute(
+                    "UPDATE message SET remote_id = NULL WHERE id = ?1",
+                    rusqlite::params![id.to_bytes().to_vec()],
+                )
+                .expect("cleared");
+        }),
+        ("the account could not be reconnected", 2, |app, _| {
+            let account = app.account("mail").expect("open");
+            account.adapter = None;
+            account.kind = "no-such-kind".to_owned();
+        }),
+    ];
+    for (what, answers, fail) in failures {
+        for engine_first in [false, true] {
+            let (mut app, id, _) = cached_unverified();
+            building(&mut app);
+            app.allow_remote_content_once(id);
+            // Ahead of the verdict, a request no account state settles: it is what has a
+            // released account reconnected, and it fails with it.
+            if answers == 2 {
+                assert!(app.request_body(Request {
+                    ticket: 9,
+                    message: id,
+                    kind: Kind::Source,
+                }));
+            }
+            assert!(app.request_body(document_request(1, id)));
+            let document = drawn(&mut app);
+            assert!(document.verifying && document.blocked == 1, "{what}");
+            assert!(ask(&mut app, 2, id));
+            fail(&mut app, id);
+
+            if engine_first {
+                assert!(app.finish_filter_build(built()).is_none());
+            }
+            App::serve_bodies_held(&mut app, None);
+            assert!(!app.bodies_pending(), "{what}");
+            let mut answered = app.take_answered();
+            if !engine_first {
+                assert!(
+                    answered.iter().all(|a| a.ticket != 2),
+                    "{what}: the reader stopped waiting: {answered:?}"
+                );
+                assert!(app.finish_filter_build(built()).is_none());
+                answered.extend(app.take_answered());
+            }
+            assert_eq!(answered.len(), answers, "{what}: {answered:?}");
+            let heard = answered.iter().find(|a| a.ticket == 2);
+            assert!(
+                matches!(
+                    heard.map(|a| &a.result),
+                    Some(Ok(Answer::Reconsidered(Reconsidered {
+                        may_always_allow: false,
+                        permits_more: true,
+                    })))
+                ),
+                "{what}, engine first {engine_first}: {heard:?}"
+            );
+            // Only the verdict's failure is an answer; the source's is still a failure.
+            assert!(
+                answered
+                    .iter()
+                    .filter(|a| a.ticket != 2)
+                    .all(|a| a.result.is_err())
+            );
+        }
+    }
+}

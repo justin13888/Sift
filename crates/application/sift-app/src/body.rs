@@ -340,6 +340,18 @@ impl App {
         }
     }
 
+    /// Answer a request whose account could not be asked. A document, a source, a list or a
+    /// save has failed; **a verdict that could not be read is an answer that changes nothing by
+    /// itself**, as one the provider refused is — the document is on screen already, and it may
+    /// be waiting for the filter engine besides, which arrives whatever became of the read.
+    fn answer_unserved(&mut self, request: Request, why: Failure) {
+        if request.kind == Kind::Verdict {
+            self.answer_verdict(request);
+        } else {
+            self.answer_body(request, Err(why));
+        }
+    }
+
     /// The filter engine's build came back: answer every reader waiting on it.
     pub(crate) fn answer_waiting_for_engine(&mut self) {
         for request in core::mem::take(&mut self.bodies.awaiting_engine) {
@@ -577,7 +589,7 @@ impl App {
                 Ok(target) => target,
                 Err(why) => {
                     self.bodies.pending.remove(at);
-                    self.answer_body(request, Err(Failure::Failed(why)));
+                    self.answer_unserved(request, Failure::Failed(why));
                     continue;
                 }
             };
@@ -592,7 +604,7 @@ impl App {
                     }
                     Err(unreached) => {
                         self.bodies.pending.remove(at);
-                        self.answer_body(request, Err(Failure::Failed(unreached.why)));
+                        self.answer_unserved(request, Failure::Failed(unreached.why));
                         continue;
                     }
                 }
@@ -620,8 +632,8 @@ impl App {
         None
     }
 
-    /// Answer every request waiting for `owner` as failed, with `why` — an account that could
-    /// not be reconnected. Returns how many were answered.
+    /// Settle every request waiting for `owner` as one that could not be served, with `why` —
+    /// an account that could not be reconnected. Returns how many left the queue.
     fn fail_bodies_of(&mut self, owner: &str, why: &str) -> usize {
         let mut answered = 0;
         let mut at = 0;
@@ -632,7 +644,7 @@ impl App {
                 continue;
             }
             self.bodies.pending.remove(at);
-            self.answer_body(request, Err(Failure::Failed(why.to_owned())));
+            self.answer_unserved(request, Failure::Failed(why.to_owned()));
             answered += 1;
         }
         answered
@@ -654,7 +666,14 @@ impl App {
             self.answer_verdict(request);
             return;
         }
-        let result = got.and_then(|got| match (got, request.kind) {
+        let got = match got {
+            Ok(got) => got,
+            Err(why) => {
+                self.answer_unserved(request, why);
+                return;
+            }
+        };
+        let result = match (got, request.kind) {
             (
                 Got::Document(fetched),
                 Kind::Document {
@@ -673,7 +692,7 @@ impl App {
             (Got::Document(_) | Got::Verdict(_), _) => {
                 Err(Failure::Failed("an answer of the wrong kind".to_owned()))
             }
-        });
+        };
         self.answer_body(request, result);
     }
 }
