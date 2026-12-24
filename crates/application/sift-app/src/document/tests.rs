@@ -138,6 +138,8 @@ fn a_message_no_account_holds_has_no_raw_source() {
     assert!(app.raw_source(LocalId::from_u128(7)).is_err());
 }
 
+mod fetches;
+mod proxied;
 mod refusals;
 mod sealed;
 mod verdicts;

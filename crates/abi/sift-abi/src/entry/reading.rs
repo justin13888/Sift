@@ -507,6 +507,9 @@ fn hold_document(
     document: sift_app::document::Document,
 ) -> Option<SiftDocument<'static>> {
     let blocked = u32::try_from(document.blocked).unwrap_or(u32::MAX);
+    let images_held_seconds = document
+        .images_held
+        .map_or(0, |d| u32::try_from(d.as_secs()).unwrap_or(u32::MAX));
     let positions = u32::try_from(document.fetching_positions).unwrap_or(u32::MAX);
     let links = u32::try_from(document.links.len()).unwrap_or(u32::MAX);
     let may_always_allow = u8::from(document.may_always_allow);
@@ -522,6 +525,7 @@ fn hold_document(
             document,
             withheld: Vec::new(),
             links: Vec::new(),
+            undelivered: Vec::new(),
         };
         // SAFETY: the rows borrow from `held.document`, which is moved into the map in this
         // same expression and removed only by `sift_close_document` — the call that also tells
@@ -547,6 +551,7 @@ fn hold_document(
             token: SiftStr::new(extend(&entry.document.token)),
             fetching_positions: positions,
             blocked,
+            images_held_seconds,
             links,
             may_always_allow,
             has_unsubscribe,

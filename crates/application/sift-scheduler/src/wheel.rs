@@ -82,6 +82,9 @@ pub enum Work {
     /// read if it is still there when this fires. One-shot, armed and cancelled by the reader's
     /// attention, and belonging to no account's periodic budget.
     ReadDwell,
+    /// The end of D-134's delay for one open document: its held images may leave. One-shot,
+    /// drawn once per document, cancelled with it, and armed only where the setting is on.
+    ImageRelease,
 }
 
 /// The wheel.

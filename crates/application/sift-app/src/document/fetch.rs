@@ -39,14 +39,16 @@ impl App {
     pub fn grant_resource(&mut self, url: &str) -> Result<Grant, Answer> {
         self.reconcile_filter_engine();
         self.resources_under_tier();
-        self.resources.grant(
+        let grant = self.resources.grant(
             &sift_broker::broker::Request {
                 url: url.to_owned(),
                 transferred_length: None,
             },
             &self.filter,
             &sift_block::origin::Infrastructure::default(),
-        )
+        )?;
+        self.delay_images(url);
+        Ok(grant)
     }
 
     /// Put the broker under the tier last recorded, so a fetch and the count a reader is shown
@@ -73,6 +75,7 @@ impl App {
         let live = &self.document_owners;
         self.structures.retain(|token, _| live.contains_key(token));
         self.unverified.retain(|token, _| live.contains_key(token));
+        self.forget_dead_releases();
     }
 }
 
@@ -90,7 +93,7 @@ pub(crate) const fn fetches_on_demand(tier: sift_net::tier::Tier) -> bool {
 }
 
 /// A fetch the broker granted, validated and on its way to the body view.
-pub type ResourceStream = sift_broker::stream::Stream<Remote>;
+pub type ResourceStream = sift_broker::stream::Stream;
 
 /// Where a message's body is asked for: its account, by label and by identity, its remote
 /// identifier, and whether FR-28's verdict is to be read with it.
@@ -215,16 +218,16 @@ pub(crate) fn fetch_source(
 ///
 /// **Blocking**, and called with nothing held: the slot wait, the connection, and the header
 /// all happen here, so the caller runs it off the engine's thread and outside the session.
-/// The deadline starts now, which is the moment the grant is carried away from the broker.
+/// The deadline starts once D-134's delay, where there is one, is over — which it waits for
+/// here too.
+///
+/// `route` is [`App::image_route`]'s, taken with the grant and read once the waiting is over:
+/// directly, or through the proxy the person has set by then and no other way (D-135).
 ///
 /// # Errors
 /// The blocked or unavailable answer the request gets instead of the bytes.
-pub fn fetch_resource(grant: Grant) -> Result<ResourceStream, Answer> {
-    sift_broker::stream::open(
-        grant,
-        &mut Web,
-        std::time::Instant::now() + sift_broker::stream::LOAD_DEADLINE,
-    )
+pub fn fetch_resource(grant: Grant, route: ImageRoute) -> Result<ResourceStream, Answer> {
+    sift_broker::stream::open(grant, &mut Web(route), sift_broker::stream::LOAD_DEADLINE)
 }
 
 /// The broker's outward edge, over the one transport Sift has — D-59's trait, implemented at
@@ -233,18 +236,14 @@ pub fn fetch_resource(grant: Grant) -> Result<ResourceStream, Answer> {
 /// **What leaves is the address and nothing that identifies the reader**: no cookie, no
 /// referrer, no header naming Sift or its version. The user agent is the generic token some
 /// image hosts refuse to answer without, and the same for every installation.
-#[derive(Debug, Clone, Copy)]
-struct Web;
+#[derive(Debug)]
+struct Web(ImageRoute);
 
 impl sift_broker::stream::Fetch for Web {
     type Source = Remote;
 
     fn open(&mut self, url: &str) -> Result<Remote, Unavailable> {
-        let (host, target) = fetched_target(url).ok_or(Unavailable::NotFetchable)?;
-        let mut https = sift_http::Https::to(&host).map_err(|_| Unavailable::NotFetchable)?;
-        let streamed = https
-            .get_streaming(&target, &remote_headers())
-            .map_err(|_| Unavailable::NotFetchable)?;
+        let streamed = self.0.ask(url)?;
         // Only the resource itself. A redirect names an address no check above has seen, and
         // following it would be a fetch the broker never decided.
         if streamed.head().status != 200 {

@@ -27,6 +27,7 @@ The complete set of permitted outbound connections is:
 | ~~The bundled-list update source~~ | **removed by [D-111](../rendering/content-blocking.md)** — the [sender-infrastructure list](../rendering/sender-origin.md) and the bundled email filter list update with the binary | nothing |
 | Autoconfiguration discovery | **only** during interactive account setup — see below | **the domain of an address the user is adding**, to a host that is not yet their provider |
 | Remote content hosts | **only** for resources the user has explicitly allowed, and only through the [resource broker](../architecture/resource-broker.md) | that the message was opened, to the host the user allowed |
+| The image proxy | **only** where the user set one, and only to carry the row above — see below | which image hosts are asked and how much comes back, to the proxy the user chose; the image hosts then see the proxy's address and not the user's |
 | ~~The crash-report endpoint~~ | **removed by [D-114](#d-114--a-crash-report-is-a-file-the-user-sends-themselves)** — a report is a local file the user reads and sends by their own means; Sift makes no connection for it | nothing |
 
 Anything else is a defect. In particular there is **no analytics endpoint**, and there is no path by which
@@ -77,6 +78,14 @@ requested, because a parameter whose only purpose is telling a sender which mess
 is no less a disclosure in an image request than in a link. Allowing a sender also does not allow an
 open report: [FR-29's heuristics](../rendering/content-blocking.md) still refuse a one-pixel or hidden
 image from an allowed sender.
+
+**The image proxy's address is the only one a remote-content fetch may connect to on the user's own machine
+or network.** Every other one must be public, so that a sender cannot aim the user's machine at their
+printer. The exemption is safe because [no message can name the proxy](../architecture/resource-broker.md):
+its address is typed by the user into the settings (D-135). A provider's address the user typed is exempt
+for the same reason ([D-123](../mail/providers/jmap.md)), and neither exemption extends to the other's
+traffic: mail never goes through the image proxy. Where a proxy is set and cannot be used, the images are
+not loaded, and nothing is sent directly.
 
 Remote content is blocked by default because every remote image in a message is a tracking beacon until
 proven otherwise — see [content blocking](../rendering/content-blocking.md). Prefetching an allowed image

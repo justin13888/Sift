@@ -63,6 +63,12 @@ pub enum Item {
     /// the registry, because neither is a secret, and this is the one thing that is. It is in
     /// `ALL`, so FR-4's erasure destroys it with the rest of the account.
     Password,
+    /// The login for D-135's image proxy, held only under the reserved installation identity:
+    /// the address it was entered for, the user name and the password.
+    ///
+    /// The address is an ordinary setting without this, and is repeated here so that a login
+    /// is never sent to a proxy it was not entered for.
+    ImageProxyLogin,
 }
 
 impl Item {
@@ -75,6 +81,7 @@ impl Item {
         Self::DatabaseKey,
         Self::RetiringDatabaseKey,
         Self::Password,
+        Self::ImageProxyLogin,
     ];
 
     #[must_use]
@@ -87,6 +94,7 @@ impl Item {
             Self::DatabaseKey => "database-key",
             Self::RetiringDatabaseKey => "retiring-database-key",
             Self::Password => "password",
+            Self::ImageProxyLogin => "image-proxy-login",
         }
     }
 }
@@ -388,13 +396,14 @@ mod tests {
                 | Item::SupersededRefresh
                 | Item::DatabaseKey
                 | Item::RetiringDatabaseKey
-                | Item::Password => true,
+                | Item::Password
+                | Item::ImageProxyLogin => true,
             };
             assert!(covered);
         }
         assert_eq!(
             Item::ALL.len(),
-            7,
+            8,
             "a variant was added to the enum without joining the enumeration erasure walks"
         );
         let mut names: Vec<&str> = Item::ALL.iter().map(|i| i.name()).collect();

@@ -102,6 +102,8 @@ pub enum StateId {
     NotAvailable,
     ResourceBlocked,
     ResourceUnavailable,
+    ImagesHeld,
+    ImageNotDeliveredByTheProxy,
     ContentWithheldByShed,
     BlockerDisagreement,
     NoSpecialUseFolderResolved,
@@ -123,6 +125,8 @@ impl StateId {
         Self::NotAvailable,
         Self::ResourceBlocked,
         Self::ResourceUnavailable,
+        Self::ImagesHeld,
+        Self::ImageNotDeliveredByTheProxy,
         Self::ContentWithheldByShed,
         Self::BlockerDisagreement,
         Self::NoSpecialUseFolderResolved,
@@ -145,6 +149,8 @@ impl StateId {
             Self::NotAvailable => "not-available",
             Self::ResourceBlocked => "resource-blocked",
             Self::ResourceUnavailable => "resource-unavailable",
+            Self::ImagesHeld => "images-held",
+            Self::ImageNotDeliveredByTheProxy => "image-not-delivered-by-the-proxy",
             Self::ContentWithheldByShed => "content-withheld-by-a-shed",
             Self::BlockerDisagreement => "blocker-disagreement",
             Self::NoSpecialUseFolderResolved => "no-special-use-folder-resolved",
@@ -169,6 +175,8 @@ impl StateId {
             Self::NotCached | Self::NotAvailable => "FR-12",
             Self::ResourceBlocked => "FR-33",
             Self::ResourceUnavailable => "D-91",
+            Self::ImagesHeld => "D-134",
+            Self::ImageNotDeliveredByTheProxy => "D-135",
             Self::ContentWithheldByShed => "L1 in memory pressure",
             Self::BlockerDisagreement => "D-10",
             Self::NoSpecialUseFolderResolved => "FR-5",
@@ -412,7 +420,7 @@ mod tests {
 #[cfg(test)]
 mod agrees_with_the_specification {
     //! The register and `docs/architecture/state-register.md` are two statements of the
-    //! same seventeen states. D-68 requires a new state arrive in the document "with its
+    //! same states. D-68 requires a new state arrive in the document "with its
     //! parameters, in the same change that raises it"; this is what notices when it did
     //! not.
 

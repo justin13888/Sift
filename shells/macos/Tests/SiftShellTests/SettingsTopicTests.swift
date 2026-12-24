@@ -23,10 +23,12 @@ private let assigned: [(key: String, tab: SettingsTopic)] = [
     ("render.sender-dark-choices", .reading),
     ("blocking.standard-lists", .privacy),
     ("blocking.email-list", .privacy),
+    ("privacy.image-delay", .privacy),
     ("render.sender-allowlist", .privacy),
     ("network.single-fetch-ceiling-bytes", .network),
     ("network.data-cap-bytes", .network),
     ("network.accounting-window-days", .network),
+    ("network.image-proxy", .network),
 ]
 
 final class SettingsTopicMappingTests: XCTestCase {

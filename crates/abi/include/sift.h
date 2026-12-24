@@ -1692,6 +1692,14 @@ typedef struct {
    */
   uint32_t blocked;
   /**
+   * The longest, in seconds, that the images this document may load are held before they are
+   * asked for (D-134), or zero where nothing is held.
+   *
+   * For the reader's native chrome, for the reason `blocked` is. The hold is over by the
+   * time the body view finishes loading, so a shell stops saying so then.
+   */
+  uint32_t images_held_seconds;
+  /**
    * How many navigation targets the body carries.
    */
   uint32_t links;
@@ -2069,7 +2077,7 @@ typedef uint32_t SiftResourceAnswer;
  * An allowed resource on its way to the body view. Opaque to a shell.
  *
  * Owns everything the fetch needs and **nothing of the layer's**: no session, no pointer back
- * to the application. So a stream can be read on any thread, outlives nothing it depends on,
+ * to the application, only a share of which way images are to leave. So a stream can be read on any thread, outlives nothing it depends on,
  * and is untouched by a shutdown that happens while it is being read — the layer's part ended
  * when the broker granted it.
  */
@@ -2214,6 +2222,49 @@ typedef struct {
   const SiftSavedSearch *ptr;
   size_t len;
 } SiftRows_SiftSavedSearch;
+
+/**
+ * One declared in-memory cache, as FR-34's panel shows it.
+ *
+ * The budget beside the live size, because either without the other says nothing: a cache is
+ * within its bound or it is not, and a reader of the panel is who checks.
+ */
+typedef struct {
+  SiftStr name;
+  /**
+   * Bytes held now.
+   */
+  uint64_t live_bytes;
+  /**
+   * The explicit byte budget. Never zero: a cache with none is not declared.
+   */
+  uint64_t budget_bytes;
+  uint64_t entries;
+  uint64_t hits;
+  uint64_t misses;
+  /**
+   * Entries given up before they were finished with — the eviction policy at work.
+   */
+  uint64_t evictions;
+} SiftCache;
+
+/**
+ * A contiguous, borrowed array of fixed-layout records.
+ *
+ * The alternative — an opaque row handle with a per-field accessor — was excluded
+ * arithmetically rather than on taste. FR-6's list row carries about ten fields, and
+ * NFR-6 requires 60 fps with **zero dropped frames over a 10,000-row fling**. That is a
+ * hundred thousand boundary crossings per fling, against one delivery.
+ *
+ * # Safety
+ *
+ * Borrowed for the duration of the delivery. Each record's text fields are [`SiftStr`]
+ * pointing into layer-owned storage with the same lifetime.
+ */
+typedef struct {
+  const SiftCache *ptr;
+  size_t len;
+} SiftRows_SiftCache;
 
 /**
  * Which step refused the launch's open — #231. What the shell words the startup alert from,
@@ -3654,11 +3705,12 @@ SiftStatus sift_resource_open(SiftApp *app,
 /**
  * Fetch and validate a granted resource, and say what it is.
  *
- * **Blocking** — the slot wait, the connection, and D-29's header validation all happen here,
- * bounded by the load's deadline — so a shell calls it off the engine's thread. On success
- * `*out_mime` is the media type **the bytes** establish, never the one the server claimed,
- * and is static. On failure the resource was blocked or did not arrive, and the stream is
- * finished: a shell answers the engine with a failure, and closes it.
+ * **Blocking** — D-134's delay, the slot wait, the connection, and D-29's header validation
+ * all happen here, bounded by the delay's own longest and then the load's deadline — so a
+ * shell calls it off the engine's thread. On success `*out_mime` is the media type **the
+ * bytes** establish, never the one the server claimed, and is static. On failure the resource
+ * was blocked or did not arrive, and the stream is finished: a shell answers the engine with a
+ * failure, and closes it.
  *
  * # Safety
  * `stream` must have come from [`sift_resource_open`] and not been closed, and no other call
@@ -3704,6 +3756,48 @@ SiftStatus sift_resource_close(SiftResourceStream *stream);
  * is a thread; a shell that queues its own work to this width parks none.
  */
 uint32_t sift_resource_concurrency(void);
+
+/**
+ * Save the login for the image proxy now set, or — with both strings empty — remove it.
+ *
+ * **One way.** The layer keeps it in the credential store and nowhere else (NFR-23), for the
+ * address the setting holds now and no other, and no call hands it back.
+ *
+ * **Returns at once**, and the answer arrives through `callback` on the shell's main loop, its
+ * account always zero. `Failed` means no proxy is set, the login is one no proxy can be sent
+ * — each part is 1 to 255 bytes with no control character, and a user name has no colon — or
+ * the credential store refused.
+ *
+ * # Safety
+ * `app` and `ticket` must be valid; `user` and `password` must point to their lengths in UTF-8;
+ * `context` must stay valid until the callback for this ticket has returned.
+ */
+SiftStatus sift_request_image_proxy_login(SiftApp *app,
+                                          const uint8_t *user,
+                                          size_t user_len,
+                                          const uint8_t *password,
+                                          size_t password_len,
+                                          SiftAnswerCallback callback,
+                                          void *context,
+                                          uint64_t *ticket);
+
+/**
+ * D-135's disclosure: the images an open document was allowed and its proxy did not deliver.
+ *
+ * Beside [`sift_document_withheld`], which is decided when the document opens; these are known
+ * only once the fetches have been answered, so a shell asks when the body view has loaded the
+ * document and adds them to the count it shows. Empty where no proxy is set or it delivered.
+ * An image whose own host failed is not here: that is not Sift's to explain.
+ *
+ * The rows are valid until [`sift_close_document`], a later call's included.
+ *
+ * # Safety
+ * `app` and `out` must be valid; `token` must point to `token_len` bytes of UTF-8.
+ */
+SiftStatus sift_document_undelivered(SiftApp *app,
+                                     const uint8_t *token,
+                                     size_t token_len,
+                                     SiftRows_SiftWithheld *out);
 
 /**
  * How many actions the register holds.
@@ -3875,6 +3969,18 @@ SiftStatus sift_remove_saved_search(SiftApp *app, int64_t id);
  * `app` must be valid.
  */
 SiftStatus sift_move_saved_search(SiftApp *app, int64_t id, uint32_t to);
+
+/**
+ * FR-34's *every cache's statistics*: each cache the layer holds in memory, with the budget it
+ * declared.
+ *
+ * Fast: nothing is read from disk that is not already counted. The rows are the layer's and
+ * are replaced by the next call.
+ *
+ * # Safety
+ * `app` and `out` must be valid.
+ */
+SiftStatus sift_caches(SiftApp *app, SiftRows_SiftCache *out);
 
 /**
  * Why the launch's open was refused — #231.

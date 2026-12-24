@@ -285,9 +285,11 @@ control carries that label for a screen reader.
 | Envelope and index budget | L-20 | General | [NFR-52](../storage/cache-and-blobs.md) |
 | Single-fetch ceiling before confirmation | L-13 | Network | [NFR-39](../runtime/network-conditions.md) |
 | Filter-list subscriptions and custom rules | the standard public blocking and privacy lists, plus the bundled email list, all enabled | Privacy | [FR-27](../rendering/content-blocking.md) |
+| Random delay before a message's images are asked for | **off** | Privacy | [D-134](resource-broker.md) |
 | Dark transform | **off** | Reading | [FR-31](../rendering/dark-mode.md), which makes it opt-in by name |
 | Mark-read dwell | L-21, and it may be set to off | Reading | [D-52](../mail/mutations.md) |
 | Data cap, and the accounting window | no cap; a 30-day rolling window | Network | [FR-36](../runtime/network-conditions.md) |
+| Proxy for images, with its login beside it | **none** | Network | [D-135](resource-broker.md); the login is a [credential item](../security/credentials.md) and not a setting, so it can be entered or removed here and never shown |
 | Per-network overrides | none; detection decides | Network | [FR-35](../runtime/network-conditions.md) |
 | Quiet mode, and notification defaults for new accounts | quiet off; notify on new mail in the inbox only | General | [FR-23](ui-shell.md) |
 | Debug view and runtime panel | **off** | General | [FR-33, FR-34](../runtime/observability.md), preference-gated by their own decision |

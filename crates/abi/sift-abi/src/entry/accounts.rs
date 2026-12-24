@@ -603,6 +603,15 @@ pub(super) fn accounts_now(layer: &Layer) {
                     .map(|()| 0)
                     .map_err(|_| ())
             }
+            crate::layer::AccountRequest::SetImageProxyLogin { user, password } => {
+                sift_app::App::set_image_proxy_login_held(
+                    &mut crate::layer::Held::new(layer),
+                    &user,
+                    &password,
+                )
+                .map(|()| 0)
+                .map_err(|_| ())
+            }
         }));
         let (status, account) = match answered {
             Ok(Ok(account)) => (SiftStatus::Ok, account),
