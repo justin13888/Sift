@@ -258,7 +258,9 @@ impl Https {
             .iter()
             .find_map(|address| self.dialler.dial(address).ok())
             .ok_or(Fault::Unreachable)?;
-        let mut socket = self.counted(tcp)?;
+        // A proxy that hangs up straight after accepting can do it before the timeouts are set,
+        // and a socket whose peer is gone may refuse them. That is the proxy, not the target.
+        let mut socket = self.counted(tcp).map_err(|_| Fault::Unreachable)?;
         let until = Instant::now() + IO_TIMEOUT;
         match proxy.protocol {
             Protocol::Socks5 => socks5(&mut socket, &self.host, self.port, login, until)?,

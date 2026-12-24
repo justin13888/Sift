@@ -310,6 +310,29 @@ fn a_proxy_that_is_down_is_a_failure_and_nothing_else_is_tried() {
     }
 }
 
+/// Hands out connections whose far end is already gone.
+struct HungUp;
+
+impl Dial for HungUp {
+    fn dial(&self, _: &SocketAddr) -> std::io::Result<TcpStream> {
+        let (near, far) = UnixStream::pair()?;
+        drop(far);
+        Ok(TcpStream::from(OwnedFd::from(near)))
+    }
+}
+
+#[test]
+fn a_proxy_gone_before_its_first_byte_is_blamed_on_the_proxy() {
+    // Some platforms refuse to set a timeout on a socket whose peer has closed, so this fails
+    // before a word is said rather than while waiting for the first answer.
+    for address in ["socks5://127.0.0.1:1080", "http://127.0.0.1:1080"] {
+        let proxy = Proxy::parse(address).unwrap();
+        let mut https = transport(&Net::down()).over(Arc::new(HungUp), Net::down());
+        let got = https.get_streaming_through(&proxy, None, "/", &[]);
+        assert_eq!(got.err(), Some(Failure::Proxy(Fault::Unreachable)));
+    }
+}
+
 #[test]
 fn what_the_proxy_answers_says_whose_failure_it_was() {
     let connect = |status: &'static str| {
