@@ -322,6 +322,15 @@ pub(crate) struct Layer {
     /// shell has already freed. Holding it is bounded, because both calls it guards return
     /// immediately by contract — they post, they do not run.
     pub(crate) live: Mutex<bool>,
+    /// What a test watches to learn that this layer has been dropped, not only that nothing
+    /// holds it (#370).
+    ///
+    /// **Declared last, and that is the point.** An `Arc`'s count reaches zero before its value
+    /// is dropped, and a struct's fields are dropped in declaration order, so this one going
+    /// means every field above it — the session, and the scratch directory its `App` owns — is
+    /// already gone.
+    #[cfg(test)]
+    pub(crate) dropped_last: std::sync::Arc<()>,
 }
 
 /// The session, taken for one held step at a time — D-122.

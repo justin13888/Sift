@@ -275,14 +275,25 @@ fn a_sync_and_a_wheel_fire_return_without_waiting_for_the_work() {
     assert_eq!(unsafe { sift_shutdown(app) }, SiftStatus::Ok);
 }
 
-/// A weak handle on the layer behind `app`, to watch who holds it without keeping it.
-pub(super) fn watch(app: *mut SiftApp) -> std::sync::Weak<Layer> {
+/// Weak handles on a layer, to watch who holds it, and when it is gone, without keeping it.
+pub(super) struct Watched {
+    /// Its count is who holds the layer.
+    layer: std::sync::Weak<Layer>,
+    /// Its count is whether the layer has been dropped: `Layer::dropped_last`.
+    dropped_last: std::sync::Weak<()>,
+}
+
+/// Watch the layer behind `app`.
+pub(super) fn watch(app: *mut SiftApp) -> Watched {
     // SAFETY: `app` came from `sift_initialize` and is live; the reference taken here is
     // handed straight back, so the count is unchanged.
     let strong = unsafe { std::sync::Arc::from_raw(app.cast::<Layer>().cast_const()) };
-    let weak = std::sync::Arc::downgrade(&strong);
+    let watched = Watched {
+        layer: std::sync::Arc::downgrade(&strong),
+        dropped_last: std::sync::Arc::downgrade(&strong.dropped_last),
+    };
     let _ = std::sync::Arc::into_raw(strong);
-    weak
+    watched
 }
 
 /// Wait until a job on the worker holds its own reference to the layer.
@@ -291,9 +302,9 @@ pub(super) fn watch(app: *mut SiftApp) -> std::sync::Weak<Layer> {
 /// upgrades its weak handle, so a shutdown in that gap would free the layer while the test
 /// still holds a lock inside it. Two strong references — the shell's and the job's — is the
 /// moment the layer is guaranteed to outlive a quit.
-pub(super) fn job_holds(weak: &std::sync::Weak<Layer>) {
+pub(super) fn job_holds(watched: &Watched) {
     let started = std::time::Instant::now();
-    while weak.strong_count() < 2 {
+    while watched.layer.strong_count() < 2 {
         assert!(
             started.elapsed() < std::time::Duration::from_secs(10),
             "the job never started"
@@ -302,10 +313,15 @@ pub(super) fn job_holds(weak: &std::sync::Weak<Layer>) {
     }
 }
 
-/// Wait until the layer is gone, which after a quit means the job holding it returned.
-pub(super) fn freed(weak: &std::sync::Weak<Layer>) {
+/// Wait until the layer has been dropped, which after a quit means the job holding it returned
+/// and took the layer down with it.
+///
+/// **Not the layer's own count.** That reaches zero before the drop begins, so a test that
+/// waited for it could return, and the process exit, while the worker's thread was still
+/// removing the scratch directory — which then stayed behind (#370).
+pub(super) fn freed(watched: &Watched) {
     let started = std::time::Instant::now();
-    while weak.strong_count() > 0 {
+    while watched.dropped_last.strong_count() > 0 {
         assert!(
             started.elapsed() < std::time::Duration::from_secs(10),
             "the layer outlived the job that was holding it, so a quit leaks it"
@@ -409,6 +425,8 @@ fn a_fire_that_outlives_the_quit_arms_no_timer() {
     sift_run_scheduled(fired);
     job_holds(&weak);
     let posts = asked.posts.load(std::sync::atomic::Ordering::SeqCst);
+    let root = held.app().root.clone().expect("a scratch root");
+    assert!(root.exists(), "the scratch root was never made");
 
     let handle = app as usize;
     assert!(
@@ -422,6 +440,10 @@ fn a_fire_that_outlives_the_quit_arms_no_timer() {
     // The provider answers after the quit, and the fire runs to its end — re-arm included.
     drop(held);
     freed(&weak);
+    assert!(
+        !root.exists(),
+        "the wait for the layer ended before the layer had removed its scratch directory"
+    );
     assert_eq!(
         asked.timers.lock().expect("timers").len(),
         1,
