@@ -163,13 +163,18 @@ pub fn parse_invitation(body: &[u8]) -> Result<Option<Invitation>, Refusal> {
 
 /// One of the provider's times: a clock reading and the zone it is in.
 fn moment(value: Option<&serde_json::Value>, all_day: bool) -> Option<Moment> {
-    const DAY: i64 = 86_400_000;
+    const HOUR: i64 = 3_600_000;
+    const DAY: i64 = 24 * HOUR;
     let value = value?;
     let millis = i64::try_from(iso_millis(&string(value, "dateTime")?)?).ok()?;
     if all_day {
-        // A whole day is stated as a midnight. Taken as the nearest one, so that a midnight
-        // the provider moved into UTC still names the day it was the midnight of.
-        return Some(Moment::Day((millis + DAY / 2).div_euclid(DAY) * DAY));
+        // A whole day is stated as a midnight, which the provider may have moved into UTC. One
+        // from ten hours behind UTC reads 10:00 on its own day, and one from just under
+        // fourteen ahead reads just after 10:00 on the day before, so that hour is the cut.
+        // Eleven behind reads exactly as thirteen ahead does, and fourteen ahead as ten behind:
+        // no cut names both, and this one is right for New Zealand's summer and for Hawaii, and
+        // a day late for Samoa's American side or a day early for Kiribati's easternmost islands.
+        return Some(Moment::Day((millis + 14 * HOUR - 1).div_euclid(DAY) * DAY));
     }
     match string(value, "timeZone") {
         // UTC is what was asked for, and what an answer that names no zone was asked in.

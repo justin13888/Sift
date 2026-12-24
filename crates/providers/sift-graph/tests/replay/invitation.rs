@@ -113,6 +113,10 @@ fn a_whole_day_is_its_days_and_a_zone_given_anyway_is_kept() {
     let both = (first, Some(Moment::Day(MARCH_10 + 24 * HOUR)));
     assert_eq!(day("2026-03-10T05:00:00", "2026-03-12T04:00:00"), both);
     assert_eq!(day("2026-03-09T23:00:00", "2026-03-11T23:00:00"), both);
+    // The furthest offsets one cut can tell apart: Hawaii's, New Zealand's and Chatham's summer.
+    assert_eq!(day("2026-03-10T10:00:00", "2026-03-12T10:00:00"), both);
+    assert_eq!(day("2026-03-09T11:00:00", "2026-03-11T11:00:00"), both);
+    assert_eq!(day("2026-03-09T10:15:00", "2026-03-11T10:15:00"), both);
 
     let start = read(|m| {
         m["startDateTime"] = at("2026-03-10T09:00:00", "Pacific Standard Time");

@@ -113,8 +113,12 @@ is never asked for.
 
 **The service's own answer decides the kind.** It states an update as such, so the organizer's revision
 count is not consulted here. An attendee's acceptance or refusal is a meeting message too, and is not an
-invitation. Times are asked for in UTC. A whole day is stated as a midnight, and is read as the nearest one,
-so that a midnight moved into UTC still names its day.
+invitation. Times are asked for in UTC. A whole day is stated as a midnight, and one the service has moved
+into UTC is read back as the day it began, for every zone from ten hours behind UTC to just under fourteen
+ahead. **Past that the instant is ambiguous**: a midnight eleven hours behind UTC is the same instant as one
+thirteen ahead, and one fourteen ahead the same as one ten behind. The more populous of each pair is read
+correctly, so a whole day sent from American Samoa or Niue shows one day late, and one from Kiribati's Line
+Islands one day early.
 
 **What it costs.** Neither the body nor the attachment listing says whether a message is a meeting message,
 so the fields are asked for with **every** body fetched, as one more request beside it. A refusal that will
