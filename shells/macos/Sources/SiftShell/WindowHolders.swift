@@ -64,12 +64,14 @@ enum WindowHolders {
         window.isRestorable = false
     }
 
-    /// One line counting the windows Sift makes among `windows`, open and closed: what
+    /// One line counting Sift's windows among `windows`, open and closed, panels excluded: what
     /// `mise run measure-footprint -- --cycles N` reads.
     ///
-    /// Exactly `NSWindow`, because every window Sift makes is one and what AppKit makes for
-    /// itself (the menu-bar item's, a panel) is a subclass. A minimized window is not visible
-    /// and is not closed either.
+    /// Exactly `NSWindow`, which leaves out every subclass: what AppKit makes for itself (the
+    /// menu-bar item's), and Sift's own two panels, the command palette and the search
+    /// suggestions. Sift keeps those hidden to show again, so counting one would report as
+    /// closed and not freed a panel that is meant to stay. A minimized window is not visible and
+    /// is not closed either.
     static func report(of windows: [NSWindow]) -> String {
         let made = windows.filter { type(of: $0) == NSWindow.self }
         let open = made.filter { $0.isVisible || $0.isMiniaturized }.count

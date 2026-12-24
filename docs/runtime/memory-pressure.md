@@ -139,9 +139,11 @@ work and costs an idle Sift no wakeup. A window that accumulates is a leak, not 
 
 Measured on one Mac (arm64, macOS 26.6.1): without that, each of six closes left one closed window in
 the toolkit's list and reopening freed it, so there was never a second. With it, twenty closes with a
-reopen after each left none, and neither did three launches taken to L3. The footprint protocol's
-instrument repeats the count. Automatic tab groups and window restoration were not the holder: with both
-left on, ten closes left none either. They stay off because Sift has no use for them, not to free a window.
+reopen after each left none, and neither did three launches taken to L3. Every one of those closes was
+asked for by signal, through the path the close button takes; a click on the button itself was not
+measured. The footprint protocol's instrument repeats the count. Automatic tab groups and window
+restoration were not the holder: with both left on, ten closes left none either. They stay off because
+Sift has no use for them, not to free a window.
 
 If the operating system needs more than L3 can give, it will terminate the process, and Sift MUST be
 correct across that — the store and the mutation queue are crash-consistent under NFR-16 in

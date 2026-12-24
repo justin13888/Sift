@@ -477,8 +477,8 @@ final class ApplicationShell: NSObject, NSApplicationDelegate, NSMenuDelegate {
             (SIGTERM, { NSApp.terminate(nil) }),
         ]
         for (number, action) in actions {
-            // The default disposition of each is to terminate, and a dispatch source observes
-            // a signal without replacing that disposition — so it is ignored first.
+            // By default SIGUSR1, SIGUSR2 and SIGTERM terminate, and a dispatch source observes
+            // a signal without replacing its disposition — so each is ignored first.
             signal(number, SIG_IGN)
             let source = DispatchSource.makeSignalSource(signal: number, queue: .main)
             source.setEventHandler(handler: action)

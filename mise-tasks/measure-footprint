@@ -97,18 +97,19 @@ while [[ $# -gt 0 ]]; do
         --settle) settle="$2"; shift ;;
         --idle) idle="$2"; shift ;;
         --samples) samples="$2"; shift ;;
-        --cycles) cycles="$2"; shift ;;
+        --cycles)
+            # A 0 would run the footprint instead of the count, and 08 is not a number to bash.
+            [[ "${2:-}" =~ ^[1-9][0-9]*$ ]] || {
+                echo "measure-footprint: --cycles must be a whole number from 1, got '${2:-}'." >&2
+                exit 1
+            }
+            cycles="$2"; shift ;;
         --out) out="$2"; shift ;;
         --no-build) build=false ;;
         *) echo "measure-footprint: unknown argument '$1'" >&2; exit 1 ;;
     esac
     shift
 done
-
-[[ "$cycles" =~ ^[0-9]+$ ]] || {
-    echo "measure-footprint: --cycles must be a number, got '$cycles'." >&2
-    exit 1
-}
 
 arch="$(uname -m)"
 translated="$(sysctl -n sysctl.proc_translated 2>/dev/null || echo 0)"
