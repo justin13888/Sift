@@ -35,7 +35,13 @@ rust = { version = "stable", profile = "default", targets = "aarch64-apple-darwi
 # .git/hooks after `mise install` — or run `mise run setup`.
 #
 # The version here and the one hk.pkl `amends` must match.
-hk = "1.57.0"
+#
+# `os` names the development platforms hk ships a build for. It has none for macOS on Intel,
+# where an unrestricted entry fails the whole `mise install`, and with it the native Intel CI
+# legs. An Intel Mac therefore has no git hooks. CI still runs the code gates they run, but
+# neither CI nor `mise run check` lints commit messages: run `mise run commit-check` there by
+# hand before pushing.
+hk = { version = "1.57.0", os = ["linux", "macos/arm64"] }
 
 # Conventional-commit linting, via the `commit-msg-check` and `commit-check` tasks. Built
 # from source — convco ships no arch-tagged prebuilt to pin against — but it pins git2 with
