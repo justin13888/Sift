@@ -146,7 +146,7 @@ pub fn fitted_slope(points: &[(Duration, f64)], warmup: Duration) -> Option<f64>
         numerator += dx * (y - mean_y);
         denominator += dx * dx;
     }
-    (denominator != 0.0).then(|| numerator / denominator)
+    (denominator != 0.0).then_some(numerator / denominator)
 }
 
 /// One row of the series the soak harness writes, one per sampling interval.
