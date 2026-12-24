@@ -185,12 +185,22 @@ fn removal_of(line: &str) -> Option<Removal> {
 ///
 /// D-111 puts every list in the binary, so these are fixed for the life of the process: a
 /// few dozen short strings, held for as long as a link may be shown or an image fetched.
-/// When EasyPrivacy is vendored (#120), its rules join here from the same text the engine
-/// reads, so the two never drift.
+/// Read from the lists this build's engine parses — EasyList and EasyPrivacy among them where
+/// the build carries those — so the two never drift. The published EasyList and EasyPrivacy
+/// carry no removal rule today, and a list with none is not walked line by line.
 #[must_use]
 pub fn bundled_removals() -> &'static [Removal] {
     static BUNDLED: std::sync::OnceLock<Vec<Removal>> = std::sync::OnceLock::new();
-    BUNDLED.get_or_init(|| removals_from(crate::engine::BUNDLED_EMAIL_LIST))
+    BUNDLED.get_or_init(|| removals_in(crate::engine::bundled_lists()))
+}
+
+/// Every removal rule `lists` carry, in their order.
+fn removals_in(lists: &[&str]) -> Vec<Removal> {
+    lists
+        .iter()
+        .filter(|list| list.contains("removeparam="))
+        .flat_map(|list| removals_from(list))
+        .collect()
 }
 
 /// Remove tracking parameters from an `http`/`https` address.
@@ -344,6 +354,17 @@ mod tests {
             bundled_removals(),
         );
         assert_eq!(s, "https://shop.test/item?id=7");
+    }
+
+    #[test]
+    fn every_bundled_lists_removal_rules_join() {
+        // FR-30: a list vendored beside the email list contributes its rules, not only the
+        // email list — and one with none contributes nothing.
+        let joined = removals_in(&["$removeparam=a", "||tracker.test^", "$removeparam=/^b_/"]);
+        assert_eq!(
+            joined,
+            vec![Removal::Name("a".into()), Removal::Prefix("b_".into())]
+        );
     }
 
     #[test]

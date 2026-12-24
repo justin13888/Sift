@@ -34,8 +34,8 @@
 //! when a *new* window opens, which is the difference D-93's hysteresis makes.
 
 use adblock::Engine;
-use adblock::content_blocking::CbRule;
-use adblock::lists::{FilterSet, ParseOptions};
+use adblock::content_blocking::{CbRule, CbType, ignore_previous_fp_documents};
+use adblock::lists::{FilterSet, ParseOptions, ParsedLine, RuleTypes, parse_filter};
 use adblock::request::Request;
 
 /// What a layer said about one resource.
@@ -89,8 +89,14 @@ pub struct Blocker {
     /// nothing else.
     backstop: Engine,
     /// The artefact installed with the body view's configuration — the same bytes the web
-    /// engine enforces.
-    compiled: Vec<CbRule>,
+    /// engine enforces: the rules as the content-rule JSON both target engines compile.
+    ///
+    /// Held serialized rather than as parsed rules because that is NFR-42's largest line.
+    /// With EasyList and EasyPrivacy loaded the parsed form is several times the size of its
+    /// JSON and alone overruns the 40 MB, and the web engine consumes the JSON anyway.
+    compiled: String,
+    /// How many rules `compiled` holds.
+    compiled_count: usize,
     /// How many rules were dropped by the conversion. A non-zero count is not a fault; it
     /// is the size of the gap between the two layers, and FR-34 shows it.
     unconverted: usize,
@@ -99,7 +105,7 @@ pub struct Blocker {
 impl core::fmt::Debug for Blocker {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.debug_struct("Blocker")
-            .field("compiled_rules", &self.compiled.len())
+            .field("compiled_rules", &self.compiled_count)
             .field("unconverted", &self.unconverted)
             .finish_non_exhaustive()
     }
@@ -115,19 +121,50 @@ impl core::fmt::Debug for Blocker {
 /// updating can block rendering, and a list compiled in can be stale but never absent.
 pub const BUNDLED_EMAIL_LIST: &str = include_str!("../lists/email.txt");
 
+/// FR-27's standard blocking list, EasyList, vendored at the upstream revision its header
+/// records and taken under GPL-3.0 (D-112). `lists/EASYLIST-NOTICE` is its notice, says
+/// which revision this is and how it is refreshed, and `lists/COPYING.GPL-3.0` is the licence.
+///
+/// **Only the Cask and Flatpak builds carry it**, through the `public-lists` feature: D-112
+/// keeps it out of a channel whose terms GPL-3.0 forbids, and the compiled rule form ships
+/// only where its list does. The test build reads it too, so the vendored text is exercised
+/// by `cargo test` whatever the shipped feature set is — the tests never enter a binary.
+#[cfg(any(test, feature = "public-lists"))]
+pub const BUNDLED_EASYLIST: &str = include_str!("../lists/easylist.txt");
+
+/// FR-27's standard privacy list, EasyPrivacy, under the same terms and gate as
+/// [`BUNDLED_EASYLIST`].
+#[cfg(any(test, feature = "public-lists"))]
+pub const BUNDLED_EASYPRIVACY: &str = include_str!("../lists/easyprivacy.txt");
+
+/// Every list this build carries, in the order they are parsed.
+///
+/// The email list is in every build. EasyList and EasyPrivacy join it only where the
+/// `public-lists` feature is on — the Cask and Flatpak builds D-112 allows.
+#[must_use]
+pub const fn bundled_lists() -> &'static [&'static str] {
+    #[cfg(feature = "public-lists")]
+    {
+        &[BUNDLED_EMAIL_LIST, BUNDLED_EASYLIST, BUNDLED_EASYPRIVACY]
+    }
+    #[cfg(not(feature = "public-lists"))]
+    {
+        &[BUNDLED_EMAIL_LIST]
+    }
+}
+
 impl Blocker {
     /// The authority this build ships: every bundled list, parsed into both layers.
     ///
-    /// Today that is the email list alone. EasyList and EasyPrivacy are D-112's to carry in
-    /// the Cask and Flatpak builds and are not vendored yet; when they are, they join here, so
-    /// the one caller that loads the engine does not change.
+    /// The email list everywhere, and EasyList and EasyPrivacy in the builds D-112 lets carry
+    /// them ([`bundled_lists`]). One call either way, so the one caller that loads the engine
+    /// does not know which build it is in.
     ///
     /// This is the 40 MB NFR-42 budgets, and it is **not** built on demand: the application
     /// builds it only when the governor says the engine may return and a window is open.
     #[must_use]
     pub fn bundled() -> Self {
-        let rules: Vec<String> = BUNDLED_EMAIL_LIST.lines().map(str::to_owned).collect();
-        Self::from_rules(&rules)
+        Self::from_lists(bundled_lists())
     }
 
     /// Build both layers from one rule source.
@@ -136,47 +173,59 @@ impl Blocker {
     /// consumable directly rather than through a translation nobody maintains.
     #[must_use]
     pub fn from_rules(rules: &[String]) -> Self {
+        Self::from_text(rules.join("\n"))
+    }
+
+    /// Build both layers from whole lists, concatenated into one rule source.
+    #[must_use]
+    pub fn from_lists(lists: &[&str]) -> Self {
+        Self::from_text(lists.join("\n"))
+    }
+
+    fn from_text(text: String) -> Self {
         // A `$removeparam` rule decides nothing about whether a resource loads: it rewrites
         // an address, which [`crate::link`] does from the same list text. Left in, it would
         // count as a network rule the backstop lacks and show FR-34 a gap that is not one.
-        let rules: Vec<&String> = rules
-            .iter()
-            .filter(|r| !r.contains("$removeparam=") && !r.contains(",removeparam="))
-            .collect();
-        let text = rules
-            .iter()
-            .map(|r| r.as_str())
-            .collect::<Vec<_>>()
-            .join("\n");
+        let text = if text.contains("removeparam=") {
+            text.lines()
+                .filter(|r| !r.contains("$removeparam=") && !r.contains(",removeparam="))
+                .collect::<Vec<_>>()
+                .join("\n")
+        } else {
+            text
+        };
+        let total_network_rules = network_rules(text.lines());
 
-        // Two sets from **one source**. The conversion consumes its set, so both are built
-        // from the same text rather than one being derived from the other.
-        let mut authority_set = FilterSet::new(true);
-        authority_set.add_filter_list(text.clone(), ParseOptions::default());
+        // Both layers from **one source**: the conversion and the authority read the same
+        // text rather than one being derived from the other. The conversion goes first, so
+        // what it parses is gone before either engine is built.
+        let (compiled, compiled_count, converted) = compile(&text);
 
-        let mut conversion_set = FilterSet::new(true);
-        conversion_set.add_filter_list(text, ParseOptions::default());
+        // The conversion reports every rule it used, cosmetic ones included, so only the
+        // network rules among them are set against the network rules of the source.
+        let converted_network_rules = network_rules(converted.iter().map(String::as_str));
 
-        let (compiled, converted) = conversion_set.into_content_blocking().unwrap_or_default();
+        let mut authority_set = FilterSet::new(false);
+        authority_set.add_filter_list(text, ParseOptions::default());
 
         // The backstop knows only what survived conversion. A rule the authority enforces
-        // and this one has never heard of is exactly the disagreement worth surfacing.
-        let mut backstop_set = FilterSet::new(true);
-        backstop_set.add_filter_list(converted.join("\n"), ParseOptions::default());
-
-        let total_network_rules = rules
-            .iter()
-            .filter(|r| {
-                let r = r.trim();
-                !r.is_empty() && !r.starts_with('!') && !r.contains("##")
-            })
-            .count();
+        // and this one has never heard of is exactly the disagreement worth surfacing. It
+        // only ever answers a network request, so it keeps only network rules.
+        let mut backstop_set = FilterSet::new(false);
+        backstop_set.add_filter_list(
+            converted.join("\n"),
+            ParseOptions {
+                rule_types: RuleTypes::NetworkOnly,
+                ..ParseOptions::default()
+            },
+        );
 
         Self {
             engine: Engine::new_with_filter_set(authority_set),
             backstop: Engine::new_with_filter_set(backstop_set),
             compiled,
-            unconverted: total_network_rules.saturating_sub(converted.len()),
+            compiled_count,
+            unconverted: total_network_rules.saturating_sub(converted_network_rules),
         }
     }
 
@@ -211,10 +260,20 @@ impl Blocker {
         }
     }
 
-    /// The rules installed with the body view's configuration.
+    /// The rules installed with the body view's configuration, as the content-rule JSON the
+    /// web engine compiles: one array, in the order the engine applies them.
     #[must_use]
-    pub fn compiled_rules(&self) -> &[CbRule] {
+    pub fn compiled_rules(&self) -> &str {
         &self.compiled
+    }
+
+    /// How many rules [`compiled_rules`](Self::compiled_rules) holds.
+    ///
+    /// Worth watching against the web engine's own cap on one rule list, which the three
+    /// standard lists approach.
+    #[must_use]
+    pub const fn compiled_rule_count(&self) -> usize {
+        self.compiled_count
     }
 
     /// How many network rules had no content-blocking equivalent.
@@ -225,6 +284,109 @@ impl Blocker {
     pub const fn unconverted_rules(&self) -> usize {
         self.unconverted
     }
+}
+
+/// How many lines of a list the conversion parses at a time.
+///
+/// The parsed content rules are the largest thing construction touches, several times what is
+/// kept, so holding a slice of them rather than all of them is what bounds the transient peak.
+const CONVERSION_BATCH_LINES: usize = 16 * 1024;
+
+/// Convert a list into the web engine's content-rule JSON, with how many rules it holds and
+/// the original text of every rule the conversion used.
+///
+/// **In batches**, each serialized and dropped before the next is parsed. A rule's conversion
+/// does not depend on any other rule but for two things, and both are kept: every
+/// *ignore previous rules* entry follows every entry it may cancel, across the whole list and
+/// not only its batch; and the exception for first-party documents is last, once. A
+/// `$badfilter` rule, which disables another wherever it is, converts the list in one batch.
+///
+/// A batch whose conversion or serialization fails yields no rules and no used rules, so the
+/// backstop never knows a rule the compiled artefact does not hold.
+fn compile(text: &str) -> (String, usize, Vec<String>) {
+    let lines: Vec<&str> = text.lines().collect();
+    let batch = if text.contains("badfilter") {
+        lines.len().max(1)
+    } else {
+        CONVERSION_BATCH_LINES
+    };
+    compile_in_batches(&lines, batch)
+}
+
+fn compile_in_batches(lines: &[&str], batch: usize) -> (String, usize, Vec<String>) {
+    let documents = ignore_previous_fp_documents();
+    let (mut acting, mut ignoring) = (Vec::new(), Vec::new());
+    let (mut count, mut converted) = (0, Vec::new());
+    let mut excepts_documents = false;
+    for lines in lines.chunks(batch) {
+        // Only the conversion needs the engine's debug mode, which keeps each rule's original
+        // text: that text is how it reports which rules it used.
+        let mut set = FilterSet::new(true);
+        set.add_filter_list(lines.join("\n"), ParseOptions::default());
+        let Ok((mut rules, used)) = set.into_content_blocking() else {
+            continue;
+        };
+        let excepts = rules.last() == Some(&documents);
+        if excepts {
+            rules.pop();
+        }
+        // The conversion already puts a batch's ignoring rules after its acting ones.
+        let split = rules
+            .iter()
+            .position(|r| r.action.typ == CbType::IgnorePreviousRules)
+            .unwrap_or(rules.len());
+        let (Ok(acts), Ok(ignores)) = (elements(&rules[..split]), elements(&rules[split..])) else {
+            continue;
+        };
+        push_elements(&mut acting, &acts);
+        push_elements(&mut ignoring, &ignores);
+        excepts_documents |= excepts;
+        count += rules.len();
+        converted.extend(used);
+    }
+    if excepts_documents && let Ok(last) = elements(core::slice::from_ref(&documents)) {
+        push_elements(&mut ignoring, &last);
+        count += 1;
+    }
+    push_elements(&mut acting, &ignoring);
+    drop(ignoring);
+    let mut json = String::with_capacity(acting.len() + 2);
+    json.push('[');
+    json.push_str(&String::from_utf8_lossy(&acting));
+    json.push(']');
+    (json, count, converted)
+}
+
+/// Rules as the elements of a JSON array, without its brackets.
+fn elements(rules: &[CbRule]) -> serde_json::Result<Vec<u8>> {
+    let mut json = serde_json::to_vec(rules)?;
+    json.pop();
+    json.remove(0);
+    Ok(json)
+}
+
+/// Append array elements to others, with the comma between them where both hold any.
+fn push_elements(to: &mut Vec<u8>, more: &[u8]) {
+    if !to.is_empty() && !more.is_empty() {
+        to.push(b',');
+    }
+    to.extend_from_slice(more);
+}
+
+/// How many of these lines the engine parses as network rules.
+///
+/// Classified by the engine's own parser rather than by a guess at the syntax: the public
+/// lists carry cosmetic exceptions, scriptlets and header lines a prefix test miscounts, and
+/// the count is the size of the gap FR-34 shows.
+fn network_rules<'a>(lines: impl Iterator<Item = &'a str>) -> usize {
+    lines
+        .filter(|line| {
+            matches!(
+                parse_filter(line, false, ParseOptions::default()),
+                Ok(ParsedLine::Network(_))
+            )
+        })
+        .count()
 }
 
 fn verdict_of(engine: &Engine, request: &Request) -> Verdict {
@@ -272,207 +434,4 @@ impl Authority {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn rules(list: &[&str]) -> Vec<String> {
-        list.iter().map(|s| (*s).to_owned()).collect()
-    }
-
-    fn blocker() -> Blocker {
-        Blocker::from_rules(&rules(&[
-            "||tracker.test^",
-            "||ads.test/banner",
-            "@@||tracker.test/allowed^",
-        ]))
-    }
-
-    #[test]
-    fn a_listed_host_is_blocked() {
-        let d = blocker().decide("https://tracker.test/pixel.gif", "sender.test", "image");
-        assert!(!d.permits_fetch(), "{d:?}");
-    }
-
-    #[test]
-    fn an_unlisted_host_is_allowed() {
-        let d = blocker().decide("https://cdn.sender.test/logo.png", "sender.test", "image");
-        assert!(d.permits_fetch(), "{d:?}");
-    }
-
-    #[test]
-    fn an_exception_rule_overrides_a_block() {
-        let d = blocker().decide("https://tracker.test/allowed/x.png", "sender.test", "image");
-        assert!(d.permits_fetch(), "{d:?}");
-    }
-
-    #[test]
-    fn both_layers_come_from_one_source() {
-        // What makes a disagreement a real signal rather than two parsers differing about
-        // syntax: the backstop is produced by the same library from the same text.
-        let b = blocker();
-        assert!(
-            !b.compiled_rules().is_empty(),
-            "no backstop rules were compiled"
-        );
-    }
-
-    #[test]
-    fn agreement_is_reported_as_agreement() {
-        // The common case, and the one that must not be conflated with a disagreement that
-        // happened to resolve the same way.
-        let d = blocker().decide("https://tracker.test/pixel.gif", "sender.test", "image");
-        assert!(matches!(d, Decision::Agreed(Verdict::Block)), "{d:?}");
-    }
-
-    #[test]
-    fn a_disagreement_is_surfaced_rather_than_resolved() {
-        // "If the two ever disagree, that is a bug, and the debug view MUST surface the
-        // disagreement rather than silently taking either answer."
-        //
-        // Silently taking either answer destroys the value of two layers: an authority that
-        // has started saying the wrong thing looks exactly like one that is working, and the
-        // backstop that would have caught it has been overruled with nobody told.
-        let d = Decision::Disagreed {
-            authority: Verdict::Allow,
-            backstop: Verdict::Block,
-        };
-        assert!(
-            d.permits_fetch(),
-            "the authority's answer is used so the product keeps working"
-        );
-        assert!(
-            !matches!(d, Decision::Agreed(_)),
-            "a disagreement was flattened into an agreement"
-        );
-    }
-
-    #[test]
-    fn an_unparseable_address_is_blocked_rather_than_guessed_about() {
-        let d = blocker().decide("not a url at all", "sender.test", "image");
-        assert!(!d.permits_fetch(), "{d:?}");
-    }
-
-    #[test]
-    fn an_absent_authority_denies() {
-        // Before the list parse completes, or after L1 has shed the 40 MB NFR-42 budgets.
-        // The failure direction is a message with missing images rather than a message that
-        // quietly fetched something.
-        let a = Authority::Absent;
-        let d = a.decide("https://anything.test/x.png", "sender.test", "image");
-        assert_eq!(d, Decision::AbsentAuthority);
-        assert!(!d.permits_fetch());
-        assert!(!a.is_loaded());
-    }
-
-    #[test]
-    fn an_absent_authority_does_not_fall_through_to_the_backstop() {
-        // The backstop is a second opinion, not a replacement authority. Falling through
-        // would mean shedding the engine quietly changed which rules apply, and nothing
-        // would say so.
-        let d =
-            Authority::Absent.decide("https://cdn.sender.test/logo.png", "sender.test", "image");
-        assert_eq!(
-            d,
-            Decision::AbsentAuthority,
-            "an unlisted address was allowed by the backstop while the authority was absent"
-        );
-    }
-
-    #[test]
-    fn a_loaded_authority_decides() {
-        let a = Authority::Loaded(Box::new(blocker()));
-        assert!(a.is_loaded());
-        assert!(
-            a.decide("https://cdn.sender.test/x.png", "sender.test", "image")
-                .permits_fetch()
-        );
-    }
-
-    #[test]
-    fn cosmetic_rules_are_not_network_rules() {
-        // Cosmetic filtering happens in the core over the parsed tree, before the document
-        // is emitted, because a document is edited once. It must not leak into the network
-        // verdict.
-        let b = Blocker::from_rules(&rules(&["sender.test##.advert"]));
-        let d = b.decide("https://cdn.sender.test/logo.png", "sender.test", "image");
-        assert!(
-            d.permits_fetch(),
-            "a cosmetic rule blocked a network request: {d:?}"
-        );
-    }
-
-    #[test]
-    fn the_gap_between_the_two_layers_is_counted_rather_than_hidden() {
-        // Not every uBlock rule has a content-blocking equivalent. A backstop that silently
-        // covers less than the authority is one nobody can reason about, so the size of the
-        // gap is reported — FR-34 shows it, and a non-zero count is information rather than
-        // a fault.
-        let b = Blocker::from_rules(&rules(&["||tracker.test^", "||ads.test/banner"]));
-        let _: usize = b.unconverted_rules();
-        assert!(!b.compiled_rules().is_empty());
-    }
-
-    #[test]
-    fn a_rule_the_backstop_never_received_shows_up_as_a_disagreement() {
-        // The realistic disagreement, and the one this arrangement isolates: the authority
-        // enforces a rule that did not survive conversion. Constructed directly, because
-        // which rules fail to convert is a property of the conversion rather than of Sift.
-        let authority_only = Blocker::from_rules(&rules(&["||tracker.test^"]));
-        let d = authority_only.decide("https://tracker.test/p.gif", "sender.test", "image");
-        // With this rule converting cleanly the layers agree; the shape of the check is what
-        // matters, and the Disagreed arm is exercised below.
-        assert!(matches!(d, Decision::Agreed(Verdict::Block)), "{d:?}");
-
-        let gap = Decision::Disagreed {
-            authority: Verdict::Block,
-            backstop: Verdict::Allow,
-        };
-        assert!(
-            !gap.permits_fetch(),
-            "the authority said block and the fetch went ahead anyway"
-        );
-    }
-
-    #[test]
-    fn the_bundled_list_blocks_an_open_report_and_nothing_a_reader_wants() {
-        // FR-27's email list, as it ships. An open-report pixel stays blocked after a sender
-        // is allowed; the same service's content, and an unlisted host, do not.
-        let b = Blocker::bundled();
-        for tracker in [
-            "https://mailtrack.io/trace/mail/abc.png",
-            "https://us1.list-manage.com/track/open.php?u=1&id=2",
-            "https://u123.ct.sendgrid.net/wf/open?upn=xyz",
-            "https://abc.r.us-east-1.awstrack.me/I0/0100/xyz",
-        ] {
-            let d = b.decide(tracker, "sender.test", "image");
-            assert!(!d.permits_fetch(), "{tracker} was allowed: {d:?}");
-        }
-        for content in [
-            "https://cdn.sender.test/logo.png",
-            "https://mcusercontent.com/abc/images/hero.jpg",
-            "https://us1.list-manage.com/images/banner.png",
-        ] {
-            let d = b.decide(content, "sender.test", "image");
-            assert!(d.permits_fetch(), "{content} was blocked: {d:?}");
-        }
-    }
-
-    #[test]
-    fn every_bundled_rule_reaches_the_backstop() {
-        // A rule the conversion drops is one the backstop never hears of. Zero today, and a
-        // list change that breaks that is one somebody should look at rather than absorb.
-        let b = Blocker::bundled();
-        assert_eq!(b.unconverted_rules(), 0);
-        assert!(!b.compiled_rules().is_empty());
-    }
-
-    #[test]
-    fn an_empty_rule_set_allows_everything_but_is_still_an_authority() {
-        // Distinct from an absent authority: "no rules matched" and "there is no authority"
-        // are different facts, and only the second denies.
-        let b = Blocker::from_rules(&[]);
-        let d = b.decide("https://anything.test/x.png", "sender.test", "image");
-        assert!(d.permits_fetch());
-        assert_ne!(d, Decision::AbsentAuthority);
-    }
-}
+mod tests;

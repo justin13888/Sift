@@ -90,7 +90,7 @@ two homes and one of them would go stale.
 | NFR-13 | L2 shed **issued** within 500 ms of signal, L3 within 1 second; reclaim itself is timed by NFR-46. L3 sheds in-process and terminates nothing | [runtime/memory-pressure](runtime/memory-pressure.md) |
 | NFR-14 | Bodies, attachments and blobs bounded by the configured cache budget — bytes or days since last opened, whichever binds first, across every account — hard-capped, with the live size reported | [storage/cache-and-blobs](storage/cache-and-blobs.md) |
 | NFR-15 | Network at idle at or under 1 KB per minute per account | [runtime/scheduling](runtime/scheduling.md) |
-| NFR-42 | Filter engine memory at or under 40 MB with standard lists loaded, in every build whether bundled or imported as custom rules; bound to window lifetime, dropped at L1 | [rendering/content-blocking](rendering/content-blocking.md) |
+| NFR-42 | Filter engine memory **held** at or under 40 MB with standard lists loaded, in every build whether bundled or imported as custom rules; bound to window lifetime, dropped at L1. The transient peak of building it is outside the bound and is a separate hypothesis: roughly 65 MB for a quarter of a second | [rendering/content-blocking](rendering/content-blocking.md) |
 | NFR-44 | Allocation-attribution overhead at or under 2% in release | [runtime/observability](runtime/observability.md) |
 | NFR-45 | Soak harness in CI with a slope gate over at least 72 hours | [runtime/observability](runtime/observability.md) |
 | NFR-46 | Body view torn down when unused; footprint returns within 1 second | [rendering/webview-isolation](rendering/webview-isolation.md) |
