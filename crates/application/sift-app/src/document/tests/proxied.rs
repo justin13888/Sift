@@ -112,6 +112,7 @@ fn over(root: &Root, net: &Arc<Net>, keys: &Arc<Keys>) -> App {
     app.credentials = Credentials(keys.clone());
     app.open_container(&root.0).expect("container");
     app.set_window_present(true);
+    app.build_filter_engine();
     app.image_network = Network {
         dial: net.clone(),
         resolve: net.clone(),

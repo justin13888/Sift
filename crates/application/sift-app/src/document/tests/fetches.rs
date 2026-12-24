@@ -141,6 +141,7 @@ fn delaying(delay: Duration) -> (App, Hand) {
     let hand = Hand(Arc::new(std::sync::Mutex::new(L31_WHEEL_SLACK * 200_000)));
     let mut app = App::with_clock(Box::new(hand.clone()));
     app.set_window_present(true);
+    app.build_filter_engine();
     app.image_delay_for_test = Some(delay);
     (app, hand)
 }
@@ -239,6 +240,7 @@ fn a_document_torn_down_while_held_sends_nothing_and_leaves_no_timer() {
 fn nothing_is_held_or_armed_with_the_setting_off() {
     let mut app = App::new();
     app.set_window_present(true);
+    app.build_filter_engine();
     let token = allowed(&mut app, &[PICTURE]);
     let grant = app.grant_resource(&address(&token, 0)).expect("allowed");
     assert!(!grant.is_held());
@@ -306,6 +308,7 @@ fn the_dwell_starts_once_shared_and_held_images_are_answered() {
 fn the_reader_is_told_the_longest_hold_only_where_something_is_held() {
     let mut app = App::new();
     app.set_window_present(true);
+    app.build_filter_engine();
     app.add_replayed_account("mail").expect("added");
     app.sync("mail", 5).expect("sync");
     let listed = crate::list_messages(app.account("mail").expect("open")).expect("list");
@@ -334,6 +337,7 @@ fn pressure_and_the_last_window_closing_release_the_shared_images() {
     use sift_governor::Pressure;
     let mut app = App::new();
     app.set_window_present(true);
+    app.build_filter_engine();
     let mut host = Host::default();
     let token = allowed(&mut app, &[PICTURE]);
     assert_eq!(load(&mut app, &token, &mut host), picture());
@@ -350,6 +354,7 @@ fn pressure_and_the_last_window_closing_release_the_shared_images() {
 
     let mut app = App::new();
     app.set_window_present(true);
+    app.build_filter_engine();
     let token = allowed(&mut app, &[PICTURE]);
     load(&mut app, &token, &mut host);
     app.set_window_present(false);
