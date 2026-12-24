@@ -23,16 +23,40 @@ final class WindowHoldersTests: XCTestCase {
 
     /// The event is what ends the event loop's turn, which is what drains the pool holding the
     /// window. It MUST NOT come before the close animation lets go.
+    ///
+    /// The test holds the scheduled work and runs it itself, so no clock decides the outcome
+    /// (#375). That the work really waits is `testTheScheduleWaitsOutItsDelay`.
     func testClosingAWindowPostsOneEventOnceTheAnimationIsOver() {
-        let app = NSApplication.shared
+        let schedule = WindowHolders.schedule
+        defer { WindowHolders.schedule = schedule }
+        var delays: [DispatchTimeInterval] = []
+        var held: [() -> Void] = []
+        WindowHolders.schedule = {
+            delays.append($0)
+            held.append($1)
+        }
         WindowHolders.applyToApplication()
         WindowHolders.applyToApplication()
-        while next(from: app, within: 0) != nil {}
-        let window = window()
-        window.close()
-        XCTAssertNil(next(from: app, within: 0.5))
-        XCTAssertNotNil(next(from: app, within: 2))
-        XCTAssertNil(next(from: app, within: 0.5), "registering twice must not post twice")
+        _ = takePostedEvents()
+        window().close()
+        XCTAssertEqual(delays, [.seconds(1)], "registering twice must not schedule twice")
+        XCTAssertEqual(takePostedEvents(), 0, "nothing is posted before the delay has passed")
+        held.forEach { $0() }
+        XCTAssertEqual(takePostedEvents(), 1)
+    }
+
+    /// Only the lower bound is asserted, which a busy machine cannot break. The timeout is there
+    /// to end a run whose work never comes.
+    func testTheScheduleWaitsOutItsDelay() {
+        let ran = expectation(description: "the work ran")
+        let start = DispatchTime.now()
+        var end = start
+        WindowHolders.schedule(.milliseconds(100)) {
+            end = .now()
+            ran.fulfill()
+        }
+        wait(for: [ran], timeout: 300)
+        XCTAssertGreaterThanOrEqual(end, start + .milliseconds(100))
     }
 
     func testCountsAWindowThatIsNotOnScreenAsClosedAndIgnoresAppKitsOwn() {
@@ -43,10 +67,19 @@ final class WindowHoldersTests: XCTestCase {
         XCTAssertEqual(WindowHolders.report(of: []), "windows: open=0 closed=0")
     }
 
-    private func next(from app: NSApplication, within seconds: TimeInterval) -> NSEvent? {
-        app.nextEvent(
-            matching: .applicationDefined, until: Date(timeIntervalSinceNow: seconds),
-            inMode: .default, dequeue: true)
+    /// Dequeue every event already posted, without waiting, and count them.
+    ///
+    /// In a run loop mode of its own, which does not serve the main queue: the event another
+    /// test's closed window has coming cannot be posted while this one counts.
+    private func takePostedEvents() -> Int {
+        var count = 0
+        while NSApplication.shared.nextEvent(
+            matching: .applicationDefined, until: .distantPast,
+            inMode: RunLoop.Mode("net.justinchung.sift.tests.posted"), dequeue: true) != nil
+        {
+            count += 1
+        }
+        return count
     }
 
     private func window() -> NSWindow {
