@@ -2449,6 +2449,30 @@ SiftStatus sift_request_forget_account(SiftApp *app,
                                        uint64_t *ticket);
 
 /**
+ * Replace the installation's own secret — D-43's discard-and-refill (#154).
+ *
+ * The secret addresses and seals the shared store of downloaded message files, so replacing
+ * it **discards that store** and the provider refills it as messages are opened. The record
+ * of accounts, their write authorisations and every setting are under the same secret and are
+ * kept: they are sealed again under the new one before the old one is destroyed.
+ *
+ * **A shell MUST word it as a discard and a refill, never as a rotation** (D-76), and MUST
+ * confirm it first; this is the confirmed call.
+ *
+ * **Returns at once**, and the answer arrives through `callback` on the shell's main loop, its
+ * account always zero. `Failed` means it was not finished and nothing recorded was lost; where
+ * it had begun, the next launch finishes it.
+ *
+ * # Safety
+ * `app` and `ticket` must be valid; `context` must stay valid until the callback for this
+ * ticket has returned.
+ */
+SiftStatus sift_request_discard_and_refill(SiftApp *app,
+                                           SiftAnswerCallback callback,
+                                           void *context,
+                                           uint64_t *ticket);
+
+/**
  * Authorize, or withdraw authorization for, writes to one account.
  *
  * **An account is added watching and nothing else**, and this is the only thing that changes

@@ -14,6 +14,8 @@
 //! the adapter constructor — so it reaches nothing the session protects, and it fails a debug
 //! build where it is made on the shell's loop.
 //!
+//! The installation secret's discard-and-refill (#154) is made the same way, and came later.
+//!
 //! The one-call forms ([`App::complete_authorization`], [`App::set_password`],
 //! [`App::forget_account`], [`App::reconnect`]) are the same steps through the application
 //! held outright, for the harness and the tests.
@@ -27,6 +29,7 @@ use sift_foundation::identity::AccountId;
 use sift_foundation::shell_loop::assert_off;
 use std::path::PathBuf;
 
+mod discard;
 mod forget;
 mod password;
 mod reconnect;

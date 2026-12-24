@@ -54,6 +54,7 @@ enum ActionRegister {
                 // No key equivalent: the most destructive thing the interface offers is not
                 // one a stray chord should be able to reach, even behind its confirmation.
                 Item("app.remove-account", "Remove Account…"),
+                Item("app.discard-and-refill", DiscardWords.menuTitle),
                 Item("app.open-settings", "Settings…", ",", command),
                 nil,
                 Item("app.pause-sync", "Pause Syncing", "p", controlCommand),

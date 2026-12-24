@@ -479,3 +479,25 @@ re-derives every convergent blob address — the total cache invalidation
 [platform baseline](../product/platform-baseline.md) already describes for a re-scoped installation. It
 is therefore a discard-and-refill of the blob store, which [D-73](cache-and-blobs.md) makes affordable
 and which MUST be stated as what it is rather than presented as a rotation like the others.
+
+**The installation policy store is re-sealed, not discarded with it.** The same secret seals the record of
+which accounts exist, whether writes are authorised for each, and the installation's settings. No provider
+can refill any of that, so replacing the secret keeps it. It is re-sealed whole and at once, because it is
+a few pages and the lazy path above exists only to avoid rewriting gigabytes:
+
+1. The old secret is kept beside the new one in the credential store before anything uses the new one.
+2. The policy store is opened under both and every page is rewritten under the new secret, in one
+   transaction.
+3. The old secret is destroyed only once no page on disk carries its identifier.
+
+**A crash or a refusal at any point loses nothing.** Until the last step both secrets are held, so
+whichever one sealed a page is there to open it, and the next launch finishes the work. A launch that
+cannot finish it — the disk is full — opens the store under both secrets rather than refusing. A run that
+cannot reopen the store at all keeps reading what it held when it was closed and refuses changes to it: a
+setting read as its default would lift a limit the user set. The blob
+store is the half that is discarded, and it MUST go before the old secret does: its index is sealed under
+that secret, and [D-43](#d-43--content-addresses-and-blob-keys-are-derived-under-a-per-installation-secret)
+forbids leaving an orphan. No blob store is written yet, so today there is nothing to discard.
+
+**The rejected alternative is rebuilding the policy store** from the accounts' own files and credentials.
+Neither holds the write authorisation, and an authorisation Sift guessed at is worse than one it lost.

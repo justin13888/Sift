@@ -278,6 +278,64 @@ extension ApplicationShell {
         if !hasAnyAccount() { beginAddAccount() } else { syncActivationPolicy() }
     }
 
+    /// D-43's discard-and-refill, confirmed (#154) — the menu, the palette and Settings all
+    /// arrive here. The words are `DiscardWords`'s, and they never call it a rotation (D-76).
+    func confirmDiscardAndRefill() {
+        guard let app, discardTicket == nil else { return }
+        NSApp.setActivationPolicy(.regular)
+        NSApp.activate(ignoringOtherApps: true)
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = DiscardWords.question
+        alert.informativeText = DiscardWords.consequences
+        alert.addButton(withTitle: DiscardWords.confirm)
+        alert.addButton(withTitle: "Cancel")
+        // As for removal: Return cancels.
+        alert.buttons[0].keyEquivalent = ""
+        alert.buttons[1].keyEquivalent = "\r"
+        let confirmed = alert.runModal() == .alertFirstButtonReturn
+        syncActivationPolicy()
+        // Asked again, because the alert ran the loop and another way in may have got here.
+        guard confirmed, discardTicket == nil else { return }
+
+        // **Asked, not made** (#271): it reaches the keychain and the disk.
+        var ticket: UInt64 = 0
+        let asked = sift_request_discard_and_refill(
+            UnsafeMutablePointer(app),
+            { _, ticket, status, _ in
+                // **Receive, record, return** — D-48.
+                ApplicationShell.shared.discarded(ticket: ticket, status: status)
+            },
+            nil, &ticket)
+        guard asked == Ok else {
+            discardFailed()
+            return
+        }
+        discardTicket = ticket
+        discard = .working
+        settingsWindow?.showDiscard()
+    }
+
+    /// The answer to `confirmDiscardAndRefill`, on the main loop.
+    fileprivate func discarded(ticket: UInt64, status: SiftStatus) {
+        guard discardTicket == ticket else { return }
+        discardTicket = nil
+        discard = status == Ok ? .done : .idle
+        settingsWindow?.showDiscard()
+        if status == Ok {
+            announce(DiscardWords.note(.done), priority: .high)
+        } else {
+            discardFailed()
+        }
+    }
+
+    private func discardFailed() {
+        let alert = NSAlert()
+        alert.messageText = DiscardWords.failed
+        alert.informativeText = DiscardWords.failedDetail
+        alert.runModal()
+    }
+
     /// The second half of re-authentication: the new sign-in completed, so offer to remove the
     /// account it was meant to replace. Skipped if that account has gone in the meantime.
     func offerReplacement(of old: SiftId) {

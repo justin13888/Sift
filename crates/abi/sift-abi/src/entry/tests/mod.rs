@@ -1,5 +1,6 @@
 mod accounts;
 mod conditions;
+mod discard;
 mod documents;
 mod lending;
 mod lifecycle;

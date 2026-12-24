@@ -28,15 +28,17 @@ use sift_credentials::store::{CredentialStore, Item};
 use sift_foundation::identity::{AccountId, AccountOrdinal};
 use std::path::{Path, PathBuf};
 
+mod discard;
 mod keys;
 mod refusal;
 mod saved;
 mod set_aside;
 
-use keys::installation_secret;
+pub(crate) use discard::{discard_retired_secret, mint_installation_secret};
 pub use keys::{
     AccountKeys, account_keys, account_secret, begin_account_key_rotation, new_identity,
 };
+use keys::{held_key, installation_secret, mint_generation};
 pub use refusal::{OpenRefusal, OpenRefused};
 pub use saved::Saved;
 use set_aside::REGISTRY;
@@ -85,6 +87,9 @@ pub struct Container {
     registry: Connection,
     /// The installation secret, from which the registry's own file key is derived.
     owner: [u8; 32],
+    /// The secret a discard-and-refill replaced, while the registry may still carry pages
+    /// sealed under it. `None` whenever the registry is wholly under `owner`.
+    retiring: Option<[u8; 32]>,
 }
 
 impl Container {
@@ -105,26 +110,50 @@ impl Container {
     ) -> Result<Self, OpenRefused> {
         std::fs::create_dir_all(root)
             .map_err(|e| OpenRefused::new(OpenRefusal::Root, format!("{}: {e}", root.display())))?;
-        let owner = installation_secret(credentials)
-            .map_err(OpenRefused::at(OpenRefusal::CredentialStore))?;
-        let path = root.join(REGISTRY);
-        Self::open_registry_under(&path, owner)
-            .map(|registry| Self {
-                root: root.to_path_buf(),
-                registry,
-                owner,
-            })
-            .map_err(OpenRefused::at(OpenRefusal::Registry))
+        let store = OpenRefused::at(OpenRefusal::CredentialStore);
+        let owner = installation_secret(credentials).map_err(&store)?;
+        // The same secret under both items is a discard-and-refill that never minted its new
+        // one: there is no second generation, and `finish_discard` clears the item.
+        let kept =
+            held_key(credentials, INSTALLATION, Item::RetiringDatabaseKey).map_err(&store)?;
+        let retiring = kept.filter(|old| *old != owner);
+        let registry = Self::open_registry_under(&root.join(REGISTRY), &owner, retiring.as_ref())
+            .map_err(OpenRefused::at(OpenRefusal::Registry))?;
+        let mut container = Self {
+            root: root.to_path_buf(),
+            registry,
+            owner,
+            retiring,
+        };
+        if kept.is_some() {
+            container.finish_discard(credentials);
+        }
+        Ok(container)
     }
 
-    /// The registry at `path`, sealed under the installation secret `owner`.
-    fn open_registry_under(path: &Path, owner: [u8; 32]) -> Result<Connection, String> {
+    /// The registry at `path`, sealed under the installation secret `owner` — and, part-way
+    /// through a discard-and-refill, still readable under the `retiring` one it replaces.
+    fn open_registry_under(
+        path: &Path,
+        owner: &[u8; 32],
+        retiring: Option<&[u8; 32]>,
+    ) -> Result<Connection, String> {
+        use sift_crypto::derive::{Role, file_key, file_key_id};
         sift_store::vfs::register()?;
-        sift_store::vfs::present_key(
-            path,
-            sift_crypto::derive::file_key(&owner, sift_crypto::derive::Role::Policy),
-            sift_crypto::derive::file_key_id(&owner, sift_crypto::derive::Role::Policy),
+        let (key, key_id) = (
+            file_key(owner, Role::Policy),
+            file_key_id(owner, Role::Policy),
         );
+        match retiring {
+            None => sift_store::vfs::present_key(path, key, key_id),
+            Some(old) => sift_store::vfs::present_rotating_key(
+                path,
+                key,
+                key_id,
+                file_key(old, Role::Policy),
+                file_key_id(old, Role::Policy),
+            ),
+        }
         let opened = Self::open_registry(path);
         sift_store::vfs::withdraw_key(path);
         opened

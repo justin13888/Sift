@@ -195,6 +195,11 @@ final class ApplicationShell: NSObject, NSApplicationDelegate, NSMenuDelegate {
     /// Removals asked for and not yet answered (#271), by ticket.
     var removing: [UInt64: SiftId] = [:]
 
+    /// Where the discard-and-refill has got to (#154), and the ticket of the one asked for and
+    /// not yet answered. Settings draws the first.
+    var discard: DiscardWords.State = .idle
+    var discardTicket: UInt64?
+
     /// The menu-bar item's starting state: the envelope, dimmed, and a tooltip that says so.
     /// "Open Sift" waits for the accounts rather than opening a window that has none.
     private func showStarting() {

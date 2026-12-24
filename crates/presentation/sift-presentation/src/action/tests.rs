@@ -160,6 +160,7 @@ fn application_actions_work_with_no_window_open() {
         "app.pause-sync",
         "app.add-account",
         "app.remove-account",
+        "app.discard-and-refill",
         "app.command-palette",
     ] {
         assert!(

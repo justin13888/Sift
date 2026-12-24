@@ -254,6 +254,10 @@ pub const ACTIONS: &[Action] = &[
     // mailbox change passes through is one of the things it erases. The shell confirms, stating
     // what is lost, and then crosses through `sift_request_forget_account` by identity.
     act("app.remove-account", Scope::Application),
+    // D-43's discard-and-refill of the installation secret (#154). No intent, for the reason
+    // removal has none: what it discards is this installation's own copy. The shell confirms
+    // and then crosses through `sift_request_discard_and_refill`.
+    act("app.discard-and-refill", Scope::Application),
     act("app.open-settings", Scope::Application),
     act("app.open-message-debug-view", Scope::OpenMessage),
     act("app.open-runtime-panel", Scope::Application),

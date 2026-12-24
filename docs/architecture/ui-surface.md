@@ -152,13 +152,20 @@ focus reader, focus sidebar, focus search.
 edit the selected saved search, remove the selected saved search.
 
 **Application** — new main window, close window, quit, pause sync, resume sync, add account, remove
-account, open settings, open the per-message debug view, open the runtime panel, and the palette itself.
+account, discard and refill the shared file store, open settings, open the per-message debug view, open the
+runtime panel, and the palette itself.
 
 **Remove account is not a mutation in the sense above**, and so carries no intent: it changes nothing in
 any mailbox. It is [FR-4](../mail/accounts.md)'s erasure of what this installation holds — the queue that
 every mailbox change passes through among it — and it is confirmed before it happens, in the terms
 [D-89](../mail/accounts.md) requires: the per-account decisions that are lost, and any queued change that
 has not reached the provider and so cannot be restored by a resync.
+
+**Discard and refill carries no intent either.** It replaces the per-installation secret, which discards
+the blob store that secret addresses ([D-43](../storage/encryption.md)). It is confirmed before it happens,
+and the confirmation says what is discarded, that it is downloaded again, and that accounts, settings and
+unsent changes are kept. **A shell MUST NOT call it a rotation**: that word tells the user neither that
+files go nor that the network is used to bring them back.
 
 **Undo** — undo the last reversible gesture, which acts over [D-85](../mail/mutations.md)'s undo group
 rather than over a message, so a bulk operation reverses as the one gesture
@@ -297,8 +304,10 @@ control carries that label for a screen reader.
 | Per-sender dark-mode choices | empty | Reading | [FR-31](../rendering/dark-mode.md) |
 
 The Accounts tab also holds each account's [FR-4](../mail/accounts.md) removal, beside the settings it
-erases. A setting the layer reports that no row here assigns is a defect in this table; until it is
-fixed, a shell shows it under General rather than not at all.
+erases. The Privacy tab also holds the discard-and-refill of the shared file store, with the installation's
+settings and above any account's: it is an action, not a setting, so it has no row and no default.
+A setting the layer reports that no row here assigns is a defect in this table; until it is fixed, a shell
+shows it under General rather than not at all.
 
 **The two per-sender lists are shown but are not edited like preferences.** They are records of decisions
 the user made in context — allowing a sender's images, keeping a sender's own dark styling — and the
