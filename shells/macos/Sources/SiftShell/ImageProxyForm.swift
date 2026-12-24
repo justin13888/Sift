@@ -58,16 +58,13 @@ final class ImageProxyForm: NSObject {
         buttons.orientation = .horizontal
         form.addRow(control: buttons)
         form.addRow(control: status)
-        if status.stringValue.isEmpty { say(ImageProxyForm.loginNote) }
+        if status.stringValue.isEmpty { say(ImageWords.proxyLoginNote) }
         enable()
     }
 
-    private static let loginNote =
-        "A login is optional, is kept in the Keychain for this address only, and is not shown here."
-
     private func enable() {
-        save.isEnabled = asked == nil && !held.isEmpty
-        remove.isEnabled = asked == nil && !held.isEmpty
+        save.isEnabled = ImageWords.canSaveLogin(inUse: held, asking: asked != nil)
+        remove.isEnabled = ImageWords.canRemoveLogin(asking: asked != nil)
     }
 
     private func say(_ words: String) {
@@ -87,12 +84,8 @@ final class ImageProxyForm: NSObject {
             }
         }
         guard ok else {
-            // Left as typed, to be put right. The one in force is unchanged, and is named so
-            // that nobody takes the field for it.
-            say(
-                "That address was not saved. Write it as socks5://host:port or http://host:port, "
-                    + "without a login. "
-                    + (held.isEmpty ? "No proxy is set." : "Still in use: \(held)."))
+            // Left as typed, to be put right.
+            say(ImageWords.proxyRefused(inUse: held))
             speak()
             return
         }
@@ -102,7 +95,7 @@ final class ImageProxyForm: NSObject {
             // No proxy, so a login has nothing to be for.
             request(user: "", password: "", done: "No proxy is set.")
         } else {
-            say("Saved. " + ImageProxyForm.loginNote)
+            say("Saved. " + ImageWords.proxyLoginNote)
         }
         enable()
         speak()
@@ -165,7 +158,7 @@ final class ImageProxyForm: NSObject {
     }
 
     private func failed() {
-        say("The login could not be changed. Check that the Keychain is unlocked, and try again.")
+        say(ImageWords.proxyLoginFailed)
         speak()
     }
 

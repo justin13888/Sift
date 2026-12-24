@@ -112,31 +112,25 @@ final class BlockedContentBar: NSView {
         mayAlwaysAllow: Bool
     ) {
         heldSeconds = seconds
-        held.isHidden = seconds == 0
-        held.stringValue = BlockedContentBar.heldWords(seconds)
         // D-135: what was allowed and the image proxy did not deliver, which is known only once
-        // the document has loaded. One count with what was refused, because to the reader both
-        // are images that are not there; the reason beside each says which it was.
+        // the document has loaded.
         let undelivered = BlockedContentBar.rows(app: app, token: token, from: sift_document_undelivered)
-        let missing = Int(blocked) + undelivered.count
-        withheldViews.forEach { $0.isHidden = missing == 0 }
-        detail.isHidden = missing == 0 || disclosure.state != .on
-        guard missing > 0 else {
-            isHidden = seconds == 0
+        let bar = ImageWords.bar(
+            blocked: Int(blocked), undelivered: undelivered.count, heldSeconds: seconds,
+            mayAlwaysAllow: mayAlwaysAllow)
+        held.isHidden = bar.held == nil
+        held.stringValue = bar.held ?? ""
+        withheldViews.forEach { $0.isHidden = bar.missing == nil }
+        detail.isHidden = bar.missing == nil || disclosure.state != .on
+        isHidden = bar.isHidden
+        guard let missing = bar.missing else {
             setAccessibilityLabel(held.stringValue)
             return
         }
-        isHidden = false
-        summary.stringValue =
-            missing == 1
-            ? "1 remote resource not loaded"
-            : "\(missing) remote resources not loaded"
-        // With nothing refused there is nothing to allow, and asking again is what is left.
-        alwaysAllow.isHidden = !mayAlwaysAllow || blocked == 0
-        loadOnce.title = blocked == 0 ? "Try Again" : "Load Once"
-        loadOnce.toolTip =
-            blocked == 0
-            ? "Ask for the images again" : "Load the remote content for this message only"
+        summary.stringValue = missing
+        alwaysAllow.isHidden = !bar.offersAlwaysAllow
+        loadOnce.title = bar.load
+        loadOnce.toolTip = bar.loadHelp
 
         detail.arrangedSubviews.forEach { $0.removeFromSuperview() }
         let withheld = BlockedContentBar.rows(app: app, token: token, from: sift_document_withheld)
@@ -156,11 +150,6 @@ final class BlockedContentBar: NSView {
         app: OpaquePointer, token: String, blocked: UInt32, mayAlwaysAllow: Bool
     ) {
         show(app: app, token: token, blocked: blocked, held: 0, mayAlwaysAllow: mayAlwaysAllow)
-    }
-
-    private static func heldWords(_ seconds: UInt32) -> String {
-        "Images are held, and load within \(seconds) seconds, so that opening this message is "
-            + "harder to time"
     }
 
     /// Read the disclosure's rows from the layer.
