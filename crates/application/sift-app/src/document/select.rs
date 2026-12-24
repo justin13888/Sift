@@ -52,9 +52,12 @@ pub(crate) fn select_or_seal(
     let Some(chosen) = sift_mime::select::choose(parts) else {
         // An invitation may be its calendar part and nothing else. Its body is empty and its
         // summary is what there is to show; the caller refuses it where there is no summary.
-        return match sift_mime::calendar::calendar_part(parts) {
-            Some(_) => Ok((empty("CalendarOnly"), None)),
-            None => Err(NOTHING_TO_RENDER.to_owned()),
+        // A body that is there and past L-1 is not that: an empty one in its place would say
+        // nothing was withheld.
+        return if !has_body(parts) && sift_mime::calendar::calendar_part(parts).is_some() {
+            Ok((empty("CalendarOnly"), None))
+        } else {
+            Err(NOTHING_TO_RENDER.to_owned())
         };
     };
     let text = match fetch(&chosen.part) {
@@ -93,5 +96,10 @@ pub(crate) fn select_or_seal(
 
 /// Whether an unsealed message has no body part at all, so its event is all it could show.
 pub(crate) fn nothing_but_an_event(parts: &[PartDescriptor], sealed: Option<Sealed>) -> bool {
-    sealed.is_none() && sift_mime::select::choose(parts).is_none()
+    sealed.is_none() && !has_body(parts)
+}
+
+/// Whether the structure lists body content at all, whether or not it is small enough to render.
+fn has_body(parts: &[PartDescriptor]) -> bool {
+    parts.iter().any(PartDescriptor::is_body)
 }

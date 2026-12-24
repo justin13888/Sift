@@ -185,6 +185,21 @@ fn a_message_that_is_only_its_calendar_part_opens_on_its_event_or_not_at_all() {
     ));
 }
 
+/// L-1: the event does not stand in for a body that was withheld.
+#[test]
+fn an_invitation_whose_only_body_is_past_l1_is_refused_rather_than_opened_empty() {
+    let mut p = provider(&[
+        ("1", "text/html", Ok(b"<p>Join us</p>")),
+        ("2", "text/calendar", Ok(ICS)),
+    ]);
+    p.parts[0].0.size = sift_foundation::limits::L1_BODY_PART_BYTES + 1;
+    let Err(Refused::Failed(why)) = fetch_body(&p, &target()) else {
+        panic!("opened on its event with nothing saying its body was withheld");
+    };
+    assert_eq!(why, crate::document::NOTHING_TO_RENDER);
+    assert!(p.asked.borrow().is_empty());
+}
+
 #[test]
 fn a_sealed_message_is_not_read_for_an_event() {
     let mut p = provider(&[(
