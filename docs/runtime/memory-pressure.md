@@ -126,8 +126,8 @@ A window object that the toolkit keeps after its close is emptied of its content
 toolkit's hold on it keeps nothing of Sift's. Two things outlive the shed itself and
 are **recorded rather than chased**: the engine's GPU process, which the engine starts for the first web
 view, and that empty window object. Neither is something a tier can release. The GPU process is not part
-of the idle floor: it was still there 30 seconds after L3, and the engine had ended it by the time the
-state had been idle for five minutes, in every measured launch. So a shed answers pressure without that
+of the idle floor: it was still there 30 seconds after L3 in the five launches sampled then, and the
+engine had ended it in the three left idle for five minutes. So a shed answers pressure without that
 memory at first. What either costs is a hypothesis left to Q-12 to derive with the rest of the floor, not
 a figure this section states. The empty window is recorded as **one** window: what keeps it
 after its close is not yet identified, and whether repeated close and reopen leaves one per cycle is
@@ -293,10 +293,12 @@ three launches in one sitting.
 **The reading peak did not reproduce between sittings, and why is unknown.** Its row is the range over
 eight launches of the same code on the same machine. Five in the first sitting gave 91 each time, with 28
 in the content process. Three in the second gave 77 to 78, with 19. Within a sitting these totals
-varied by about 1. Shorter trial launches in the second sitting ranged from 78 to 83. They covered the
-window, changed its size and forced a light appearance, once each, and none brought the higher figure
-back: the content process stayed between 19 and 21. The window's size is
-now fixed by the protocol, and each run records the system's appearance and memory pressure level. Until
+varied by about 1. Only the second sitting followed the whole protocol above: the first sampled every
+state after 30 seconds, and did not check for a content process in the state L3 was entered from.
+Shorter trial launches in the second sitting ranged from 78 to 83. They covered the window, changed its
+size and forced a light appearance, once each, and none brought the higher figure back: the content
+process stayed between 19 and 21. The window's size is now fixed by the protocol, and each run records
+the system's appearance and memory pressure level. Until
 the cause is found, a single sitting MUST NOT be read as the reading peak, and the upper end is the one
 to budget against.
 
@@ -313,11 +315,13 @@ The figures show three things:
   networking process remained in any launch. A window opens with its newest message selected, so this is
   the state after the selection goes and not the state a launch arrives in: **a window left alone after
   it opens stays at the reading peak**, which no requirement budgets.
-- **L3 released the body view in every launch**, and each time a content process was observed just before
-  it.
+- **L3 released the body view in the second sitting's three launches**, where a content process was
+  observed just before it each time. The first sitting's five also held none after L3, but whether one was
+  there to release was not observed.
 - **An open window with no reader costs almost nothing over the floor**: about 1 MB. Once idle, both
-  states are Sift's own process alone. The engine's GPU process, at about 12 MB, is still present 30
-  seconds into either state and gone after five idle minutes, so a figure taken early overstates both.
+  states are Sift's own process alone. The engine's GPU process, at about 12 MB, was still present 30
+  seconds into either state in the first sitting's five launches, and gone after five idle minutes in the
+  second's three, so a figure taken early overstates both.
 
 What remains before the three targets can be re-derived together: the same protocol on Intel; Linux,
 with PSS in place of `phys_footprint`, which has no instrument yet; the scale corpus; and the reference
