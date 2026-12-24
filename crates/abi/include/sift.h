@@ -3706,6 +3706,30 @@ SiftStatus sift_resource_close(SiftResourceStream *stream);
 uint32_t sift_resource_concurrency(void);
 
 /**
+ * The one scheme a body view registers a handler for — N-1 and D-28.
+ *
+ * A shell registers it with its web engine and **never with the operating system**, and MUST
+ * NOT restate it: the addresses in a rendered document are written with this word, and a
+ * handler registered under another serves none of them. `out` is static.
+ *
+ * # Safety
+ * `out` must be a valid writable pointer.
+ */
+SiftStatus sift_internal_scheme(SiftStr *out);
+
+/**
+ * N-1's per-load policy, in the content-blocker format both ports of the engine compile: every
+ * scheme refused, and the internal one excepted.
+ *
+ * A shell compiles it and installs it before a body view shows its first document. **One that
+ * cannot compile it renders nothing**, and MUST NOT render without it. `out` is static.
+ *
+ * # Safety
+ * `out` must be a valid writable pointer.
+ */
+SiftStatus sift_body_view_rules(SiftStr *out);
+
+/**
  * How many actions the register holds.
  *
  * Exposed so a shell can assert at build time that it handles every one — D-66 makes an

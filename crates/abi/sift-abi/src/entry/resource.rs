@@ -208,6 +208,32 @@ pub extern "C" fn sift_resource_concurrency() -> u32 {
     sift_layer::resource_concurrency()
 }
 
+/// The one scheme a body view registers a handler for — N-1 and D-28.
+///
+/// A shell registers it with its web engine and **never with the operating system**, and MUST
+/// NOT restate it: the addresses in a rendered document are written with this word, and a
+/// handler registered under another serves none of them. `out` is static.
+///
+/// # Safety
+/// `out` must be a valid writable pointer.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sift_internal_scheme(out: *mut SiftStr<'static>) -> SiftStatus {
+    unsafe { guard_out(out, || Ok(SiftStr::new(sift_layer::internal_scheme()))) }
+}
+
+/// N-1's per-load policy, in the content-blocker format both ports of the engine compile: every
+/// scheme refused, and the internal one excepted.
+///
+/// A shell compiles it and installs it before a body view shows its first document. **One that
+/// cannot compile it renders nothing**, and MUST NOT render without it. `out` is static.
+///
+/// # Safety
+/// `out` must be a valid writable pointer.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sift_body_view_rules(out: *mut SiftStr<'static>) -> SiftStatus {
+    unsafe { guard_out(out, || Ok(SiftStr::new(sift_layer::body_view_rules()))) }
+}
+
 /// The state behind a stream handle.
 ///
 /// # Safety

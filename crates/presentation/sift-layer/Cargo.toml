@@ -35,6 +35,10 @@ sift-app.workspace = true
 sift-presentation.workspace = true
 sift-session.workspace = true
 
+# The body view's rule list is JSON, and its test reads it as an engine would.
+[dev-dependencies]
+serde_json = "1"
+
 [features]
 # D-112: EasyList and EasyPrivacy compiled into the filter engine. Each shell's own feature
 # turns it on, in the build of the one channel that may carry them. Registered in

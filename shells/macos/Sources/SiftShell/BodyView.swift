@@ -9,7 +9,7 @@ import WebKit
 /// The invariant is that only the internal scheme is registered and every other scheme is
 /// rejected at the engine's policy layer. Five things enforce it here:
 ///
-/// 1. A `WKURLSchemeHandler` is registered for `sift-resource` and nothing else. WebKit will
+/// 1. A `WKURLSchemeHandler` is registered for the internal scheme and nothing else. WebKit will
 ///    not let a page load a scheme it has no handler for and no built-in support for.
 /// 2. **A content rule list blocks every subresource load whose scheme is not the internal
 ///    one**, compiled once per process and installed before the first document is shown
@@ -219,7 +219,23 @@ final class BodyView: NSView {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("not loaded from a nib") }
 
-    static let internalScheme = "sift-resource"
+    /// The one scheme this view registers — D-28, and the core's to name: the addresses in the
+    /// documents it is handed are written with it.
+    static let internalScheme = fromCore(sift_internal_scheme)
+
+    /// A fixed string the core states across the boundary.
+    ///
+    /// The call fails only where the core panicked, and then so does this: a view with a scheme
+    /// of its own guessing, or without its rule list, is not one to show mail in.
+    fileprivate static func fromCore(
+        _ call: (UnsafeMutablePointer<SiftStr>?) -> SiftStatus
+    ) -> String {
+        var out = SiftStr()
+        guard call(&out) == Ok, let bytes = out.ptr else {
+            fatalError("the core did not say how a body view is isolated")
+        }
+        return String(decoding: UnsafeBufferPointer(start: bytes, count: out.len), as: UTF8.self)
+    }
 
     /// Render a document, revoking the previous one first.
     func show(html: String, token: String, app: OpaquePointer) {
@@ -616,9 +632,9 @@ private final class Load {
 /// the layer at which those schemes are rejected — except the blob addresses WebKit mints for
 /// itself, which it loads past the list (see 2 on [`BodyView`]).
 ///
-/// **Block everything, then except the internal scheme.** `ignore-previous-rules` is how a
-/// rule list states an exception, and it overrides only rules before it — so the list denies
-/// by default and a scheme nobody thought of is refused rather than admitted.
+/// **The core writes the list and this compiles it** (N-1): block everything, then except the
+/// internal scheme, so a scheme nobody thought of is refused rather than admitted. The policy
+/// is one text for every shell, and the core's tests hold it to refusing every other scheme.
 ///
 /// Compiled once per process and shared by every body view: the compiled form is immutable
 /// and D-54 keeps at most one view per window anyway. It is recompiled at every launch rather
@@ -626,11 +642,7 @@ private final class Load {
 enum BodyViewIsolation {
     static let identifier = "net.justinchung.sift.body-view.n1"
 
-    static let rules = """
-        [{"trigger":{"url-filter":".*"},"action":{"type":"block"}},\
-        {"trigger":{"url-filter":"^\(BodyView.internalScheme):"},\
-        "action":{"type":"ignore-previous-rules"}}]
-        """
+    static let rules = BodyView.fromCore(sift_body_view_rules)
 
     private enum State {
         case idle, compiling, ready(WKContentRuleList), failed

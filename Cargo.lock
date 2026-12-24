@@ -1969,6 +1969,7 @@ dependencies = [
 name = "sift-layer"
 version = "0.1.0"
 dependencies = [
+ "serde_json",
  "sift-alloc",
  "sift-app",
  "sift-block",

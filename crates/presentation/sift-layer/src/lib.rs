@@ -27,6 +27,7 @@
 mod accounts;
 mod announce;
 mod bodies;
+mod body_view;
 mod documents;
 mod flush;
 mod gestures;
@@ -47,6 +48,7 @@ mod work;
 
 pub use accounts::{Account, AccountAnswer, Refused, Unreachable};
 pub use bodies::{BodyAnswer, Saved};
+pub use body_view::{body_view_rules, internal_scheme};
 pub use documents::{AttachmentPlan, OpenDocument};
 pub use flush::{FlushAnswer, Flushed};
 pub use gestures::{Done, Undoable, action_ids};

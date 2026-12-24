@@ -32,6 +32,13 @@ It is enforceable at the engine level on both target platforms: register a custo
 every other scheme in the engine's own per-load policy, admit only the one navigation the view itself
 started, and use a dedicated non-persistent data store.
 
+**The core states the internal scheme and the refusal of every other, and a shell reads both across the
+[shell boundary](../architecture/shell-boundary.md).** The core already writes the scheme into every address
+in a rendered document, so a shell that named it again could name it differently and serve nothing. The
+refusal is a security rule, and a copy per shell would be one rule per shell. Both ports of the engine take
+it in the same content-blocker format, so one text serves both. The shell compiles what it is given and
+decides nothing about it.
+
 **What the P0 spike established on WKWebView, and the GTK half must re-establish on its own engine.** Three
 parts of the original sketch were wrong, and the design above is the corrected one:
 
