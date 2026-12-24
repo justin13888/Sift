@@ -50,12 +50,12 @@
 
 use sift_foundation::identity::{AccountId, LocalId};
 use sift_foundation::limits::{L38_PREFETCH_BODIES_PER_SYNC, L39_PREFETCH_RECENCY};
-use sift_mime::select::PartDescriptor;
 use sift_observe::log::{Event, Value, Word};
 use sift_provider::adapter::{Failure, RemoteMessageId, SpecialUse};
 use sift_provider::erased::ErasedAdapter;
 use sift_subsystem::Subsystem;
 
+use crate::body_cache::Body;
 use crate::{App, Locked};
 
 /// Why a run ended — the word its log line carries.
@@ -172,7 +172,7 @@ pub(crate) fn after_sync<L: Locked + ?Sized>(
             Some(Ok(true)) => {}
         }
         let remote = RemoteMessageId(remote);
-        let (structure, parts) = match fetch(adapter, &remote) {
+        let body = match fetch(adapter, &remote) {
             Ok(Some(body)) => body,
             Ok(None) => continue,
             Err(failure) => match Stopped::of(failure) {
@@ -200,8 +200,7 @@ pub(crate) fn after_sync<L: Locked + ?Sized>(
         } else {
             None
         };
-        match lock.with(|app| app.keep_prefetched(id, message, &structure, &parts, report.as_ref()))
-        {
+        match lock.with(|app| app.keep_prefetched(id, message, &body, report.as_ref())) {
             None => {
                 run.stopped = Stopped::Gone;
                 break;
@@ -223,16 +222,12 @@ pub(crate) fn after_sync<L: Locked + ?Sized>(
     Some(run)
 }
 
-/// The structure and the parts an open of this message would fetch.
+/// The structure, the parts and the event an open of this message would fetch.
 ///
 /// `Ok(None)` where the message has nothing an open could render, and so nothing worth
 /// keeping. `Err` carries the class of the first provider failure, including one stage 2
 /// absorbed into a sealed state — a part that could not be fetched is not a part to cache.
-#[allow(clippy::type_complexity)]
-fn fetch(
-    adapter: &dyn ErasedAdapter,
-    remote: &RemoteMessageId,
-) -> Result<Option<(Vec<PartDescriptor>, Vec<(String, Vec<u8>)>)>, Failure> {
+fn fetch(adapter: &dyn ErasedAdapter, remote: &RemoteMessageId) -> Result<Option<Body>, Failure> {
     let structure = adapter.structure(remote).map_err(|e| e.failure)?;
     let mut parts: Vec<(String, Vec<u8>)> = Vec::new();
     let mut failed = None;
@@ -251,7 +246,27 @@ fn fetch(
     if let Some(failure) = failed {
         return Err(failure);
     }
-    Ok(selected.is_ok().then_some((structure, parts)))
+    let Ok((_, sealed)) = selected else {
+        return Ok(None);
+    };
+    // As an open reads it: a failure the next run may not repeat leaves the message for that
+    // run, and a settled one is no event.
+    let invitation = match sealed {
+        Some(_) => None,
+        None => match crate::document::invitation::read(adapter, remote, &structure) {
+            Ok(found) => found,
+            Err(e) if crate::document::invitation::passing(e.failure) => return Err(e.failure),
+            Err(_) => None,
+        },
+    };
+    if invitation.is_none() && crate::document::nothing_but_an_event(&structure, sealed) {
+        return Ok(None);
+    }
+    Ok(Some(Body {
+        structure,
+        parts,
+        invitation,
+    }))
 }
 
 /// One message prefetch may fetch: its identities, and whether its FR-28 verdict is still to be
@@ -390,8 +405,7 @@ impl App {
         &mut self,
         id: AccountId,
         message: LocalId,
-        structure: &[PartDescriptor],
-        parts: &[(String, Vec<u8>)],
+        body: &Body,
         report: Option<&sift_provider::adapter::AuthenticationReport>,
     ) -> Option<u64> {
         if let Some(report) = report
@@ -410,7 +424,7 @@ impl App {
         }
         let now = self.clock.wall_millis();
         let account = self.by_id(id)?;
-        crate::body_cache::put_unopened(&account.store.store, message, structure, parts, now).ok()
+        crate::body_cache::put_unopened(&account.store.store, message, body, now).ok()
     }
 }
 

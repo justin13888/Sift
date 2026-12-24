@@ -49,7 +49,10 @@ join key across a move, and MUST NOT assume the remote identifier survives one. 
 identifiers are not reliably unique in the wild, so this join cannot assume success. Its fallback is
 [D-44](../../storage/data-model.md): the conversation identifier is the scope, the fallback digest
 corroborates the candidate, and a move that does not resolve to exactly one candidate is presented as a
-delete plus an arrival rather than joined on a guess.
+delete plus an arrival rather than joined on a guess. The join is settled once every watched folder has
+been read: a Minimal poll reads the inbox alone ([D-132](../../runtime/network-conditions.md)), so a message
+that left it is held until the other half of the move can be seen, and one that may have been moved into it
+has the other watched folders read in the same poll.
 
 ## Special-use folders
 
@@ -98,6 +101,37 @@ cache with none stored renders at once and has it read behind it (#269). A messa
 fetched stores no verdict, and its sender's origin stays null until it is. Every envelope this adapter returns says it did not ask, so a later refetch — a flag
 change, a search hit — leaves the stored verdict where it is, as
 [sender origin](../../rendering/sender-origin.md) requires.
+
+## Invitations
+
+**This provider exposes no calendar part.** The attachment listing leaves out the part an invitation
+arrived with, and the service reads the meeting out of it into fields of its own, kept on the message. So
+[FR-45](../../rendering/pipeline.md)'s summary is read from those fields: whether the message is a request,
+an update or a cancellation, the start and end, whether they are whole days, the location, and whether the
+meeting repeats. The title is the message's subject and the organizer its sender.
+
+**No permission is added.** The fields belong to the message and are read under the mail scope the adapter
+already holds. The event *behind* the message belongs to the person's calendar, needs a calendar scope, and
+is never asked for.
+
+**The service's own answer decides the kind.** It states an update as such, so the organizer's revision
+count is not consulted here. An attendee's acceptance or refusal is a meeting message too, and is not an
+invitation. Times are asked for in UTC. A whole day is stated as a midnight, and one the service has moved
+into UTC is read back as the day it began, for every zone from ten hours behind UTC to just under fourteen
+ahead. **Past that the instant is ambiguous**: a midnight eleven hours behind UTC is the same instant as one
+thirteen ahead, and one fourteen ahead the same as one ten behind. The more populous of each pair is read
+correctly, so a whole day sent from American Samoa or Niue shows one day late, and one from Kiribati's Line
+Islands one day early.
+
+**What it costs.** Neither the body nor the attachment listing says whether a message is a meeting message,
+so the fields are asked for with **every** body fetched, as one more request beside it. A refusal that will
+not change is kept as *not an invitation*, and never withholds the body.
+
+**Not observed on a live account.** The fields and their types are the published schema's, checked by the
+same drift check as every other field. That the service answers a selection naming the derived type's fields
+on an ordinary message, and what it puts in them for an invitation from outside the organisation, are read
+from its documentation. If the selection is refused, no summary is shown on this provider and nothing else
+changes; [QA](../../../packaging/QA_CHECKLIST.md) is where that would be seen.
 
 ## Authorization
 

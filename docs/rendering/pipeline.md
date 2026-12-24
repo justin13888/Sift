@@ -2,7 +2,7 @@
 
 How an attacker-controlled message becomes pixels.
 
-**Owns:** D-92, FR-8, FR-9, NFR-3, NFR-4, NFR-19, NFR-28, NFR-41.
+**Owns:** D-92, D-131, FR-8, FR-9, FR-45, NFR-3, NFR-4, NFR-19, NFR-28, NFR-41.
 
 **Every message body is attacker-controlled input.** Not "may be" — the sender chose every byte, and the
 sender is unauthenticated by default. The pipeline is designed on that assumption throughout.
@@ -192,6 +192,58 @@ successfully. The raw view is also the degradation target when parsing fails.
 The raw source is the one whole-message fetch the fetch discipline permits, and only when the person asks
 for it, under [D-126](../mail/sync-engine.md) and bounded by L-36 in [limits](../limits.md). Both views
 are inert text drawn natively and never handed to the body view, so neither reaches the engine.
+
+## FR-45 — The invitation summary
+
+**FR-45.** Where a message is an invitation to an event, an update to one, or its cancellation, the reader
+MUST show the event above the body, read-only: which of the three it is, the title, the start and end in
+the local time zone, the location, and the organizer. It MUST offer no response and keep no calendar;
+[scope](../product/scope.md) says why neither is a gap.
+
+### D-131 — The event is read out of the message, and its times by the message's own rules
+
+**Chosen:** the event is read out of the message's own calendar part — or, from a provider that exposes no
+part, out of the meeting fields it keeps on the message itself ([Microsoft](../mail/providers/microsoft-graph.md)).
+It is drawn in native chrome, beside the envelope and never in the document. A time is resolved to an instant
+by the time-zone rules the part carries, then by the platform's own for a zone name it holds exactly, and is
+otherwise shown as written with its zone named.
+**Rejected:** a calendar store or sync; asking a provider for calendar access to read the event behind the
+message; accept, decline or tentative; a general calendar library; drawing the summary into the body.
+
+**It is a second reading of stage 2's structure, not a stage.** Part selection chooses one part to render,
+and this chooses at most one more to read, so it changes nothing about the body: a calendar part that is
+absent, malformed, unreachable or past [L-45](../limits.md) leaves the message exactly as it was. Nothing it
+produces is markup and none of it reaches the body view. A message whose *only* content is its calendar part
+opens with the summary over an empty body, where it would otherwise have nothing to render; one that is
+sealed is not read for an event at all.
+
+**Only what an organizer sends is an invitation.** The part's own method decides: a request or a
+cancellation is shown, and an attendee's reply, a published calendar and a lone event file are attachments
+like any other. A request the organizer has revised is an update.
+
+**Every value is the sender's.** The title, location, organizer and zone name go through NFR-54's
+normalization and L-25's bound exactly as a subject does, and the organizer's address is shown beside the
+name it is claimed under. The summary says what the message says; it does not say the message is honest.
+
+**Why the part's own zone rules.** An invitation names a zone and defines it, so the definition is what the
+sender meant even where the name is one the platform does not know. Where a definition is missing or is
+written in a form Sift does not read, a name the platform's own zone database holds exactly is resolved by
+that database, and any other time is shown as written, with its zone named, rather than resolved by a guess:
+an hour that is confidently wrong is the worst thing this summary could say. A stated end is left out only
+where it is known not to come after the start: two times on clocks Sift cannot relate are both shown, even
+where the end reads earlier.
+
+**Kept with the body, and only there.** The [body cache](../storage/cache-and-blobs.md) holds what was read
+beside the body it was read with, so a cached invitation opens with its summary and no request. A read that
+failed for a passing reason is not kept, and the next open asks again.
+
+**What it costs:** one part fetched with an invitation's body. On a provider whose fields must be asked for,
+one request with *every* body fetched, because nothing it had already said tells an invitation from any
+other message.
+
+**Contestable because** an update is told from a first request by the organizer's own revision count, and an
+organizer that counts wrongly has its message named wrongly; and because the per-message request is paid by
+mail that is almost never an invitation.
 
 ## NFR-19 — Hostile input must not crash Sift
 

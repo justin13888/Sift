@@ -27,6 +27,9 @@ pub use failure::{Denial, Failure, MethodError, Reason};
 /// crate defines it.
 pub use sift_mime::select::PartDescriptor;
 
+/// FR-45's event, as an adapter that reads one from its provider describes it.
+pub use sift_mime::calendar;
+
 /// A cursor into a provider's change feed. Opaque to everything above the adapter.
 ///
 /// D-82 requires it be acquired **before** a folder's backfill walks history: backfill-first
@@ -142,6 +145,26 @@ pub trait Adapter {
     /// The provider could not be reached or refused.
     fn authentication(&self, _id: &RemoteMessageId) -> Result<AuthenticationReport, Self::Error> {
         Ok(AuthenticationReport::Unasked)
+    }
+
+    /// 4e. Read the event one invitation describes, from what the provider itself keeps on the
+    /// message — FR-45.
+    ///
+    /// **For a provider that exposes no calendar part.** Where [`Self::structure`] lists one,
+    /// the caller reads the event out of that and never asks here. Not a seventh
+    /// responsibility: it is the fourth's, reading the message in the one form this provider
+    /// offers it.
+    ///
+    /// `None` where the message is not an invitation, and by default, which asks nothing. The
+    /// strings are the sender's, raw; whoever shows one normalizes it under NFR-54.
+    ///
+    /// # Errors
+    /// The provider could not be reached or refused.
+    fn invitation(
+        &self,
+        _id: &RemoteMessageId,
+    ) -> Result<Option<calendar::Invitation>, Self::Error> {
+        Ok(None)
     }
 
     /// 5. Apply a batch of mutations.

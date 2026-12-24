@@ -8,9 +8,15 @@ impl App {
     /// resolved it — D-14, FR-35. Recorded rather than detected here: the platform monitor is
     /// the shell's, and the layer only plans against its answer.
     ///
-    /// A tier that no longer prefers push hangs up every held change stream (#327).
+    /// A tier that no longer prefers push hangs up every held change stream (#327), and one
+    /// that polls at another interval re-arms what the wheel holds (#169) — only what it
+    /// holds: nothing is scheduled by a network report alone.
     pub fn set_network_tier(&mut self, tier: sift_net::tier::Tier) {
+        let moved = tier.polls_inbox_only() != self.network.polls_inbox_only();
         self.network = tier;
+        if moved && !self.armed.is_empty() {
+            self.arm_periodic();
+        }
         self.resources_under_tier();
         self.hang_up_streams(false);
     }

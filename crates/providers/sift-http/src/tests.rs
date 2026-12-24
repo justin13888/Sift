@@ -213,22 +213,123 @@ fn the_config_is_built_from_the_named_provider() {
     // #184: the provider is passed in rather than taken from the process default, so
     // what a connection negotiates cannot change with whatever else installed one.
     let https = Https::to("example.com").unwrap();
-    let ring = crypto_provider();
+    let named = crypto_provider();
     let ours = https.config.crypto_provider();
     assert_eq!(
         ours.cipher_suites
             .iter()
             .map(|s| s.suite())
             .collect::<Vec<_>>(),
-        ring.cipher_suites
+        named
+            .cipher_suites
             .iter()
             .map(|s| s.suite())
             .collect::<Vec<_>>()
     );
     assert_eq!(
         ours.kx_groups.iter().map(|g| g.name()).collect::<Vec<_>>(),
-        ring.kx_groups.iter().map(|g| g.name()).collect::<Vec<_>>()
+        named.kx_groups.iter().map(|g| g.name()).collect::<Vec<_>>()
     );
+}
+
+/// A key that signs nothing: enough for a server to answer with, since the client refuses the
+/// certificate beside it before any signature is looked at.
+#[derive(Debug)]
+struct Unsigned;
+
+impl rustls::sign::SigningKey for Unsigned {
+    fn choose_scheme(
+        &self,
+        _: &[rustls::SignatureScheme],
+    ) -> Option<Box<dyn rustls::sign::Signer>> {
+        Some(Box::new(Self))
+    }
+    fn algorithm(&self) -> rustls::SignatureAlgorithm {
+        rustls::SignatureAlgorithm::ECDSA
+    }
+}
+
+impl rustls::sign::Signer for Unsigned {
+    fn sign(&self, _: &[u8]) -> Result<Vec<u8>, rustls::Error> {
+        Ok(vec![0])
+    }
+    fn scheme(&self) -> rustls::SignatureScheme {
+        rustls::SignatureScheme::ECDSA_NISTP256_SHA256
+    }
+}
+
+#[derive(Debug)]
+struct Unproven;
+
+impl rustls::server::ResolvesServerCert for Unproven {
+    fn resolve(
+        &self,
+        _: rustls::server::ClientHello<'_>,
+    ) -> Option<Arc<rustls::sign::CertifiedKey>> {
+        Some(Arc::new(rustls::sign::CertifiedKey::new(
+            vec![vec![0].into()],
+            Arc::new(Unsigned),
+        )))
+    }
+}
+
+/// Greet, in memory, a TLS 1.3 server that accepts only `groups`, with the configuration every
+/// connection uses. Returns the group agreed on and whether it took a second round trip, or
+/// `None` where the server refused the greeting.
+fn agreed(groups: &[rustls::NamedGroup]) -> Option<(rustls::NamedGroup, bool)> {
+    let mut provider = crypto_provider();
+    provider.kx_groups.retain(|g| groups.contains(&g.name()));
+    assert_eq!(provider.kx_groups.len(), groups.len(), "a group is missing");
+    let config = rustls::ServerConfig::builder_with_provider(Arc::new(provider))
+        .with_protocol_versions(&[&rustls::version::TLS13])
+        .unwrap()
+        .with_no_client_auth()
+        .with_cert_resolver(Arc::new(Unproven));
+    let mut server = rustls::ServerConnection::new(Arc::new(config)).unwrap();
+    let ours = Https::to("example.com").unwrap().config;
+    let mut client =
+        rustls::ClientConnection::new(ours, "example.com".try_into().unwrap()).unwrap();
+
+    // Two flights each way cover a retried greeting; the client stops at the certificate.
+    for _ in 0..2 {
+        let mut wire = Vec::new();
+        client.write_tls(&mut wire).unwrap();
+        server.read_tls(&mut wire.as_slice()).unwrap();
+        server.process_new_packets().ok()?;
+        let mut wire = Vec::new();
+        server.write_tls(&mut wire).unwrap();
+        client.read_tls(&mut wire.as_slice()).unwrap();
+        let read = client.process_new_packets();
+        if let Some(group) = client.negotiated_key_exchange_group() {
+            // The certificate arrives encrypted under the agreed secret, so a verdict on it is
+            // both ends having derived the same one.
+            assert!(
+                matches!(read, Err(rustls::Error::InvalidCertificate(_))),
+                "{read:?}"
+            );
+            let retried =
+                client.handshake_kind() == Some(rustls::HandshakeKind::FullWithHelloRetryRequest);
+            return Some((group.name(), retried));
+        }
+    }
+    None
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_server_that_accepts_only_a_hybrid_group_is_reached_in_one_round_trip() {
+    // #333, D-125: such a server refused every greeting Sift made.
+    use rustls::NamedGroup::X25519MLKEM768;
+    assert_eq!(agreed(&[X25519MLKEM768]), Some((X25519MLKEM768, false)));
+}
+
+#[test]
+fn a_server_with_only_a_classical_group_is_still_reached() {
+    // D-125: the hybrid group is offered beside the classical ones, never instead of them.
+    use rustls::NamedGroup::{X25519, secp256r1, secp384r1};
+    for group in [X25519, secp256r1, secp384r1] {
+        assert_eq!(agreed(&[group]).map(|(g, _)| g), Some(group));
+    }
 }
 
 #[test]

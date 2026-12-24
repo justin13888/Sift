@@ -19,5 +19,6 @@
 //! few kilobytes until the user asks for the attachment, so parsing yields a *structure*
 //! and the bytes of one selected part — never the whole tree materialised.
 
+pub mod calendar;
 pub mod parse;
 pub mod select;

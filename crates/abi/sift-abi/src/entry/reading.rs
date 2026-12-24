@@ -508,6 +508,7 @@ fn hold_document(
     let links = u32::try_from(document.links.len()).unwrap_or(u32::MAX);
     let may_always_allow = u8::from(document.may_always_allow);
     let has_unsubscribe = u8::from(document.unsubscribe.is_some());
+    let has_invitation = u8::from(document.invitation.is_some());
     let verifying = u8::from(document.verifying);
     let (sealed, scheme) = sealed_words(document.sealed);
     let token = document.token.clone();
@@ -546,6 +547,7 @@ fn hold_document(
             links,
             may_always_allow,
             has_unsubscribe,
+            has_invitation,
             verifying,
             sealed,
             scheme,

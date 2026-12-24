@@ -67,7 +67,7 @@ extension ReaderViewController {
             announce("Loading message", priority: .low, from: failure)
             sealedNotice.isHidden = true
             hidePlainText()
-            blockedBar.isHidden = true
+            hideBars()
             attachments.clear()
             unsubscribe.isHidden = true
             unsubscribeDestination = nil
@@ -121,6 +121,7 @@ extension ReaderViewController {
             blocked: document.blocked,
             mayAlwaysAllow: document.may_always_allow != 0,
             hasUnsubscribe: document.has_unsubscribe != 0,
+            hasInvitation: document.has_invitation != 0,
             sealed: document.sealed,
             scheme: document.scheme,
             verifying: document.verifying != 0)

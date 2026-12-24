@@ -12,6 +12,12 @@ impl App {
     /// so five accounts at idle cost the fires of one. That is D-94's arithmetic made real:
     /// an additional account is free as long as its work joins a fire that already exists.
     ///
+    /// **In Minimal the poll is every L-46 and the flush is not** (#169): a mutation still goes
+    /// out at the next fire, and a fire with nothing queued reaches no network. An account not
+    /// yet polled in the current L-46 interval is polled at the next fire, so a launch, a wake
+    /// from sleep past an aligned instant, or a path that came back waits a minute rather than
+    /// a quarter of an hour.
+    ///
     /// Idempotent by construction — it clears what it armed before re-arming, so a caller
     /// that runs it after every account change cannot accumulate duplicate timers, which
     /// would be a per-account sleep loop wearing the wheel's clothes.
@@ -26,10 +32,23 @@ impl App {
             self.clock.as_ref(),
             sift_foundation::limits::L30_SYNC_POLL,
         );
-        let accounts: Vec<AccountId> = self.accounts.values().map(|a| a.id).collect();
-        for account in accounts {
+        let next_poll = self.next_minimal_poll(deadline);
+        let interval = sift_foundation::limits::L46_MINIMAL_POLL.as_millis();
+        let this_interval = u128::from(self.clock.wall_millis()) / interval;
+        let accounts: Vec<(AccountId, bool)> = self
+            .accounts
+            .values()
+            .map(|a| {
+                let polled = a
+                    .polled
+                    .is_some_and(|at| u128::from(at) / interval == this_interval);
+                (a.id, polled)
+            })
+            .collect();
+        for (account, polled) in accounts {
+            let poll = if polled { next_poll } else { deadline };
             self.armed
-                .push(self.wheel.arm(deadline, Some(account), Work::Sync));
+                .push(self.wheel.arm(poll, Some(account), Work::Sync));
             self.armed.push(
                 self.wheel
                     .arm(deadline, Some(account), Work::FlushMutations),
@@ -45,6 +64,62 @@ impl App {
         if self.governor.tier() > sift_governor::Tier::L0 {
             self.armed
                 .push(self.wheel.arm(deadline, None, Work::Maintenance));
+        }
+    }
+
+    /// When an account already polled in this interval is polled next: `deadline`, the wheel's
+    /// ordinary aligned instant, or in Minimal the next multiple of L-46.
+    ///
+    /// Where the two are one instant, `deadline` itself: they were read from the clock a moment
+    /// apart, and a poll that landed in the bucket beside its flush would be a second wakeup.
+    fn next_minimal_poll(
+        &self,
+        deadline: sift_scheduler::clock::Monotonic,
+    ) -> sift_scheduler::clock::Monotonic {
+        use sift_foundation::limits::{L31_WHEEL_SLACK, L46_MINIMAL_POLL};
+        if !self.network.polls_inbox_only() {
+            return deadline;
+        }
+        let aligned = sift_scheduler::clock::next_aligned(self.clock.as_ref(), L46_MINIMAL_POLL);
+        if aligned.since(deadline) < L31_WHEEL_SLACK {
+            deadline
+        } else {
+            aligned
+        }
+    }
+
+    /// Record that this fire polls the accounts `due` names, for L-46's interval.
+    ///
+    /// Not over a path with nothing behind it, and not for a paused account: neither is
+    /// polled, and the interval is still owed when the path or the person comes back.
+    fn mark_polled(&mut self, due: &[Due]) {
+        use sift_net::tier::Tier;
+        if matches!(self.network, Tier::OfflineNoPath | Tier::OfflinePortal) {
+            return;
+        }
+        let wall = self.clock.wall_millis();
+        let polled: Vec<String> = self
+            .accounts
+            .iter()
+            .filter(|(name, a)| due.contains(&Due::Sync(a.id)) && !self.is_paused(name))
+            .map(|(name, _)| name.clone())
+            .collect();
+        for name in polled {
+            if let Some(account) = self.accounts.get_mut(&name) {
+                account.polled = Some(wall);
+            }
+        }
+    }
+
+    /// Poll `id` at the wheel's next fire, whatever its L-46 interval says.
+    ///
+    /// Re-armed here because the fire asking has already armed the poll for the next interval.
+    /// Nothing to do outside Minimal, where the next fire polls anyway, or for an account
+    /// already owed one.
+    pub(crate) fn owe_poll(&mut self, id: AccountId) {
+        let owed = self.by_id(id).is_some_and(|a| a.polled.take().is_some());
+        if owed && self.network.polls_inbox_only() && !self.armed.is_empty() {
+            self.arm_periodic();
         }
     }
 
@@ -146,6 +221,7 @@ impl App {
         // without a timer of its own.
         self.prune_diagnostic_log();
 
+        self.mark_polled(&due);
         self.arm_periodic();
         due
     }

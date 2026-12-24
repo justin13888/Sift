@@ -28,21 +28,93 @@ fn body(text: &str) -> Body {
             },
         ],
         parts: vec![("1".to_owned(), text.as_bytes().to_vec())],
+        invitation: Some(Invitation {
+            kind: Kind::Update,
+            title: Some("Planning".to_owned()),
+            location: None,
+            organizer: Organizer {
+                name: Some("Jane".to_owned()),
+                address: Some("jane@example.test".to_owned()),
+            },
+            start: Some(Moment::Instant(-1)),
+            end: Some(Moment::Local {
+                millis: 1_773_100_800_000,
+                zone: Some("Nowhere".to_owned()),
+            }),
+            repeats: true,
+        }),
     }
 }
 
 #[test]
 fn an_entry_reads_back_as_it_was_written() {
     let b = body("<p>hello</p>");
-    let decoded = decode(&encode_structure(&b.structure), &encode_parts(&b.parts));
+    let decoded = decode(
+        &encode_structure(&b.structure),
+        &encode_parts(&b.parts, b.invitation.as_ref()),
+    );
     assert_eq!(decoded, Some(b));
+
+    // Every form a time takes, and an event that says almost nothing.
+    let spare = Invitation {
+        kind: Kind::Cancellation,
+        title: None,
+        location: Some(String::new()),
+        organizer: Organizer::default(),
+        start: Some(Moment::Day(86_400_000)),
+        end: None,
+        repeats: false,
+    };
+    let floating = Invitation {
+        kind: Kind::Request,
+        start: Some(Moment::Local {
+            millis: 0,
+            zone: None,
+        }),
+        ..spare.clone()
+    };
+    for invitation in [None, Some(spare), Some(floating)] {
+        let b = Body {
+            invitation,
+            ..body("")
+        };
+        let parts = encode_parts(&b.parts, b.invitation.as_ref());
+        assert_eq!(decode(&encode_structure(&b.structure), &parts), Some(b));
+    }
+}
+
+/// An entry kept before FR-45 still opens offline, unless its structure says there is an
+/// invitation in it to read.
+#[test]
+fn an_entry_from_before_invitations_is_kept_unless_it_lists_a_calendar_part() {
+    let mut b = body("<p>hello</p>");
+    b.invitation = None;
+    let mut parts = encode_parts(&b.parts, None);
+    assert_eq!(
+        parts.pop(),
+        Some(0),
+        "the invitation is the last thing written"
+    );
+    parts[0] = 1;
+    assert_eq!(
+        decode(&encode_structure(&b.structure), &parts),
+        Some(b.clone())
+    );
+
+    b.structure.push(PartDescriptor {
+        id: "3".to_owned(),
+        media_type: "text/calendar".to_owned(),
+        filename: None,
+        size: 900,
+    });
+    assert_eq!(decode(&encode_structure(&b.structure), &parts), None);
 }
 
 #[test]
 fn a_damaged_entry_is_a_miss_and_never_a_panic() {
     let b = body("<p>hello</p>");
     let structure = encode_structure(&b.structure);
-    let parts = encode_parts(&b.parts);
+    let parts = encode_parts(&b.parts, b.invitation.as_ref());
     for cut in 0..structure.len() {
         assert_eq!(decode(&structure[..cut], &parts), None, "cut at {cut}");
     }
@@ -53,7 +125,11 @@ fn a_damaged_entry_is_a_miss_and_never_a_panic() {
     let mut lying = vec![FORMAT];
     lying.extend_from_slice(&u64::MAX.to_le_bytes());
     assert_eq!(decode(&lying, &parts), None);
-    assert_eq!(decode(&structure, &[FORMAT + 1]), None, "another format");
+    assert_eq!(
+        decode(&structure, &[PARTS_FORMAT + 1]),
+        None,
+        "another format"
+    );
 }
 
 /// NFR-14: over budget, a pass ends at or under the budget — at the low-water mark — with

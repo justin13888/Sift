@@ -20,6 +20,7 @@ use sift_provider::transport::{Replay, Response, Stage, TransportError};
 mod account;
 mod fetch;
 mod folders;
+mod invitation;
 mod mutation;
 mod search;
 mod sync;
@@ -42,6 +43,7 @@ const INBOX_MOVED_OUT: &[u8] = include_bytes!("../../fixtures/delta-inbox-moved-
 const ARCHIVE_MOVED_IN: &[u8] = include_bytes!("../../fixtures/delta-archive-moved-in.json");
 const ATTACHMENTS: &[u8] = include_bytes!("../../fixtures/attachments.json");
 const BODY: &[u8] = include_bytes!("../../fixtures/body.json");
+const INVITATION: &[u8] = include_bytes!("../../fixtures/invitation.json");
 
 const BATCH: &str = "/v1.0/$batch";
 const DELTA_BASE: &str = "/v1.0/me/mailFolders/AAMk-inbox/messages/delta";

@@ -119,6 +119,72 @@ pub fn parse_authentication(value: &serde_json::Value) -> Option<Verdict> {
     authres::verdict_of_renaming_server(&verdicts, from.as_deref())
 }
 
+/// FR-45: the event a message resource's meeting fields describe, or `None` where the message
+/// is not an organizer's request or cancellation.
+///
+/// The organizer is the message's `from`: an invitation is sent by, or in the name of, whoever
+/// called the meeting. The strings are the sender's, raw.
+///
+/// # Errors
+/// [`Refusal::Malformed`] where the answer is not a message resource at all.
+pub fn parse_invitation(body: &[u8]) -> Result<Option<Invitation>, Refusal> {
+    let value = json(body)?;
+    let kind = match string(&value, "meetingMessageType").as_deref() {
+        Some("meetingCancelled") => Kind::Cancellation,
+        Some("meetingRequest") => match string(&value, "meetingRequestType").as_deref() {
+            Some("fullUpdate" | "informationalUpdate" | "silentUpdate") => Kind::Update,
+            _ => Kind::Request,
+        },
+        // Anything else is an attendee's answer, or no meeting message.
+        _ => return Ok(None),
+    };
+    let all_day = value
+        .get("isAllDay")
+        .and_then(serde_json::Value::as_bool)
+        .unwrap_or(false);
+    let start = moment(value.get("startDateTime"), all_day);
+    let end = moment(value.get("endDateTime"), all_day);
+    Ok(Some(Invitation {
+        kind,
+        title: string(&value, "subject"),
+        location: value.get("location").and_then(|l| string(l, "displayName")),
+        organizer: Organizer {
+            name: value
+                .get("from")
+                .and_then(|f| f.get("emailAddress"))
+                .and_then(|e| string(e, "name")),
+            address: address(value.get("from")),
+        },
+        end: calendar::shown_end(start.as_ref(), end),
+        start,
+        repeats: value.get("recurrence").is_some_and(|r| !r.is_null()),
+    }))
+}
+
+/// One of the provider's times: a clock reading and the zone it is in.
+fn moment(value: Option<&serde_json::Value>, all_day: bool) -> Option<Moment> {
+    const HOUR: i64 = 3_600_000;
+    const DAY: i64 = 24 * HOUR;
+    let value = value?;
+    let millis = i64::try_from(iso_millis(&string(value, "dateTime")?)?).ok()?;
+    if all_day {
+        // A whole day is stated as a midnight, which the provider may have moved into UTC. One
+        // from ten hours behind UTC reads 10:00 on its own day, and one from just under
+        // fourteen ahead reads just after 10:00 on the day before, so that hour is the cut.
+        // Eleven behind reads exactly as thirteen ahead does, and fourteen ahead as ten behind:
+        // no cut names both, and this one is right for New Zealand's summer and for Hawaii, and
+        // a day late for Samoa's American side or a day early for Kiribati's easternmost islands.
+        return Some(Moment::Day((millis + 14 * HOUR - 1).div_euclid(DAY) * DAY));
+    }
+    match string(value, "timeZone") {
+        // UTC is what was asked for, and what an answer that names no zone was asked in.
+        None => Some(Moment::Instant(millis)),
+        Some(zone) if zone.eq_ignore_ascii_case("UTC") => Some(Moment::Instant(millis)),
+        // A zone it gave anyway, named as only its own service names them: shown as written.
+        zone => Some(Moment::Local { millis, zone }),
+    }
+}
+
 /// One attachment as the listing describes it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Attachment {
