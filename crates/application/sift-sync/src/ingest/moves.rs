@@ -59,6 +59,52 @@ impl MoveWindow {
         self
     }
 
+    /// Whether a message this round inserted is, by D-44's rule, one the account holds in a
+    /// watched folder other than `walked`: the arriving half of a move whose other half is a
+    /// departure nobody has read yet.
+    ///
+    /// Asked of a round [`MoveWindow::in_part`], which cannot rejoin the two on its own. A copy
+    /// that never moves answers yes too, once: the message is no arrival the next time.
+    ///
+    /// # Errors
+    /// See [`IngestError`].
+    pub fn arrived_from_elsewhere(
+        &self,
+        store: &Connection,
+        walked: i64,
+    ) -> Result<bool, IngestError> {
+        if self.arrived.is_empty() {
+            return Ok(false);
+        }
+        let mut arrival = store.prepare(&format!("{HELD_SELECT} WHERE m.id = ?1"))?;
+        // Scoped by thread, which is the store's own form of D-44's conversation.
+        let mut elsewhere = store.prepare(&format!(
+            "{HELD_SELECT} WHERE m.thread_id = ?1 AND m.id <> ?2 AND m.remote_id IS NOT NULL
+               AND EXISTS (SELECT 1 FROM message_location l JOIN folder f ON f.id = l.folder_id
+                           WHERE l.message_id = m.id AND l.folder_id <> ?3 AND f.watched = 1)"
+        ))?;
+        for a in &self.arrived {
+            let Some(arrived) = arrival
+                .query_row(params![a.id.to_bytes().to_vec()], Held::read)
+                .optional()?
+            else {
+                continue;
+            };
+            let candidates = elsewhere
+                .query_map(params![arrived.thread_id, arrived.id, walked], Held::read)?
+                .collect::<Result<Vec<_>, _>>()?;
+            // One at a time: which of two copies left is the whole round's to say, and here
+            // either is reason enough to read it.
+            if candidates
+                .iter()
+                .any(|c| join::rejoin(&[arrived.side()], &[c.side()]) == [join::Resolution::One(0)])
+            {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     /// Whether this window holds departures for [`settle_moves`].
     #[must_use]
     pub const fn holds(&self) -> bool {
@@ -182,6 +228,17 @@ pub fn settle_moves(
             });
     }
     Ok(())
+}
+
+/// Whether `message` is a departure a [`MoveWindow`] holds: it has no provider identifier to be
+/// acted on by until a round that walks every watched folder settles it.
+///
+/// # Errors
+/// See [`IngestError`].
+pub fn is_held_departure(store: &Connection, message: LocalId) -> Result<bool, IngestError> {
+    Ok(store
+        .prepare_cached(&format!("{HELD_DEPARTURES} AND m.id = ?1"))?
+        .exists(params![message.to_bytes().to_vec()])?)
 }
 
 /// What [`settle_moves`] reads of one side of a move.

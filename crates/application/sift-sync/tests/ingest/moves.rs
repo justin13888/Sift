@@ -474,3 +474,68 @@ fn a_move_out_of_an_inbox_walked_alone_keeps_its_identity_until_every_folder_is(
         1
     );
 }
+
+/// An account holding one message in its archive, and an inbox whose next page is `arriving`.
+/// The archive's next page then says the message left it.
+fn archived_then(s: &Scratch, arriving: &str) -> (Account, Scripted, Vec<u8>) {
+    let quiet = || page(vec![], "quiet", false);
+    let mut other = unread("other");
+    other.internet_message_id = Some("<other@x.test>".into());
+    let held = vec![unread("m1"), unread("m1-back"), other];
+    let (mut account, adapter, _, _) = account_with(
+        s,
+        false,
+        vec![[
+            quiet(),
+            page(vec![present("m1", Provenance::Discovered)], "c1", false),
+        ]],
+        held.clone(),
+    );
+    run::sync_account(&adapter, &mut account, &ids(), 1).unwrap();
+    let before = local_of(&account, "m1");
+    adapter.walked.borrow_mut().clear();
+    let adapter = adapter.answering(
+        vec![
+            page(vec![present(arriving, Provenance::Delivered)], "c2", false),
+            page(
+                vec![Change::Removed {
+                    id: RemoteMessageId("m1".into()),
+                }],
+                "c2",
+                false,
+            ),
+        ],
+        held,
+    );
+    (account, adapter, before)
+}
+
+fn poll_the_inbox(adapter: &Scripted, account: &mut Account) -> run::InboxWalk {
+    let ids = ids();
+    run::sync_inbox_held(adapter, &mut run::Direct { account, ids: &ids }, 1).unwrap()
+}
+
+#[test]
+fn a_move_into_an_inbox_walked_alone_reads_the_folder_it_left() {
+    // #169, the other way round: an undone archive. The inbox's half alone is a second row and
+    // new mail, and the archive's half, read later, would delete the row the person knows.
+    let s = Scratch::new("move-into-inbox-alone");
+    let (mut account, adapter, before) = archived_then(&s, "m1-back");
+    let walk = poll_the_inbox(&adapter, &mut account);
+    assert_eq!(*adapter.walked.borrow(), ["AAMk-inbox", "AAMk-archive"]);
+    assert!(walk.whole);
+    assert_eq!((walk.page.rejoined, walk.page.delivered), (1, 0));
+    assert_eq!(local_of(&account, "m1-back"), before);
+    assert_eq!(count(&account, "SELECT count(*) FROM message"), 1);
+}
+
+#[test]
+fn an_arrival_that_matches_nothing_held_leaves_the_inbox_walked_alone() {
+    // In the archived message's own conversation, and still not the archived message.
+    let s = Scratch::new("reply-into-inbox-alone");
+    let (mut account, adapter, _) = archived_then(&s, "other");
+    let walk = poll_the_inbox(&adapter, &mut account);
+    assert_eq!(*adapter.walked.borrow(), ["AAMk-inbox"]);
+    assert!(!walk.whole);
+    assert_eq!((walk.page.rejoined, walk.page.delivered), (0, 1));
+}
