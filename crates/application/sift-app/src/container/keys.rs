@@ -67,7 +67,8 @@ pub struct AccountKeys {
 /// # Errors
 /// - The installation's own secret: **it does not rotate lazily.** Rotating it re-derives every
 ///   convergent blob address, which is a discard-and-refill of the blob store (D-43, D-76), and
-///   it MUST be presented as that rather than as a rotation like this one.
+///   it MUST be presented as that rather than as a rotation like this one. It is
+///   [`Container::discard_and_refill`].
 /// - A previous rotation still has pages under its retiring key. The sealed header holds two
 ///   generations; a third would leave pages under the oldest with nothing to open them.
 /// - The account has no key, or the credential store is unavailable.
@@ -82,6 +83,18 @@ pub fn begin_account_key_rotation<S: CredentialStore>(
                 .to_owned(),
         );
     }
+    mint_generation(credentials, id).map(|_| ())
+}
+
+/// Keep `id`'s current key as the retiring one and mint the next, which is returned.
+///
+/// The two writes [`begin_account_key_rotation`] describes, in the order that makes them
+/// durable before they are used. Shared with the installation secret's discard-and-refill,
+/// which is not a lazy rotation but needs the same two items held across a crash.
+pub(super) fn mint_generation<S: CredentialStore>(
+    credentials: &S,
+    id: AccountId,
+) -> Result<[u8; 32], String> {
     let current = credentials
         .read(id, Item::DatabaseKey)
         .map_err(|e| e.to_string())?;
@@ -103,7 +116,21 @@ pub fn begin_account_key_rotation<S: CredentialStore>(
     getrandom::fill(&mut next).map_err(|e| format!("no randomness: {e}"))?;
     credentials
         .write(id, Item::DatabaseKey, &encode_secret(&next))
-        .map_err(|e| e.to_string())
+        .map_err(|e| e.to_string())?;
+    Ok(next)
+}
+
+/// The key `id` holds under `item`, or `None` where it holds none.
+pub(super) fn held_key<S: CredentialStore>(
+    credentials: &S,
+    id: AccountId,
+    item: Item,
+) -> Result<Option<[u8; 32]>, String> {
+    match credentials.read(id, item) {
+        Ok(text) => decode_secret(&text).map(Some),
+        Err(sift_credentials::store::StoreError::NotFound) => Ok(None),
+        Err(e) => Err(e.to_string()),
+    }
 }
 
 /// The keys an account opens under — and, first, D-22's retirement.
@@ -126,12 +153,7 @@ pub fn account_keys<S: CredentialStore>(
     id: AccountId,
 ) -> Result<AccountKeys, String> {
     let current = account_secret(credentials, id)?;
-    let retiring = match credentials.read(id, Item::RetiringDatabaseKey) {
-        Ok(text) => Some(decode_secret(&text)?),
-        Err(sift_credentials::store::StoreError::NotFound) => None,
-        Err(e) => return Err(e.to_string()),
-    };
-    let Some(old) = retiring else {
+    let Some(old) = held_key(credentials, id, Item::RetiringDatabaseKey)? else {
         return Ok(AccountKeys {
             current,
             retiring: None,
