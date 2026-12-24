@@ -40,11 +40,21 @@ a decoder panic is caught per image request under D-47. The process count stays 
 weaker than a sandbox, and if the formats mail carries turn out to be mostly ones without a safe decoder,
 that answer reopens here.
 
-**Contestable because:** the toolkit-residue figure is unmeasured, and the Linux figure is the weakest
-number in this documentation set — GTK4's renderer loads a graphics driver stack with no clean
-in-process release path. If P0 measurement shows Linux residue far above the macOS figure, the
-two-process design returns as the answer for that platform, and a per-platform process model would be
-worse than either uniform answer. See [roadmap](../product/roadmap.md).
+**Contestable because:** the toolkit-residue figure is measured on one of the four platform and
+architecture pairs P0 owes, and only provisionally. The Linux figure is still the weakest number in this
+documentation set — GTK4's renderer loads a graphics driver stack with no clean in-process release path.
+If P0 measurement shows Linux residue far above the macOS figure, the two-process design returns as the
+answer for that platform, and a per-platform process model would be worse than either uniform answer. See
+[roadmap](../product/roadmap.md).
+
+The first figure is macOS on Apple silicon, from the provisional interim rig in the
+[reference environment](../product/reference-environment.md), and so it passes no gate. At L3 the whole
+process held about 45 MB, and the one engine process that outlived every window about 12 MB. See
+[memory pressure](../runtime/memory-pressure.md#provisional-figures). That is an upper bound on what a
+second process could have returned, because it contains the core's own floor as well. **At about 57 MB, the
+bound is above the 30 MB this decision's revisit trigger names and well below the 150 MB**, so it does not
+meet the trigger on that platform, and it does not show how much of the bound is residue. Intel and Linux
+are unmeasured, and Linux is still the platform that decides whether this decision stands.
 
 ## Lifecycle
 

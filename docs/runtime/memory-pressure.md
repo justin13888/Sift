@@ -266,45 +266,40 @@ NFR-8, NFR-9 and the reading peak are **not** re-derived here, and the placehold
 this records is the first cell of the derivation, together with what measuring it showed about the
 states the targets name.
 
-**The protocol.** The shipping Release binary runs against a scratch container and a scratch keychain,
-with the recorded fixture corpus loaded. It is driven from outside the process into three states and
-left to settle for 30 seconds in each. The figure is the median of five `phys_footprint` samples under
-D-16. It covers Sift **and every engine process it owns**, found through the application's own launchd
-domain. The protocol is automated, and the per-integration tier runs it natively on both architectures.
+**The protocol.** The shipping Release code runs over a scratch session, with no registry and no
+credential store, and the recorded fixture corpus loaded. It is a copy under an identity of its own,
+carrying every release entitlement except the credential store's access group, which the scratch session
+never asks for, so a run shares nothing with an installed Sift. It is driven from outside the process
+through three states and left to settle for 30 seconds in each. The figure is the median of five
+`phys_footprint` samples under D-16. It covers Sift **and every engine process it owns**, found through
+the application's own launchd domain. The protocol is automated, and the per-integration tier is where
+it runs natively on both architectures.
 
 | State | Sift | Content | GPU | Networking | Total |
 |---|---:|---:|---:|---:|---:|
-| Window open, nothing selected (NFR-9's state) | 32–34 | 17–25 | 10–11 | 4–5 | **64–74** |
-| One message selected (the reading peak) | 33–34 | 17–26 | 11–14 | 4–5 | **67–78** |
-| L3, body view released: every window destroyed, allocator collected (NFR-8's state) | 32 | — | 12–13 | — | **45** |
-| L3, body view not released | 35 | 24 | 12 | 4 | **75** |
+| Newest message selected, as a window opens (the reading peak) | 46–47 | 28 | 12 | 4 | **91** |
+| Selection cleared and L-18 passed: window open, no reader visible (NFR-9's state) | 46 | — | 11–12 | — | **57** |
+| L3 from the reading state: every window destroyed, allocator collected (NFR-8's state) | 44–45 | — | 11–12 | — | **55–57** |
 
-The figures are MiB, from three runs on arm64 with macOS 26.6 and a 16 KB page. The fixture corpus is not
-the scale corpus. It measures toolkit residue and the body view, which is what Q-12 is about. It does
-not measure how the resident floor grows with the index. Loading the scale corpus through the protocol
-needs an answer that nobody is present to give: the corpus writer creates the account keys, so the
-application reading them raises an access prompt.
+The figures are MiB, the range over five launches on arm64 with macOS 26.6.1 and a 16 KB page.
 
-The figures show four things:
+What they do not measure is stated so that a total is not read as more than it is:
 
-- **Both placeholders have headroom on this cell.** The L3 total is half of NFR-8's 90 MB. The
-  window-open total is under half of NFR-9's 150 MB. That is evidence that the code path fits, and
-  nothing more, because this machine is the opposite of unflattering.
-- **The window-open state contains a content process that NFR-9's definition excludes.** The shell
-  builds the body view along with the reader, before anything is selected. So the state NFR-9 names,
-  with no reader visible and the view torn down under NFR-46, never occurs in the current shell. The
-  measured window figure is the reading state minus one document, not NFR-9's state. The reading peak's
-  increment over it is small for the same reason: most of the body view's cost is already paid.
-- **The one engine process L3 does not release is WebKit's GPU process, at about 13 MB.** L3's target
-  says toolkit residue plus the resident floor. The GPU process belongs to neither, but it is owned by
-  Sift and is therefore counted. Whether it is released at all once no web view exists is WebKit's
-  decision rather than Sift's. Until that is shown otherwise, it is part of the floor.
-- **L3 did not reliably release the body view.** Across five launches, the content process outlived
-  L3 in three. In one of them, a heap inspection showed the list, sidebar and reader controllers and the
-  web view still alive after the window controller that owned them had gone. When that happens, the
-  "floor" is 75 MB rather than 45, and it is the window-open figure less nothing. A tier whose largest
-  reclaim happens only some of the time is a defect. It is tracked as a defect, and it is not averaged
-  into a figure.
+- **The index at scale.** The scratch session opens no container, so the resident floor's growth with
+  the reference corpus is not here.
+- **NFR-42's 40 MB.** The filter engine is loaded while the window is open, but the lists this build
+  carries are a small fraction of the ones that budget is for.
+
+The figures show three things:
+
+- **NFR-9's state exists in the shell.** With nothing selected and L-18 passed, no content process and no
+  networking process remained in any launch. A window opens with its newest message selected, so this is
+  the state after the selection goes and not the state a launch arrives in: **a window left alone after
+  it opens stays at the reading peak**, which no requirement budgets.
+- **L3 released the body view in every launch**, reached each time from a warm one.
+- **An open window with no reader costs almost nothing over the floor**: about 2 MB at most. Almost all of the
+  floor is Sift's own process. The rest is the engine's GPU process, at about 12 MB, which outlived L3 in
+  every launch and is the residue recorded [above](#shed-tiers).
 
 What remains before the three targets can be re-derived together: the same protocol on Intel; Linux,
 with PSS in place of `phys_footprint`, which has no instrument yet; the scale corpus; and the reference
