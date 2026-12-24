@@ -51,10 +51,13 @@ The first figure is macOS on Apple silicon, from the provisional interim rig in 
 [reference environment](../product/reference-environment.md), and so it passes no gate. At L3 the whole
 process held about 45 MB, and the one engine process that outlived every window about 12 MB. See
 [memory pressure](../runtime/memory-pressure.md#provisional-figures). That is an upper bound on what a
-second process could have returned, because it contains the core's own floor as well. **At about 57 MB, the
-bound is above the 30 MB this decision's revisit trigger names and well below the 150 MB**, so it does not
-meet the trigger on that platform, and it does not show how much of the bound is residue. Intel and Linux
-are unmeasured, and Linux is still the platform that decides whether this decision stands.
+second process could have returned, because it contains the core's own floor as well. **It is inconclusive
+about this decision.** The residue inside a bound of about 57 MB may be 30 MB, or less, or more, and
+nothing measured separates it from the core's floor. The trigger quoted above was written for the earlier
+two-process decision, where a delta as small as 30 MB was the reason to come back to one process. So a
+small residue supports this decision, a large one counts against it, and this figure shows neither.
+Separating the two needs the core's floor measured without a toolkit in the process. Intel and Linux are
+unmeasured, and Linux is still the platform that decides whether this decision stands.
 
 ## Lifecycle
 
