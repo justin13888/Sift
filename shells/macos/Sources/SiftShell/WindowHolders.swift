@@ -24,6 +24,13 @@ enum WindowHolders {
     /// event, and never a second.
     static let closeAnimationAllowance = DispatchTimeInterval.seconds(1)
 
+    /// Runs work on the main queue once a delay has passed. A variable only so that a test can
+    /// hold the work and run it itself, rather than race the clock (#375). The application
+    /// never sets it.
+    static var schedule: (DispatchTimeInterval, @escaping () -> Void) -> Void = { delay, work in
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
+    }
+
     /// Called before the first window and the first menu.
     static func applyToApplication() {
         // **No automatic window tabbing.** D-97 has three window kinds and a tab is not one of
@@ -43,9 +50,7 @@ enum WindowHolders {
     private static let closeObserver: NSObjectProtocol = NotificationCenter.default.addObserver(
         forName: NSWindow.willCloseNotification, object: nil, queue: nil
     ) { _ in
-        DispatchQueue.main.asyncAfter(deadline: .now() + closeAnimationAllowance) {
-            endEventLoopTurn()
-        }
+        schedule(closeAnimationAllowance, endEventLoopTurn)
     }
 
     /// Post an event nothing handles. The loop takes it, drains its pool, and begins again.
