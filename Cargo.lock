@@ -1901,6 +1901,7 @@ dependencies = [
  "gtk4",
  "libadwaita",
  "sift-alloc",
+ "sift-block",
  "sift-foundation",
  "sift-presentation",
 ]
