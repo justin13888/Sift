@@ -171,6 +171,7 @@ targets:
       - path: Sources/SiftShell/SettingsTopic.swift
       - path: Sources/SiftShell/StaleAnswer.swift
       - path: Sources/SiftShell/WindowHolders.swift
+      - path: Sources/SiftShell/WindowTeardown.swift
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: net.justinchung.sift.tests

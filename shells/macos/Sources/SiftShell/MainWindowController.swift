@@ -12,8 +12,10 @@ final class MainWindowController: NSObject, NSWindowDelegate {
     let app: OpaquePointer
     private let split = NSSplitViewController()
     let sidebar = SidebarViewController()
-    private let list = MessageListViewController()
-    private let reader = ReaderViewController()
+    let list = MessageListViewController()
+    let reader = ReaderViewController()
+    /// Set by `letGoOfLayer` on the way out: closing then tells the layer nothing.
+    var quitting = false
     /// Where a gesture from the undo toast goes. The toast does not invoke directly, because
     /// three ways to reach an action must not be three implementations of it.
     var onInvoke: ((String) -> Void)?
@@ -727,7 +729,7 @@ final class MainWindowController: NSObject, NSWindowDelegate {
         // FR-25: the window is gone and the process is not. The layer is told, so the actions
         // that need a window stop being offered — including through the tray, which is the
         // surface that is still there.
-        _ = sift_set_window_present(UnsafeMutablePointer(app), 0)
+        if !quitting { _ = sift_set_window_present(UnsafeMutablePointer(app), 0) }
         // **The views go with the window, whoever keeps the window (#98).** AppKit holds a
         // closed window object past its close — after L3 it is still in `NSApp.windows` with
         // no owner of Sift's left — and a window holds its content: the panes, the reader, the

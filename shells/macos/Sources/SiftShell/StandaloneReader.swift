@@ -12,7 +12,7 @@ import CSift
 /// messages share no address space, which is the property the token exists to hold — and it
 /// holds across windows for the same reason it holds across navigations in one.
 final class StandaloneReader: NSWindowController, NSWindowDelegate {
-    private let reader = ReaderViewController()
+    let reader = ReaderViewController()
     private let app: OpaquePointer
     /// The message this window shows — so a second activation of the same notification raises
     /// this window rather than opening another over the same message.
