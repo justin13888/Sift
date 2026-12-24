@@ -417,8 +417,10 @@ final class ApplicationShell: NSObject, NSApplicationDelegate, NSMenuDelegate {
     /// set, two signals move the application between the lifecycle states NFR-8, NFR-9 and
     /// the reading peak are stated over, and a third ends it:
     ///
-    /// - `SIGUSR2` selects the next message in the main window — the reading state, one warm
-    ///   body view under D-54.
+    /// - `SIGUSR2` clears the main window's selection where it has one, and selects the first
+    ///   message where it has none. A window opens with its newest message selected, which is
+    ///   the reading state — one warm body view under D-54 — and L-18 after the selection goes
+    ///   the body view follows it, which is NFR-9's.
     /// - `SIGUSR1` is a critical pressure signal, delivered through the same entry point the
     ///   platform source calls — L3: every window destroyed, every cache at its floor, the
     ///   allocator collected. What remains is toolkit residue plus the resident floor.
@@ -441,7 +443,12 @@ final class ApplicationShell: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 _ = sift_memory_pressure(UnsafeMutablePointer(app), 2, &tier)
             }),
             (SIGUSR2, { [weak self] in
-                self?.windows.first?.moveSelection(by: 1, unreadOnly: false)
+                guard let window = self?.windows.first else { return }
+                if window.selectedRow != nil {
+                    window.clearSelection()
+                } else {
+                    window.moveSelection(by: 1, unreadOnly: false)
+                }
             }),
             (SIGTERM, { NSApp.terminate(nil) }),
         ]

@@ -10,10 +10,16 @@
 # and NFR-8's window-less floor — which P0 measures as toolkit residue, "window destroyed and
 # allocator collected", i.e. L3. The application is driven between them from outside:
 #
-#   window   the main window open, nothing selected                         (NFR-9's state)
-#   reading  one message selected, so one warm body view under D-54         (the reading peak)
-#   l3       a critical pressure signal: every window destroyed, every cache
-#            at its floor, the allocator collected                          (NFR-8's state)
+#   reading  the window as it opens, its newest message selected, so one
+#            warm body view under D-54                                      (the reading peak)
+#   window   the selection cleared, and L-18 passed so NFR-46 has torn the
+#            body view down                                                 (NFR-9's state)
+#   l3       a message shown again, then a critical pressure signal: every
+#            window destroyed, every cache at its floor, the allocator
+#            collected                                                      (NFR-8's state)
+#
+# L3 is reached from the reading state on purpose: releasing a warm body view is the largest
+# thing it does, and a run that arrived with none would not show whether it did it.
 #
 # **The metric is D-16's.** `phys_footprint`, read by the platform's own `footprint` tool, for
 # Sift's process **and every engine process it owns** — the body view is out of process, so a
@@ -22,22 +28,36 @@
 # services started on Sift's behalf; matching process names would also count every other
 # application's.
 #
-# **The binary is the shipping one.** Nothing here is a build configuration: the shell honours
-# four environment variables, each inert unless set —
+# **The code is the shipping code.** Nothing here is a build configuration: the shell and the
+# layer honour three environment variables, each inert unless set —
 #
-#   SIFT_CONTAINER  a scratch container, so no real account is read or touched
-#   SIFT_KEYCHAIN   a scratch keychain this script creates and deletes, so no real credential is
-#                   read or written, and no access prompt waits for a person who is not there
+#   SIFT_EPHEMERAL  the scratch session: a temporary directory the layer owns and removes, no
+#                   registry and no credential store, so no real account or credential is read
+#                   and no access prompt waits for a person who is not there
 #   SIFT_FIXTURES   D-65's recorded corpus
-#   SIFT_MEASURE    SIGUSR2 selects the next message; SIGUSR1 is a critical pressure signal
+#   SIFT_MEASURE    SIGUSR2 clears the selection, or selects the first message where there is
+#                   none; SIGUSR1 is a critical pressure signal; SIGTERM quits through AppKit,
+#                   which is what removes the scratch session
 #
-# **The corpus is the recorded one, not NFR-26's scale corpus**, and that is a stated gap rather
-# than a choice of convenience. `sift-corpus` writes each account's key as its own binary, and
-# the keychain attributes an item to the code that created it — so the application reading that
-# key raises an access prompt, which is a person, which an unattended run does not have. What
-# the fixture corpus measures is what Q-12 is about: toolkit residue and a warm body view. What
-# it does not measure is the resident floor's growth with the index, which every cache budget
-# bounds and which the soak (NFR-45) watches over time.
+# **The signature and the identity are not the shipping ones**, and that is stated rather than
+# hidden. What runs is a copy of the Release bundle under an identifier of its own, signed ad
+# hoc, with every entitlement a release carries — the sandbox included — except the Keychain
+# access group. Two reasons:
+#
+#   - that group is restricted: with no profile authorising it the platform refuses to launch
+#     the process, and a hosted runner has no profile. The scratch session never asks for it.
+#   - an identifier of its own gives the copy a sandbox container and preferences of its own, so
+#     a run cannot touch those of a Sift this person has installed, which may be running. The
+#     copy claims no URL scheme either, so it can never be handed that Sift's sign-in callback.
+#
+# The platform keeps the copy's empty sandbox container between runs, as it does any app's.
+#
+# **The corpus is the recorded one, not the scale corpus** (docs/product/reference-environment.md),
+# and that is a stated gap: the scratch session opens no container, and a container at scale is
+# sealed under keys only a credential store holds. What the fixture corpus measures is what Q-12
+# is about: toolkit residue and a warm body view. What it does not measure is the resident
+# floor's growth with the index, which every cache budget bounds and which the soak (NFR-45)
+# watches over time.
 #
 # **Every figure this prints is a measurement of one machine**, and D-46 makes it an answer for
 # one architecture. It is recorded against the reference environment by amendment, never cited
@@ -75,27 +95,21 @@ translated="$(sysctl -n sysctl.proc_translated 2>/dev/null || echo 0)"
     exit 1
 }
 
-bundle_id="net.justinchung.sift"
-# One Sift at a time: the states are driven by signal to one pid, and a second instance of the
-# same identifier would share nothing with this one except the confusion.
-if [[ -n "$(lsappinfo info -only pid -app "$bundle_id" 2>/dev/null)" ]] || pgrep -x Sift >/dev/null; then
-    echo "measure-footprint: a Sift is already running. Quit it first — this run launches its own." >&2
-    exit 1
-fi
-
 if [[ "$build" == true ]]; then
-    mise run macos    # Release is its default: the targets are properties of release
+    # Release is its default: the targets are properties of release. Ad hoc because the copy
+    # below is signed again whatever this one carries, so an identity would be spent on nothing.
+    mise run macos -- --ad-hoc
 fi
-app="shells/macos/.build/xcode/Build/Products/Release/Sift.app"
-binary="$app/Contents/MacOS/Sift"
-[[ -x "$binary" ]] || { echo "measure-footprint: $binary is missing; drop --no-build." >&2; exit 1; }
+built="shells/macos/.build/xcode/Build/Products/Release/Sift.app"
+[[ -x "$built/Contents/MacOS/Sift" ]] || {
+    echo "measure-footprint: $built is missing; drop --no-build." >&2
+    exit 1
+}
 
 scratch="$PWD/target/measure/$arch-$(date +%Y%m%d-%H%M%S)"
-container="$scratch/container"
-keychain="$scratch/measure.keychain-db"
 
-# Installed before anything is created under $scratch, so a failure at any later step, the keychain
-# commands included, still removes the keychain and the scratch directory.
+# Installed before anything is created under $scratch, so a failure at any later step still
+# removes it, and ends the copy it launched.
 pid=""
 cleanup() {
     if [[ -n "$pid" ]] && kill -0 "$pid" 2>/dev/null; then
@@ -103,25 +117,26 @@ cleanup() {
         for _ in $(seq 1 50); do kill -0 "$pid" 2>/dev/null || break; sleep 0.1; done
         kill -KILL "$pid" 2>/dev/null || true
     fi
-    security delete-keychain "$keychain" 2>/dev/null || true
     rm -rf "$scratch"
 }
 trap cleanup EXIT
 
-mkdir -p "$container"
+mkdir -p "$scratch"
 out="${out:-$PWD/target/measure/footprint-$arch.tsv}"
 mkdir -p "$(dirname "$out")"
 
-# The scratch keychain. `create-keychain` does not add it to the search list, so nothing else on
-# the machine can find it, and deleting it at the end removes every item this run created.
-password="$(openssl rand -hex 24)"
-security create-keychain -p "$password" "$keychain"
-security set-keychain-settings "$keychain"          # no idle lock mid-run
-security unlock-keychain -p "$password" "$keychain"
+# The copy, under its own identity; the header says what differs from a release and why.
+app="$scratch/Sift.app"
+entitlements="$scratch/entitlements.plist"
+ditto "$built" "$app"
+plutil -replace CFBundleIdentifier -string net.justinchung.sift.measure "$app/Contents/Info.plist"
+plutil -remove CFBundleURLTypes "$app/Contents/Info.plist"
+cp shells/macos/Sift.entitlements "$entitlements"
+plutil -remove keychain-access-groups "$entitlements"
+codesign --force --sign - --options runtime --entitlements "$entitlements" "$app"
 
-export SIFT_CONTAINER="$container" SIFT_KEYCHAIN="$keychain" SIFT_MEASURE=1 SIFT_FIXTURES=1
-
-"$binary" >"$scratch/sift.log" 2>&1 &
+SIFT_EPHEMERAL=1 SIFT_MEASURE=1 SIFT_FIXTURES=1 \
+    "$app/Contents/MacOS/Sift" >"$scratch/sift.log" 2>&1 &
 pid=$!
 
 # Every engine process Sift's launchd domain lists with a live pid, plus Sift itself.
@@ -169,8 +184,11 @@ alive() {
 
 {
     printf 'arch\tstate\tcomponent\tbytes\n'
-    sleep "$settle"; alive; sample window
-    kill -USR2 "$pid"; sleep "$settle"; alive; sample reading
+    sleep "$settle"; alive; sample reading
+    # L-18 (docs/limits.md) is how long the body view outlives the last message shown; what is
+    # sampled is the state after it, settled like the others.
+    kill -USR2 "$pid"; sleep 30; sleep "$settle"; alive; sample window
+    kill -USR2 "$pid"; sleep "$settle"; alive
     # NFR-13 issues L3 within a second and NFR-46 gives the kernel a second more; `settle`
     # is far longer than both, so what is sampled is the state rather than the transition.
     kill -USR1 "$pid"; sleep "$settle"; alive; sample l3
@@ -180,6 +198,12 @@ alive() {
 # selection never landed, and printing it would put a number beside the wrong state.
 if ! awk -F'\t' '$2 == "reading" && $3 == "webcontent"' "$out" | grep -q .; then
     echo "measure-footprint: no content process in the reading state, so no message was shown." >&2
+    exit 1
+fi
+# The converse for NFR-9, whose state is defined without one (NFR-46).
+if awk -F'\t' '$2 == "window" && $3 == "webcontent"' "$out" | grep -q .; then
+    echo "measure-footprint: a content process outlived L-18 with nothing selected, so the" >&2
+    echo "                   window figure is not NFR-9's state. The series is in $out." >&2
     exit 1
 fi
 
@@ -202,7 +226,7 @@ fi
     echo "| state | component | MiB |"
     echo "|---|---|---:|"
     awk -F'\t' 'NR > 1 { printf "| %s | %s | %.1f |\n", $2, $3, $4 / 1048576 }' "$out"
-    for state in window reading l3; do
+    for state in reading window l3; do
         awk -F'\t' -v s="$state" 'NR > 1 && $2 == s { t += $4 } END {
             if (t) printf "| **%s** | **total** | **%.1f** |\n", s, t / 1048576 }' "$out"
     done
