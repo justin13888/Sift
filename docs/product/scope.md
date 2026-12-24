@@ -37,6 +37,14 @@ These are not "later"; they are **excluded by design**.
 | Snooze, pin, mute-thread, and other local-only per-message state | local state the provider cannot refill inverts the "cache is not the source of truth" framing that permits aggressive shedding, and makes NFR-18 recovery and D-32's resync lossy |
 | Translated interface strings in the first release | none, given [D-56](../architecture/presentation-layer.md). Without that rule this row would be a non-goal that quietly becomes permanent |
 
+**Displaying one message's own event is not the calendar row.** What that row excludes is a second *sync
+domain*: a set of events kept, updated and reconciled against a provider's calendar. An invitation is a
+message, and the event it describes is part of that message, so [FR-45](../rendering/pipeline.md) shows it
+the way the reader shows any other part — read when the message is opened, kept only with its cached body,
+and gone when that is evicted. Sift asks for no calendar permission, holds no list of events, does not
+notice that two messages describe the same one, and reminds nobody of anything. **It also offers no accept,
+decline or tentative**, because a response is an outbound message and the section below forbids one.
+
 ## The no-send constraint
 
 There MUST be no SMTP, JMAP submission, or provider `sendMail` code path anywhere in any shipped binary.
