@@ -311,13 +311,22 @@ On macOS the verifier is `security-framework` — the platform's own. On Linux i
 **Reached by:** `rustls` in `sift-http`, on macOS only.
 
 - **Hostile-input path: yes, and it is C and assembly.** AWS-LC computes over a server's key shares,
-  signatures and records. `rustls` still parses the TLS messages in Rust, but **C now parses two
-  variable-length inputs the server chose**: the DER of its RSA public key, and the ASN.1 of its
-  ECDSA signature, both while the handshake signature is checked. `ring` parses both in Rust, so
-  this is exposure macOS gains with the provider. It is narrowed by order: `rustls` verifies the
-  certificate against the platform's trust store first, so only a server holding a certificate the
-  platform trusts reaches either parser. AWS-LC replaces `ring` in the macOS build rather than
-  joining it.
+  signatures and records. `rustls` still parses the TLS messages in Rust, but **C now parses three
+  inputs the server chose**, each of which `ring` parses in Rust, so this is exposure macOS gains
+  with the provider:
+  - **Its key share**, X25519 included, alone or inside the hybrid group. `aws-lc-rs` tries the bytes
+    as a DER public key in AWS-LC's `EVP_parse_public_key` before it takes them as a raw key. In
+    TLS 1.3 this happens **before any certificate is seen**, so anyone who can answer the connection
+    reaches it, with no trusted certificate. `rustls` narrows it by shape alone: an X25519 share must
+    be 32 bytes, and a NIST-curve share must start with `0x04`, which DER parsing refuses at once.
+  - **Its certificate's public key.** An RSA key is always parsed as DER. An EC or ML-DSA key is
+    tried as DER before its raw form; an EC key must start as a curve point does, which DER parsing
+    refuses at once. `ring` has no ML-DSA, so that key type is new as well.
+  - **Its ECDSA signature**, as ASN.1.
+
+  The last two are parsed while the handshake signature is checked, after the platform has accepted
+  the certificate, so only a server the platform trusts reaches them. AWS-LC replaces `ring` in the
+  macOS build rather than joining it.
 - **How it is built.** `.cargo/config.toml` fixes two of `aws-lc-sys`'s choices. Its build script
   otherwise looks for an AWS-LC already on the machine, through `OPENSSL_DIR` or `pkg-config`, and
   links that in place of the source the lockfile pins; that is off. It is also held to the C
