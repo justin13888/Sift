@@ -5,6 +5,7 @@ mod accounts;
 mod allowances;
 mod announce;
 mod lending;
+mod minimal;
 mod network;
 mod push;
 mod refresh;

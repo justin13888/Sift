@@ -92,6 +92,25 @@ impl Tier {
         matches!(self, Self::Unrestricted)
     }
 
+    /// Whether the periodic poll reads the inbox's envelopes and nothing else, at L-46 rather
+    /// than L-30 — Minimal's row of D-58's table (#169).
+    #[must_use]
+    pub const fn polls_inbox_only(self) -> bool {
+        matches!(self, Self::Minimal)
+    }
+
+    /// Whether work a sync finds owed, and nobody asked for, may be fetched for: D-129's
+    /// re-check, attachment presence for held mail, and history the envelope budget passed
+    /// over.
+    ///
+    /// Not in Minimal, whose row defers everything but the inbox's envelopes; nor wherever a
+    /// fetch a person asks for is refused. It stays owed, so the first sync on a better
+    /// network pays it.
+    #[must_use]
+    pub const fn permits_catch_up(self) -> bool {
+        matches!(self, Self::Unrestricted | Self::Conservative)
+    }
+
     /// Whether push is preferred over polling.
     ///
     /// **Inverted on cellular, and only on cellular.** A keepalive is cheap in bytes and
@@ -386,6 +405,18 @@ mod tests {
             assert!(!t.prefetch(), "{t:?} prefetched");
         }
         assert!(Tier::Unrestricted.prefetch());
+    }
+
+    #[test]
+    fn minimal_polls_the_inbox_alone_and_defers_what_is_merely_owed() {
+        // #169, NFR-31: the one row whose poll narrows, and the first whose catch-up stops.
+        for tier in [Tier::Unrestricted, Tier::Conservative] {
+            assert!(!tier.polls_inbox_only() && tier.permits_catch_up());
+        }
+        assert!(Tier::Minimal.polls_inbox_only() && !Tier::Minimal.permits_catch_up());
+        for tier in [Tier::OfflinePortal, Tier::OfflineNoPath, Tier::Paused] {
+            assert!(!tier.permits_catch_up(), "{tier:?}");
+        }
     }
 
     #[test]

@@ -179,11 +179,12 @@ it: only the delta writes the base, and the next one may be a whole poll interva
 no push. An entry retired at the success shows the server's old state for that whole gap — the message the
 user read reads unread, the archived row returns to the list — which is the silent undo above, reached
 from the other side. So an applied intent keeps its entry, marked applied, and the entry is retired once a
-sync of the account has walked its delta after the apply: whatever that delta reported is the base the row
-then shows. The alternative, writing the base on success, was rejected because it makes Sift's own guess
-about the provider's effect a second writer to the base — the race this decision exists to remove. An
-applied entry is held in memory and not journalled: what it protects is a gap of one sync, so a restart
-inside that gap shows the base until the restarted account's first sync.
+sync of the account has walked its delta after the apply — every watched folder's, so not a Minimal
+poll that read the inbox alone ([D-132](../runtime/network-conditions.md)): whatever that delta reported
+is the base the row then shows. The alternative, writing the base on success, was rejected because it
+makes Sift's own guess about the provider's effect a second writer to the base — the race this decision
+exists to remove. An applied entry is held in memory and not journalled: what it protects is a gap of one
+whole sync, so a restart inside that gap shows the base until the restarted account's first sync.
 
 **What it costs.** The [data model](../storage/data-model.md) has to represent it, and a read of a message
 is a read of two things rather than one — on the path NFR-2's 50 ms folder switch and NFR-6's scrolling

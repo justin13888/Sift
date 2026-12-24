@@ -304,6 +304,10 @@ pub struct OpenAccount {
     /// When D-129's re-check of this account's messages in no location last began. Not
     /// persisted, so a launch's first sync runs it; the next waits L-41.
     pub(crate) rechecked: Option<sift_scheduler::clock::Monotonic>,
+    /// The wall-clock milliseconds at which the wheel last polled this account, on a path that
+    /// could be polled over. What L-46's interval is counted from: not persisted, so a launch
+    /// polls at the wheel's next fire whatever the tier.
+    pub(crate) polled: Option<u64>,
     /// The address the provider said this mailbox answers to when it was signed in to — D-89.
     ///
     /// **Corroboration, never identity** (D-44): it raises the "appears to be already
@@ -447,6 +451,28 @@ impl From<Unreached> for String {
 }
 
 impl OpenAccount {
+    /// Whether an intent is queued that only a sync of every watched folder can free (#169).
+    ///
+    /// One left `Reconciling` goes out again once such a sync has read what the server did with
+    /// it (D-85). One whose message is a departure D-44 holds has no identifier to go out
+    /// under until such a sync settles where the message went. A store that cannot be read
+    /// answers no: the ordinary poll says what is wrong with it.
+    pub(crate) fn waits_on_whole_sync(&self) -> bool {
+        use sift_mutations::intent::State;
+        let holds = !self.capabilities.identifier_survives_a_move();
+        self.queue.entries().iter().any(|q| match q.state {
+            State::Reconciling => true,
+            State::Pending => {
+                holds
+                    && matches!(
+                        sift_sync::ingest::is_held_departure(&self.store.store, q.message),
+                        Ok(true)
+                    )
+            }
+            _ => false,
+        })
+    }
+
     /// Refuse a conversation with the provider while this account's password stands refused.
     ///
     /// A refused password is refused again on every try, and a server that counts failed

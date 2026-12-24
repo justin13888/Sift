@@ -270,8 +270,9 @@ identifier and is not this pass's.
 
 **When it runs.** After a sync of the account whose walk succeeded, while the sync still holds the
 adapter, and only where at least L-41 has passed since the account's last re-check in this process — so
-the first sync after launch runs it and the next a day later. It is skipped while the network tier
-forbids server-side search (FR-21's own gate) or the account is paused. A batch the provider fails stops
+the first sync after launch runs it and the next a day later. It is skipped while the account
+is paused, and in every network tier but Unrestricted and Conservative: nobody asked for it, so Minimal
+defers it ([D-132](../runtime/network-conditions.md)). A batch the provider fails stops
 the pass with nothing deleted for it; the next pass is L-41 away. There is no timer of its own: the pass
 rides the poll the coalesced scheduler already fires, as D-25 requires. The last re-check's time is held
 in memory, not stored.
