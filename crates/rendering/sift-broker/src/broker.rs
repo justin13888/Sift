@@ -5,7 +5,7 @@ use sift_block::engine::Authority;
 use sift_block::heuristic::Finding;
 use sift_block::origin::{Infrastructure, Origin};
 use sift_foundation::limits::L29_DOC_CONCURRENCY;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::Instant;
 
@@ -168,6 +168,9 @@ pub(crate) struct SlotState {
     hold: delay::Hold,
     /// The positions the image proxy did not deliver, and why — at most one to a position.
     undelivered: BTreeMap<usize, ProxyFault>,
+    /// The positions that ran out of time. Whether the proxy is why depends on the rest of the
+    /// document, so it is asked when the reader's count is.
+    late: BTreeSet<usize>,
 }
 
 impl Slots {

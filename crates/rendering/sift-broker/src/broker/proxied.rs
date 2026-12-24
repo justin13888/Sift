@@ -22,13 +22,24 @@ pub enum ProxyFault {
 
 impl Broker {
     /// The positions of a live document whose images the proxy did not deliver, in order.
+    ///
+    /// **Running out of time counts against a proxy known to have failed this document**,
+    /// whichever came first. One that never answers uses up each fetch's whole wait, so the
+    /// images queued behind the first few (L-29) reach their deadline without having been
+    /// tried, and may do so just before the first few have failed.
     #[must_use]
     pub fn undelivered(&self, token: &str) -> Vec<(usize, ProxyFault)> {
         self.documents
             .get(token)
             .map(|d| {
                 let state = d.slots.lock();
-                state.undelivered.iter().map(|(p, f)| (*p, *f)).collect()
+                let mut all = state.undelivered.clone();
+                if let Some(fault) = all.values().next().copied() {
+                    for position in &state.late {
+                        all.entry(*position).or_insert(fault);
+                    }
+                }
+                all.into_iter().collect()
             })
             .unwrap_or_default()
     }
@@ -37,10 +48,6 @@ impl Broker {
 impl Grant {
     /// Record what became of this grant's fetch, and pass it on. A later request for the same
     /// position that gets past the proxy takes back what an earlier one recorded.
-    ///
-    /// **Running out of time counts against a proxy already known to have failed this
-    /// document.** One that never answers uses up each fetch's whole wait, so the images queued
-    /// behind the first few (L-29) reach their deadline without having been tried.
     pub(crate) fn settled<T>(&self, outcome: Result<T, Unavailable>) -> Result<T, Unavailable> {
         let mut state = self.slots.lock();
         match &outcome {
@@ -48,13 +55,12 @@ impl Grant {
                 state.undelivered.insert(self.position, *fault);
             }
             Err(Unavailable::Deadline) => {
-                if let Some(fault) = state.undelivered.values().next().copied() {
-                    state.undelivered.insert(self.position, fault);
-                }
+                state.late.insert(self.position);
             }
             Err(Unavailable::Revoked) => {}
             _ => {
                 state.undelivered.remove(&self.position);
+                state.late.remove(&self.position);
             }
         }
         drop(state);

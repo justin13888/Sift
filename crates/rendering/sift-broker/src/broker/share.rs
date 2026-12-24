@@ -439,10 +439,23 @@ pub(crate) struct Reader {
 
 impl Reader {
     /// Wait until the fetch has been opened, and say whether it was.
+    ///
+    /// A fetch that failed answers with its own failure even where this load's time ran out as
+    /// it did: connecting may take longer than a load is given, and *deadline* would hide that
+    /// the proxy was why (D-135).
     fn opened(&self) -> Result<(), Unavailable> {
         let mut state = self.window.lock();
         loop {
-            let (entry, seat) = self.seat(&mut state)?;
+            let (entry, seat) = match self.seat(&mut state) {
+                Ok(seated) => seated,
+                Err(Unavailable::Deadline) => {
+                    return Err(match state.entries.get(&self.entry).map(|e| &e.stage) {
+                        Some(Stage::Failed(why)) => *why,
+                        _ => Unavailable::Deadline,
+                    });
+                }
+                Err(why) => return Err(why),
+            };
             match entry.stage {
                 Stage::Failed(why) => return Err(why),
                 Stage::Opening => {}

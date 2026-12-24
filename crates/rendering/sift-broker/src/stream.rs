@@ -485,7 +485,33 @@ pub(super) mod tests {
         open(first, &mut Down, LOAD_DEADLINE).unwrap_err();
         late(2);
         let fault = crate::broker::ProxyFault::Unreachable;
-        assert_eq!(broker.undelivered(token.as_str()), [(0, fault), (2, fault)]);
+        assert_eq!(
+            broker.undelivered(token.as_str()),
+            [(0, fault), (1, fault), (2, fault)],
+            "whether it ran out of time before the proxy was known to be down or after"
+        );
+    }
+
+    #[test]
+    fn a_proxy_that_took_longer_to_fail_than_the_load_had_is_still_named() {
+        // D-135: two addresses that never answer outlast D-91's deadline between them.
+        struct Slow;
+        impl Fetch for Slow {
+            type Source = Memory;
+            fn open(&mut self, url: &str) -> Result<Memory, Unavailable> {
+                // Nothing is ever sent, so this is the connection attempt's own time passing.
+                let (_open, never) = std::sync::mpsc::channel::<()>();
+                let _ = never.recv_timeout(Duration::from_millis(60));
+                Down.open(url)
+            }
+        }
+        let (broker, token, grant) = granted(1);
+        let fault = crate::broker::ProxyFault::Unreachable;
+        assert_eq!(
+            open(grant, &mut Slow, Duration::from_millis(30)).unwrap_err(),
+            Answer::Unavailable(Unavailable::Proxy(fault))
+        );
+        assert_eq!(broker.undelivered(token.as_str()), [(0, fault)]);
     }
 
     #[test]
