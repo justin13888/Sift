@@ -234,6 +234,13 @@ final class AddAccountWindow: NSWindowController {
         onDismissed()
     }
 
+    /// The process is quitting (#366): the flow ends as one nobody completed. An account it
+    /// already added is the layer's and stays; what is skipped is `onAdded`, which would open a
+    /// main window, and ask to notify, in the middle of the quit.
+    func letGoOfLayer() {
+        finish(added: false)
+    }
+
     @objc func dismissWithoutAdding() {
         if let added {
             finish(added: true, signedIn: added)

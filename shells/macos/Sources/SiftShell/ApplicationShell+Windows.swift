@@ -405,3 +405,74 @@ extension ApplicationShell {
         }
     }
 }
+
+// MARK: - Every window that holds the layer (#366)
+
+extension ApplicationShell {
+    /// Every window controller holding its own copy of the layer's pointer, in the order a quit
+    /// closes them. **A new kind of window that takes the pointer belongs here.** The add-account
+    /// flow is first because it may be a sheet on a main window.
+    var layerHolders: [LayerHolder] {
+        let first: [LayerHolder?] = [addAccount]
+        let last: [LayerHolder?] = [settingsWindow, runtimePanel, debugWindow, palette]
+        return first.compactMap { $0 } + standaloneReaders + windows + last.compactMap { $0 }
+    }
+}
+
+extension MainWindowController: LayerHolder {
+    var heldWindow: NSWindow? { hostWindow }
+
+    /// The list's observation is **discarded, not cancelled**: D-70 forbids a quit waiting on
+    /// D-48's cancellation, and the observation ends with the layer. With no pointer the list's
+    /// own `cancel`, from the close and from its `deinit`, does nothing.
+    func letGoOfLayer() {
+        quitting = true
+        // Closing ends an edit in the search field, which must not start a search: that would
+        // hand the list its pointer back.
+        searchField.target = nil
+        list.app = nil
+        reader.letGoOfLayer()
+    }
+}
+
+extension StandaloneReader: LayerHolder {
+    var heldWindow: NSWindow? { window }
+    func letGoOfLayer() { reader.letGoOfLayer() }
+}
+
+extension ReaderViewController {
+    /// D-70's "tear down the body view", while the layer is still there to revoke its token:
+    /// the body view's own `deinit` closes a document it still has open. Then nothing is shown,
+    /// which forgets the pointer, the dwell and every answer still on its way.
+    func letGoOfLayer() {
+        closeBody(.offScreen)
+        render(nil, app: nil)
+        relay.app = nil
+    }
+}
+
+extension AddAccountWindow: LayerHolder {
+    var heldWindow: NSWindow? { window }
+}
+
+// These four call the layer only from their controls, and closing takes the controls away.
+
+extension SettingsWindow: LayerHolder {
+    var heldWindow: NSWindow? { window }
+    func letGoOfLayer() {}
+}
+
+extension RuntimePanel: LayerHolder {
+    var heldWindow: NSWindow? { window }
+    func letGoOfLayer() {}
+}
+
+extension MessageDebugWindow: LayerHolder {
+    var heldWindow: NSWindow? { window }
+    func letGoOfLayer() {}
+}
+
+extension CommandPalette: LayerHolder {
+    var heldWindow: NSWindow? { window }
+    func letGoOfLayer() {}
+}

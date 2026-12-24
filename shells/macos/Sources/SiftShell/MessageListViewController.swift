@@ -34,7 +34,7 @@ final class MessageListViewController: NSViewController {
 
     private let table = ListTable()
     private let scroll = NSScrollView()
-    private var app: OpaquePointer?
+    var app: OpaquePointer?
     private var observation = SiftObservation(SiftObservation_NONE)
 
     /// Told when the selection changes, so the reader can follow it.

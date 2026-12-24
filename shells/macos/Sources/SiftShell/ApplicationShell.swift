@@ -335,10 +335,17 @@ final class ApplicationShell: NSObject, NSApplicationDelegate, NSMenuDelegate {
         pressureSource = nil
         pathMonitor?.cancel()
         pathMonitor = nil
-        if let layer = app ?? opening { _ = sift_shutdown(UnsafeMutablePointer(layer)) }
-        // Cleared, so anything that still holds this shell cannot reach a freed pointer.
+        // Cleared first, so nothing that closing a window calls on this shell reaches the layer
+        // or opens another window over it.
+        let layer = app ?? opening
         app = nil
         opening = nil
+        // **The windows go before the layer (#366).** Each holds its own copy of the pointer,
+        // and AppKit closes whatever is still open after this method returns — which ran
+        // `windowWillClose`, and the calls it makes, against freed memory.
+        WindowTeardown.run(layerHolders) {
+            if let layer { _ = sift_shutdown(UnsafeMutablePointer(layer)) }
+        }
     }
 
     /// L3 — destroy every **window shell**, and leave the application shell.
