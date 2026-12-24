@@ -66,17 +66,29 @@ pub const fn uses_a_bundled_root_store() -> bool {
     false
 }
 
+/// The cryptography every connection is built from, named explicitly rather than left to
+/// whichever provider the process happens to have installed.
+///
+/// D-125: on macOS, AWS-LC, which offers the hybrid post-quantum group X25519MLKEM768 first and
+/// the classical groups after it. A server that accepts only hybrid groups is reached, and one
+/// that has none still answers on X25519 or a NIST curve.
+#[cfg(target_os = "macos")]
+fn crypto_provider() -> rustls::crypto::CryptoProvider {
+    rustls::crypto::aws_lc_rs::default_provider()
+}
+
 /// The cryptography every connection is built from: *ring*, named explicitly rather than
 /// left to whichever provider the process happens to have installed.
 ///
-/// D-125: classical key exchange only. rustls deprecates *ring*'s provider because it has no
-/// post-quantum hybrid group, and the provider that has one needs a C toolchain and CMake the
-/// vendored Linux build cannot rely on. The deprecation is that note and nothing else — the
-/// provider is not unsound — so it is admitted here, at its single call, and nowhere else.
-/// `expect` rather than `allow`, so the day the note is lifted the lint says to remove this.
+/// D-125: classical key exchange only, off macOS. rustls deprecates *ring*'s provider because
+/// it has no post-quantum hybrid group, and the provider that has one is not known to compile in
+/// the vendored Linux build. The deprecation is that note and nothing else — the provider is not
+/// unsound — so it is admitted here, at its single call, and nowhere else. `expect` rather than
+/// `allow`, so the day the note is lifted the lint says to remove this.
+#[cfg(not(target_os = "macos"))]
 #[expect(
     deprecated,
-    reason = "D-125 accepts classical key exchange; see deps/NOTES.md"
+    reason = "D-125 accepts classical key exchange off macOS; see deps/NOTES.md"
 )]
 fn crypto_provider() -> rustls::crypto::CryptoProvider {
     rustls::crypto::ring::default_provider()

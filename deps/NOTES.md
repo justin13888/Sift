@@ -257,7 +257,7 @@ targets.
 `crypto::ring::default_provider` and 0.23.49 deprecates `ClientConfig::builder`, both of which
 `sift-http` called. #184 moved it to 0.23.49: the config is now built with
 `builder_with_provider`, the provider passed in rather than taken from the process default, and
-the one deprecated call left is `ring`'s provider itself, admitted below.
+the one deprecated call left is `ring`'s provider itself, off macOS only, admitted below.
 
 ## The TLS stack, and the trust store D-30 requires
 
@@ -274,28 +274,49 @@ by `docs/limits.md` rather than borrowed: a general-purpose client's limits are 
 `cargo xtask invariants` over the source, and the crate states the property in a `const fn`
 so it is greppable.
 
-**The crypto provider is `ring` rather than `aws-lc-rs`.** The latter needs a C toolchain and
-CMake at build time, which a vendored Flatpak build — no network, per D-33 — cannot rely on.
+**The crypto provider is the platform's — D-125.** macOS builds `aws-lc-rs`, for the hybrid
+X25519MLKEM768 group a server may insist on (#333). Every other target keeps `ring`.
 
-**And so key exchange is classical — D-125.** From 0.23.48 `rustls` deprecates
-`crypto::ring::default_provider` with the note "no support for post-quantum algorithms": `ring`
-has no ML-KEM, so the hybrid X25519MLKEM768 group `aws-lc-rs` offers is not available. Nothing
-else is wrong with the provider, and `ring` exposes no other public path to it — the signature
-algorithm table and the randomness source behind it are private — so the deprecation cannot be
-avoided while `ring` is kept. It is accepted for these reasons:
+**Why Linux keeps `ring`.** A vendored Flatpak build has no network (D-33), and `aws-lc-sys` has not
+been shown to compile in one. A C compiler is not the difference: `ring` and the bundled SQLite
+already need one. From 0.23.48 `rustls` deprecates `crypto::ring::default_provider` with the note
+"no support for post-quantum algorithms": `ring` has no ML-KEM. Nothing else is wrong with the
+provider, and `ring` exposes no other public path to it — the signature algorithm table and the
+randomness source behind it are private — so the deprecation cannot be avoided while `ring` is
+kept. It is accepted there for these reasons:
 
 - The authentication half is unaffected. Certificate and handshake signatures are verified as
   before; the post-quantum gap is confidentiality against a *future* quantum adversary that
   recorded the traffic today, not an impersonation or downgrade anyone can mount now.
 - Every connection still has forward secrecy: X25519 or NIST-curve ECDHE.
-- The alternative costs D-33's offline vendored build, which is a present, certain cost against
-  a speculative one.
 
-`sift-http` names the provider in one function and passes it to both the platform verifier and
-`ClientConfig::builder_with_provider`, so no process-default provider is consulted. The
-deprecation is admitted there with `#[expect(deprecated)]` rather than `allow`, so the lint
-reports it when the note is lifted. **Revisit** when `ring` gains a hybrid group, or when the
-vendored build can compile `aws-lc-rs` — and if either lands, D-125 changes.
+`sift-http` names the provider in one function, with one body per platform, and passes it to both
+the platform verifier and `ClientConfig::builder_with_provider`, so no process-default provider is
+consulted. The deprecation is admitted there with `#[expect(deprecated)]` rather than `allow`, so
+the lint reports it when the note is lifted. **Revisit** when `ring` gains a hybrid group, or when
+the vendored build is shown to compile `aws-lc-rs` — and if either lands, D-125 changes.
+
+## `aws-lc-rs`, `aws-lc-sys`, and what builds them: `cmake`, `dunce`, `jobserver`
+
+**Reached by:** `rustls` in `sift-http`, on macOS only.
+
+- **Hostile-input path: yes, and it is C and assembly.** AWS-LC computes over a server's key shares,
+  signatures and records. It is not a thin wrapper over an unsafe parser: `rustls` parses the
+  messages in Rust and hands it fixed-size cryptographic inputs, exactly as it does `ring`, which
+  descends from the same BoringSSL code. It replaces `ring` in the macOS build rather than
+  joining it.
+- **How it is built.** `.cargo/config.toml` fixes two of `aws-lc-sys`'s choices. Its build script
+  otherwise looks for an AWS-LC already on the machine, through `OPENSSL_DIR` or `pkg-config`, and
+  links that in place of the source the lockfile pins; that is off. It is also held to the C
+  compiler alone, so CMake is never run, though the `cmake` crate is still compiled as part of the
+  build script. The bindings are the pregenerated ones, so there is no `bindgen` either.
+- **Licence.** `aws-lc-sys` declares a conjunction of ISC, Apache-2.0, MIT, BSD-3-Clause and choices
+  among those and MIT-0; `aws-lc-rs` is `ISC AND (Apache-2.0 OR ISC)`. `cmake` and `jobserver` are
+  `MIT OR Apache-2.0`, `dunce` is `CC0-1.0 OR MIT-0 OR Apache-2.0`. All clear the allowlist.
+- **Floor.** 1.71 for both AWS-LC crates, 1.65 for `cmake`, 1.85 for `jobserver`. None raises Sift's.
+- **Threads, timers, sockets.** None that Sift reaches. AWS-LC carries OpenSSL's socket BIOs in its
+  source; `rustls` never calls them, and every byte still goes through `sift-http`'s own
+  `TcpStream`. `jobserver` and the rest run at build time only.
 
 **`webpki-root-certs` and `jni` appear in the resolve graph and compile into nothing Sift
 ships.** They are target-conditional dependencies of the platform verifier, for Android and
@@ -311,8 +332,8 @@ On macOS the verifier is `security-framework` — the platform's own. On Linux i
 
 `accept-encoding: gzip` is worth roughly five times on a JSON change feed, which matters
 directly to FR-35 and FR-36 on a metered link. The pure-Rust backend (`miniz_oxide`) is
-selected explicitly: the C one would be a second build-time toolchain requirement for the
-same reason `ring` was chosen over `aws-lc-rs`.
+selected explicitly: the C one would be one more native library to build and to review on a
+hostile-input path.
 
 **A client that bounded only the transfer would have admitted a decompression bomb inside
 NFR-39's ceiling.** So `sift-http` caps the decompressed output at L-13 as well as the

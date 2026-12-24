@@ -14,6 +14,15 @@ workspace = true
 [dependencies]
 sift-foundation.workspace = true
 sift-provider.workspace = true
-rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
+rustls = { version = "0.23", default-features = false, features = ["std", "tls12", "logging"] }
 rustls-platform-verifier = "0.7"
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
+
+# D-125: the cryptography provider is the platform's. macOS takes the one with a post-quantum
+# hybrid group and offers that group first; every other target keeps *ring*, because the vendored
+# Linux build is not known to compile the other. `sift-http`'s `crypto_provider` picks the same way.
+[target.'cfg(target_os = "macos")'.dependencies]
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "prefer-post-quantum"] }
+
+[target.'cfg(not(target_os = "macos"))'.dependencies]
+rustls = { version = "0.23", default-features = false, features = ["ring"] }
