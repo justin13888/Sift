@@ -1692,6 +1692,14 @@ typedef struct {
    */
   uint32_t blocked;
   /**
+   * The longest, in seconds, that the images this document may load are held before they are
+   * asked for (D-134), or zero where nothing is held.
+   *
+   * For the reader's native chrome, for the reason `blocked` is. The hold is over by the
+   * time the body view finishes loading, so a shell stops saying so then.
+   */
+  uint32_t images_held_seconds;
+  /**
    * How many navigation targets the body carries.
    */
   uint32_t links;
@@ -3688,11 +3696,12 @@ SiftStatus sift_resource_open(SiftApp *app,
 /**
  * Fetch and validate a granted resource, and say what it is.
  *
- * **Blocking** — the slot wait, the connection, and D-29's header validation all happen here,
- * bounded by the load's deadline — so a shell calls it off the engine's thread. On success
- * `*out_mime` is the media type **the bytes** establish, never the one the server claimed,
- * and is static. On failure the resource was blocked or did not arrive, and the stream is
- * finished: a shell answers the engine with a failure, and closes it.
+ * **Blocking** — D-134's delay, the slot wait, the connection, and D-29's header validation
+ * all happen here, bounded by the delay's own longest and then the load's deadline — so a
+ * shell calls it off the engine's thread. On success `*out_mime` is the media type **the
+ * bytes** establish, never the one the server claimed, and is static. On failure the resource
+ * was blocked or did not arrive, and the stream is finished: a shell answers the engine with a
+ * failure, and closes it.
  *
  * # Safety
  * `stream` must have come from [`sift_resource_open`] and not been closed, and no other call

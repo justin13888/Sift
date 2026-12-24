@@ -170,6 +170,11 @@ impl App {
         for entry in fired.iter().filter(|e| e.kind == Work::ReadDwell) {
             self.dwell_elapsed(entry.id);
         }
+        // D-134's releases here too: letting go is a flag and a wake, and a document's images
+        // must not wait behind an account's round trip as well.
+        for entry in fired.iter().filter(|e| e.kind == Work::ImageRelease) {
+            self.release_images(entry.id);
+        }
         let due: Vec<Due> = fired
             .into_iter()
             .filter_map(|entry| {

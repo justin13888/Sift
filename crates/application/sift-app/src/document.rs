@@ -23,6 +23,7 @@ pub use sift_mime::select::{Scheme, Sealed, Wrapper};
 use crate::App;
 
 mod fetch;
+pub mod held;
 pub mod invitation;
 mod link;
 mod select;
@@ -65,6 +66,10 @@ pub struct Document {
     pub blocked: usize,
     /// Each refusal, with the rule that caused it. The disclosure behind the count.
     pub withheld: Vec<Withheld>,
+    /// The longest D-134's delay will hold what this document may fetch — `None` where the
+    /// delay is off, or nothing would be fetched. For the reader's chrome, never the document:
+    /// a sentence about waiting drawn in the body is one a sender can write.
+    pub images_held: Option<core::time::Duration>,
     /// Whether "always load from this sender" has anything to key a durable allowance on.
     ///
     /// True exactly where FR-28's stored results attest the sender (D-11's first or second
@@ -613,6 +618,8 @@ impl App {
             token: rendered.token.as_str().to_owned(),
             fetching_positions: rendered.positions.len(),
             blocked: withheld.len(),
+            images_held: (withheld.len() < rendered.positions.len() && self.delays_images())
+                .then_some(held::HELD_AT_MOST),
             withheld,
             may_always_allow,
             verifying: false,
@@ -703,7 +710,9 @@ impl App {
         self.document_owners.remove(token);
         self.structures.remove(token);
         self.unverified.remove(token);
-        self.resources.revoke_named(token)
+        let revoked = self.resources.revoke_named(token);
+        self.forget_dead_releases();
+        revoked
     }
 }
 

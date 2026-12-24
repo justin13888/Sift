@@ -39,14 +39,16 @@ impl App {
     pub fn grant_resource(&mut self, url: &str) -> Result<Grant, Answer> {
         self.reconcile_filter_engine();
         self.resources_under_tier();
-        self.resources.grant(
+        let grant = self.resources.grant(
             &sift_broker::broker::Request {
                 url: url.to_owned(),
                 transferred_length: None,
             },
             &self.filter,
             &sift_block::origin::Infrastructure::default(),
-        )
+        )?;
+        self.delay_images(url);
+        Ok(grant)
     }
 
     /// Put the broker under the tier last recorded, so a fetch and the count a reader is shown
@@ -73,6 +75,7 @@ impl App {
         let live = &self.document_owners;
         self.structures.retain(|token, _| live.contains_key(token));
         self.unverified.retain(|token, _| live.contains_key(token));
+        self.forget_dead_releases();
     }
 }
 
@@ -215,16 +218,13 @@ pub(crate) fn fetch_source(
 ///
 /// **Blocking**, and called with nothing held: the slot wait, the connection, and the header
 /// all happen here, so the caller runs it off the engine's thread and outside the session.
-/// The deadline starts now, which is the moment the grant is carried away from the broker.
+/// The deadline starts once D-134's delay, where there is one, is over — which it waits for
+/// here too.
 ///
 /// # Errors
 /// The blocked or unavailable answer the request gets instead of the bytes.
 pub fn fetch_resource(grant: Grant) -> Result<ResourceStream, Answer> {
-    sift_broker::stream::open(
-        grant,
-        &mut Web,
-        std::time::Instant::now() + sift_broker::stream::LOAD_DEADLINE,
-    )
+    sift_broker::stream::open(grant, &mut Web, sift_broker::stream::LOAD_DEADLINE)
 }
 
 /// The broker's outward edge, over the one transport Sift has — D-59's trait, implemented at

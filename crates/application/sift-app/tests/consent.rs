@@ -193,8 +193,8 @@ fn after_allowing_the_addresses_in_the_document_serve_the_image_bytes() {
         let Ok(grant) = app.grant_resource(address) else {
             continue;
         };
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-        let mut stream = sift_broker::stream::open(grant, &mut OneImage(image.clone()), deadline)
+        let allowed = std::time::Duration::from_secs(5);
+        let mut stream = sift_broker::stream::open(grant, &mut OneImage(image.clone()), allowed)
             .expect("an allowed image is served");
         assert_eq!(stream.format().mime(), "image/png");
         let mut bytes = Vec::new();

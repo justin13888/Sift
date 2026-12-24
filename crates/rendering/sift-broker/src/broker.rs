@@ -9,6 +9,7 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::Instant;
 
+mod delay;
 mod refusal;
 mod share;
 #[cfg(test)]
@@ -148,7 +149,8 @@ pub struct Request {
 #[derive(Debug, Default)]
 pub(crate) struct Slots {
     state: Mutex<SlotState>,
-    /// Signalled when a slot is given back and when the document is revoked.
+    /// Signalled when a slot is given back, when the document's delay ends, and when it is
+    /// revoked.
     changed: Condvar,
 }
 
@@ -156,6 +158,8 @@ pub(crate) struct Slots {
 pub(crate) struct SlotState {
     pub(crate) in_flight: usize,
     revoked: bool,
+    /// D-134's delay, shared by every fetch under the document.
+    hold: delay::Hold,
 }
 
 impl Slots {

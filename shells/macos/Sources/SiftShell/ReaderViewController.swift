@@ -607,6 +607,8 @@ final class ReaderViewController: NSViewController {
         let html: String
         let token: String
         let blocked: UInt32
+        /// The longest its images are held before they are asked for, in seconds (D-134).
+        let imagesHeld: UInt32
         let mayAlwaysAllow: Bool
         let hasUnsubscribe: Bool
         let hasInvitation: Bool
@@ -619,7 +621,7 @@ final class ReaderViewController: NSViewController {
         /// The same document, with the bar's *Always Load From This Sender* decided again.
         func allowing(_ mayAlwaysAllow: Bool) -> Opened {
             Opened(
-                message: message, html: html, token: token, blocked: blocked,
+                message: message, html: html, token: token, blocked: blocked, imagesHeld: imagesHeld,
                 mayAlwaysAllow: mayAlwaysAllow, hasUnsubscribe: hasUnsubscribe,
                 hasInvitation: hasInvitation, sealed: sealed, scheme: scheme, verifying: false)
         }
@@ -764,7 +766,7 @@ final class ReaderViewController: NSViewController {
             self?.allowRemoteContent(durable: true, app: app)
         }
         blockedBar.show(
-            app: app, token: token, blocked: document.blocked,
+            app: app, token: token, blocked: document.blocked, held: document.imagesHeld,
             mayAlwaysAllow: document.mayAlwaysAllow)
         attachments.show(app: app, message: row.id)
         showUnsubscribe(app: app, token: token, declared: document.hasUnsubscribe)

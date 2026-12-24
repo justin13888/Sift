@@ -31,7 +31,7 @@ use sift_foundation::limits::L12_RASTER_PIXELS;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-/// How long one load may take from being granted to its last byte — D-91's deadline.
+/// How long one load may take from being let go to its last byte — D-91's deadline.
 ///
 /// Not in the limits register, and not measured: D-91 requires that every load have one and
 /// names no number. Twice the transport's own I/O timeout, so a single stalled read ends the
@@ -97,7 +97,9 @@ pub struct Stream {
 
 /// Fetch an allowed resource and validate it, holding one of its document's slots.
 ///
-/// The order is the design. The slot first, because queueing for it is what bounds how many
+/// The order is the design. D-134's delay before everything, and `allowed` is counted from
+/// its end: an image held is one whose load has not begun, so no delay can use up the time it
+/// had to arrive in. Then the slot, because queueing for it is what bounds how many
 /// fetches one message can have open; then the connection, or a seat at the one another
 /// allowed request made for the same address (D-133); then the declared length, so a
 /// declared oversize costs no body; then the header, **before any byte reaches the engine**.
@@ -109,8 +111,10 @@ pub struct Stream {
 pub fn open<F: Fetch>(
     mut grant: Grant,
     fetch: &mut F,
-    deadline: Instant,
+    allowed: Duration,
 ) -> Result<Stream, Answer> {
+    grant.released().map_err(Answer::Unavailable)?;
+    let deadline = Instant::now() + allowed;
     grant.acquire(deadline).map_err(Answer::Unavailable)?;
     let source = Arc::clone(&grant.window)
         .join(&grant, fetch, deadline)
@@ -349,7 +353,7 @@ pub(super) mod tests {
         body.extend(std::iter::repeat_n(0xab, 10_000));
         let (_broker, _token, grant) = granted(1);
         let mut fetch = canned(body.clone());
-        let mut stream = open(grant, &mut fetch, later()).expect("validated");
+        let mut stream = open(grant, &mut fetch, LOAD_DEADLINE).expect("validated");
         assert_eq!(stream.format(), Format::Png);
         assert_eq!(drain(&mut stream).unwrap(), body);
         assert_eq!(
@@ -369,7 +373,7 @@ pub(super) mod tests {
                 .to_vec(),
         );
         assert!(matches!(
-            open(grant, &mut fetch, later()),
+            open(grant, &mut fetch, LOAD_DEADLINE),
             Err(Answer::Blocked(Reason::Validation(_)))
         ));
     }
@@ -380,7 +384,7 @@ pub(super) mod tests {
         let (_broker, _token, grant) = granted(1);
         let mut fetch = canned(png(10_000, 10_000));
         assert_eq!(
-            open(grant, &mut fetch, later()).unwrap_err(),
+            open(grant, &mut fetch, LOAD_DEADLINE).unwrap_err(),
             Answer::Blocked(Reason::Bounds("L-12 rasterized pixels"))
         );
     }
@@ -391,7 +395,7 @@ pub(super) mod tests {
         let mut fetch = canned(png(10, 10));
         fetch.declared = Some(L13_FETCH_BYTES + 1);
         assert_eq!(
-            open(grant, &mut fetch, later()).unwrap_err(),
+            open(grant, &mut fetch, LOAD_DEADLINE).unwrap_err(),
             Answer::Blocked(Reason::Bounds("L-13 single fetch without confirmation"))
         );
     }
@@ -407,7 +411,7 @@ pub(super) mod tests {
         let mut fetch = canned(body);
         fetch.step = 1024 * 1024;
         fetch.declared = Some(1024);
-        let mut stream = open(grant, &mut fetch, later()).expect("the header is fine");
+        let mut stream = open(grant, &mut fetch, LOAD_DEADLINE).expect("the header is fine");
         let mut buf = vec![0u8; 1024 * 1024];
         let refused = loop {
             match stream.read(&mut buf) {
@@ -429,7 +433,7 @@ pub(super) mod tests {
         body.extend(std::iter::repeat_n(0, 4096));
         let (mut broker, token, grant) = granted(1);
         let mut fetch = canned(body);
-        let mut stream = open(grant, &mut fetch, later()).expect("validated");
+        let mut stream = open(grant, &mut fetch, LOAD_DEADLINE).expect("validated");
         let mut buf = [0u8; 8];
         stream.read(&mut buf).expect("live");
         assert!(broker.revoke(&token));
@@ -443,7 +447,7 @@ pub(super) mod tests {
     fn a_load_past_its_deadline_is_answered_unavailable() {
         let (_broker, _token, grant) = granted(1);
         let mut fetch = canned(png(10, 10));
-        let mut stream = open(grant, &mut fetch, later()).expect("validated");
+        let mut stream = open(grant, &mut fetch, LOAD_DEADLINE).expect("validated");
         stream.deadline = Instant::now();
         assert_eq!(
             stream.read(&mut [0u8; 8]),
@@ -452,12 +456,27 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn a_hold_ends_at_its_own_bound_where_nothing_releases_it() {
+        // D-134: a reader is told a longest wait, so a wheel that is late must not make it
+        // longer.
+        let (broker, token, grant) = granted(1);
+        let bound = Duration::from_millis(30);
+        broker.delay(token.as_str(), Some(bound));
+        assert!(grant.is_held());
+        let begun = Instant::now();
+        let mut fetch = canned(png(10, 10));
+        open(grant, &mut fetch, Duration::from_secs(5)).expect("let go");
+        assert!(begun.elapsed() >= bound);
+        assert!(!broker.release(token.as_str()), "it was already over");
+    }
+
+    #[test]
     fn a_body_that_ends_before_its_header_did_not_arrive_rather_than_being_refused() {
         // FR-12's pair: "this did not arrive" is not "Sift refused this".
         let (_broker, _token, grant) = granted(1);
         let mut fetch = canned(b"\x89PNG\r\n".to_vec());
         assert_eq!(
-            open(grant, &mut fetch, later()).unwrap_err(),
+            open(grant, &mut fetch, LOAD_DEADLINE).unwrap_err(),
             Answer::Unavailable(Unavailable::NotFetchable)
         );
     }
@@ -517,7 +536,7 @@ pub(super) mod tests {
         let mut body = png(10, 10);
         body.extend(std::iter::repeat_n(0, 4096));
         let mut fetch = canned(body);
-        let mut stream = open(first, &mut fetch, later()).expect("validated");
+        let mut stream = open(first, &mut fetch, LOAD_DEADLINE).expect("validated");
         let mut buf = [0u8; 8];
         stream.read(&mut buf).expect("live");
 
@@ -578,7 +597,7 @@ pub(super) mod tests {
         let mut fetch = canned(body);
         fetch.step = 16 * 1024;
         assert!(matches!(
-            open(grant, &mut fetch, later()),
+            open(grant, &mut fetch, LOAD_DEADLINE),
             Err(Answer::Blocked(Reason::Validation(_)))
         ));
     }

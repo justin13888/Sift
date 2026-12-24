@@ -2,7 +2,7 @@
 
 The one component every byte the body view loads must pass through.
 
-**Owns:** D-91, D-133. Its other rules are stated by the documents that own the requirements they
+**Owns:** D-91, D-133, D-134. Its other rules are stated by the documents that own the requirements they
 serve, and this page gathers them in one place because they are otherwise spread across five. Where this
 page and an owning document appear to disagree, the owner wins — see
 [docs/README](../README.md) on one owner per identifier.
@@ -243,6 +243,51 @@ connection, where the slowest reader can hold back the others once the budget is
 
 **Contestable because:** both numbers are guesses, and an image host that means to answer two messages
 differently at one address will be seen to answer once.
+
+## D-134 — A message's images can wait one random time before they are asked for
+
+**Chosen:** an installation setting, **off by default**, holds a document's allowed fetches for one delay
+drawn uniformly between zero and L-49, shared by every fetch that document makes. The broker holds them;
+the application's one [timing wheel](../runtime/scheduling.md) ends the hold. D-91's deadline runs from
+the release, and the document counts as rendered only once the held fetches are released and answered.
+**Rejected:** on by default; a delay for each image; holding the document's text as well; a timer for each
+message.
+
+**What it is for, and how little that is.** An image request tells the sender's host when the message was
+opened, to the second. With the delay it says a time that is late by an amount nobody can subtract. **It
+blurs the open time and hides nothing else**: the request still says that the message was opened, by which
+address, and roughly when. Anyone who needs more than that leaves the images blocked.
+
+**One draw for the document, not one for each image.** With independent draws the first request to arrive
+is the smallest of many, and a message with many images would have almost no delay at all. One draw also
+means the message fills in at once rather than over half a minute.
+
+**The wheel adds to the draw and never shortens it.** The hold ends on the wheel's next fire after the draw,
+up to L-31 later, so the images leave within L-49 plus L-31 of being asked for. The same slack means the
+moments of release are coarser than the draws are. The broker ends the hold itself at that sum if the
+wheel has not, because a fire waits behind whatever work is already under way, and a reader who was told
+a longest wait has to be told the truth.
+
+**Being held is not being unavailable.** A held fetch has not begun, so the time it is given to arrive in
+has not begun either, and it holds none of the document's L-29 slots. The delay alone never fails an image.
+
+**The hold is not a second decision.** What was allowed when the request came is let go when the delay ends.
+Tearing the document down cancels it: the held requests are answered *unavailable*, nothing is sent, and
+nothing is left on the wheel.
+
+**[D-52](../mail/mutations.md)'s dwell needs no new rule.** It starts when the body view has loaded the
+whole document, and every request it made has been answered by then — a shared one at once, a held one
+after its release. So a message whose images are held is marked read later, and one the reader leaves
+before they come is not marked read at all.
+
+**The reader's chrome says the images are held, and for how long at most.** Never the document, for the
+reason every other affordance is native: a sender could draw the same sentence.
+
+**What it costs:** with the setting on, every message with allowed images takes up to L-49 plus L-31 to
+finish loading, and up to L-29 waiting threads for each message on screen.
+
+**Contestable because:** the bound is a guess at what a reader will put up with, and a longer one would
+blur more.
 
 ## Three rules that are easy to get wrong
 

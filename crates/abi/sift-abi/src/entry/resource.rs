@@ -129,6 +129,10 @@ pub unsafe extern "C" fn sift_resource_open(
             };
             Ok(match granted {
                 Ok(grant) => {
+                    if grant.is_held() {
+                        // D-134: the end of the delay may be sooner than the next poll.
+                        crate::layer::hasten_timer(layer);
+                    }
                     stream = Box::into_raw(Box::new(Fetching::Granted(grant)))
                         .cast::<SiftResourceStream>();
                     SiftResourceAnswer::BYTES
@@ -147,11 +151,12 @@ pub unsafe extern "C" fn sift_resource_open(
 
 /// Fetch and validate a granted resource, and say what it is.
 ///
-/// **Blocking** — the slot wait, the connection, and D-29's header validation all happen here,
-/// bounded by the load's deadline — so a shell calls it off the engine's thread. On success
-/// `*out_mime` is the media type **the bytes** establish, never the one the server claimed,
-/// and is static. On failure the resource was blocked or did not arrive, and the stream is
-/// finished: a shell answers the engine with a failure, and closes it.
+/// **Blocking** — D-134's delay, the slot wait, the connection, and D-29's header validation
+/// all happen here, bounded by the delay's own longest and then the load's deadline — so a
+/// shell calls it off the engine's thread. On success `*out_mime` is the media type **the
+/// bytes** establish, never the one the server claimed, and is static. On failure the resource
+/// was blocked or did not arrive, and the stream is finished: a shell answers the engine with a
+/// failure, and closes it.
 ///
 /// # Safety
 /// `stream` must have come from [`sift_resource_open`] and not been closed, and no other call

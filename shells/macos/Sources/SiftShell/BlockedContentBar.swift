@@ -18,6 +18,14 @@ final class BlockedContentBar: NSView {
     private let detail = NSStackView()
     private let loadOnce = NSButton()
     private let alwaysAllow = NSButton()
+    /// D-134: that the images the message may load are being held, and for how long at most.
+    /// Here, beside what was withheld, because a sentence about waiting that a sender could
+    /// draw is one a sender would.
+    private let held = NSTextField(labelWithString: "")
+    /// The longest hold the bar is saying, in seconds; zero once nothing is held.
+    private(set) var heldSeconds: UInt32 = 0
+    /// What only says what was withheld, hidden where nothing was.
+    private var withheldViews: [NSView] = []
 
     /// Load the withheld resources for this document only.
     var onLoadOnce: (() -> Void)?
@@ -71,7 +79,12 @@ final class BlockedContentBar: NSView {
         top.alignment = .centerY
         top.spacing = 8
 
-        let stack = NSStackView(views: [top, detail])
+        held.font = .preferredFont(forTextStyle: .callout)
+        held.textColor = .secondaryLabelColor
+        held.lineBreakMode = .byTruncatingTail
+        withheldViews = [top]
+
+        let stack = NSStackView(views: [held, top, detail])
         stack.orientation = .vertical
         stack.alignment = .leading
         stack.spacing = 6
@@ -86,14 +99,26 @@ final class BlockedContentBar: NSView {
         ])
     }
 
-    /// Draw the bar for one document, or hide it where nothing was withheld.
+    /// Draw the bar for one document, or hide it where nothing was withheld and nothing is held.
+    ///
+    /// `held` is the longest, in seconds, that the document's allowed images wait before they are
+    /// asked for (D-134), and zero where they do not.
     ///
     /// `mayAlwaysAllow` is false where nothing authenticated the message. The durable-allowance
     /// button is then **removed rather than disabled**: an allowance keyed on nothing would
     /// apply to every sender, which is the opposite of what the button says it does.
-    func show(app: OpaquePointer, token: String, blocked: UInt32, mayAlwaysAllow: Bool) {
+    func show(
+        app: OpaquePointer, token: String, blocked: UInt32, held seconds: UInt32,
+        mayAlwaysAllow: Bool
+    ) {
+        heldSeconds = seconds
+        held.isHidden = seconds == 0
+        held.stringValue = BlockedContentBar.heldWords(seconds)
+        withheldViews.forEach { $0.isHidden = blocked == 0 }
+        detail.isHidden = blocked == 0 || disclosure.state != .on
         guard blocked > 0 else {
-            isHidden = true
+            isHidden = seconds == 0
+            setAccessibilityLabel(held.stringValue)
             return
         }
         isHidden = false
@@ -112,6 +137,20 @@ final class BlockedContentBar: NSView {
             detail.addArrangedSubview(label)
         }
         setAccessibilityLabel("\(summary.stringValue). Details available.")
+    }
+
+    /// The document finished loading, so every image it held was let go and answered: stop
+    /// saying they are held, and hide the bar where that was all it said.
+    func imagesAnswered() {
+        guard heldSeconds > 0 else { return }
+        heldSeconds = 0
+        held.isHidden = true
+        if withheldViews.allSatisfy(\.isHidden) { isHidden = true }
+    }
+
+    private static func heldWords(_ seconds: UInt32) -> String {
+        "Images are held, and load within \(seconds) seconds, so that opening this message is "
+            + "harder to time"
     }
 
     /// Read the disclosure's rows from the layer.

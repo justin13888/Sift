@@ -125,6 +125,13 @@ pub static SETTINGS: &[Setting] = &[
     ),
     installation("blocking.standard-lists", Value::Flag(true), "FR-27"),
     installation("blocking.email-list", Value::Flag(true), "FR-27"),
+    // **Off.** It makes every message with allowed images slower to finish, for a gain that is
+    // only a blurred open time.
+    installation(
+        crate::document::held::IMAGE_DELAY,
+        Value::Flag(false),
+        "D-134",
+    ),
     // **Off.** FR-31 makes the dark transform opt-in by name, and a transform applied over a
     // message a sender already styled is how a readable message becomes unreadable.
     installation("render.dark-transform", Value::Flag(false), "FR-31"),
@@ -356,6 +363,7 @@ mod tests {
             !flag("render.dark-transform"),
             "FR-31 makes it opt-in by name"
         );
+        assert!(!flag("privacy.image-delay"), "D-134 is off");
         assert!(!flag("debug.message-view"), "FR-33 is off");
         assert!(!flag("debug.runtime-panel"), "FR-34 is off");
         assert!(

@@ -313,6 +313,12 @@ pub const ALL: &[Limit] = &[
         consequence: Capacity,
     },
     Limit {
+        id: "L-49",
+        magnitude: Time(L49_IMAGE_DELAY),
+        bounds: "the longest delay drawn before a message's allowed images are asked for",
+        consequence: Deadline,
+    },
+    Limit {
         id: "L-31",
         magnitude: Time(L31_WHEEL_SLACK),
         bounds: "the scheduler's coalescing window, handed to the platform timer as leeway",

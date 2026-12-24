@@ -4,9 +4,10 @@ use super::*;
 use sift_block::origin::{Authentication, Origin};
 use sift_broker::broker::Position;
 use sift_broker::stream::{Fetch, LOAD_DEADLINE, Source, Stream};
+use sift_foundation::limits::L31_WHEEL_SLACK;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 pub(super) const PICTURE: &str = "https://cdn.test/picture.png";
 
@@ -88,10 +89,244 @@ pub(super) fn drain(stream: &mut Stream) -> Result<Vec<u8>, Answer> {
 }
 
 fn load(app: &mut App, token: &str, host: &mut Host) -> Vec<u8> {
-    let grant = app.grant_resource(&address(token, 0)).expect("allowed");
-    let mut stream =
-        sift_broker::stream::open(grant, host, Instant::now() + LOAD_DEADLINE).expect("a picture");
-    drain(&mut stream).expect("whole")
+    fetch(app, token, 0, host)
+        .join()
+        .expect("thread")
+        .expect("whole")
+}
+
+/// Ask for a position the way the body view does: granted here, fetched on a thread of its own.
+fn fetch(
+    app: &mut App,
+    token: &str,
+    position: usize,
+    host: &Host,
+) -> std::thread::JoinHandle<Result<Vec<u8>, Answer>> {
+    let grant = app
+        .grant_resource(&address(token, position))
+        .expect("allowed");
+    let mut host = host.clone();
+    std::thread::spawn(move || {
+        drain(&mut sift_broker::stream::open(
+            grant,
+            &mut host,
+            LOAD_DEADLINE,
+        )?)
+    })
+}
+
+/// A clock the test moves: monotonic nanoseconds and wall milliseconds, together.
+#[derive(Clone)]
+struct Hand(Arc<std::sync::Mutex<Duration>>);
+
+impl sift_scheduler::clock::Clock for Hand {
+    fn monotonic(&self) -> sift_scheduler::clock::Monotonic {
+        let at = self.0.lock().expect("clock").as_nanos();
+        sift_scheduler::clock::Monotonic(u64::try_from(at).expect("fits"))
+    }
+    fn wall_millis(&self) -> u64 {
+        u64::try_from(self.0.lock().expect("clock").as_millis()).expect("fits")
+    }
+}
+
+impl Hand {
+    fn advance(&self, by: Duration) {
+        *self.0.lock().expect("clock") += by;
+    }
+}
+
+/// An application whose clock the test holds, at the start of a wheel bucket, with D-134's
+/// delay on and drawing `delay`.
+fn delaying(delay: Duration) -> (App, Hand) {
+    let hand = Hand(Arc::new(std::sync::Mutex::new(L31_WHEEL_SLACK * 200_000)));
+    let mut app = App::with_clock(Box::new(hand.clone()));
+    app.set_window_present(true);
+    app.image_delay_for_test = Some(delay);
+    (app, hand)
+}
+
+/// Whether anything waits on the wheel to let a document's images go.
+fn release_armed(app: &App) -> bool {
+    !app.image_releases.is_empty()
+}
+
+const OTHER: &str = "https://cdn.test/other.png";
+
+#[test]
+fn no_image_leaves_before_the_delay_ends_and_none_is_refused_for_it() {
+    let (mut app, hand) = delaying(Duration::from_secs(12));
+    let host = Host::default();
+    let token = allowed(&mut app, &[PICTURE, OTHER]);
+    let loads = [
+        fetch(&mut app, &token, 0, &host),
+        fetch(&mut app, &token, 1, &host),
+    ];
+    assert_eq!(app.image_releases.len(), 1, "one draw for the document");
+
+    // Short of the bucket the draw landed in, the wheel has nothing to let go.
+    hand.advance(Duration::from_secs(12));
+    app.begin_fire();
+    assert!(release_armed(&app));
+    assert!(loads.iter().all(|l| !l.is_finished()));
+    assert_eq!(host.asked(), 0, "an image left early");
+
+    hand.advance(L31_WHEEL_SLACK);
+    app.begin_fire();
+    assert!(!release_armed(&app));
+    for load in loads {
+        assert_eq!(load.join().expect("thread").expect("whole"), picture());
+    }
+    assert_eq!(host.asked(), 2);
+
+    // Released once, released for good: a later request in the same document does not wait.
+    let grant = app.grant_resource(&address(&token, 0)).expect("allowed");
+    assert!(!grant.is_held());
+}
+
+/// The load's own time starts at release. The delay here is longer than a deadline counted from
+/// the request would allow, and the image still arrives.
+#[test]
+fn the_deadline_runs_from_the_release_rather_than_the_request() {
+    let (mut app, hand) = delaying(Duration::from_secs(1));
+    let host = Host::default();
+    let token = allowed(&mut app, &[PICTURE]);
+    let grant = app.grant_resource(&address(&token, 0)).expect("allowed");
+    let allowed_time = Duration::from_millis(200);
+    let mut serving = host.clone();
+    let load = std::thread::spawn(move || {
+        let begun = Instant::now();
+        let mut stream = sift_broker::stream::open(grant, &mut serving, allowed_time)?;
+        Ok::<_, Answer>((begun.elapsed(), drain(&mut stream)?))
+    });
+    // Held past the whole of its allowed time, on the real clock the deadline is read from.
+    let held = Instant::now();
+    while held.elapsed() < allowed_time * 2 {
+        assert!(!load.is_finished(), "answered while held");
+        std::thread::yield_now();
+    }
+    hand.advance(L31_WHEEL_SLACK * 2);
+    app.begin_fire();
+    let (waited, bytes) = load.join().expect("thread").expect("not unavailable");
+    assert!(waited > allowed_time);
+    assert_eq!(bytes, picture());
+}
+
+#[test]
+fn a_document_torn_down_while_held_sends_nothing_and_leaves_no_timer() {
+    let (mut app, hand) = delaying(Duration::from_secs(20));
+    let host = Host::default();
+    let token = allowed(&mut app, &[PICTURE, OTHER]);
+    let loads = [
+        fetch(&mut app, &token, 0, &host),
+        fetch(&mut app, &token, 1, &host),
+    ];
+    let armed = app.wheel.armed();
+    assert!(app.close_document(&token));
+    for load in loads {
+        assert_eq!(
+            load.join().expect("thread").unwrap_err(),
+            Answer::Unavailable(Unavailable::Revoked)
+        );
+    }
+    assert!(!release_armed(&app));
+    assert_eq!(app.wheel.armed(), armed - 1, "nothing wakes for it");
+    hand.advance(Duration::from_secs(60));
+    app.begin_fire();
+    assert_eq!(host.asked(), 0);
+}
+
+#[test]
+fn nothing_is_held_or_armed_with_the_setting_off() {
+    let mut app = App::new();
+    app.set_window_present(true);
+    let token = allowed(&mut app, &[PICTURE]);
+    let grant = app.grant_resource(&address(&token, 0)).expect("allowed");
+    assert!(!grant.is_held());
+    assert!(!release_armed(&app));
+    // Turned on now, it is the next document's business: this one has been decided.
+    app.image_delay_for_test = Some(Duration::from_secs(30));
+    let grant = app.grant_resource(&address(&token, 0)).expect("allowed");
+    assert!(!grant.is_held());
+}
+
+/// D-52 with D-133 and D-134: the body view reports the document rendered once every request
+/// it made was answered, so the dwell begins there — after the shared fetch, and after the
+/// held one — and runs its whole length from then.
+#[test]
+fn the_dwell_starts_once_shared_and_held_images_are_answered() {
+    use crate::attention::Signal;
+    let (mut app, hand) = delaying(Duration::from_secs(12));
+    app.add_account("mail", "rich").expect("add");
+    let message = LocalId::from_u128(7);
+    crate::insert_message(app.account("mail").expect("open"), message, "unread", 1_000)
+        .expect("insert");
+    let unread = |app: &App| matches!(app.message_row(message), Ok(Some(row)) if row.unread);
+
+    // Another message has already fetched one of the two addresses, so it is shared.
+    let host = Host::default();
+    let earlier = allowed(&mut app, &[PICTURE]);
+    let first = fetch(&mut app, &earlier, 0, &host);
+    hand.advance(Duration::from_secs(12) + L31_WHEEL_SLACK);
+    app.begin_fire();
+    first.join().expect("thread").expect("whole");
+
+    let token = allowed(&mut app, &[PICTURE, OTHER]);
+    let loads = [
+        fetch(&mut app, &token, 0, &host),
+        fetch(&mut app, &token, 1, &host),
+    ];
+    // Far past a dwell, with nothing answered: the view has not finished, so nothing counts.
+    hand.advance(Duration::from_secs(11));
+    app.begin_fire();
+    assert!(loads.iter().all(|l| !l.is_finished()));
+    assert!(unread(&app));
+
+    hand.advance(Duration::from_secs(1) + L31_WHEEL_SLACK);
+    app.begin_fire();
+    for load in loads {
+        load.join().expect("thread").expect("whole");
+    }
+    assert_eq!(host.asked(), 2, "one of the two was shared");
+
+    app.reader_attention(message, Signal::Rendered);
+    let dwell = sift_foundation::limits::L21_READ_DWELL;
+    hand.advance(dwell / 2);
+    app.begin_fire();
+    assert!(
+        unread(&app),
+        "the time spent held is not time spent reading"
+    );
+    hand.advance(dwell / 2 + L31_WHEEL_SLACK);
+    app.begin_fire();
+    assert!(!unread(&app));
+}
+
+/// What the reader is told: the longest wait, and only where something will be waited for.
+#[test]
+fn the_reader_is_told_the_longest_hold_only_where_something_is_held() {
+    let mut app = App::new();
+    app.set_window_present(true);
+    app.add_replayed_account("mail").expect("added");
+    app.sync("mail", 5).expect("sync");
+    let listed = crate::list_messages(app.account("mail").expect("open")).expect("list");
+    app.image_delay_for_test = Some(Duration::from_secs(3));
+    let id = listed
+        .iter()
+        .map(|(m, _)| *m)
+        .find(|m| {
+            app.open_document(*m, false, false)
+                .is_ok_and(|d| d.fetching_positions > 0)
+        })
+        .expect("a message with remote content");
+    let refused = app.open_document(id, false, false).expect("opened");
+    assert_eq!(refused.blocked, refused.fetching_positions);
+    assert_eq!(refused.images_held, None, "nothing will be fetched");
+    app.allow_remote_content_once(id);
+    let accepted = app.open_document(id, false, false).expect("opened");
+    assert_eq!(accepted.images_held, Some(Duration::from_secs(35)));
+    app.image_delay_for_test = None;
+    let off = app.open_document(id, false, false).expect("opened");
+    assert_eq!(off.images_held, None);
 }
 
 #[test]

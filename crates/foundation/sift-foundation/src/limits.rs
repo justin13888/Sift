@@ -1,6 +1,6 @@
 //! Every numeric bound Sift enforces at runtime, in one place.
 //!
-//! Owns L-1 through L-48. See `docs/limits.md`.
+//! Owns L-1 through L-49. See `docs/limits.md`.
 //!
 //! # Why this is a register rather than a scattered set of constants
 //!
@@ -361,6 +361,11 @@ pub const L46_MINIMAL_POLL: Duration = Duration::from_secs(15 * 60);
 /// Counted from the start of the fetch and never extended by use, so an image a sender
 /// changes is seen changed within this long however often it is drawn.
 pub const L47_SHARE_WINDOW: Duration = Duration::from_secs(5 * 60);
+
+/// L-49 · The longest delay drawn before a message's allowed images are asked for — D-134.
+///
+/// The upper end of a uniform draw. L-31 adds to it, because the wheel ends the delay.
+pub const L49_IMAGE_DELAY: Duration = Duration::from_secs(30);
 
 /// L-31 · The scheduler's coalescing window.
 ///

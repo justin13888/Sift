@@ -302,6 +302,9 @@ pub struct App {
     /// **Not a cache**: bounded by the live documents as `structures` is, and gone with the
     /// token that names it.
     unverified: BTreeMap<String, usize>,
+    /// The document each armed end of D-134's delay lets go — one per document at most, and
+    /// cancelled with it.
+    image_releases: BTreeMap<sift_scheduler::wheel::TimerId, String>,
     /// Bodies, sources and attachment lists asked for and not yet handed over (#258).
     bodies: body::Bodies,
     /// D-52's mark-read dwell, per message a reader has in front of it — #261.
@@ -347,6 +350,9 @@ pub struct App {
     /// under, and which no replayed corpus reaches (#290).
     #[cfg(test)]
     envelope_budget_for_test: Option<u64>,
+    /// D-134's delay on, and drawing this.
+    #[cfg(test)]
+    image_delay_for_test: Option<core::time::Duration>,
     /// The temporary root this `App` made for itself, where it made one — #137.
     ///
     /// **Last, deliberately.** Fields drop in declaration order, so every store above that
@@ -467,6 +473,7 @@ impl App {
             document_owners: BTreeMap::new(),
             structures: BTreeMap::new(),
             unverified: BTreeMap::new(),
+            image_releases: BTreeMap::new(),
             bodies: body::Bodies::default(),
             attention: attention::Attention::default(),
             body_cache: body_cache::Counters::default(),
@@ -479,6 +486,8 @@ impl App {
             diagnostics: None,
             #[cfg(test)]
             envelope_budget_for_test: None,
+            #[cfg(test)]
+            image_delay_for_test: None,
             scratch: None,
         }
     }

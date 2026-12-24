@@ -141,11 +141,7 @@ fn grant(broker: &Broker, token: &Token) -> Result<Grant, Answer> {
 }
 
 fn load(broker: &Broker, token: &Token, network: &mut Network) -> Result<Stream, Answer> {
-    open(
-        grant(broker, token)?,
-        network,
-        Instant::now() + LOAD_DEADLINE,
-    )
+    open(grant(broker, token)?, network, LOAD_DEADLINE)
 }
 
 fn rest(stream: &mut Stream) -> Result<Vec<u8>, Answer> {
@@ -370,7 +366,7 @@ fn a_panic_in_the_transport_fails_the_fetch_rather_than_stranding_it() {
     let token = allowed(&mut broker, PICTURE);
     let granted = grant(&broker, &token).unwrap();
     let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        let _ = open(granted, &mut Panics, Instant::now() + LOAD_DEADLINE);
+        let _ = open(granted, &mut Panics, LOAD_DEADLINE);
     }));
     assert!(caught.is_err());
     assert_eq!(broker.shared().entries, 0);

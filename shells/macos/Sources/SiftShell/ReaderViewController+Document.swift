@@ -119,6 +119,7 @@ extension ReaderViewController {
             html: ReaderViewController.string(document.html),
             token: ReaderViewController.string(document.token),
             blocked: document.blocked,
+            imagesHeld: document.images_held_seconds,
             mayAlwaysAllow: document.may_always_allow != 0,
             hasUnsubscribe: document.has_unsubscribe != 0,
             hasInvitation: document.has_invitation != 0,
@@ -208,7 +209,8 @@ extension ReaderViewController {
         // and leaving them opens the body again, under the verdict now stored.
         guard !raw, !plain, !blockedBar.isHidden else { return }
         blockedBar.show(
-            app: app, token: opened.token, blocked: opened.blocked, mayAlwaysAllow: mayAlwaysAllow)
+            app: app, token: opened.token, blocked: opened.blocked, held: blockedBar.heldSeconds,
+            mayAlwaysAllow: mayAlwaysAllow)
     }
 
     /// The provider asked Sift to wait (#258): say so, and ask again after the delay it named
@@ -257,6 +259,7 @@ extension ReaderViewController {
     /// document of the rendered view — not the empty one the plain, raw and sealed views put
     /// under their token, and not one the reader has moved on from.
     func bodyRendered(token: String) {
+        if token == openToken { blockedBar.imagesAnswered() }
         guard attentive, token == openToken, let row = showing, let app = openApp,
             let opened, opened.message.same(as: row.id), !raw, !plain,
             ReaderViewController.sealedWords(state: opened.sealed, scheme: opened.scheme) == nil
