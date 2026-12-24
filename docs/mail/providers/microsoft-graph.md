@@ -49,7 +49,9 @@ join key across a move, and MUST NOT assume the remote identifier survives one. 
 identifiers are not reliably unique in the wild, so this join cannot assume success. Its fallback is
 [D-44](../../storage/data-model.md): the conversation identifier is the scope, the fallback digest
 corroborates the candidate, and a move that does not resolve to exactly one candidate is presented as a
-delete plus an arrival rather than joined on a guess.
+delete plus an arrival rather than joined on a guess. The join is settled once every watched folder has
+been read: a Minimal poll reads the inbox alone ([D-132](../../runtime/network-conditions.md)), so a message
+that left it is held until the other half of the move can be seen.
 
 ## Special-use folders
 

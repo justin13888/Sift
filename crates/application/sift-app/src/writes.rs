@@ -543,7 +543,7 @@ impl App {
                 lock.with(|app| app.diagnose_not_begun(&name, diagnostics::Skip::Paused));
                 report.paused.push(name);
             }
-            Due::Sync(_) => match Self::sync_held(lock, &name, 1) {
+            Due::Sync(_) => match Self::poll_held(lock, &name, 1) {
                 Ok(outcome) => {
                     report.inserted += outcome.inserted;
                     if outcome.delivered > 0 {

@@ -13,8 +13,8 @@
 //! At the end of a sync whose walk succeeded, before the adapter goes back, beside D-129's
 //! re-check — so it rides the poll D-25's wheel already fires and arms nothing of its own. Only
 //! while something is owed, on an account whose ingest records presence, that is not paused,
-//! where the network tier permits server-side search — the gate D-129's own bulk refetch of
-//! held envelopes stands behind. A batch the provider fails ends the pass with its place
+//! where the network tier permits catch-up — the gate D-129's own bulk refetch of held
+//! envelopes stands behind, and one Minimal does not pass (#169). A batch the provider fails ends the pass with its place
 //! unmoved, and the next sync resumes from it.
 //!
 //! Every round trip is made with the application let go of, and every store step under it,
@@ -70,7 +70,7 @@ impl App {
             .accounts
             .iter()
             .find_map(|(name, a)| (a.id == id).then(|| name.clone()))?;
-        if self.is_paused(&name) || !self.network_tier().permits_server_search() {
+        if self.is_paused(&name) || !self.network_tier().permits_catch_up() {
             return None;
         }
         let account = self.by_id(id)?;

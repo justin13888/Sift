@@ -295,6 +295,12 @@ pub const ALL: &[Limit] = &[
         consequence: Deadline,
     },
     Limit {
+        id: "L-46",
+        magnitude: Time(L46_MINIMAL_POLL),
+        bounds: "the aligned interval at which an account polls in the Minimal tier",
+        consequence: Deadline,
+    },
+    Limit {
         id: "L-31",
         magnitude: Time(L31_WHEEL_SLACK),
         bounds: "the scheduler's coalescing window, handed to the platform timer as leeway",

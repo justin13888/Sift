@@ -24,9 +24,28 @@ enum Reached {
     Unknown,
 }
 
-/// A sync's loan of one account: whose, its adapter, whether its address is still unknown, and
-/// NFR-52's budget the walk's backfill stops at.
-type SyncLoan = (AccountId, Live, bool, u64);
+/// A sync's loan of one account, and what was read with it.
+struct SyncLoan {
+    id: AccountId,
+    adapter: Live,
+    /// Whether the account's address is still unknown.
+    address_unknown: bool,
+    /// NFR-52's budget, which the walk's backfill stops at.
+    budget: u64,
+    /// Whether the walk may resume history that budget passed over.
+    catch_up: bool,
+    /// Whether the walk is the inbox alone.
+    inbox_only: bool,
+}
+
+/// Who a sync is for, which is what the network tier may narrow.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Asked {
+    /// A person: every watched folder in every tier, as any fetch they ask for is (NFR-31).
+    ByAPerson,
+    /// The wheel's own poll.
+    ByTheWheel,
+}
 
 /// One account's store, reached by identity through a [`Locked`] for each of the driver's
 /// held steps.
@@ -42,11 +61,17 @@ struct AccountHold<'l, 'a, L: ?Sized> {
     adapter: &'a dyn ErasedAdapter,
     /// NFR-52's budget, read once when the walk began (#290).
     budget: u64,
+    /// Whether the tier the walk began in lets it resume history that budget passed over.
+    catch_up: bool,
 }
 
 impl<L: Locked + ?Sized> sift_sync::run::Hold for AccountHold<'_, '_, L> {
     fn envelope_budget(&self) -> Option<u64> {
         Some(self.budget)
+    }
+
+    fn resumes_history(&self) -> bool {
+        self.catch_up
     }
 
     fn with<R>(&mut self, step: impl FnOnce(&mut Account, &LocalIdGenerator) -> R) -> Option<R> {
@@ -167,6 +192,31 @@ impl App {
         name: &str,
         pages: usize,
     ) -> Result<SyncReport, String> {
+        Self::sync_asked(lock, name, pages, Asked::ByAPerson)
+    }
+
+    /// [`App::sync_held`] as the wheel's own poll, which the Minimal tier narrows to the
+    /// inbox's envelopes (#169).
+    ///
+    /// **Not while an intent is `Reconciling`**: it goes out again only once a sync of the whole
+    /// account has read what the server did with it (D-85), and mutations flush in Minimal.
+    ///
+    /// # Errors
+    /// As [`App::sync_held`].
+    pub(crate) fn poll_held<L: Locked + ?Sized>(
+        lock: &mut L,
+        name: &str,
+        pages: usize,
+    ) -> Result<SyncReport, String> {
+        Self::sync_asked(lock, name, pages, Asked::ByTheWheel)
+    }
+
+    fn sync_asked<L: Locked + ?Sized>(
+        lock: &mut L,
+        name: &str,
+        pages: usize,
+        asked: Asked,
+    ) -> Result<SyncReport, String> {
         // D-95's pause, honoured where the work is rather than only where the badge is. It was
         // a flag that produced a condition and nothing else read it, so "Pause Syncing"
         // painted the annunciator and the next gesture that reached this function synced
@@ -175,7 +225,14 @@ impl App {
         // credential store and may refresh a token, so it is made between two held steps with
         // the application let go of (#271), and then the loan is asked for again — once.
         let mut reconnected = false;
-        let (id, adapter, address_unknown, budget) = loop {
+        let SyncLoan {
+            id,
+            adapter,
+            address_unknown,
+            budget,
+            catch_up,
+            inbox_only,
+        } = loop {
             let begun = lock
                 .with(|app| -> Result<Option<Option<SyncLoan>>, String> {
                     if app.is_paused(name) {
@@ -192,6 +249,14 @@ impl App {
                     // synced it.
                     let (id, adapter) = app.lend(name).map_err(|unreached| {
                         app.diagnose_not_begun(name, unreached.skip);
+                        // Another conversation had the account, so this interval's poll was
+                        // not made: it is owed at the next fire, not at the next interval.
+                        if asked == Asked::ByTheWheel
+                            && unreached.skip == diagnostics::Skip::Busy
+                            && let Ok(account) = app.account(name)
+                        {
+                            account.polled = None;
+                        }
                         unreached.why
                     })?;
                     // D-89 for a password account: its add made no request, so its first
@@ -199,7 +264,23 @@ impl App {
                     let unknown = app
                         .by_id(id)
                         .is_some_and(|a| a.address.is_none() && takes_password(&a.kind));
-                    Ok(Some(Some((id, adapter, unknown, app.envelope_budget()))))
+                    let tier = app.network_tier();
+                    let inbox_only = asked == Asked::ByTheWheel
+                        && tier.polls_inbox_only()
+                        && !app.by_id(id).is_some_and(|a| {
+                            a.queue
+                                .entries()
+                                .iter()
+                                .any(|q| q.state == sift_mutations::intent::State::Reconciling)
+                        });
+                    Ok(Some(Some(SyncLoan {
+                        id,
+                        adapter,
+                        address_unknown: unknown,
+                        budget: app.envelope_budget(),
+                        catch_up: tier.permits_catch_up(),
+                        inbox_only,
+                    })))
                 })
                 .ok_or(UNREACHABLE)??;
             match begun {
@@ -221,22 +302,20 @@ impl App {
             id,
             adapter: adapter.as_ref(),
             budget,
+            catch_up,
         };
+        // Whether every watched folder was read: what an applied intent's overlay waits for.
+        let whole = std::cell::Cell::new(true);
         let walk = |hold: &mut AccountHold<'_, '_, L>| {
             std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                sift_sync::run::discover_folders_held(adapter.as_ref(), hold).and_then(|folders| {
-                    sift_sync::run::sync_account_held(adapter.as_ref(), hold, pages).map(|page| {
-                        SyncReport {
-                            discovered: folders.discovered.len(),
-                            inserted: page.inserted,
-                            updated: page.updated,
-                            removed: page.removed,
-                            delivered: page.delivered,
-                            newest: page.newest.map(|a| a.id),
-                            arrivals: page.arrivals,
-                        }
-                    })
-                })
+                if inbox_only {
+                    let walk = sift_sync::run::sync_inbox_held(adapter.as_ref(), hold, pages)?;
+                    whole.set(walk.whole);
+                    return Ok(SyncReport::of(walk.discovered, walk.page));
+                }
+                let folders = sift_sync::run::discover_folders_held(adapter.as_ref(), hold)?;
+                let page = sift_sync::run::sync_account_held(adapter.as_ref(), hold, pages)?;
+                Ok(SyncReport::of(folders.discovered.len(), page))
             }))
         };
         let mut outcome = walk(&mut hold);
@@ -352,7 +431,12 @@ impl App {
             //
             // D-85 (#335), on the same reasoning: an intent left `Reconciling` before this walk
             // began now has current server state behind it, so it goes back to be issued again.
+            //
+            // Only a walk that read every watched folder says so (#169). A Minimal poll that
+            // read the inbox alone knows nothing of a message moved between two other folders,
+            // and retiring its overlay would show it back where the person took it from.
             if matches!(&outcome, Ok(Ok(_)))
+                && whole.get()
                 && let Some(account) = app.by_id(id)
             {
                 account.queue.retire_confirmed();
@@ -647,4 +731,18 @@ pub struct SyncReport {
     /// Each of those arrivals, with the folder it arrived in — what FR-23's per-folder rules
     /// and its cross-account duplicate comparison are applied to.
     pub arrivals: Vec<sift_sync::ingest::Arrival>,
+}
+
+impl SyncReport {
+    fn of(discovered: usize, page: sift_sync::ingest::PageReport) -> Self {
+        Self {
+            discovered,
+            inserted: page.inserted,
+            updated: page.updated,
+            removed: page.removed,
+            delivered: page.delivered,
+            newest: page.newest.map(|a| a.id),
+            arrivals: page.arrivals,
+        }
+    }
 }

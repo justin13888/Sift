@@ -1,6 +1,6 @@
 //! Every numeric bound Sift enforces at runtime, in one place.
 //!
-//! Owns L-1 through L-45. See `docs/limits.md`.
+//! Owns L-1 through L-46. See `docs/limits.md`.
 //!
 //! # Why this is a register rather than a scattered set of constants
 //!
@@ -342,6 +342,13 @@ pub const L28_PORTAL_REATTEMPT: Duration = Duration::from_secs(60);
 /// This is a floor on freshness rather than the only way mail arrives: where a provider
 /// offers practical push it is preferred, and this is what runs when it does not.
 pub const L30_SYNC_POLL: Duration = Duration::from_secs(60);
+
+/// L-46 · The aligned interval at which an account polls in the Minimal tier (#169).
+///
+/// NFR-31 allows an account 10 KB an hour there, and NFR-37 at most six wakes of the radio;
+/// four polls leave room under both. A whole multiple of [`L30_SYNC_POLL`], so a poll always
+/// lands on a fire the flush already takes. A hypothesis, like every number here.
+pub const L46_MINIMAL_POLL: Duration = Duration::from_secs(15 * 60);
 
 /// L-31 · The scheduler's coalescing window.
 ///

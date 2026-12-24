@@ -1,6 +1,6 @@
 # Network conditions
 
-**Owns:** D-14, D-58, D-95, D-96, FR-35, FR-36, NFR-30 through NFR-39 (NFR-36 struck — see below).
+**Owns:** D-14, D-58, D-95, D-96, D-132, FR-35, FR-36, NFR-30 through NFR-39 (NFR-36 struck — see below).
 
 ## D-14 — Build a small network-conditions abstraction
 
@@ -68,7 +68,7 @@ correction there.
 |---|---|---|
 | **Unrestricted** | wired or wifi, definitely unmetered | full body and inline-image prefetch, attachment prefetch under NFR-39's ceiling |
 | **Conservative** | metered unknown or guessed, or cellular | envelopes only; bodies on demand; no image prefetch; mutations flush normally |
-| **Minimal** | metered, or constrained mode | inbox envelopes only; longest poll interval; mutations flush — they are bytes; everything else deferred |
+| **Minimal** | metered, or constrained mode | inbox envelopes only, polled every L-46; mutations flush — they are bytes; everything else deferred (D-132) |
 | **Offline — portal** | captive portal | queue everything; one bounded reattempt per L-28 against the account's own provider — D-96, never a probe to a detection host; no connection churn |
 | **Offline — no path** | offline, airplane mode, or system sleep | queue everything; **zero connection attempts of any kind, including the reattempt above**, until the path returns |
 | **Paused** | the user pausing sync under FR-22, or cumulative usage reaching FR-36's cap | no delta, no push, no prefetch; connections torn down under NFR-33; **mutations still flush** |
@@ -97,6 +97,48 @@ is NFR-30's rule for an unknown metered state.
 No tier mentions filter-list updates, which earlier revisions ran only when unrestricted. Under
 [D-111](../rendering/content-blocking.md) every list ships in the binary, so there is no list traffic for a
 tier to allow or defer.
+
+## D-132 — Minimal narrows what nobody asked for, and nothing else
+
+**Chosen:** in Minimal, the wheel's own poll reads the inbox's envelopes alone, once per L-46 in
+[limits](../limits.md), and work a sync merely finds owed waits for a better tier. What a person asks for
+is not narrowed.
+**Rejected:** narrowing every sync; a lighter poll of every watched folder; polling the inbox at L-30.
+
+**Why the line is who asked.** NFR-31 states Minimal's budget *excluding user-initiated fetches*, and a
+person who presses *Sync Now* on a metered link has made the judgement the tier otherwise makes for them.
+So that sync, and the one a mailbox opened for the first time in a run asks for, walks every watched folder.
+
+**What the poll leaves out:**
+
+- **Every folder but the inbox**, even one FR-43 watches. The tier narrows the watched set and never adds
+  to it, so an inbox the person does not watch is not polled. Where the server names no inbox, every
+  watched folder is walked, because the alternative is an account that silently stops.
+- **The folder list**, unless no inbox is known yet or the adapter has not read what its server declares.
+- **Catch-up**: [D-129](../storage/data-model.md)'s re-check, attachment presence owed to mail already
+  held, and history NFR-52's budget passed over. Each stays owed and is paid by the first sync in
+  Conservative or better. These wait in a sync a person asks for too: they asked for their mail, not for
+  Sift's arrears.
+
+The first walk of an inbox that has never been read still runs, a page per poll: it is inbox envelopes,
+and NFR-31's figure is a steady state that has not begun.
+
+**The interval is counted, not merely armed.** An account not yet polled in the current L-46 interval is
+polled at the wheel's next fire. A launch, a wake from sleep past an aligned instant, and a path that came
+back would each otherwise wait up to a quarter of an hour for mail already due.
+
+**A poll of one folder is not word of the others**, and two rules depend on that. An applied intent keeps
+its overlay until every watched folder has been read ([D-51](../mail/mutations.md)), and a message that
+left the inbox on an account whose identifiers do not survive a move is held rather than deleted until
+then ([D-44](../storage/data-model.md)). An intent whose request went unanswered needs a whole sync before
+it can be sent again ([D-85](../mail/mutations.md)), so while one is waiting the poll reads every watched
+folder: mutations flush in this tier.
+
+**What it costs:** on a metered network, mail filed by a rule into another watched folder is not seen until
+the network improves or the person asks, and new mail can be L-46 late.
+
+**Contestable because:** for a person whose server-side rules file most of their mail, an inbox-only poll
+is close to no poll, and the tier gives them no way to say which folder matters.
 
 ## D-95 — The tier is per account, pause is per account, and the tray gesture is not a state
 

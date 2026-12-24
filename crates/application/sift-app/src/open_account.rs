@@ -304,6 +304,10 @@ pub struct OpenAccount {
     /// When D-129's re-check of this account's messages in no location last began. Not
     /// persisted, so a launch's first sync runs it; the next waits L-41.
     pub(crate) rechecked: Option<sift_scheduler::clock::Monotonic>,
+    /// The wall-clock milliseconds at which the wheel last polled this account, on a path that
+    /// could be polled over. What L-46's interval is counted from: not persisted, so a launch
+    /// polls at the wheel's next fire whatever the tier.
+    pub(crate) polled: Option<u64>,
     /// The address the provider said this mailbox answers to when it was signed in to — D-89.
     ///
     /// **Corroboration, never identity** (D-44): it raises the "appears to be already

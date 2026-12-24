@@ -11,8 +11,8 @@
 //! At the end of a sync whose walk succeeded, before the adapter goes back, beside D-73's
 //! prefetch — so it rides the poll D-25's wheel already fires and arms nothing of its own.
 //! Only where [`L41_LOCATIONLESS_RECHECK`] has passed since this account's last pass in this
-//! process, the network tier permits server-side search (FR-21's own gate), and the account
-//! is not paused. A batch the provider fails ends the pass with nothing deleted for it. A
+//! process, the network tier permits catch-up (not Minimal, which defers it — #169), and the
+//! account is not paused. A batch the provider fails ends the pass with nothing deleted for it. A
 //! message a queued intent names, or a reader holds open, is spared as D-102's eviction
 //! spares it.
 //!
@@ -81,7 +81,7 @@ impl App {
             .accounts
             .iter()
             .find_map(|(name, a)| (a.id == id).then(|| name.clone()))?;
-        if self.is_paused(&name) || !self.network_tier().permits_server_search() {
+        if self.is_paused(&name) || !self.network_tier().permits_catch_up() {
             return None;
         }
         let now = self.clock.monotonic();

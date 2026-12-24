@@ -19,6 +19,11 @@ loops are prohibited.** This is a code-review rule.
 **Push over poll, except on cellular.** Where a provider offers practical push it MUST be preferred. The
 exception inverts on cellular links and is described in [network conditions](network-conditions.md).
 
+**The poll's interval is the tier's; the flush's is not.** An account polls every L-30, and every L-46
+in the Minimal tier, where [D-132](network-conditions.md) also narrows what the poll reads. The flush stays
+at L-30 in both, because mutations flush in Minimal and a flush with nothing queued reaches no network.
+L-46 is a whole multiple of L-30, so the poll joins a fire the flush already takes.
+
 **A stream rings the wheel; it is not a loop of its own** (#176). Where a provider declares an event
 stream, the account's stream is opened only from a wheel fire, after its work, and held **once**: it
 blocks on the server's answer, taking no wakeups, until a change is reported or L-40 runs out. A ring
