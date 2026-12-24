@@ -422,7 +422,8 @@ final class ApplicationShell: NSObject, NSApplicationDelegate, NSMenuDelegate {
     /// **Off unless asked for, like `SIFT_FIXTURES`, and for the same reason**: the code
     /// measured has to be what ships, not a build configuration of it. With `SIFT_MEASURE`
     /// set, two signals move the application between the lifecycle states NFR-8, NFR-9 and
-    /// the reading peak are stated over, and a third ends it:
+    /// the reading peak are stated over, two count what closing a window leaves (#360), and one
+    /// ends it:
     ///
     /// - `SIGUSR2` clears the main window's selection where it has one, and selects the first
     ///   message where it has none. A window opens with its newest message selected, which is
@@ -431,6 +432,10 @@ final class ApplicationShell: NSObject, NSApplicationDelegate, NSMenuDelegate {
     /// - `SIGUSR1` is a critical pressure signal, delivered through the same entry point the
     ///   platform source calls — L3: every window destroyed, every cache at its floor, the
     ///   allocator collected. What remains is toolkit residue plus the resident floor.
+    /// - `SIGWINCH` closes the main window as its close button and L3 do, or opens one where
+    ///   there is none as the menu-bar item does.
+    /// - `SIGINFO` writes how many windows are open, and how many closed ones AppKit still
+    ///   lists, to standard error. Counts only, so nothing of a mailbox is in it.
     /// - `SIGTERM` quits through AppKit rather than by the default disposition, so the scratch
     ///   session is removed with its layer instead of being left on disk by every run.
     ///
@@ -457,11 +462,23 @@ final class ApplicationShell: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     window.moveSelection(by: 1, unreadOnly: false)
                 }
             }),
+            (SIGWINCH, { [weak self] in
+                guard let self else { return }
+                if let window = self.windows.last {
+                    window.close()
+                } else {
+                    self.openMainWindow()
+                }
+            }),
+            (SIGINFO, {
+                let line = WindowHolders.report(of: NSApp.windows)
+                FileHandle.standardError.write(Data((line + "\n").utf8))
+            }),
             (SIGTERM, { NSApp.terminate(nil) }),
         ]
         for (number, action) in actions {
-            // The default disposition of each is to terminate, and a dispatch source observes
-            // a signal without replacing that disposition — so it is ignored first.
+            // By default SIGUSR1, SIGUSR2 and SIGTERM terminate, and a dispatch source observes
+            // a signal without replacing its disposition — so each is ignored first.
             signal(number, SIG_IGN)
             let source = DispatchSource.makeSignalSource(signal: number, queue: .main)
             source.setEventHandler(handler: action)
