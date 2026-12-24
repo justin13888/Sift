@@ -326,6 +326,42 @@
 #define SIFT_SCHEME_OPENPGP 2
 
 /**
+ * An invitation to an event.
+ */
+#define SIFT_INVITATION_REQUEST 0
+
+/**
+ * A change to an event already sent.
+ */
+#define SIFT_INVITATION_UPDATE 1
+
+/**
+ * The event was cancelled.
+ */
+#define SIFT_INVITATION_CANCELLATION 2
+
+/**
+ * No time is stated.
+ */
+#define SIFT_MOMENT_NONE 0
+
+/**
+ * A point in time, shown in the person's own time zone.
+ */
+#define SIFT_MOMENT_INSTANT 1
+
+/**
+ * A whole day, as its midnight in UTC. **Read in UTC**: a day is the same day in every zone.
+ */
+#define SIFT_MOMENT_DAY 2
+
+/**
+ * A clock reading, as though it were UTC, in the zone `zone` names and the message does not
+ * define — or, with no zone, on whatever clock the person reads it by.
+ */
+#define SIFT_MOMENT_CLOCK 3
+
+/**
  * The declared media type is an executable one.
  */
 #define SIFT_WARN_DECLARED 1
@@ -1670,6 +1706,11 @@ typedef struct {
    */
   uint8_t has_unsubscribe;
   /**
+   * Whether the message is an invitation to an event — FR-45. Read it with
+   * [`sift_document_invitation`].
+   */
+  uint8_t has_invitation;
+  /**
    * Nonzero where the body opened from the cache before its sender's FR-28 verdict was
    * stored, so it was drawn under a null origin and the verdict is being read behind it
    * (#269). Ask what it changes with [`sift_request_verdict`].
@@ -1890,6 +1931,58 @@ typedef struct {
   const SiftLink *ptr;
   size_t len;
 } SiftRows_SiftLink;
+
+/**
+ * One of an event's times. The shell writes it out in the person's own locale (D-56).
+ */
+typedef struct {
+  /**
+   * [`SIFT_MOMENT_NONE`], [`SIFT_MOMENT_INSTANT`], [`SIFT_MOMENT_DAY`] or
+   * [`SIFT_MOMENT_CLOCK`], which says how `millis` is read.
+   */
+  uint32_t form;
+  /**
+   * Milliseconds since the Unix epoch. Signed: a date before 1970 is a date.
+   */
+  int64_t millis;
+  /**
+   * The zone a clock reading was named in. Null for every other form.
+   */
+  SiftStr zone;
+} SiftMoment;
+
+/**
+ * The event an invitation describes — FR-45, for a native card above the body.
+ *
+ * **Read-only.** Nothing on this boundary answers an invitation: a response is a message, and
+ * Sift sends none. The strings are the sender's, normalized for chrome under NFR-54 and
+ * bounded at L-25; each is null where the message states nothing.
+ */
+typedef struct {
+  /**
+   * [`SIFT_INVITATION_REQUEST`], [`SIFT_INVITATION_UPDATE`] or
+   * [`SIFT_INVITATION_CANCELLATION`].
+   */
+  uint32_t kind;
+  /**
+   * Nonzero where the event repeats, so the times are those of one occurrence.
+   */
+  uint8_t repeats;
+  SiftStr title;
+  SiftStr location;
+  /**
+   * The organizer's name, which is only a claim: shown beside the address and never alone
+   * where there is one.
+   */
+  SiftStr organizer_name;
+  SiftStr organizer_address;
+  SiftMoment start;
+  /**
+   * The last moment, or for a whole day the last day, that the event covers. Of no form
+   * where the event states no end or ends as it starts.
+   */
+  SiftMoment end;
+} SiftInvitation;
 
 /**
  * NFR-53's plan: where an attachment would be written, resolved and shown before the write.
@@ -3384,6 +3477,21 @@ SiftStatus sift_document_unsubscribe(SiftApp *app,
                                      const uint8_t *token,
                                      size_t token_len,
                                      SiftLink *out);
+
+/**
+ * FR-45: the event an open document's message is an invitation to.
+ *
+ * Fails where it is not one, which the shell already knows from `has_invitation`. Nothing is
+ * asked of a provider: the event was read with the body. The strings borrow from the document
+ * and are valid until [`sift_close_document`].
+ *
+ * # Safety
+ * `app` and `out` must be valid; `token` must point to `token_len` bytes of UTF-8.
+ */
+SiftStatus sift_document_invitation(SiftApp *app,
+                                    const uint8_t *token,
+                                    size_t token_len,
+                                    SiftInvitation *out);
 
 /**
  * FR-9's plain-text view of an open document: the text a reader sees, read back from the
