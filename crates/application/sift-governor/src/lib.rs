@@ -44,10 +44,10 @@ pub enum Tier {
     /// Mild. Drops decoded-image caches, rendered-body caches and prefetch queues, and
     /// **releases the filter engine**.
     ///
-    /// "L1 is the tier Sift will spend real time in, not a corner it occasionally visits" —
-    /// the reference rig is a 2020-era laptop with 8 GB. Which means the state where a user
-    /// who allowed a sender's images still does not see them is **ordinary**, and FR-33 must
-    /// report it as the shed it is rather than as a rule.
+    /// Rare on the reference rig, and designed as though it were not: on a machine short of
+    /// memory it may be nearer a steady state. So the state where a user who allowed a
+    /// sender's images still does not see them may be **ordinary**, and FR-33 must report it as
+    /// the shed it is rather than as a rule.
     L1,
     /// Warning. **Destroys the body view** — the largest single allocation in the running
     /// application — drops parsed-MIME caches, releases database memory, shrinks the search

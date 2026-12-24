@@ -160,7 +160,7 @@ match, before that narrowing. A heavy tier large enough to walk for could theref
 hundred members, spread across the whole mailbox, and completing it walked most of the order index. That
 walk was the doubling, not the narrowing threshold or how `in:` is resolved per account. The tier's size
 is now decided again once it is narrowed. Counted the way #350 counted, at the full scale corpus on the
-development machine and not the reference environment, `is:unread b` fell from about 9,300 sealed blocks
+development machine, `is:unread b` fell from about 9,300 sealed blocks
 to about 6,400 against 6,100 for `b` alone. `in:inbox qu` fell from about 9,200 to about 6,100 against
 5,500 for `qu`, and the harness's 95th percentile fell from about 7,700 to about 6,700. What remains on
 `in:inbox` is the primary account, whose 50,000-message inbox is above the narrowing threshold, so its
@@ -188,8 +188,8 @@ partial index where a folder's also reads each location row, and asking it reads
 row where asking a folder reads two index entries, so its crossover lies no earlier. What a keystroke
 holds while it narrows grows with the threshold: each listing of up to 60,000 identities is a table of
 about 2.2 MB, the set so far is narrowed in place beside the listing being read, and the peak is about
-5.6 MB, freed when the keystroke returns. The figures are block counts on the development machine, not
-the reference environment, and the threshold is a hypothesis like every other.
+5.6 MB, freed when the keystroke returns. The figures are block counts, not times, and the threshold is a
+hypothesis like every other.
 
 **The ranking function is stated where it is used, not here.** Within one account the index's own scoring
 orders results; across accounts D-79 above ranks on corpus-independent features, and that boundary is

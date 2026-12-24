@@ -1,8 +1,8 @@
 # D-63, tier 3 of 3: continuous gates — the hosted scaffold of the one that can run today.
 #
 # "Continuous gates run indefinitely on the reference rig, report a series rather than a
-# verdict, and block a phase." The rig is not chosen (#69) and the dedicated hosts are not
-# owned (#81), so the soak still waits on them. NFR-5's full-size benchmark does not have to:
+# verdict, and block a phase." The rig is a development machine (D-136) and the dedicated hosts
+# are not owned (#81), so the soak still waits on them. NFR-5's full-size benchmark does not have to:
 # it needs no session, no network and no credential store, and builds its own corpus. D-63
 # (docs/build/verification.md) sanctions this hosted scaffold of the tier and keeps the tier's
 # contract: a series, not a verdict.

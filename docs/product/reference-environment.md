@@ -1,6 +1,6 @@
 # Reference environment
 
-**Owns:** NFR-26, D-115.
+**Owns:** NFR-26, D-115, D-136.
 
 Every performance and resource figure in this documentation set is a **hypothesis to be validated**, not a
 measured fact. A number without a defined machine and corpus is unfalsifiable, and arguing about such a
@@ -10,19 +10,12 @@ The reference rig and corpus MUST be fixed before any performance target is deba
 
 ## Reference rig
 
-A deliberately unflattering machine, not a current developer workstation: approximately a 2020-era laptop
-with 8 GB of memory. Targets that hold only on the newest hardware do not describe the product.
+### D-136 — The reference rig is the development machine
 
-The exact machine specification MUST be recorded here once chosen, and MUST NOT be silently upgraded — a
-target met by changing the rig has not been met.
-
-**That machine has not been chosen.** [Q-10](../open-questions.md) stays open on it.
-
-### Interim rig — provisional
-
-Until the reference rig exists, figures are produced on the developer machine below. It is recorded so
-that a figure can say which machine produced it. It is **not** the reference rig, and it does not satisfy
-the requirement above.
+**Chosen:** the machine Sift is developed on, specified below. The specification MUST NOT be silently
+changed — a target met by changing the rig has not been met.
+**Rejected:** a deliberately weak machine, approximately a 2020-era laptop with 8 GB of memory, which this
+document used to require.
 
 | Property | Value |
 |---|---|
@@ -34,20 +27,28 @@ the requirement above.
 | Display | Built-in 3456 × 2234 Retina |
 | Operating system | macOS 26.6 |
 
-These rules apply to every figure measured on it:
+**Why.** The rig has to exist before a number measured on it can mean anything, and a machine nobody has
+is not one: while this document asked for it, no target could be accepted on any evidence. There will
+always be somebody with an older machine, so one old laptop would not have settled what the product does
+on the rest of them either. What makes a target falsifiable is that the machine is named and does not
+move, not that it is slow.
 
-- **Each figure is labelled provisional and names this rig.** It is still a hypothesis, per the rule in
-  the [documentation index](../README.md). It is never a measured fact about the product, and it does not
-  pass or fail any NFR or phase gate.
-- **It is the opposite of unflattering.** It has four and a half times the reference memory, a
-  current-generation chip and a fast drive. A figure that meets its target here is evidence that the code
-  path works, not that the target holds. A figure that misses its target here is still evidence that
-  it misses.
-- **It covers one of D-46's two macOS architectures and none of Linux.** Per [the protocol](#the-protocol),
-  nothing measured here stands in for x86-64 or Linux. Those have no rig of any kind.
-- **Recording the reference rig replaces this machine; it does not upgrade the reference rig.** No target
-  may be accepted on this machine's evidence. When the reference rig is recorded, provisional figures
-  are re-measured on it rather than carried forward.
+- **A figure measured here can pass or fail a target**, under [the protocol](#the-protocol), and a target
+  may be derived from one. It stays a hypothesis about the product, per the rule in the
+  [documentation index](../README.md): it says what happens on this machine.
+- **Sift does not claim to have been tested on a weak machine.** A target met here says nothing about a
+  slower processor or 8 GB of memory, and nothing in this set may say or imply that it does.
+- **It is one of D-46's two macOS architectures, and Intel and Linux figures block nothing.** They are
+  reported separately when they exist and never stand in for this machine's, nor it for them.
+- **Changing the rig is an amendment here**, which says so and re-measures every figure that rests on it.
+
+**What it costs:** the rig is a current, fast machine with a large memory. Memory pressure is rare on it,
+its drive hides reads a slow one would show, and a regression only a weaker machine would feel can pass
+every gate.
+
+**Contestable because:** the targets most sensitive to the machine, the latency ones, are the ones this
+choice flatters most. If someone reports Sift slow on hardware the [platform floor](platform-baseline.md)
+admits, that report is evidence this document has no instrument for, and it reopens this decision.
 
 ## Reference corpus
 

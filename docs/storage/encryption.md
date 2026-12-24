@@ -296,9 +296,8 @@ exported rather than discarded**, because nothing can reconstruct it.
 
 **What it costs:** per-page overhead for the seal and its nonce, which reduces the usable bytes in every
 page and therefore changes the store's size and its page-fault behaviour — a cost
-[Q-10](../open-questions.md)'s rig must measure, since D-42 already records page decryption as
-unvalidated against the search budget. And a counter that must be
-durable, which is one more thing that must survive an abrupt termination correctly.
+[NFR-5](search.md)'s benchmark measures on the reference rig, since every page it reads is sealed. And a
+counter that must be durable, which is one more thing that must survive an abrupt termination correctly.
 
 **Contestable because:** the counter is state, and state that must be monotonic across crashes is exactly
 the kind of thing that is subtly wrong for a long time. A construction with a nonce large enough to be

@@ -76,10 +76,8 @@ accessibility bridge.
 
 **Why universal rather than Apple silicon only.** [D-23](../storage/cache-and-blobs.md) argues against a
 SHA-256 hardware mandate precisely because the accelerating extension "arrived late on mainstream Intel
-mobile parts — later than the 2020-era laptop the reference environment specifies as the rig". That
-argument presumes Intel is in scope. Dropping Intel would not merely narrow the audience; it would
-retire the reasoning behind a decision this set already made, and would replace the deliberately
-unflattering reference rig with a friendlier one.
+mobile parts". That argument presumes Intel is in scope. Dropping Intel would not merely narrow the
+audience; it would retire the reasoning behind a decision this set already made.
 
 **What it costs, and it is not small.** Page size differs between the two architectures, which changes
 allocator arena granularity, what `phys_footprint` reports, and what a purge actually returns. **NFR-8,
