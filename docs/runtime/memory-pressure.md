@@ -122,19 +122,28 @@ left the screen — minimized, or the application hidden — with the message sh
 back, so a window open with
 nothing selected holds no engine content process, and NFR-9's state exists in the shell rather than only
 in this document. At L3 the windows go, the last body view goes with them, and the content process exits.
-A window object that the toolkit keeps after its close is emptied of its content as it closes, so the
-toolkit's hold on it keeps nothing of Sift's. Two things outlive the shed itself and
-are **recorded rather than chased**: the engine's GPU process, which the engine starts for the first web
-view, and that empty window object. Neither is something a tier can release. The GPU process is not part
+A window is emptied of its content as it closes, so a toolkit that keeps the window object for longer
+keeps nothing of Sift's. One thing outlives the shed itself and is **recorded rather than chased**: the
+engine's GPU process, which the engine starts for the first web view and no tier can release. It is not part
 of the idle floor: it was still there 30 seconds after L3 in the five launches sampled then, and the
 engine had ended it in the three left idle for five minutes. So a shed answers pressure without that
-memory at first. What either costs is a hypothesis left to Q-12 to derive with the rest of the floor, not
-a figure this section states. The empty window is recorded as **one** window: what keeps it
-after its close is not yet identified, and whether repeated close and reopen leaves one per cycle is
-unmeasured (#360). Two toolkit holders a static reading could rule out without a feature to lose are off:
-windows do not join automatic tab groups, which D-97's window kinds do not include, and the main window
-is not restorable, since nothing restores it. Whether either was the holder is unmeasured. A window that
-accumulates is a leak, not residue.
+memory at first. What it costs is a hypothesis left to Q-12 to derive with the rest of the floor, not
+a figure this section states.
+
+**A closed window is freed, and MUST NOT wait for the person's next gesture to be** (#360). On macOS the
+toolkit's event loop keeps every window it lists alive from the start of one turn until an event ends
+that turn. L3 closes windows without an event, and an application resident in the menu bar may not
+receive one for hours, so the last window closed stayed for as long. The shell therefore ends the turn
+itself, once for each close and after the close animation, which holds the window too. It is not periodic
+work and costs an idle Sift no wakeup. A window that accumulates is a leak, not residue.
+
+Measured on one Mac (arm64, macOS 26.6.1): without that, each of six closes left one closed window in
+the toolkit's list and reopening freed it, so there was never a second. With it, twenty closes with a
+reopen after each left none, and neither did three launches taken to L3. Every one of those closes was
+asked for by signal, through the path the close button takes; a click on the button itself was not
+measured. The footprint protocol's instrument repeats the count. Automatic tab groups and window
+restoration were not the holder: with both left on, ten closes left none either. They stay off because
+Sift has no use for them, not to free a window.
 
 If the operating system needs more than L3 can give, it will terminate the process, and Sift MUST be
 correct across that — the store and the mutation queue are crash-consistent under NFR-16 in
