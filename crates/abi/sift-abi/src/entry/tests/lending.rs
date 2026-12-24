@@ -309,7 +309,11 @@ fn an_answer_the_reader_has_moved_on_from_is_dropped_and_its_document_revoked() 
         "the newer one is still waiting"
     );
 
+    // Each request that waits also woke the worker, whose job holds the layer while it finds
+    // the account lent. The quit does not wait for that job (D-70), so this test does (#370).
+    let watched = watch(app);
     assert_eq!(unsafe { sift_shutdown(app) }, SiftStatus::Ok);
+    freed(&watched);
 }
 
 /// #258 — a provider that asks Sift to wait is said to be asking, with the delay it asked

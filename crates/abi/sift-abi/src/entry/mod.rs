@@ -245,6 +245,8 @@ pub unsafe extern "C" fn sift_initialize(
                 worker: std::sync::OnceLock::new(),
                 account_worker: std::sync::OnceLock::new(),
                 live: std::sync::Mutex::new(true),
+                #[cfg(test)]
+                dropped_last: std::sync::Arc::new(()),
             });
             // The worker holds the layer **weakly**. A strong reference would be a cycle —
             // the layer owns the worker — and the layer would never be freed; a job upgrades
