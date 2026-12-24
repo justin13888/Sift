@@ -95,6 +95,68 @@ mod tests {
         assert!(account.writes_enabled);
     }
 
+    /// The registry cannot be rewritten, so the shipped form is refused with its pages still
+    /// under the old secret. Meanwhile every setting reads as it was set rather than as its
+    /// default, and asking again finishes that rewrite before it destroys anything.
+    #[test]
+    fn a_refused_rewrite_keeps_its_settings_and_is_finished_by_asking_again() {
+        use crate::settings::{ENVELOPE_BUDGET, Value};
+        use std::os::unix::fs::PermissionsExt as _;
+        let root = Root(
+            std::env::temp_dir().join(format!("sift-app-discard-refused-{}", std::process::id())),
+        );
+        let keys = std::sync::Arc::new(Keys::default());
+        let launch = || {
+            let mut app = App::new();
+            app.credentials = Credentials(keys.clone());
+            app.open_container(&root.0).expect("container");
+            app
+        };
+        let held = |item| keys.read(container::INSTALLATION, item);
+        let mode = |bits: u32| {
+            std::fs::set_permissions(
+                root.0.join("installation.registry"),
+                std::fs::Permissions::from_mode(bits),
+            )
+            .expect("mode");
+        };
+        let mut app = launch();
+        app.add_replayed_account("mail").expect("added");
+        app.set_account_setting("mail", "sync.paused", "true")
+            .expect("paused");
+        let default = app.setting(ENVELOPE_BUDGET).expect("known");
+        let Value::Number(bytes) = default else {
+            panic!("the budget is a number: {default:?}");
+        };
+        let chosen = Value::Number(bytes * 2);
+        app.set_setting(ENVELOPE_BUDGET, &(bytes * 2).to_string())
+            .expect("set");
+        let before = held(Item::DatabaseKey).expect("the secret");
+
+        mode(0o444);
+        assert!(App::discard_and_refill_held(&mut app).is_err());
+        assert_eq!(app.setting(ENVELOPE_BUDGET), Ok(chosen.clone()));
+        assert_eq!(
+            app.account_setting("mail", "sync.paused"),
+            Ok(Value::Flag(true))
+        );
+        assert!(App::discard_and_refill_held(&mut app).is_err());
+        assert_eq!(
+            held(Item::RetiringDatabaseKey).as_ref(),
+            Ok(&before),
+            "the secret the registry is still under was destroyed"
+        );
+
+        mode(0o644);
+        App::discard_and_refill_held(&mut app).expect("asked again");
+        assert!(held(Item::RetiringDatabaseKey).is_err());
+        assert_ne!(held(Item::DatabaseKey).expect("the secret"), before);
+        drop(app);
+        let app = launch();
+        assert!(app.accounts.contains_key("mail"));
+        assert_eq!(app.setting(ENVELOPE_BUDGET), Ok(chosen));
+    }
+
     /// The scratch mode has no registry and no secret: refused, and nothing is stored.
     #[test]
     fn with_no_container_open_nothing_is_minted() {

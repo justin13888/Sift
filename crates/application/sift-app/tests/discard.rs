@@ -317,9 +317,50 @@ fn a_crash_with_both_secrets_held_is_finished_by_the_next_launch() {
     }
 }
 
+/// The credential store's secret is not the one the container was opened under — deleted, or
+/// replaced by something else — so what it holds is not this registry's to replace. Refused
+/// with both items as they were, and the registry still opens under its own secret.
+#[test]
+fn a_stored_secret_that_is_not_this_containers_is_refused_and_left_alone() {
+    let foreign = "5a".repeat(32);
+    let other = "a5".repeat(32);
+    for (label, current, retiring) in [
+        ("missing", None, None),
+        ("missing-retiring", None, Some(&other)),
+        ("foreign", Some(&foreign), None),
+        ("foreign-retiring", Some(&foreign), Some(&other)),
+    ] {
+        let root = Scratch::new(&format!("not-ours-{label}"));
+        let store = Store::default();
+        let mut container = fill(&root.0, &store);
+        let ours = store.secret();
+        for (item, held) in [
+            (Item::DatabaseKey, current),
+            (Item::RetiringDatabaseKey, retiring),
+        ] {
+            match held {
+                Some(secret) => store.write(INSTALLATION, item, secret),
+                None => store.delete(INSTALLATION, item),
+            }
+            .expect(label);
+        }
+        let before = store.items.borrow().clone();
+
+        assert!(container.discard_and_refill(&store).is_err(), "{label}");
+
+        assert_eq!(*store.items.borrow(), before, "{label}");
+        assert_whole(&container, label);
+        drop(container);
+        let own = Store::default();
+        own.write(INSTALLATION, Item::DatabaseKey, &ours)
+            .expect(label);
+        assert_whole(&Container::open(&root.0, &own).expect(label), label);
+    }
+}
+
 /// A registry the filesystem will not let be rewritten: the run that asked is refused and
-/// answers no list at all rather than an empty one, both secrets stay held, and asking again
-/// once it can be written brings everything back.
+/// still reads everything the registry held, takes no write it could not keep, both secrets
+/// stay held, and asking again once it can be written finishes it.
 #[test]
 fn a_registry_that_cannot_be_rewritten_keeps_both_secrets() {
     use std::os::unix::fs::PermissionsExt as _;
@@ -337,10 +378,17 @@ fn a_registry_that_cannot_be_rewritten_keeps_both_secrets() {
 
     mode(0o444);
     assert!(container.discard_and_refill(&store).is_err());
-    assert!(
-        container.accounts().is_err(),
-        "a registry that did not reopen was answered as an empty one"
-    );
+    // Twice, because the second attempt starts from what stood in after the first.
+    for at in ["refused", "refused again"] {
+        assert_whole(&container, at);
+        assert!(
+            container
+                .set_setting("debug.message-view", "false")
+                .is_err(),
+            "{at}: a write that would not survive was accepted"
+        );
+        assert!(container.discard_and_refill(&store).is_err(), "{at}");
+    }
     assert_eq!(
         store.read(INSTALLATION, Item::RetiringDatabaseKey),
         Ok(replaced.clone()),

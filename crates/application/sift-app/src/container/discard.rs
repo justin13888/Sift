@@ -106,17 +106,18 @@ impl Container {
     ///
     /// # Errors
     /// The registry could not be closed, rewritten or read back. It is reopened under both
-    /// secrets; where even that is refused, every call on it fails until the next open, rather
-    /// than answering from an empty one.
+    /// secrets; where even that is refused, [`stand_in`] answers every read as it was and
+    /// refuses every write, until this is asked again or the next open.
     pub(crate) fn reseal(&mut self) -> Result<(), String> {
         let Some(old) = self.retiring else {
             return Ok(());
         };
         let path = self.root.join(REGISTRY);
         // The pages are counted from a closed file, and only a reopen changes the keys one is
-        // sealed under. What stands in meanwhile has no tables, so it can answer nothing.
-        let stand_in = Connection::open_in_memory().map_err(|e| e.to_string())?;
-        let open = std::mem::replace(&mut self.registry, stand_in);
+        // sealed under, so something has to stand in meanwhile.
+        let copy =
+            stand_in(&self.registry).map_err(|e| format!("the registry could not be read: {e}"))?;
+        let open = std::mem::replace(&mut self.registry, copy);
         if let Err((open, why)) = open.close() {
             self.registry = open;
             return Err(format!("the registry did not close: {why}"));
@@ -140,6 +141,43 @@ impl Container {
             let _ = discard_retired_secret(credentials);
         }
     }
+}
+
+/// What answers for `registry` while it is closed, and after if it cannot be reopened: every
+/// row it holds, in memory, refusing writes.
+///
+/// **The rows rather than nothing**, because the application reads a setting whose lookup
+/// failed as its default (`App::setting`): from an empty registry a data limit would be no
+/// limit and a paused account would sync. Writes are refused because they would not survive.
+fn stand_in(registry: &Connection) -> rusqlite::Result<Connection> {
+    let copy = Connection::open_in_memory()?;
+    // Copied a table at a time, in whatever order the schema lists them.
+    copy.pragma_update(None, "foreign_keys", false)?;
+    let tables = registry
+        .prepare(
+            "SELECT name, sql FROM sqlite_schema
+             WHERE type = 'table' AND name NOT GLOB 'sqlite_*'",
+        )?
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<rusqlite::Result<Vec<(String, String)>>>()?;
+    for (name, sql) in tables {
+        copy.execute_batch(&sql)?;
+        let mut read = registry.prepare(&format!("SELECT * FROM \"{name}\""))?;
+        let columns = read.column_count();
+        let mut write = copy.prepare(&format!(
+            "INSERT INTO \"{name}\" VALUES ({})",
+            vec!["?"; columns].join(", ")
+        ))?;
+        let mut rows = read.query([])?;
+        while let Some(row) = rows.next()? {
+            let values = (0..columns)
+                .map(|at| row.get(at))
+                .collect::<rusqlite::Result<Vec<rusqlite::types::Value>>>()?;
+            write.execute(rusqlite::params_from_iter(values))?;
+        }
+    }
+    copy.pragma_update(None, "query_only", true)?;
+    Ok(copy)
 }
 
 /// Every page of the registry at `path` rewritten under `owner`, then `old` struck from its

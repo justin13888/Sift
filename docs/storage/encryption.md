@@ -492,7 +492,9 @@ a few pages and the lazy path above exists only to avoid rewriting gigabytes:
 
 **A crash or a refusal at any point loses nothing.** Until the last step both secrets are held, so
 whichever one sealed a page is there to open it, and the next launch finishes the work. A launch that
-cannot finish it — the disk is full — opens the store under both secrets rather than refusing. The blob
+cannot finish it — the disk is full — opens the store under both secrets rather than refusing. A run that
+cannot reopen the store at all keeps reading what it held when it was closed and refuses changes to it: a
+setting read as its default would lift a limit the user set. The blob
 store is the half that is discarded, and it MUST go before the old secret does: its index is sealed under
 that secret, and [D-43](#d-43--content-addresses-and-blob-keys-are-derived-under-a-per-installation-secret)
 forbids leaving an orphan. No blob store is written yet, so today there is nothing to discard.
