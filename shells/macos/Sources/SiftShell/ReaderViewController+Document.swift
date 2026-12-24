@@ -259,7 +259,12 @@ extension ReaderViewController {
     /// document of the rendered view — not the empty one the plain, raw and sealed views put
     /// under their token, and not one the reader has moved on from.
     func bodyRendered(token: String) {
-        if token == openToken { blockedBar.imagesAnswered() }
+        // The plain, raw and sealed views hide the bar, and what they load says nothing of it.
+        if token == openToken, !raw, !plain, let app = openApp, let opened {
+            blockedBar.imagesAnswered(
+                app: app, token: token, blocked: opened.blocked,
+                mayAlwaysAllow: opened.mayAlwaysAllow)
+        }
         guard attentive, token == openToken, let row = showing, let app = openApp,
             let opened, opened.message.same(as: row.id), !raw, !plain,
             ReaderViewController.sealedWords(state: opened.sealed, scheme: opened.scheme) == nil

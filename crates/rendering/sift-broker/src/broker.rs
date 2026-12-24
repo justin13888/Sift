@@ -10,11 +10,13 @@ use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::Instant;
 
 mod delay;
+mod proxied;
 mod refusal;
 mod share;
 #[cfg(test)]
 mod tests;
 
+pub use proxied::ProxyFault;
 pub(crate) use refusal::transferred_bound;
 use refusal::{Gate, refusal};
 pub use share::Shared;
@@ -89,6 +91,10 @@ pub enum Unavailable {
     NotFetchable,
     /// A blob failed to authenticate and was discarded.
     DecryptFailed,
+    /// The person set a proxy for images and it did not deliver this one (D-135). Told apart
+    /// because it is their own setting at fault, so the reader is told; and never followed by
+    /// a direct fetch.
+    Proxy(ProxyFault),
 }
 
 /// What is known about one position at request time.
@@ -160,6 +166,8 @@ pub(crate) struct SlotState {
     revoked: bool,
     /// D-134's delay, shared by every fetch under the document.
     hold: delay::Hold,
+    /// The positions the image proxy did not deliver, and why — at most one to a position.
+    undelivered: BTreeMap<usize, ProxyFault>,
 }
 
 impl Slots {
@@ -190,6 +198,8 @@ pub struct Grant {
     pub url: String,
     /// What the message declared about the resource's length, where it said.
     pub declared_length: Option<u64>,
+    /// Which of the document's positions this is for.
+    position: usize,
     slots: Arc<Slots>,
     /// Where the bytes of a fetch already made for this address are, if they are anywhere.
     /// Reached only through a grant, so only by a request that was itself allowed (D-133).
@@ -535,7 +545,7 @@ impl Broker {
         infrastructure: &Infrastructure,
     ) -> Answer {
         match self.decide(request, authority, infrastructure) {
-            Ok((_, position)) => Answer::Bytes {
+            Ok((_, _, position)) => Answer::Bytes {
                 length: position.declared_length.unwrap_or(0),
             },
             Err(refused) => refused,
@@ -558,8 +568,9 @@ impl Broker {
         authority: &Authority,
         infrastructure: &Infrastructure,
     ) -> Result<Grant, Answer> {
-        let (document, position) = self.decide(request, authority, infrastructure)?;
+        let (document, index, position) = self.decide(request, authority, infrastructure)?;
         Ok(Grant {
+            position: index,
             url: position.url.clone(),
             declared_length: position.declared_length,
             slots: Arc::clone(&document.slots),
@@ -574,7 +585,7 @@ impl Broker {
         request: &Request,
         authority: &Authority,
         infrastructure: &Infrastructure,
-    ) -> Result<(&Document, &Position), Answer> {
+    ) -> Result<(&Document, usize, &Position), Answer> {
         // 1. Is this address valid for this view at all? D-28.
         let Some(address) = Address::parse(&request.url) else {
             return Err(Answer::Unavailable(Unavailable::UnknownAddress));
@@ -603,7 +614,7 @@ impl Broker {
         ) {
             return Err(Answer::Blocked(reason));
         }
-        Ok((document, position))
+        Ok((document, address.position, position))
     }
 
     /// How many fetches under a live document hold a slot right now. `None` for a token

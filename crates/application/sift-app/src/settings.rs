@@ -123,6 +123,13 @@ pub static SETTINGS: &[Setting] = &[
         Value::Number(25 * 1024 * 1024),
         "NFR-39",
     ),
+    // **Empty**, which is no proxy. The login is not here: it is a credential, and the settings
+    // are a database.
+    installation(
+        crate::document::proxied::IMAGE_PROXY,
+        Value::Text(String::new()),
+        "D-135",
+    ),
     installation("blocking.standard-lists", Value::Flag(true), "FR-27"),
     installation("blocking.email-list", Value::Flag(true), "FR-27"),
     // **Off.** It makes every message with allowed images slower to finish, for a gain that is
@@ -188,10 +195,11 @@ pub const ENVELOPE_BUDGET: &str = "index.envelope-budget-bytes";
 
 /// Refuse a value a setting's type can hold and its meaning cannot.
 ///
-/// One today: NFR-52's budget under L-20's floor
+/// Two today. NFR-52's budget under L-20's floor
 /// ([`sift_foundation::limits::L20_ENVELOPE_INDEX_BUDGET_FLOOR`]), because eviction runs down to
 /// whatever is set and a mistaken small value would empty every account's local history at its
-/// next sync, which raising it again does not undo.
+/// next sync, which raising it again does not undo. And an image proxy (D-135) that is not an
+/// address, or that carries a login, which belongs in the credential store.
 ///
 /// # Errors
 /// The value is out of the setting's range, said in words a settings surface can show.
@@ -207,6 +215,9 @@ pub fn admit(key: &str, value: &Value) -> Result<(), String> {
             "the envelope budget cannot be under {} MB: a smaller one would evict most local mail",
             floor / (1024 * 1024)
         )),
+        Value::Text(address) if key == crate::document::proxied::IMAGE_PROXY => {
+            crate::document::proxied::admit(address)
+        }
         _ => Ok(()),
     }
 }
@@ -375,6 +386,11 @@ mod tests {
             by_key("network.data-cap-bytes").map(|s| s.default.clone()),
             Some(Value::Number(0)),
             "a cap nobody set that stops mail arriving is worse than no cap"
+        );
+        assert_eq!(
+            by_key("network.image-proxy").map(|s| s.default.clone()),
+            Some(Value::Text(String::new())),
+            "D-135: no proxy until a person sets one, and none is ever discovered"
         );
     }
 

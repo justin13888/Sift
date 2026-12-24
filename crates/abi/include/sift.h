@@ -3749,6 +3749,48 @@ SiftStatus sift_resource_close(SiftResourceStream *stream);
 uint32_t sift_resource_concurrency(void);
 
 /**
+ * Save the login for the image proxy now set, or — with both strings empty — remove it.
+ *
+ * **One way.** The layer keeps it in the credential store and nowhere else (NFR-23), for the
+ * address the setting holds now and no other, and no call hands it back.
+ *
+ * **Returns at once**, and the answer arrives through `callback` on the shell's main loop, its
+ * account always zero. `Failed` means no proxy is set, the login is one no proxy can be sent
+ * — each part is 1 to 255 bytes with no control character, and a user name has no colon — or
+ * the credential store refused.
+ *
+ * # Safety
+ * `app` and `ticket` must be valid; `user` and `password` must point to their lengths in UTF-8;
+ * `context` must stay valid until the callback for this ticket has returned.
+ */
+SiftStatus sift_request_image_proxy_login(SiftApp *app,
+                                          const uint8_t *user,
+                                          size_t user_len,
+                                          const uint8_t *password,
+                                          size_t password_len,
+                                          SiftAnswerCallback callback,
+                                          void *context,
+                                          uint64_t *ticket);
+
+/**
+ * D-135's disclosure: the images an open document was allowed and its proxy did not deliver.
+ *
+ * Beside [`sift_document_withheld`], which is decided when the document opens; these are known
+ * only once the fetches have been answered, so a shell asks when the body view has loaded the
+ * document and adds them to the count it shows. Empty where no proxy is set or it delivered.
+ * An image whose own host failed is not here: that is not Sift's to explain.
+ *
+ * The rows are valid until [`sift_close_document`], a later call's included.
+ *
+ * # Safety
+ * `app` and `out` must be valid; `token` must point to `token_len` bytes of UTF-8.
+ */
+SiftStatus sift_document_undelivered(SiftApp *app,
+                                     const uint8_t *token,
+                                     size_t token_len,
+                                     SiftRows_SiftWithheld *out);
+
+/**
  * How many actions the register holds.
  *
  * Exposed so a shell can assert at build time that it handles every one — D-66 makes an

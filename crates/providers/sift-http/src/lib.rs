@@ -25,10 +25,11 @@
 //! And one from the resource broker: **a connection is only ever made to a public address.**
 //! A host name is resolved once, every address it names on the reader's own machine or
 //! network is dropped, and only a survivor is dialled — see [`resolve`] for why the check is
-//! on the address rather than the name. The one exception is a server the person typed in
-//! themselves, built with [`Https::to_named_server`]; see [`resolve::Reach`] for why that is
-//! not a host a sender can choose.
+//! on the address rather than the name. The exceptions are the two hosts a person types in
+//! themselves: a mail server, built with [`Https::to_named_server`], and the image proxy
+//! ([`proxy`]). See [`resolve::Reach`] for why neither is a host a sender can choose.
 
+pub mod proxy;
 pub mod resolve;
 pub mod wire;
 
@@ -164,6 +165,8 @@ pub struct Https {
     cap: u64,
     /// Turns the host into the addresses [`resolve::admissible`] filters.
     resolver: Arc<dyn resolve::Resolve>,
+    /// Connects to them.
+    dialler: Arc<dyn proxy::Dial>,
     /// Who chose the host — see [`resolve::Reach`]. Fixed when the transport is built.
     reach: resolve::Reach,
 }
@@ -205,13 +208,23 @@ impl Https {
             meter: Meter::new(),
             cap: L13_FETCH_BYTES,
             resolver: Arc::new(resolve::System),
+            dialler: Arc::new(proxy::System),
             reach: resolve::Reach::Public,
         })
     }
 
+    /// The same transport over another way of resolving and connecting — a caller's test, which
+    /// may reach no network. Who may be connected to is decided as before, over what it answers.
+    #[must_use]
+    pub fn over(mut self, dial: Arc<dyn proxy::Dial>, resolve: Arc<dyn resolve::Resolve>) -> Self {
+        self.dialler = dial;
+        self.resolver = resolve;
+        self
+    }
+
     /// Open a transport to a server the person typed in themselves, at the port they gave.
     ///
-    /// **The only constructor that dials an address on the reader's own machine or network**,
+    /// **The only constructor whose host may be on the reader's own machine or network**,
     /// and it exists for one reason: a self-hosted mail server on a LAN or VPN is where such an
     /// address is meant to lead. Nothing a message says reaches this constructor — the resource
     /// broker builds every transport it uses with [`Https::to`] — so the refusal that protects
@@ -272,27 +285,33 @@ impl Https {
         if Hangup::current().is_some_and(|line| line.is_hung()) {
             return Err(TransportError::Transient);
         }
-        let name = rustls::pki_types::ServerName::try_from(self.host.clone())
-            .map_err(|_| TransportError::Refused(format!("`{}` is not a host name", self.host)))?;
         let addresses =
             resolve::admissible_for(self.resolver.as_ref(), &self.host, self.port, self.reach)?;
         let tcp = addresses
             .iter()
-            .find_map(|address| TcpStream::connect_timeout(address, IO_TIMEOUT).ok())
+            .find_map(|address| self.dialler.dial(address).ok())
             .ok_or(TransportError::Unreachable)?;
+        self.greet(self.counted(tcp)?)
+    }
+
+    /// A connected socket under the I/O timeout, counted from its first byte.
+    fn counted(&self, tcp: TcpStream) -> Result<Counted, TransportError> {
         tcp.set_read_timeout(Some(IO_TIMEOUT))
             .and_then(|()| tcp.set_write_timeout(Some(IO_TIMEOUT)))
-            .and_then(|()| tcp.set_nodelay(true))
             .map_err(|_| TransportError::Transient)?;
+        Ok(Counted {
+            inner: tcp,
+            meter: self.meter.clone(),
+        })
+    }
+
+    /// TLS to this transport's host over `socket`, whoever is at the other end of it.
+    fn greet(&self, socket: Counted) -> Result<Tls, TransportError> {
+        let name = rustls::pki_types::ServerName::try_from(self.host.clone())
+            .map_err(|_| TransportError::Refused(format!("`{}` is not a host name", self.host)))?;
         let session = rustls::ClientConnection::new(self.config.clone(), name)
             .map_err(|e| TransportError::Refused(e.to_string()))?;
-        Ok(rustls::StreamOwned::new(
-            session,
-            Counted {
-                inner: tcp,
-                meter: self.meter.clone(),
-            },
-        ))
+        Ok(rustls::StreamOwned::new(session, socket))
     }
 
     /// One attempt over one connection. The caller decides whether a failure may be retried.
@@ -387,9 +406,19 @@ impl Https {
         target: &str,
         headers: &[(String, String)],
     ) -> Result<Streamed, TransportError> {
+        let tls = self.connect()?;
+        self.stream_over(tls, target, headers)
+    }
+
+    /// The `GET` itself, over a connection made one way or the other.
+    fn stream_over(
+        &self,
+        mut tls: Tls,
+        target: &str,
+        headers: &[(String, String)],
+    ) -> Result<Streamed, TransportError> {
         let bytes =
             wire::serialize_accepting("GET", target, &self.authority(), headers, b"", "identity");
-        let mut tls = self.connect()?;
         tls.write_all(&bytes)
             .and_then(|()| tls.flush())
             .map_err(|e| unanswered(&e, tls.conn.is_handshaking()))?;

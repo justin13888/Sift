@@ -289,6 +289,7 @@ control carries that label for a screen reader.
 | Dark transform | **off** | Reading | [FR-31](../rendering/dark-mode.md), which makes it opt-in by name |
 | Mark-read dwell | L-21, and it may be set to off | Reading | [D-52](../mail/mutations.md) |
 | Data cap, and the accounting window | no cap; a 30-day rolling window | Network | [FR-36](../runtime/network-conditions.md) |
+| Proxy for images, with its login beside it | **none** | Network | [D-135](resource-broker.md); the login is a [credential item](../security/credentials.md) and not a setting, so it can be entered or removed here and never shown |
 | Per-network overrides | none; detection decides | Network | [FR-35](../runtime/network-conditions.md) |
 | Quiet mode, and notification defaults for new accounts | quiet off; notify on new mail in the inbox only | General | [FR-23](ui-shell.md) |
 | Debug view and runtime panel | **off** | General | [FR-33, FR-34](../runtime/observability.md), preference-gated by their own decision |

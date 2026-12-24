@@ -522,6 +522,7 @@ fn hold_document(
             document,
             withheld: Vec::new(),
             links: Vec::new(),
+            undelivered: Vec::new(),
         };
         // SAFETY: the rows borrow from `held.document`, which is moved into the map in this
         // same expression and removed only by `sift_close_document` — the call that also tells

@@ -114,22 +114,33 @@ final class BlockedContentBar: NSView {
         heldSeconds = seconds
         held.isHidden = seconds == 0
         held.stringValue = BlockedContentBar.heldWords(seconds)
-        withheldViews.forEach { $0.isHidden = blocked == 0 }
-        detail.isHidden = blocked == 0 || disclosure.state != .on
-        guard blocked > 0 else {
+        // D-135: what was allowed and the image proxy did not deliver, which is known only once
+        // the document has loaded. One count with what was refused, because to the reader both
+        // are images that are not there; the reason beside each says which it was.
+        let undelivered = BlockedContentBar.rows(app: app, token: token, from: sift_document_undelivered)
+        let missing = Int(blocked) + undelivered.count
+        withheldViews.forEach { $0.isHidden = missing == 0 }
+        detail.isHidden = missing == 0 || disclosure.state != .on
+        guard missing > 0 else {
             isHidden = seconds == 0
             setAccessibilityLabel(held.stringValue)
             return
         }
         isHidden = false
         summary.stringValue =
-            blocked == 1
+            missing == 1
             ? "1 remote resource not loaded"
-            : "\(blocked) remote resources not loaded"
-        alwaysAllow.isHidden = !mayAlwaysAllow
+            : "\(missing) remote resources not loaded"
+        // With nothing refused there is nothing to allow, and asking again is what is left.
+        alwaysAllow.isHidden = !mayAlwaysAllow || blocked == 0
+        loadOnce.title = blocked == 0 ? "Try Again" : "Load Once"
+        loadOnce.toolTip =
+            blocked == 0
+            ? "Ask for the images again" : "Load the remote content for this message only"
 
         detail.arrangedSubviews.forEach { $0.removeFromSuperview() }
-        for row in BlockedContentBar.withheld(app: app, token: token) {
+        let withheld = BlockedContentBar.rows(app: app, token: token, from: sift_document_withheld)
+        for row in withheld + undelivered {
             let label = NSTextField(labelWithString: row)
             label.font = .monospaced(.caption1)
             label.textColor = .secondaryLabelColor
@@ -139,13 +150,12 @@ final class BlockedContentBar: NSView {
         setAccessibilityLabel("\(summary.stringValue). Details available.")
     }
 
-    /// The document finished loading, so every image it held was let go and answered: stop
-    /// saying they are held, and hide the bar where that was all it said.
-    func imagesAnswered() {
-        guard heldSeconds > 0 else { return }
-        heldSeconds = 0
-        held.isHidden = true
-        if withheldViews.allSatisfy(\.isHidden) { isHidden = true }
+    /// The document finished loading, so every image it may load was let go and answered: stop
+    /// saying they are held, and count the ones the image proxy did not deliver.
+    func imagesAnswered(
+        app: OpaquePointer, token: String, blocked: UInt32, mayAlwaysAllow: Bool
+    ) {
+        show(app: app, token: token, blocked: blocked, held: 0, mayAlwaysAllow: mayAlwaysAllow)
     }
 
     private static func heldWords(_ seconds: UInt32) -> String {
@@ -157,10 +167,16 @@ final class BlockedContentBar: NSView {
     ///
     /// The rows borrow from the open document and are valid until it is closed, so each one is
     /// copied into a Swift string here rather than held.
-    private static func withheld(app: OpaquePointer, token: String) -> [String] {
+    private static func rows(
+        app: OpaquePointer, token: String,
+        from read: (
+            UnsafeMutablePointer<SiftApp>?, UnsafePointer<UInt8>?, Int,
+            UnsafeMutablePointer<SiftRows_SiftWithheld>?
+        ) -> SiftStatus
+    ) -> [String] {
         var rows = SiftRows_SiftWithheld()
         let ok = SiftText.withBytes(token) { ptr, len in
-            sift_document_withheld(UnsafeMutablePointer(app), ptr, len, &rows) == Ok
+            read(UnsafeMutablePointer(app), ptr, len, &rows) == Ok
         }
         guard ok, let ptr = rows.ptr, rows.len > 0 else { return [] }
         return (0..<rows.len).map { index in

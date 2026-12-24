@@ -230,6 +230,9 @@ pub struct App {
     /// How a token refresh reaches its endpoint — [`token_transport`], outside this crate's
     /// unit tests.
     token_transport: TokenTransport,
+    /// What a message's images are resolved and dialled with — the platform's, outside this
+    /// crate's unit tests.
+    image_network: document::proxied::Network,
     /// How a token account's adapter is built — [`bearer_connect`], outside this crate's unit
     /// tests.
     bearer: BearerConnect,
@@ -456,6 +459,7 @@ impl App {
             container: None,
             credentials: Credentials(std::sync::Arc::new(sift_credentials::store::Platform)),
             token_transport: token_transport(),
+            image_network: document::proxied::Network::default(),
             bearer: bearer_connect(),
             server_connect: signin::server_connect(),
             next_intent: 0,

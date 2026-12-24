@@ -26,12 +26,14 @@ mod fetch;
 pub mod held;
 pub mod invitation;
 mod link;
+pub mod proxied;
 mod select;
 
 pub(crate) use fetch::{BodyTarget, Fetched, fetch_body, fetch_source, fetches_on_demand};
 pub use fetch::{Remote, ResourceStream, fetch_resource, index_body};
 use fetch::{declares_verdict_read, source_too_large, stored_origin};
 use link::{describe, unsubscribe_among};
+use proxied::ImageRoute;
 use select::NOTHING_TO_RENDER;
 pub(crate) use select::{nothing_but_an_event, select_or_seal};
 
@@ -66,6 +68,10 @@ pub struct Document {
     pub blocked: usize,
     /// Each refusal, with the rule that caused it. The disclosure behind the count.
     pub withheld: Vec<Withheld>,
+    /// Every position that was not refused, by its index, with no rule. Kept so that one the
+    /// image proxy fails to deliver, which is known only after the document has loaded, can be
+    /// named in the disclosure as a refused one is (D-135).
+    pub allowed: Vec<(usize, Withheld)>,
     /// The longest D-134's delay will hold what this document may fetch — `None` where the
     /// delay is off, or nothing would be fetched. For the reader's chrome, never the document:
     /// a sentence about waiting drawn in the body is one a sender can write.
@@ -597,20 +603,19 @@ impl App {
         let authority_loaded = self.filter.is_loaded();
         // In step by construction: the pipeline binds one broker position per sanitized
         // position, in order.
-        let withheld: Vec<Withheld> = rendered
-            .positions
-            .iter()
-            .zip(refusals)
-            .filter_map(|(position, refusal)| {
-                let reason = refusal?;
-                Some(Withheld {
-                    element: position.element.clone(),
-                    attribute: position.attribute.clone(),
-                    displayed: sift_block::link::display_form(&position.original),
-                    rule: describe(&reason, authority_loaded),
-                })
-            })
-            .collect();
+        let (mut withheld, mut allowed) = (Vec::new(), Vec::new());
+        for (index, (position, refusal)) in rendered.positions.iter().zip(refusals).enumerate() {
+            let named = |rule: String| Withheld {
+                element: position.element.clone(),
+                attribute: position.attribute.clone(),
+                displayed: sift_block::link::display_form(&position.original),
+                rule,
+            };
+            match refusal {
+                Some(reason) => withheld.push(named(describe(&reason, authority_loaded))),
+                None => allowed.push((index, named(String::new()))),
+            }
+        }
 
         Ok(Document {
             html: rendered.html,
@@ -618,9 +623,10 @@ impl App {
             token: rendered.token.as_str().to_owned(),
             fetching_positions: rendered.positions.len(),
             blocked: withheld.len(),
-            images_held: (withheld.len() < rendered.positions.len() && self.delays_images())
+            images_held: (!allowed.is_empty() && self.delays_images())
                 .then_some(held::HELD_AT_MOST),
             withheld,
+            allowed,
             may_always_allow,
             verifying: false,
             unsubscribe: unsubscribe_among(&links),

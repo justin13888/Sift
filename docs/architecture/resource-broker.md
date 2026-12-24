@@ -2,7 +2,7 @@
 
 The one component every byte the body view loads must pass through.
 
-**Owns:** D-91, D-133, D-134. Its other rules are stated by the documents that own the requirements they
+**Owns:** D-91, D-133, D-134, D-135. Its other rules are stated by the documents that own the requirements they
 serve, and this page gathers them in one place because they are otherwise spread across five. Where this
 page and an owning document appear to disagree, the owner wins — see
 [docs/README](../README.md) on one owner per identifier.
@@ -289,6 +289,66 @@ finish loading, and up to L-29 waiting threads for each message on screen.
 **Contestable because:** the bound is a guess at what a reader will put up with, and a longer one would
 blur more.
 
+## D-135 — Images can go through a proxy the user set, or not at all
+
+**Chosen:** one installation setting, **empty by default**, holds the address of a SOCKS5 or HTTP `CONNECT`
+proxy. While it is set, every image fetch goes through that proxy. The proxy looks up the image host's
+name, its login lives only in the OS credential store, and a proxy that cannot be used makes the image
+*unavailable*. Nothing else Sift does uses it.
+**Rejected:** taking the system's proxy settings or discovering one; resolving the name on this machine;
+falling back to a direct fetch; one proxy for all of Sift's traffic; a proxy for each account.
+
+**What it is for.** An allowed image tells the sender's host the reader's network address. Behind a proxy
+the host sees the proxy's address instead. The proxy in turn learns which image hosts were asked and how
+much came back. It does not learn which image, because the connection it carries is encrypted end to end
+between Sift and the host. The user chooses whom to tell.
+
+**Only what the user typed is used.** A system setting or a discovered one can be put there by a network
+the machine happens to join, which would hand the image hosts of the user's mail to whoever runs it.
+
+**The proxy resolves the name, and Sift does not.** A lookup made here would tell the reader's own resolver
+every host the proxy was set to hide. The cost is one check: where Sift connects itself it refuses a name
+that leads to a private address, and here it never sees the address. **Whether a name may reach a private
+address is then the proxy's to decide**, on the proxy's network. What a message may *name* does not change:
+an address literal, a local name and any port but the default are refused before the proxy is asked, even
+where the proxy itself is on this machine.
+
+**The proxy's own address is the one destination exempt from the public-address rule.** A proxy is commonly
+run on the user's own machine or network, so its address may be a private one. That is safe for the reason
+the rule exists at all: it stops a *sender* from choosing where the user's machine connects, and no message
+can name the proxy. The address comes from the settings registry, is typed by the user, and is never taken
+from a document, a link or a server's answer.
+
+**It never falls back.** A direct fetch made because the proxy is down would show the sender the address the
+user set the proxy to hide, at the moment the user is least likely to notice. A setting or a login that
+cannot be read stops the fetch in the same way.
+
+**The reader is told why.** An image the proxy did not deliver joins the count of what was not loaded, with
+a reason that names the setting. Without it the user sees missing pictures and no cause. An image whose own
+host failed is not counted there, because the proxy did its part.
+
+**A login belongs to one address.** It is saved with the address it was entered for and is sent to no other,
+so changing the proxy never gives the new one the old one's password. An address that contains a login is
+refused, because the address is a setting and settings are not where [credentials](../security/credentials.md)
+may be. A login sent to an HTTP or SOCKS5 proxy is not encrypted on its way there, which is a property of
+both protocols; it is why a proxy belongs on this machine, on a trusted network or behind a tunnel.
+
+**Mail does not use it.** Synchronization, sign-in and token requests go to hosts that already know who the
+user is, so a proxy hides nothing from them and could only fail or observe. The proxy is an argument of the
+one call an image fetch makes, not a property of the transport, so no other request can pick it up.
+
+**No shell takes part.** A shell shows the setting and hands over a login once. The core reads both and
+makes the fetch ([D-17](shell-boundary.md)).
+
+**One thing goes round it that Sift does not control.** The operating system checks each host's certificate
+([D-30](../mail/provider-model.md)), and may ask the certificate's issuer whether it was revoked. That
+request is the system's own and does not use this proxy. It tells the issuer which certificate was
+checked, never the image or the message.
+
+**What it costs:** another party the images depend on, and a setup a user can get wrong.
+
+**Contestable because:** a user who sets a system-wide proxy may expect Sift to use it, and Sift does not.
+
 ## Three rules that are easy to get wrong
 
 **Prefetching is the tracking event.** If the broker fetches a remote image ahead of display, that fetch
@@ -306,15 +366,18 @@ it relaxes.
 
 **Nothing here is a cache exemption.** The in-memory classification cache and
 [D-133](#d-133--one-fetch-is-shared-by-every-message-that-asks-for-the-same-address)'s shared fetches are
-declared, budgeted, and sheddable like every other — see [memory pressure](../runtime/memory-pressure.md). What makes an image
-classified *once ever* is not that cache but the durable record beneath it in the shared blob index, which
-the cache reads through to — see [cache and blobs](../storage/cache-and-blobs.md).
+declared, budgeted, and sheddable like every other — see [memory pressure](../runtime/memory-pressure.md).
+What makes an image classified *once ever* is not that cache but the durable record beneath it in the
+shared blob index, which the cache reads through to — see
+[cache and blobs](../storage/cache-and-blobs.md).
 
 ## Egress
 
 The broker is the only component that fetches remote content, and it does so **only** for resources the
 user has explicitly allowed. That row of the [egress table](../security/privacy.md) is this component; a
-fetch from anywhere else in the core for a message resource is a defect.
+fetch from anywhere else in the core for a message resource is a defect. Where
+[D-135](#d-135--images-can-go-through-a-proxy-the-user-set-or-not-at-all)'s proxy is set, the proxy is the
+only host the broker's fetches connect to.
 
 ## Related
 

@@ -221,10 +221,13 @@ pub(crate) fn fetch_source(
 /// The deadline starts once D-134's delay, where there is one, is over — which it waits for
 /// here too.
 ///
+/// `route` is [`App::image_route`]'s, taken with the grant: directly, or through the proxy the
+/// person set and no other way (D-135).
+///
 /// # Errors
 /// The blocked or unavailable answer the request gets instead of the bytes.
-pub fn fetch_resource(grant: Grant) -> Result<ResourceStream, Answer> {
-    sift_broker::stream::open(grant, &mut Web, sift_broker::stream::LOAD_DEADLINE)
+pub fn fetch_resource(grant: Grant, route: ImageRoute) -> Result<ResourceStream, Answer> {
+    sift_broker::stream::open(grant, &mut Web(route), sift_broker::stream::LOAD_DEADLINE)
 }
 
 /// The broker's outward edge, over the one transport Sift has — D-59's trait, implemented at
@@ -233,18 +236,14 @@ pub fn fetch_resource(grant: Grant) -> Result<ResourceStream, Answer> {
 /// **What leaves is the address and nothing that identifies the reader**: no cookie, no
 /// referrer, no header naming Sift or its version. The user agent is the generic token some
 /// image hosts refuse to answer without, and the same for every installation.
-#[derive(Debug, Clone, Copy)]
-struct Web;
+#[derive(Debug)]
+struct Web(ImageRoute);
 
 impl sift_broker::stream::Fetch for Web {
     type Source = Remote;
 
     fn open(&mut self, url: &str) -> Result<Remote, Unavailable> {
-        let (host, target) = fetched_target(url).ok_or(Unavailable::NotFetchable)?;
-        let mut https = sift_http::Https::to(&host).map_err(|_| Unavailable::NotFetchable)?;
-        let streamed = https
-            .get_streaming(&target, &remote_headers())
-            .map_err(|_| Unavailable::NotFetchable)?;
+        let streamed = self.0.ask(url)?;
         // Only the resource itself. A redirect names an address no check above has seen, and
         // following it would be a fetch the broker never decided.
         if streamed.head().status != 200 {

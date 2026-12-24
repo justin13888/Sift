@@ -54,7 +54,7 @@ enum SettingsTopic: Int, CaseIterable {
             "render.sender-allowlist":
             return .privacy
         case "network.single-fetch-ceiling-bytes", "network.data-cap-bytes",
-            "network.accounting-window-days":
+            "network.accounting-window-days", "network.image-proxy":
             return .network
         default:
             return .general
@@ -79,6 +79,7 @@ enum SettingsTopic: Int, CaseIterable {
         case "read.mark-read-dwell-millis": return "Mark as read after, in milliseconds (0 for never)"
         case "network.data-cap-bytes": return "Data limit, in bytes (0 for none)"
         case "network.accounting-window-days": return "Data limit period, in days"
+        case "network.image-proxy": return "Load images through"
         case "notify.quiet-mode": return "Quiet mode — post no notifications"
         case "notify.new-mail-in-inbox": return "Notify about new mail in the inbox"
         case "debug.message-view": return "Show the message details window"

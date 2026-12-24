@@ -102,17 +102,21 @@ fn embedded_v4(v6: Ipv6Addr) -> Option<Ipv4Addr> {
 /// an address is expected to lead, and refusing it would make that server unreachable for a
 /// threat that does not apply to it.
 ///
+/// An image proxy is the same case (D-135): its address is a setting the person typed, and no
+/// message can name it. What a message names is then resolved by the proxy and not here.
+///
 /// So the allowance is a property of the **transport**, fixed when it is built and never
 /// widened afterwards, rather than a flag a request carries. A transport is built for one
 /// origin; the broker builds every one of its own with [`Reach::Public`], and nothing a message
-/// says can reach the constructor that takes [`Reach::NamedByTheUser`].
+/// says can reach the constructor that takes [`Reach::NamedByTheUser`], or the proxy's address,
+/// which [`crate::proxy`] alone judges by it.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum Reach {
     /// The host came from somewhere a sender influences, or from a provider's fixed list.
     /// Only a public address is dialled.
     #[default]
     Public,
-    /// The host is a server the person typed in themselves. An address on their own machine or
+    /// The host is a server or a proxy the person typed in themselves. An address on their own machine or
     /// network is dialled too; one that names no single host is still refused.
     NamedByTheUser,
 }

@@ -28,6 +28,7 @@ private let assigned: [(key: String, tab: SettingsTopic)] = [
     ("network.single-fetch-ceiling-bytes", .network),
     ("network.data-cap-bytes", .network),
     ("network.accounting-window-days", .network),
+    ("network.image-proxy", .network),
 ]
 
 final class SettingsTopicMappingTests: XCTestCase {

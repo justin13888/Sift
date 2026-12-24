@@ -492,6 +492,8 @@ mod open_document;
 pub use open_document::*;
 mod resource;
 pub use resource::*;
+mod image_proxy;
+pub use image_proxy::*;
 mod actions;
 pub use actions::*;
 mod tags;

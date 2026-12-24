@@ -85,8 +85,11 @@ pub struct SiftResourceStream {
 
 /// Where one stream is. Behind [`SiftResourceStream`].
 pub(super) enum Fetching {
-    /// Decided and granted; nothing is on the wire yet.
-    Granted(sift_broker::broker::Grant),
+    /// Decided and granted, with the way it will leave (D-135); nothing is on the wire yet.
+    Granted(
+        sift_broker::broker::Grant,
+        sift_app::document::proxied::ImageRoute,
+    ),
     /// Validated, with bytes to hand out.
     Open(Box<sift_app::document::ResourceStream>),
     /// Ended, one way or the other. Every later call fails.
@@ -125,15 +128,17 @@ pub unsafe extern "C" fn sift_resource_open(
             let layer = layer(app).ok_or(())?;
             let granted = {
                 let mut session = layer.session.lock().map_err(|_| ())?;
-                session.app_mut().grant_resource(address)
+                let app = session.app_mut();
+                app.grant_resource(address)
+                    .map(|grant| (grant, app.image_route()))
             };
             Ok(match granted {
-                Ok(grant) => {
+                Ok((grant, route)) => {
                     if grant.is_held() {
                         // D-134: the end of the delay may be sooner than the next poll.
                         crate::layer::hasten_timer(layer);
                     }
-                    stream = Box::into_raw(Box::new(Fetching::Granted(grant)))
+                    stream = Box::into_raw(Box::new(Fetching::Granted(grant, route)))
                         .cast::<SiftResourceStream>();
                     SiftResourceAnswer::BYTES
                 }
@@ -172,10 +177,11 @@ pub unsafe extern "C" fn sift_resource_begin(
             // a debug build's panic is a status rather than an unwind across the boundary.
             sift_foundation::shell_loop::assert_off("sift_resource_begin");
             let fetching = fetching(stream)?;
-            let Fetching::Granted(grant) = core::mem::replace(fetching, Fetching::Finished) else {
+            let Fetching::Granted(grant, route) = core::mem::replace(fetching, Fetching::Finished)
+            else {
                 return Err(());
             };
-            let open = sift_app::document::fetch_resource(grant).map_err(|_| ())?;
+            let open = sift_app::document::fetch_resource(grant, route).map_err(|_| ())?;
             let mime = open.format().mime();
             *fetching = Fetching::Open(Box::new(open));
             Ok(SiftStr::new(mime))

@@ -115,6 +115,15 @@ fn with_a_window_open_loading_once_actually_fetches() {
         "what the reader is told was withheld is not what the requests were answered"
     );
     assert!(loaded > 0, "consent was given and nothing loaded");
+    // D-135: these are what an image proxy's failure is later named from, by position.
+    assert!(before.allowed.is_empty(), "a refused image was kept");
+    assert_eq!(after.allowed.len(), loaded);
+    for (position, _) in &after.allowed {
+        assert!(matches!(
+            app.resolve_resource(&address(&after.token, *position), None),
+            Answer::Bytes { .. }
+        ));
+    }
 }
 
 /// Every internal-scheme address in the document a shell is handed, in document order.

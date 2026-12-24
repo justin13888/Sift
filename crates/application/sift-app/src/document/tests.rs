@@ -138,6 +138,7 @@ fn a_message_no_account_holds_has_no_raw_source() {
 }
 
 mod fetches;
+mod proxied;
 mod refusals;
 mod sealed;
 mod verdicts;

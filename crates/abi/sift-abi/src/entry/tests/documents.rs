@@ -220,7 +220,9 @@ fn a_stream_whose_document_went_fails_before_it_fetches() {
         .expect("allowed");
     assert!(broker.revoke(&token));
 
-    let stream = Box::into_raw(Box::new(Fetching::Granted(grant))).cast::<SiftResourceStream>();
+    let route = sift_app::App::new().image_route();
+    let stream =
+        Box::into_raw(Box::new(Fetching::Granted(grant, route))).cast::<SiftResourceStream>();
     let mut mime = SiftStr::new("");
     let mut len = 0usize;
     let mut buf = [0u8; 4];

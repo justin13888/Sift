@@ -95,6 +95,8 @@ pub(crate) enum AccountRequest {
     SetAsideRegistry,
     /// Replace the installation secret, as a discard-and-refill (#154).
     DiscardAndRefill,
+    /// Save the image proxy's login, or remove it where both are empty (D-135).
+    SetImageProxyLogin { user: String, password: String },
 }
 
 /// Names the work and nothing it carries: a callback holds a code, and a password is one.
@@ -107,6 +109,7 @@ impl core::fmt::Debug for AccountRequest {
             Self::SetPassword { .. } => "SetPassword",
             Self::SetAsideRegistry => "SetAsideRegistry",
             Self::DiscardAndRefill => "DiscardAndRefill",
+            Self::SetImageProxyLogin { .. } => "SetImageProxyLogin",
         })
     }
 }
@@ -350,7 +353,16 @@ pub(crate) struct OpenDocument {
     /// before the shell read it.
     pub(crate) withheld: Vec<crate::entry::SiftWithheld<'static>>,
     pub(crate) links: Vec<crate::entry::SiftLink<'static>>,
+    /// Each different answer given about what the image proxy did not deliver, with the rows it
+    /// was given as (D-135). Kept rather than replaced, for the same reason.
+    pub(crate) undelivered: Vec<Undelivered>,
 }
+
+/// One answer about the image proxy: the positions and why, and their rows.
+pub(crate) type Undelivered = (
+    Vec<(usize, &'static str)>,
+    Vec<crate::entry::SiftWithheld<'static>>,
+);
 
 /// Where one observation's batches go.
 #[derive(Debug, Clone, Copy)]

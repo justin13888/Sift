@@ -115,10 +115,10 @@ pub fn open<F: Fetch>(
 ) -> Result<Stream, Answer> {
     grant.released().map_err(Answer::Unavailable)?;
     let deadline = Instant::now() + allowed;
-    grant.acquire(deadline).map_err(Answer::Unavailable)?;
-    let source = Arc::clone(&grant.window)
-        .join(&grant, fetch, deadline)
-        .map_err(Answer::Unavailable)?;
+    let slot = grant.acquire(deadline);
+    grant.settled(slot).map_err(Answer::Unavailable)?;
+    let joined = Arc::clone(&grant.window).join(&grant, fetch, deadline);
+    let source = grant.settled(joined).map_err(Answer::Unavailable)?;
     if let Some(bound) = source.declared_length().and_then(transferred_bound) {
         return Err(Answer::Blocked(Reason::Bounds(bound)));
     }
@@ -441,6 +441,51 @@ pub(super) mod tests {
             stream.read(&mut buf),
             Err(Answer::Unavailable(Unavailable::Revoked))
         );
+    }
+
+    /// A fetch whose proxy is down.
+    struct Down;
+
+    impl Fetch for Down {
+        type Source = Memory;
+        fn open(&mut self, _url: &str) -> Result<Memory, Unavailable> {
+            Err(Unavailable::Proxy(crate::broker::ProxyFault::Unreachable))
+        }
+    }
+
+    #[test]
+    fn an_image_the_proxy_did_not_deliver_is_remembered_until_one_gets_through() {
+        // D-135: known only after the fetch, so the document keeps it for the reader's count.
+        let (broker, token, grant) = granted(1);
+        assert_eq!(broker.undelivered(token.as_str()), []);
+        let fault = crate::broker::ProxyFault::Unreachable;
+        assert_eq!(
+            open(grant, &mut Down, LOAD_DEADLINE).unwrap_err(),
+            Answer::Unavailable(Unavailable::Proxy(fault))
+        );
+        assert_eq!(broker.undelivered(token.as_str()), [(0, fault)]);
+
+        // The failure is not shared with the next request, which makes its own.
+        let again = grant_for(&broker, &token, 0).expect("allowed");
+        open(again, &mut canned(png(10, 10)), LOAD_DEADLINE).expect("the proxy is back");
+        assert_eq!(broker.undelivered(token.as_str()), []);
+    }
+
+    #[test]
+    fn an_image_that_waited_out_a_proxy_that_is_down_is_counted_with_the_ones_it_failed() {
+        // D-135 with L-29: more images than slots, and a proxy that never answers.
+        let (broker, token, first) = granted(3);
+        let late = |i| {
+            let grant = grant_for(&broker, &token, i).expect("allowed");
+            let answer = open(grant, &mut Down, Duration::ZERO).unwrap_err();
+            assert_eq!(answer, Answer::Unavailable(Unavailable::Deadline));
+        };
+        late(1);
+        assert_eq!(broker.undelivered(token.as_str()), [], "merely slow");
+        open(first, &mut Down, LOAD_DEADLINE).unwrap_err();
+        late(2);
+        let fault = crate::broker::ProxyFault::Unreachable;
+        assert_eq!(broker.undelivered(token.as_str()), [(0, fault), (2, fault)]);
     }
 
     #[test]
