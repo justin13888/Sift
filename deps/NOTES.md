@@ -296,14 +296,27 @@ consulted. The deprecation is admitted there with `#[expect(deprecated)]` rather
 the lint reports it when the note is lifted. **Revisit** when `ring` gains a hybrid group, or when
 the vendored build is shown to compile `aws-lc-rs` — and if either lands, D-125 changes.
 
+**`webpki-root-certs` and `jni` appear in the resolve graph and compile into nothing Sift
+ships.** They are target-conditional dependencies of the platform verifier, for Android and
+wasm. The first is a **bundled root store**, which is exactly what D-30 rejects, so its
+absence from the shipped targets is now a gate rather than an observation:
+`cargo xtask deps` resolves the tree for each of D-46's three targets and fails if either
+name appears. Verified to fire by adding `webpki-roots` and watching it.
+
+On macOS the verifier is `security-framework` — the platform's own. On Linux it is
+`rustls-native-certs`, which reads the system store. Both are D-30.
+
 ## `aws-lc-rs`, `aws-lc-sys`, and what builds them: `cmake`, `dunce`, `jobserver`
 
 **Reached by:** `rustls` in `sift-http`, on macOS only.
 
 - **Hostile-input path: yes, and it is C and assembly.** AWS-LC computes over a server's key shares,
-  signatures and records. It is not a thin wrapper over an unsafe parser: `rustls` parses the
-  messages in Rust and hands it fixed-size cryptographic inputs, exactly as it does `ring`, which
-  descends from the same BoringSSL code. It replaces `ring` in the macOS build rather than
+  signatures and records. `rustls` still parses the TLS messages in Rust, but **C now parses two
+  variable-length inputs the server chose**: the DER of its RSA public key, and the ASN.1 of its
+  ECDSA signature, both while the handshake signature is checked. `ring` parses both in Rust, so
+  this is exposure macOS gains with the provider. It is narrowed by order: `rustls` verifies the
+  certificate against the platform's trust store first, so only a server holding a certificate the
+  platform trusts reaches either parser. AWS-LC replaces `ring` in the macOS build rather than
   joining it.
 - **How it is built.** `.cargo/config.toml` fixes two of `aws-lc-sys`'s choices. Its build script
   otherwise looks for an AWS-LC already on the machine, through `OPENSSL_DIR` or `pkg-config`, and
@@ -317,16 +330,6 @@ the vendored build is shown to compile `aws-lc-rs` — and if either lands, D-12
 - **Threads, timers, sockets.** None that Sift reaches. AWS-LC carries OpenSSL's socket BIOs in its
   source; `rustls` never calls them, and every byte still goes through `sift-http`'s own
   `TcpStream`. `jobserver` and the rest run at build time only.
-
-**`webpki-root-certs` and `jni` appear in the resolve graph and compile into nothing Sift
-ships.** They are target-conditional dependencies of the platform verifier, for Android and
-wasm. The first is a **bundled root store**, which is exactly what D-30 rejects, so its
-absence from the shipped targets is now a gate rather than an observation:
-`cargo xtask deps` resolves the tree for each of D-46's three targets and fails if either
-name appears. Verified to fire by adding `webpki-roots` and watching it.
-
-On macOS the verifier is `security-framework` — the platform's own. On Linux it is
-`rustls-native-certs`, which reads the system store. Both are D-30.
 
 ## `flate2` — and why the decompressed length is capped twice
 
