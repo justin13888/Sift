@@ -1,5 +1,7 @@
 use super::*;
 
+use sift_layer::CountedSearch;
+
 /// One saved search, as a shell draws it as a smart folder — FR-44.
 #[derive(Debug)]
 #[repr(C)]
@@ -45,40 +47,10 @@ pub unsafe extern "C" fn sift_saved_searches(
 ) -> SiftStatus {
     unsafe {
         guard_out(out, || {
-            let layer = layer(app).ok_or(())?;
-            let counted = {
-                let mut session = layer.session.lock().map_err(|_| ())?;
-                let app = session.app_mut();
-                let saved = app.saved_searches().map_err(|_| ())?;
-                saved
-                    .into_iter()
-                    .map(|s| {
-                        let count = app.saved_search_count(&s).ok();
-                        (s, count)
-                    })
-                    .collect::<Vec<_>>()
-            };
-            let mut stored = layer.saved_text.lock().map_err(|_| ())?;
-            *stored = counted
-                .iter()
-                .map(|(s, _)| (s.name.clone(), s.query.clone()))
-                .collect();
-            let mut table = layer.saved_rows.lock().map_err(|_| ())?;
-            *table = counted
-                .iter()
-                .zip(stored.iter())
-                .map(|((s, count), (name, query))| SiftSavedSearch {
-                    id: s.id,
-                    name: SiftStr::new(extend(name)),
-                    query: SiftStr::new(extend(query)),
-                    account: SiftId::from_u128(s.account.map_or(0, |a| a.as_u128())),
-                    folder: s.folder.unwrap_or(0),
-                    matches: count.map_or(0, |c| c.matches),
-                    more: u8::from(count.is_some_and(|c| c.more)),
-                    uncounted: u8::from(count.is_none()),
-                })
-                .collect();
-            Ok(SiftRows::new(extend_rows(&table)))
+            let handle = handle(app)?;
+            handle
+                .saved
+                .lend(handle.layer.saved_searches()?, SiftSavedSearch::of)
         })
     }
 }
@@ -105,15 +77,12 @@ pub unsafe extern "C" fn sift_save_search(
 ) -> SiftStatus {
     unsafe {
         guard_out(out_id, || {
-            let (name, query) = (borrowed(name, name_len)?, borrowed(query, query_len)?);
-            let folder = folder_scope(account, folder)?;
-            let layer = layer(app).ok_or(())?;
-            let mut session = layer.session.lock().map_err(|_| ())?;
-            let named = scope_label(&session, account)?;
-            session
-                .app_mut()
-                .save_search(name, query, named.as_deref(), folder)
-                .map_err(|_| ())
+            layer(app)?.save_search(
+                borrowed(name, name_len)?,
+                borrowed(query, query_len)?,
+                account.anchor(),
+                folder_of(folder),
+            )
         })
     }
 }
@@ -135,18 +104,15 @@ pub unsafe extern "C" fn sift_edit_saved_search(
     account: SiftId,
     folder: i64,
 ) -> SiftStatus {
-    guard(|| {
-        // SAFETY: the caller's obligation.
-        let (name, query) = unsafe { (borrowed(name, name_len)?, borrowed(query, query_len)?) };
-        let folder = folder_scope(account, folder)?;
-        // SAFETY: as above.
-        let layer = (unsafe { layer(app) }).ok_or(())?;
-        let mut session = layer.session.lock().map_err(|_| ())?;
-        let named = scope_label(&session, account)?;
-        session
-            .app_mut()
-            .edit_saved_search(id, name, query, named.as_deref(), folder)
-            .map_err(|_| ())
+    // SAFETY: the caller's obligation.
+    guard(|| unsafe {
+        layer(app)?.edit_saved_search(
+            id,
+            borrowed(name, name_len)?,
+            borrowed(query, query_len)?,
+            account.anchor(),
+            folder_of(folder),
+        )
     })
 }
 
@@ -157,12 +123,8 @@ pub unsafe extern "C" fn sift_edit_saved_search(
 /// `app` must be valid.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn sift_remove_saved_search(app: *mut SiftApp, id: i64) -> SiftStatus {
-    guard(|| {
-        // SAFETY: the caller's obligation.
-        let layer = (unsafe { layer(app) }).ok_or(())?;
-        let mut session = layer.session.lock().map_err(|_| ())?;
-        session.app_mut().remove_saved_search(id).map_err(|_| ())
-    })
+    // SAFETY: the caller's obligation.
+    guard(|| unsafe { layer(app) }?.remove_saved_search(id))
 }
 
 /// FR-44 — move a saved search to place `to` in the order, counted from zero, the others
@@ -172,28 +134,21 @@ pub unsafe extern "C" fn sift_remove_saved_search(app: *mut SiftApp, id: i64) ->
 /// `app` must be valid.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn sift_move_saved_search(app: *mut SiftApp, id: i64, to: u32) -> SiftStatus {
-    guard(|| {
-        // SAFETY: the caller's obligation.
-        let layer = (unsafe { layer(app) }).ok_or(())?;
-        let mut session = layer.session.lock().map_err(|_| ())?;
-        session
-            .app_mut()
-            .move_saved_search(id, to as usize)
-            .map_err(|_| ())
-    })
+    // SAFETY: the caller's obligation.
+    guard(|| unsafe { layer(app) }?.move_saved_search(id, to as usize))
 }
 
-/// The label of the account `account` names, or `None` for zero. An account the installation
-/// does not hold is refused: keeping a search for every account when one was named would keep
-/// a different search from the one asked for.
-fn scope_label(session: &Session, account: SiftId) -> Result<Option<String>, ()> {
-    if account == SiftId::from_u128(0) {
-        return Ok(None);
+impl SiftSavedSearch<'static> {
+    fn of(s: &'static CountedSearch) -> Self {
+        Self {
+            id: s.id,
+            name: SiftStr::new(&s.name),
+            query: SiftStr::new(&s.query),
+            account: SiftId::from_u128(s.account.map_or(0, |a| a.as_u128())),
+            folder: s.folder.unwrap_or(0),
+            matches: s.count.map_or(0, |c| c.matches),
+            more: u8::from(s.count.is_some_and(|c| c.more)),
+            uncounted: u8::from(s.count.is_none()),
+        }
     }
-    session
-        .app()
-        .accounts()
-        .find(|(_, a)| a.id.as_u128() == account.to_u128())
-        .map(|(name, _)| Some(name.clone()))
-        .ok_or(())
 }

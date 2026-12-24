@@ -1,5 +1,7 @@
 use super::*;
 
+use sift_layer::model::{Attachment, Invitation, Link, Sealed, Warning, Withheld};
+
 /// A rendered message body, as the reader receives it.
 ///
 /// The strings point into layer-owned storage that lives until the document is closed, which
@@ -66,8 +68,8 @@ pub const SIFT_SCHEME_SMIME: u32 = 1;
 pub const SIFT_SCHEME_OPENPGP: u32 = 2;
 
 /// D-39's state and its scheme, as the two words [`SiftDocument`] carries.
-pub(super) const fn sealed_words(sealed: Option<sift_app::document::Sealed>) -> (u32, u32) {
-    use sift_app::document::{Scheme, Wrapper};
+pub(super) const fn sealed_words(sealed: Option<Sealed>) -> (u32, u32) {
+    use sift_layer::model::{Scheme, Wrapper};
     match sealed {
         None => (SIFT_SEALED_NONE, SIFT_SCHEME_UNKNOWN),
         Some(s) => (
@@ -102,7 +104,7 @@ pub struct SiftWithheld<'a> {
 impl SiftWithheld<'static> {
     /// # Safety
     /// The borrowed document must outlive every use of the result.
-    pub(super) unsafe fn of(w: &sift_app::document::Withheld) -> Self {
+    pub(crate) unsafe fn of(w: &Withheld) -> Self {
         unsafe {
             Self {
                 element: SiftStr::new(extend(&w.element)),
@@ -133,7 +135,7 @@ pub struct SiftLink<'a> {
 impl SiftLink<'static> {
     /// # Safety
     /// The borrowed document must outlive every use of the result.
-    pub(super) unsafe fn of(l: &sift_app::document::Link) -> Self {
+    pub(crate) unsafe fn of(l: &Link) -> Self {
         unsafe {
             Self {
                 displayed: SiftStr::new(extend(&l.displayed)),
@@ -206,9 +208,8 @@ pub const SIFT_MOMENT_CLOCK: u32 = 3;
 impl SiftInvitation<'static> {
     /// # Safety
     /// The borrowed document must outlive every use of the result.
-    pub(super) unsafe fn of(i: &sift_app::document::invitation::Summary) -> Self {
-        use sift_app::document::invitation::{Kind, Moment, When};
-        use sift_foundation::state::ContentValue;
+    pub(super) unsafe fn of(i: &Invitation) -> Self {
+        use sift_layer::model::{ContentValue, InvitationKind as Kind, Moment, When};
         let words = |value: &Option<ContentValue>| {
             value.as_ref().map_or_else(SiftStr::null, |v| {
                 SiftStr::new(unsafe { extend(v.as_str()) })
@@ -270,7 +271,7 @@ pub const SIFT_WARN_EXTENSION: u32 = 2;
 /// an executable as a document has said something about their intent.
 pub const SIFT_WARN_DISAGREES: u32 = 4;
 
-pub(super) const fn warning_bits(w: sift_app::attachment::Warning) -> u32 {
+pub(super) const fn warning_bits(w: Warning) -> u32 {
     (if w.declared { SIFT_WARN_DECLARED } else { 0 })
         | (if w.extension { SIFT_WARN_EXTENSION } else { 0 })
         | (if w.disagrees { SIFT_WARN_DISAGREES } else { 0 })
@@ -279,7 +280,7 @@ pub(super) const fn warning_bits(w: sift_app::attachment::Warning) -> u32 {
 impl SiftAttachment<'static> {
     /// # Safety
     /// The borrowed listing must outlive every use of the result.
-    pub(super) unsafe fn of(a: &sift_app::attachment::Attachment) -> Self {
+    pub(super) unsafe fn of(a: &Attachment) -> Self {
         unsafe {
             Self {
                 part: SiftStr::new(extend(&a.part)),
@@ -315,17 +316,12 @@ pub unsafe extern "C" fn sift_message_row(
 ) -> SiftStatus {
     unsafe {
         guard_out(out, || {
-            let layer = layer(app).ok_or(())?;
-            let id = sift_foundation::identity::LocalId::from_u128(message.to_u128());
-            let row = {
-                let session = layer.session.lock().map_err(|_| ())?;
-                session.app().message_row(id).map_err(|_| ())?.ok_or(())?
-            };
-            let mut held = layer.looked_up.lock().map_err(|_| ())?;
-            let row = held.insert(row);
+            let handle = handle(app)?;
+            let row = handle.layer.message_row(message.message())?;
+            let mut held = handle.looked_up.lock()?;
             // SAFETY: the row borrows from `looked_up`, which only the next call to this
             // function replaces — the lifetime the documentation above gives the shell.
-            Ok(extend_row(row_of(row)))
+            Ok(extend_row(row_of(held.insert(row))))
         })
     }
 }
@@ -351,21 +347,10 @@ pub unsafe extern "C" fn sift_thread_rows(
 ) -> SiftStatus {
     unsafe {
         guard_out(out, || {
-            let layer = layer(app).ok_or(())?;
-            let id = sift_foundation::identity::LocalId::from_u128(message.to_u128());
-            let rows = {
-                let session = layer.session.lock().map_err(|_| ())?;
-                session.app().thread_rows(id, limit).map_err(|_| ())?
-            };
-            let mut held = layer.thread.lock().map_err(|_| ())?;
-            // The records point into the rows, so the old records go before the rows they
-            // borrow.
-            held.rows.clear();
-            held.owned = rows;
-            // SAFETY: the records borrow from `held.owned`, which only the next call to this
-            // function replaces — and that clears these first.
-            held.rows = held.owned.iter().map(|r| extend_row(row_of(r))).collect();
-            Ok(SiftRows::new(extend_rows(&held.rows)))
+            let handle = handle(app)?;
+            handle
+                .thread
+                .lend(handle.layer.thread_rows(message.message(), limit)?, row_of)
         })
     }
 }

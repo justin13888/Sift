@@ -1,5 +1,8 @@
 use super::*;
 
+use sift_layer::model::Folder;
+use sift_layer::{Account, AccountAnswer, Refused, Unreachable};
+
 /// How many accounts this installation has — including the ones a previous run added.
 ///
 /// **A shell asks rather than counting what it has seen.** The macOS shell kept a counter that
@@ -14,13 +17,8 @@ use super::*;
 /// `app` must be valid.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn sift_account_count(app: *mut SiftApp) -> u32 {
-    unsafe {
-        let Some(layer) = layer(app) else { return 0 };
-        let Ok(session) = layer.session.lock() else {
-            return 0;
-        };
-        u32::try_from(session.app().accounts().count()).unwrap_or(u32::MAX)
-    }
+    // SAFETY: the caller's obligation.
+    unsafe { layer(app) }.map_or(0, Layer::account_count)
 }
 
 /// One account, as a shell needs to see it.
@@ -104,11 +102,11 @@ pub const SIFT_REFUSED_OTHER: u32 = 2;
 
 /// The wire value of an account's *access refused* reason. A grant that does not cover mail
 /// is *needs authentication* rather than this, and carries none.
-pub(super) const fn refused_wire(why: Option<sift_app::AccessRefusal>) -> u32 {
+const fn refused_wire(why: Option<Refused>) -> u32 {
     match why {
-        None | Some(sift_app::AccessRefusal::NotGranted) => SIFT_REFUSED_NONE,
-        Some(sift_app::AccessRefusal::ServiceDisabled) => SIFT_REFUSED_SERVICE_DISABLED,
-        Some(sift_app::AccessRefusal::Other) => SIFT_REFUSED_OTHER,
+        None => SIFT_REFUSED_NONE,
+        Some(Refused::ServiceDisabled) => SIFT_REFUSED_SERVICE_DISABLED,
+        Some(Refused::Other) => SIFT_REFUSED_OTHER,
     }
 }
 
@@ -117,25 +115,16 @@ pub(super) const fn refused_wire(why: Option<sift_app::AccessRefusal>) -> u32 {
 /// A lost exchange is told apart by where it was lost wherever a person reads something
 /// different into it (#284); the stages left on [`SIFT_UNREACHABLE_NO_ANSWER`] keep the value
 /// every earlier shell already words.
-pub(super) const fn unreachable_wire(why: Option<sift_app::OutOfReach>) -> u32 {
-    use sift_app::{OutOfReach, Stage};
+const fn unreachable_wire(why: Option<Unreachable>) -> u32 {
     match why {
         None => SIFT_UNREACHABLE_NONE,
-        Some(OutOfReach::NameUnresolved) => SIFT_UNREACHABLE_NAME_UNRESOLVED,
-        Some(OutOfReach::NoAddressAnswered) => SIFT_UNREACHABLE_NO_ADDRESS_ANSWERED,
-        Some(OutOfReach::NoAnswer(Stage::Tls)) => SIFT_UNREACHABLE_SECURE_CONNECTION_FAILED,
-        Some(OutOfReach::NoAnswer(Stage::Reset)) => SIFT_UNREACHABLE_CLOSED_WITHOUT_ANSWER,
-        Some(OutOfReach::NoAnswer(Stage::FirstByte)) => SIFT_UNREACHABLE_NO_ANSWER_IN_TIME,
-        Some(OutOfReach::NoAnswer(Stage::Write | Stage::Answer)) => SIFT_UNREACHABLE_NO_ANSWER,
+        Some(Unreachable::NameUnresolved) => SIFT_UNREACHABLE_NAME_UNRESOLVED,
+        Some(Unreachable::NoAddressAnswered) => SIFT_UNREACHABLE_NO_ADDRESS_ANSWERED,
+        Some(Unreachable::NoAnswer) => SIFT_UNREACHABLE_NO_ANSWER,
+        Some(Unreachable::SecureConnectionFailed) => SIFT_UNREACHABLE_SECURE_CONNECTION_FAILED,
+        Some(Unreachable::ClosedWithoutAnswer) => SIFT_UNREACHABLE_CLOSED_WITHOUT_ANSWER,
+        Some(Unreachable::NoAnswerInTime) => SIFT_UNREACHABLE_NO_ANSWER_IN_TIME,
     }
-}
-
-/// When an account last synced, as a row carries it: Unix seconds, or zero.
-pub(super) fn synced_secs(account: &sift_app::OpenAccount) -> i64 {
-    account
-        .last_synced
-        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-        .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
 }
 
 /// Every account the container holds.
@@ -152,78 +141,10 @@ pub unsafe extern "C" fn sift_accounts(
 ) -> SiftStatus {
     unsafe {
         guard_out(out, || {
-            let layer = layer(app).ok_or(())?;
-            let mut session = layer.session.lock().map_err(|_| ())?;
-
-            let names: Vec<String> = session
-                .app()
-                .accounts()
-                .map(|(name, _)| name.clone())
-                .collect();
-            // One pass, and the condition first, because computing it needs the application
-            // mutably and a borrow of the account cannot be alive across that call.
-            let mut gathered: Vec<Gathered> = Vec::with_capacity(names.len());
-            for name in &names {
-                let condition = session
-                    .app_mut()
-                    .condition_of(name)
-                    .map_or(SiftCondition::HEALTHY, SiftCondition::of);
-                let app = session.app();
-                let held = u32::try_from(app.held(name)).unwrap_or(u32::MAX);
-                let offline = app.network_offline();
-                let Some((_, account)) = app.accounts().find(|(n, _)| *n == name) else {
-                    continue;
-                };
-                gathered.push(Gathered {
-                    unreachable: unreachable_wire(account.server_unreachable),
-                    refused: refused_wire(account.access_refused),
-                    syncing: account.lent,
-                    offline,
-                    last_synced: synced_secs(account),
-                    id: account.id.as_u128(),
-                    name: name.clone(),
-                    kind: account.kind.clone(),
-                    writes_enabled: account.writes_enabled,
-                    held,
-                    queued: u32::try_from(account.queue.len()).unwrap_or(u32::MAX),
-                    condition,
-                });
-            }
-            drop(session);
-
-            // The names and the kinds, in one vector the layer owns, because a `repr(C)` row
-            // cannot own a `String` and the temporaries above die at the end of this call.
-            //
-            // **Pairs rather than two runs in one vector.** The kind of row *i* lived at
-            // `names.len() + i` and was read at `gathered.len() + i`; the two agree only while
-            // no account is skipped above, and a skip would have been silent — every index
-            // stays in bounds, so each row would have been handed a name and a kind belonging
-            // to different accounts. A pair cannot be indexed apart.
-            let mut stored = layer.account_names.lock().map_err(|_| ())?;
-            *stored = gathered
-                .iter()
-                .map(|g| (g.name.clone(), g.kind.clone()))
-                .collect();
-            let mut table = layer.account_rows.lock().map_err(|_| ())?;
-            *table = gathered
-                .iter()
-                .zip(stored.iter())
-                .map(|(g, (name, kind))| SiftAccount {
-                    id: SiftId::from_u128(g.id),
-                    name: SiftStr::new(extend(name)),
-                    kind: SiftStr::new(extend(kind)),
-                    condition: g.condition,
-                    writes_enabled: u8::from(g.writes_enabled),
-                    held: g.held,
-                    queued: g.queued,
-                    unreachable: g.unreachable,
-                    syncing: u8::from(g.syncing),
-                    network_offline: u8::from(g.offline),
-                    last_synced: g.last_synced,
-                    refused: g.refused,
-                })
-                .collect();
-            Ok(SiftRows::new(extend_rows(&table)))
+            let handle = handle(app)?;
+            handle
+                .accounts
+                .lend(handle.layer.accounts()?, SiftAccount::of)
         })
     }
 }
@@ -281,65 +202,12 @@ pub unsafe extern "C" fn sift_folders(
 ) -> SiftStatus {
     unsafe {
         guard_out(out, || {
-            let layer = layer(app).ok_or(())?;
-            let folders = {
-                let session = layer.session.lock().map_err(|_| ())?;
-                let (_, open) = session
-                    .app()
-                    .accounts()
-                    .find(|(_, a)| a.id.as_u128() == account.to_u128())
-                    .ok_or(())?;
-                sift_app::folder::folders(open).map_err(|_| ())?
-            };
-            let mut stored = layer.folder_names.lock().map_err(|_| ())?;
-            *stored = folders
-                .iter()
-                .map(|f| (f.name.clone(), f.role.clone().unwrap_or_default()))
-                .collect();
-            let mut table = layer.folder_rows.lock().map_err(|_| ())?;
-            *table = folders
-                .iter()
-                .zip(stored.iter())
-                .map(|(f, (name, role))| SiftFolder {
-                    id: f.id,
-                    name: SiftStr::new(extend(name)),
-                    role: SiftStr::new(extend(role)),
-                    watched: u8::from(f.watched),
-                    system: u8::from(f.system),
-                    depth: f.depth,
-                    parent: f.parent.unwrap_or(0),
-                    unread: f.unread,
-                })
-                .collect();
-            Ok(SiftRows::new(extend_rows(&table)))
+            let handle = handle(app)?;
+            handle
+                .folders
+                .lend(handle.layer.folders(account.account())?, SiftFolder::of)
         })
     }
-}
-
-/// The folder scope a search or an observation was handed: zero is none, and a folder means
-/// nothing without the account it belongs to.
-pub(super) fn folder_scope(account: SiftId, folder: i64) -> Result<Option<i64>, ()> {
-    match folder {
-        0 => Ok(None),
-        _ if account == SiftId::from_u128(0) => Err(()),
-        folder => Ok(Some(folder)),
-    }
-}
-
-/// One account's facts, read while the session is held and used after it is released.
-struct Gathered {
-    id: u128,
-    name: String,
-    kind: String,
-    writes_enabled: bool,
-    held: u32,
-    queued: u32,
-    condition: SiftCondition,
-    unreachable: u32,
-    refused: u32,
-    syncing: bool,
-    offline: bool,
-    last_synced: i64,
 }
 
 /// The answer to account work a shell asked for — [`sift_request_open`],
@@ -353,38 +221,6 @@ struct Gathered {
 /// return.
 pub type SiftAnswerCallback =
     extern "C" fn(context: *mut c_void, ticket: u64, status: SiftStatus, account: SiftId);
-
-/// Queue one piece of account work for the worker, and hand back its ticket.
-pub(super) fn ask_worker(
-    layer: &Layer,
-    request: crate::layer::AccountRequest,
-    callback: SiftAnswerCallback,
-    context: *mut c_void,
-) -> Result<u64, ()> {
-    let issued = {
-        let mut accounts = layer.accounts.lock().map_err(|_| ())?;
-        accounts.next += 1;
-        let issued = accounts.next;
-        accounts.waiting.push_back((
-            issued,
-            request,
-            crate::layer::AnswerSink {
-                callback,
-                context: context as usize,
-            },
-        ));
-        issued
-    };
-    if layer.dispatch(crate::layer::Job::Accounts) {
-        Ok(issued)
-    } else {
-        // Nothing will run it, which happens only once the layer is shutting down.
-        if let Ok(mut accounts) = layer.accounts.lock() {
-            accounts.waiting.retain(|(t, _, _)| *t != issued);
-        }
-        Err(())
-    }
-}
 
 /// Open the container the launch named, and everything the last run left in it — on the
 /// layer's worker (#271).
@@ -415,15 +251,7 @@ pub unsafe extern "C" fn sift_request_open(
 ) -> SiftStatus {
     unsafe {
         guard_out(ticket, || {
-            let layer = layer(app).ok_or(())?;
-            {
-                let mut accounts = layer.accounts.lock().map_err(|_| ())?;
-                if accounts.open_asked {
-                    return Err(());
-                }
-                accounts.open_asked = true;
-            }
-            ask_worker(layer, crate::layer::AccountRequest::Open, callback, context)
+            layer(app)?.request_open(answered(callback, context))
         })
     }
 }
@@ -474,59 +302,9 @@ pub unsafe extern "C" fn sift_request_forget_account(
 ) -> SiftStatus {
     unsafe {
         guard_out(ticket, || {
-            let layer = layer(app).ok_or(())?;
-            ask_worker(
-                layer,
-                crate::layer::AccountRequest::Forget(account.to_u128()),
-                callback,
-                context,
-            )
+            layer(app)?.request_forget_account(account.account(), answered(callback, context))
         })
     }
-}
-
-/// FR-4's removal, on the worker: three steps, and the session let go of for the middle one.
-fn forget_now(layer: &Layer, wanted: u128) -> Result<u128, ()> {
-    let (forgetting, cancelled) = {
-        let mut session = layer.session.lock().map_err(|_| ())?;
-        let name = session
-            .app()
-            .accounts()
-            .find(|(_, a)| a.id.as_u128() == wanted)
-            .map(|(name, _)| name.clone())
-            .ok_or(())?;
-        session.begin_forget(&name).map_err(|_| ())?
-    };
-    {
-        let mut sinks = layer.sinks.lock().map_err(|_| ())?;
-        for observation in &cancelled {
-            sinks.remove(&observation.0);
-        }
-    }
-    // Forgotten rather than left to go stale. A condition remembered for an identity that
-    // no longer exists is harmless until a comparison reads it; new mail held for one is an
-    // announcement that would open nothing.
-    layer.conditions.lock().map_err(|_| ())?.remove(&wanted);
-    layer.new_mail.lock().map_err(|_| ())?.remove(&wanted);
-    // The wheel is armed through the shell, so only while it is here.
-    layer.while_live(|| rearm_accounts(layer));
-
-    // With the session let go of: the credential store and the disk.
-    let revocation = forgetting.erase().map_err(|_| ())?;
-
-    let forgotten = {
-        let mut session = layer.session.lock().map_err(|_| ())?;
-        session
-            .app_mut()
-            .finish_forget(forgetting, revocation)
-            .map_err(|_| ())?
-    };
-    if let Some(revocation) = forgotten.revocation {
-        // `false` is a layer shutting down, and a revocation nobody sends is a grant the
-        // person can still revoke from the provider's own console.
-        let _ = layer.dispatch(crate::layer::Job::Revoke(revocation));
-    }
-    Ok(wanted)
 }
 
 /// Replace the installation's own secret — D-43's discard-and-refill (#154).
@@ -555,128 +333,59 @@ pub unsafe extern "C" fn sift_request_discard_and_refill(
 ) -> SiftStatus {
     unsafe {
         guard_out(ticket, || {
-            let layer = layer(app).ok_or(())?;
-            ask_worker(
-                layer,
-                crate::layer::AccountRequest::DiscardAndRefill,
-                callback,
-                context,
-            )
+            layer(app)?.request_discard_and_refill(answered(callback, context))
         })
     }
 }
 
-/// The account work the shell asked for, on the worker, in the order asked — each answered
-/// through the hop as it is done, so a slow one does not hold back the answer to the one
-/// before it.
-pub(super) fn accounts_now(layer: &Layer) {
-    loop {
-        let Some((ticket, request, sink)) = layer
-            .accounts
-            .lock()
-            .ok()
-            .and_then(|mut accounts| accounts.waiting.pop_front())
-        else {
-            return;
-        };
-        let answered = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match request {
-            crate::layer::AccountRequest::Open => open_now(layer).map(|()| 0),
-            crate::layer::AccountRequest::Authorize {
-                callback,
-                display_name,
-                kind,
-                client_id,
-            } => authorize_now(layer, &callback, &display_name, kind, &client_id),
-            crate::layer::AccountRequest::Forget(account) => forget_now(layer, account),
-            crate::layer::AccountRequest::SetPassword { label, password } => {
-                sift_app::App::set_password_held(
-                    &mut crate::layer::Held::new(layer),
-                    &label,
-                    &password,
-                )
-                .map(|()| 0)
-                .map_err(|_| ())
-            }
-            crate::layer::AccountRequest::SetAsideRegistry => set_aside_now(layer).map(|()| 0),
-            crate::layer::AccountRequest::DiscardAndRefill => {
-                sift_app::App::discard_and_refill_held(&mut crate::layer::Held::new(layer))
-                    .map(|()| 0)
-                    .map_err(|_| ())
-            }
-        }));
-        let (status, account) = match answered {
-            Ok(Ok(account)) => (SiftStatus::Ok, account),
-            Ok(Err(())) => (SiftStatus::Failed, 0),
-            Err(_) => (SiftStatus::Panicked, 0),
-        };
-        if let Ok(mut accounts) = layer.accounts.lock() {
-            accounts.done.push((ticket, sink, status, account));
+impl SiftAccount<'static> {
+    fn of(a: &'static Account) -> Self {
+        Self {
+            id: SiftId::from_u128(a.id.as_u128()),
+            name: SiftStr::new(&a.name),
+            kind: SiftStr::new(&a.kind),
+            condition: SiftCondition::of(a.condition),
+            writes_enabled: u8::from(a.writes_enabled),
+            held: a.held,
+            queued: a.queued,
+            unreachable: unreachable_wire(a.unreachable),
+            syncing: u8::from(a.syncing),
+            network_offline: u8::from(a.network_offline),
+            last_synced: a.last_synced,
+            refused: refused_wire(a.refused),
         }
-        layer.while_live(|| {
-            crate::layer::post(
-                layer,
-                Task::Accounted {
-                    layer: core::ptr::from_ref(layer) as usize,
-                },
-            );
-        });
     }
 }
 
-/// The launch's open, on the worker (#271): the container opened into an application of its
-/// own, with the session let go of, then put in place of the one the layer started with.
-pub(super) fn open_now(layer: &Layer) -> Result<(), ()> {
-    let launch = layer.launch.lock().map_err(|_| ())?.take().ok_or(())?;
-    if !launch.ephemeral {
-        let mut app = sift_app::App::new();
-        app.configure_oauth_clients(&launch.oauth_clients);
-        // Cloned rather than moved: a refused open keeps the launch for a set-aside's (#231).
-        app.registered_schemes
-            .clone_from(&launch.registered_schemes);
-        // The container, and everything the last run left in it: the accounts, sealed under
-        // their own keys, with each queue rebuilt from its journal.
-        let root = std::path::Path::new(&launch.root);
-        if let Err(refused) = app.open_container(root) {
-            // **The launch that most needs a diagnostic** (#232): the log needs no key, so a
-            // refusal by the credential store or a registry sealed under a lost secret is
-            // still recorded — by its class, never its text, which names paths.
-            let _ = app.diagnose_refused_open(root, launch.core_dumps_disabled, refused.reason);
-            // #231: what refused, for the alert to name, and the launch kept for the open a
-            // set-aside asks for. Whether the registry can be set aside is read here, off the
-            // shell's loop, because it lists the container.
-            let can = refused.reason == sift_app::container::OpenRefusal::Registry
-                && sift_app::container::registry_can_be_set_aside(root);
-            if let Ok(mut accounts) = layer.accounts.lock() {
-                accounts.refused = Some((refused.reason, can));
-            }
-            if let Ok(mut kept) = layer.launch.lock() {
-                *kept = Some(launch);
-            }
-            return Err(());
+impl SiftFolder<'static> {
+    fn of(f: &'static Folder) -> Self {
+        Self {
+            id: f.id,
+            name: SiftStr::new(&f.name),
+            role: SiftStr::new(f.role.as_deref().unwrap_or_default()),
+            watched: u8::from(f.watched),
+            system: u8::from(f.system),
+            depth: f.depth,
+            parent: f.parent.unwrap_or(0),
+            unread: f.unread,
         }
-        // NFR-55's log, under `<root>/Diagnostics` beside D-35's crash report, with the launch
-        // and the core-dump readback the shell measured. **Never a refused launch:** a log
-        // Sift cannot write is a missing diagnostic, not a missing application.
-        let _ = app.open_diagnostic_log(launch.core_dumps_disabled);
-        let mut session = layer.session.lock().map_err(|_| ())?;
-        *session.app_mut() = app;
     }
-    // The wheel learns the accounts the container held. Through the shell, so only while it is
-    // here.
-    layer.while_live(|| rearm_accounts(layer));
-    Ok(())
 }
 
-/// Hand every finished piece of account work to whoever asked — on the shell's loop, every
-/// lock let go of first, for the reason [`deliver`] gives.
-pub(super) fn deliver_accounts(layer: &Layer) {
-    let done = match layer.accounts.lock() {
-        Ok(mut accounts) => core::mem::take(&mut accounts.done),
-        Err(_) => return,
-    };
-    for (ticket, sink, status, account) in done {
-        (sink.callback)(
-            sink.context as *mut c_void,
+/// The shell's callback, as the layer answers it.
+pub(super) fn answered(
+    callback: SiftAnswerCallback,
+    context: *mut c_void,
+) -> impl FnOnce(u64, AccountAnswer) + Send + 'static {
+    let context = context as usize;
+    move |ticket, answer| {
+        let (status, account) = match answer {
+            AccountAnswer::Done(account) => (SiftStatus::Ok, account.map_or(0, |a| a.as_u128())),
+            AccountAnswer::Failed => (SiftStatus::Failed, 0),
+            AccountAnswer::Panicked => (SiftStatus::Panicked, 0),
+        };
+        callback(
+            context as *mut c_void,
             ticket,
             status,
             SiftId::from_u128(account),

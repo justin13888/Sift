@@ -21,31 +21,27 @@ todo = "warn"
 dbg_macro = "deny"
 
 [dependencies]
-# D-93 tiers cross the boundary as an ordinal, so the enumeration is needed here.
-sift-governor.workspace = true
 sift-foundation.workspace = true
-# D-40's junk-reporting capability crosses the boundary as an ordinal, as the tiers do, so
-# the enumeration is needed here too (#313). Also the adapter contract a test's server double
-# implements.
-sift-provider.workspace = true
 sift-presentation.workspace = true
-# D-18's registry and the assembled application beneath it. The ABI is still a leaf: the
-# edges point down, and nothing in the core depends on this crate.
-sift-session.workspace = true
-sift-app.workspace = true
-# The broker's answer vocabulary, which the resource entry point translates.
-sift-broker.workspace = true
-# FR-34's per-subsystem live bytes. D-24's tagging allocator is the only source for them.
+# The running layer. Every entry point converts what C handed it and calls this; the ABI is
+# still a leaf, and holds no logic of its own.
+sift-layer.workspace = true
+# D-24's tagging allocator, installed in the library a shell links, and the counters D-35's
+# crash report reads from a signal handler — which is why that one call goes straight to them.
 sift-alloc.workspace = true
+
+[dev-dependencies]
+# The session and the held steps behind the layer's surface, which these tests assert on. Never
+# in a shell's build: `cargo xtask arch` fails one that asks for it.
+sift-layer = { workspace = true, features = ["test-support"] }
+# What the tests name behind the boundary: the assembled application, a server double's
+# contract, and the vocabulary each is asserted in.
+sift-app.workspace = true
+sift-session.workspace = true
+sift-provider.workspace = true
+sift-broker.workspace = true
 sift-subsystem.workspace = true
-# D-14's condition vocabulary and D-58's tiers: the shell reports what its path monitor saw,
-# and the layer resolves the tier.
 sift-net.workspace = true
-# D-19's blocking pool, where a sync and a wheel fire's work run instead of on the shell's loop.
-sift-runtime.workspace = true
-# The filter engine, which the layer's worker builds (#120), and its `public-lists` feature
-# below. Tests also use its origin and authority: a stream's revocation is tested at the
-# boundary without a network or a rendered message behind it.
 sift-block.workspace = true
 # A credential store in memory, so a test can open a real container — FR-44's saved searches
 # are kept nowhere else — without reaching the developer's login keychain.
@@ -55,7 +51,7 @@ sift-credentials.workspace = true
 # D-112: EasyList and EasyPrivacy compiled into the library the macOS shell links. Only the
 # Homebrew Cask build may carry them, and `mise run macos` — which builds the Cask — is what
 # turns this on. Registered in docs/build/workspace.md.
-public-lists = ["sift-block/public-lists"]
+public-lists = ["sift-layer/public-lists"]
 
 [lib]
 crate-type = ["staticlib", "rlib"]

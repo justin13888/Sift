@@ -1,0 +1,47 @@
+[package]
+name = "sift-layer"
+description = "D-17: the running layer both shells hold. Safe Rust, wrapped by the C ABI and linked by the GTK shell."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+
+# Safe Rust, like every crate but overview.md's four: the pointers are the C ABI's business,
+# and a Rust shell reaches the layer without one.
+[lints]
+workspace = true
+
+[dependencies]
+sift-foundation.workspace = true
+sift-subsystem.workspace = true
+# D-24's tags around the worker's jobs, and FR-34's per-subsystem live bytes.
+sift-alloc.workspace = true
+# D-19's blocking pool, where a sync and a wheel fire's work run instead of on the shell's loop.
+sift-runtime.workspace = true
+# D-40's junk-reporting capability, which a shell words the junk actions from.
+sift-provider.workspace = true
+# D-14's condition vocabulary and D-58's tiers: the shell reports what its path monitor saw,
+# and the layer resolves the tier.
+sift-net.workspace = true
+# D-93's pressure levels and tiers.
+sift-governor.workspace = true
+# The broker's answer vocabulary, which a resource load is answered in.
+sift-broker.workspace = true
+# The filter engine, which the layer's worker builds (#120).
+sift-block.workspace = true
+sift-app.workspace = true
+sift-presentation.workspace = true
+sift-session.workspace = true
+
+[features]
+# D-112: EasyList and EasyPrivacy compiled into the filter engine. Each shell's own feature
+# turns it on, in the build of the one channel that may carry them. Registered in
+# docs/build/workspace.md.
+public-lists = ["sift-block/public-lists"]
+# What the C ABI's tests reach behind the layer's surface: the session, the worker, a held
+# step. **Never in a shell's build**, because the session is a path to the store, which D-17
+# gives no shell: `cargo xtask arch` fails a crate that asks for it outside its
+# dev-dependencies. Registered in docs/build/workspace.md.
+test-support = []

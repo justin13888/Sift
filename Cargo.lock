@@ -1743,11 +1743,10 @@ dependencies = [
  "sift-broker",
  "sift-credentials",
  "sift-foundation",
- "sift-governor",
+ "sift-layer",
  "sift-net",
  "sift-presentation",
  "sift-provider",
- "sift-runtime",
  "sift-session",
  "sift-subsystem",
 ]
@@ -1966,6 +1965,24 @@ dependencies = [
  "serde_json",
  "sift-foundation",
  "sift-provider",
+]
+
+[[package]]
+name = "sift-layer"
+version = "0.1.0"
+dependencies = [
+ "sift-alloc",
+ "sift-app",
+ "sift-block",
+ "sift-broker",
+ "sift-foundation",
+ "sift-governor",
+ "sift-net",
+ "sift-presentation",
+ "sift-provider",
+ "sift-runtime",
+ "sift-session",
+ "sift-subsystem",
 ]
 
 [[package]]
