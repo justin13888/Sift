@@ -131,7 +131,8 @@ enum NetworkReport {
         case UInt32(SIFT_TIER_UNRESTRICTED): return "Unrestricted — unmetered network"
         case UInt32(SIFT_TIER_CONSERVATIVE):
             return "Conservative — metered or unknown network; bodies are fetched when opened"
-        case UInt32(SIFT_TIER_MINIMAL): return "Minimal — metered or Low Data Mode"
+        case UInt32(SIFT_TIER_MINIMAL):
+            return "Minimal — metered or Low Data Mode; the inbox is checked every 15 minutes"
         case UInt32(SIFT_TIER_OFFLINE_PORTAL):
             return "Offline — the network is asking you to sign in to it"
         case UInt32(SIFT_TIER_OFFLINE_NO_PATH): return "Offline — no network connection"

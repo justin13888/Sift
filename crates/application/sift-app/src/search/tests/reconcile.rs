@@ -227,11 +227,17 @@ fn recheck(app: &mut App, id: AccountId, adapter: &Silent) -> Option<usize> {
 }
 
 #[test]
-fn the_recheck_waits_for_a_tier_that_permits_server_search() {
+fn the_recheck_waits_for_a_tier_that_permits_catch_up() {
     let (mut app, id, silent, asked) = unplaced(1, false, None);
-    app.set_network_tier(sift_net::tier::Tier::OfflinePortal);
-    assert_eq!(recheck(&mut app, id, &silent), None);
-    assert_eq!(*asked.lock().unwrap(), 0, "a forbidden tier sent a fetch");
+    // Minimal too (#169): nobody asked for it, so it is deferred rather than refused.
+    for tier in [
+        sift_net::tier::Tier::OfflinePortal,
+        sift_net::tier::Tier::Minimal,
+    ] {
+        app.set_network_tier(tier);
+        assert_eq!(recheck(&mut app, id, &silent), None);
+        assert_eq!(*asked.lock().unwrap(), 0, "{tier:?} sent a fetch");
+    }
     assert_eq!(held(&mut app), 1);
 
     // The refusal did not spend the pass: the tier's return runs it.
