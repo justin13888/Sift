@@ -12,17 +12,18 @@
 # NFR-8's window-less floor — which P0 measures as toolkit residue, "window destroyed and
 # allocator collected", i.e. L3. The application is driven between them from outside:
 #
-#   reading  the newest message shown, as a window opens on it, so one
-#            warm body view under D-54                                      (NFR-56's state)
+#   launch   the newest message shown soon after a launch, while the platform's
+#            allocator still holds what the launch freed          (recorded, under no requirement)
 #   window   the selection cleared, and L-18 passed so NFR-46 has torn the
 #            body view down                                                 (NFR-9's state)
-#   reopened a message shown again, which L3 is entered from
+#   reading  a message shown again, so one warm body view under D-54, which
+#            L3 is entered from                                             (NFR-56's state)
 #   l3       a critical pressure signal: every window destroyed, every cache
 #            at its floor, the allocator collected                          (NFR-8's state)
 #
 # L3 is reached from a reading state on purpose: releasing a warm body view is the largest
 # thing it does, and a run that arrived with none would not show whether it did it. So
-# `reopened` is sampled too, and a run with no content process in it fails.
+# a run with no content process in `reading` fails.
 #
 # NFR-8 and NFR-9 are stated over idle, which docs/product/reference-environment.md defines as
 # no user input for at least five minutes, so those two states are left for `--idle` rather than
@@ -282,21 +283,27 @@ fi
 {
     printf 'arch\tstate\tcomponent\tbytes\n'
     sleep "$settle"; alive
-    # Off the scale corpus's newest message, which has no body, and onto the recorded one.
-    kill -USR2 "$pid"; sleep 1; kill -USR2 "$pid"; sleep "$settle"; alive; sample reading
+    # Off the scale corpus's newest message, which has no body, and onto the recorded one. The
+    # signal toggles, so a list that had not drawn its first rows by now ends with nothing
+    # selected instead, and one more selects it.
+    kill -USR2 "$pid"; sleep 1; kill -USR2 "$pid"; sleep "$settle"; alive
+    if ! read_once | grep '^webcontent' >/dev/null; then
+        kill -USR2 "$pid"; sleep "$settle"; alive
+    fi
+    sample launch
     # L-18 (docs/limits.md) is how long the body view outlives the last message shown; idle is
     # counted from after it.
     kill -USR2 "$pid"; sleep 30; sleep "$idle"; alive; sample window
-    kill -USR2 "$pid"; sleep "$settle"; alive; sample reopened
+    kill -USR2 "$pid"; sleep "$settle"; alive; sample reading
     # NFR-13 issues L3 within a second and NFR-46 gives the kernel a second more; `idle`
     # is far longer than both, so what is sampled is the state rather than the transition.
     kill -USR1 "$pid"; sleep "$idle"; alive; sample l3
 } >"$out"
 
-# A reading figure with no content process is not the reading peak: the list was empty or the
-# selection never landed, and printing it would put a number beside the wrong state. The same
-# holds for the state L3 is entered from: without one, L3 had no body view to release.
-for state in reading reopened; do
+# A launch or reading figure with no content process is not that state: the list was empty or
+# the selection never landed, and printing it would put a number beside the wrong one. L3 is
+# entered from the reading state: without one, it had no body view to release.
+for state in launch reading; do
     if ! awk -F'\t' -v s="$state" '$2 == s && $3 == "webcontent"' "$out" | grep -q .; then
         echo "measure-footprint: no content process in the $state state, so no message was shown." >&2
         exit 1
@@ -322,7 +329,7 @@ fi
     echo "| Xcode | $(xcodebuild -version 2>/dev/null | tr '\n' ' ') |"
     echo "| macOS | $(sw_vers -productVersion) ($(sw_vers -buildVersion)) |"
     echo "| architecture | $arch · page size $(pagesize) |"
-    # Recorded because the reading peak has moved between sittings for a reason not yet found.
+    # Recorded because either can move what the engine holds for the pane it draws.
     echo "| appearance | $(defaults read -g AppleInterfaceStyle 2>/dev/null || echo Light) |"
     echo "| system memory pressure level | $(sysctl -n kern.memorystatus_vm_pressure_level 2>/dev/null || echo unknown) (1 is normal) |"
     echo "| corpus | the scale corpus, 500,000 messages, and D-65's recorded fixtures |"
@@ -331,7 +338,7 @@ fi
     echo "| state | component | MiB |"
     echo "|---|---|---:|"
     awk -F'\t' 'NR > 1 { printf "| %s | %s | %.1f |\n", $2, $3, $4 / 1048576 }' "$out"
-    for state in reading window reopened l3; do
+    for state in launch window reading l3; do
         awk -F'\t' -v s="$state" 'NR > 1 && $2 == s { t += $4 } END {
             if (t) printf "| **%s** | **total** | **%.1f** |\n", s, t / 1048576 }' "$out"
     done
