@@ -109,8 +109,10 @@ pub(crate) struct Fetched {
     pub(crate) authentication: Option<sift_provider::adapter::AuthenticationReport>,
     /// Whether the body cache answered rather than a provider.
     pub(crate) cached: bool,
-    /// The parts the provider was asked for, with their bytes — what NFR-14's cache keeps.
-    pub(crate) kept: Vec<(String, Vec<u8>)>,
+    /// The parts the open chose, with their bytes — what NFR-14's cache keeps. `None` keeps
+    /// nothing: the cache answered, or the invitation's read failed in a way the next open may
+    /// not repeat, and a body kept without it would hide the event for as long as it was held.
+    pub(crate) kept: Option<Vec<(String, Vec<u8>)>>,
 }
 
 /// L-36's refusal, in the reader's terms.
@@ -121,10 +123,10 @@ pub(super) fn source_too_large() -> String {
     )
 }
 
-/// The provider half of an open: the structure, then the chosen part — and FR-28's verdict
-/// where `target` says it is still to be read. **Nothing of the application is held**: this
-/// is the round trip D-122 keeps off the hold, made with an adapter the caller has lent or
-/// has in hand.
+/// The provider half of an open: the structure, then the chosen part — with FR-45's event
+/// where there is one, and FR-28's verdict where `target` says it is still to be read.
+/// **Nothing of the application is held**: this is the round trip D-122 keeps off the hold,
+/// made with an adapter the caller has lent or has in hand.
 ///
 /// # Errors
 /// The provider failed — throttled, which is its own answer, or otherwise — or the message
@@ -155,6 +157,20 @@ pub(crate) fn fetch_body(
         Ok(chosen) => chosen,
         Err(why) => return Err(throttled.unwrap_or(Failure::Failed(why))),
     };
+    // A sealed message's parts are not read for an event: Sift says it cannot read it.
+    let event = match sealed {
+        Some(_) => Ok(None),
+        None => invitation::read(adapter, &target.remote, &parts),
+    };
+    let keep = !matches!(&event, Err(e) if invitation::passing(e.failure));
+    let invitation = match event {
+        Ok(None) if nothing_but_an_event(&parts, sealed) => {
+            return Err(Failure::Failed(NOTHING_TO_RENDER.to_owned()));
+        }
+        Err(e) if nothing_but_an_event(&parts, sealed) => return Err(Failure::of(&e)),
+        // A failed read withholds nothing: the body is the message.
+        event => event.ok().flatten(),
+    };
     let authentication = if target.authentication {
         adapter.authentication(&target.remote).ok()
     } else {
@@ -165,10 +181,11 @@ pub(crate) fn fetch_body(
             parts,
             selected,
             sealed,
+            invitation,
         },
         authentication,
         cached: false,
-        kept,
+        kept: keep.then_some(kept),
     })
 }
 

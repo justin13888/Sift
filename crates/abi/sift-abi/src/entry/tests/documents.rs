@@ -436,6 +436,73 @@ fn the_unsubscribe_destination_crosses_and_says_it_needs_a_mail_handler() {
     let _ = unsafe { sift_shutdown(app) };
 }
 
+/// FR-45: an invitation's event crosses with its times and its normalized words, an ordinary
+/// message says it has none, and the call that would read one fails rather than answers.
+#[test]
+fn an_invitations_event_crosses_and_an_ordinary_message_has_none() {
+    use sift_provider::adapter::{PartDescriptor, calendar};
+    let app = start(run_inline, ignored_root());
+    let message = ordinary_message(app);
+    let read = |token: &str| {
+        let mut event = core::mem::MaybeUninit::<SiftInvitation>::uninit();
+        let status = unsafe {
+            sift_document_invitation(app, token.as_ptr(), token.len(), event.as_mut_ptr())
+        };
+        // SAFETY: `Ok` is the entry point's promise that it wrote the record.
+        (status == SiftStatus::Ok).then(|| unsafe { event.assume_init() })
+    };
+    let ordinary = open(app, message);
+    assert_eq!(ordinary.has_invitation, 0);
+    assert!(read(&text(ordinary.token)).is_none());
+
+    let ics = b"BEGIN:VCALENDAR\nMETHOD:CANCEL\nBEGIN:VEVENT\nSUMMARY:Plan\x07ning\n\
+        ORGANIZER;CN=Jane:mailto:jane@example.test\nRRULE:FREQ=WEEKLY\n\
+        DTSTART:20260310T130000Z\nDTEND:20260310T140000Z\nEND:VEVENT\nEND:VCALENDAR\n";
+    let part = PartDescriptor {
+        id: "1".into(),
+        media_type: "text/calendar".into(),
+        filename: None,
+        size: ics.len() as u64,
+    };
+    unsafe { layer(app) }
+        .expect("a live layer")
+        .session
+        .lock()
+        .expect("session")
+        .app_mut()
+        .cache_body(
+            sift_foundation::identity::LocalId::from_u128(message.to_u128()),
+            &sift_app::body_cache::Body {
+                structure: vec![part],
+                parts: Vec::new(),
+                invitation: calendar::parse(ics),
+            },
+        )
+        .expect("cached");
+    let document = open(app, message);
+    assert_eq!(document.has_invitation, 1);
+    let event = read(&text(document.token)).expect("an event");
+    assert_eq!(
+        (event.kind, event.repeats),
+        (SIFT_INVITATION_CANCELLATION, 1)
+    );
+    assert_eq!(text(event.title), "\u{2068}Planning\u{2069}");
+    assert_eq!(text(event.organizer_name), "\u{2068}Jane\u{2069}");
+    assert_eq!(
+        text(event.organizer_address),
+        "\u{2068}jane@example.test\u{2069}"
+    );
+    assert!(event.location.is_null());
+    let hour = 3_600_000;
+    assert_eq!(
+        (event.start.form, event.start.millis),
+        (SIFT_MOMENT_INSTANT, 1_773_100_800_000 + 13 * hour)
+    );
+    assert_eq!(event.end.millis - event.start.millis, hour);
+    assert!(event.start.zone.is_null());
+    let _ = unsafe { sift_shutdown(app) };
+}
+
 /// The rows borrow from the document, and closing it is what tells the shell to stop
 /// reading them. A read after the close must fail rather than hand back a dangling slice.
 #[test]

@@ -29,6 +29,9 @@ pub struct SiftDocument<'a> {
     pub may_always_allow: u8,
     /// Whether FR-42's destination exists. Read it with [`sift_document_unsubscribe`].
     pub has_unsubscribe: u8,
+    /// Whether the message is an invitation to an event — FR-45. Read it with
+    /// [`sift_document_invitation`].
+    pub has_invitation: u8,
     /// Nonzero where the body opened from the cache before its sender's FR-28 verdict was
     /// stored, so it was drawn under a null origin and the verdict is being read behind it
     /// (#269). Ask what it changes with [`sift_request_verdict`].
@@ -139,6 +142,99 @@ impl SiftLink<'static> {
                     .map_or_else(SiftStr::null, |w| SiftStr::new(extend(w))),
                 needs_a_mail_handler: u8::from(l.needs_a_mail_handler),
             }
+        }
+    }
+}
+
+/// The event an invitation describes — FR-45, for a native card above the body.
+///
+/// **Read-only.** Nothing on this boundary answers an invitation: a response is a message, and
+/// Sift sends none. The strings are the sender's, normalized for chrome under NFR-54 and
+/// bounded at L-25; each is null where the message states nothing.
+#[derive(Debug)]
+#[repr(C)]
+pub struct SiftInvitation<'a> {
+    /// [`SIFT_INVITATION_REQUEST`], [`SIFT_INVITATION_UPDATE`] or
+    /// [`SIFT_INVITATION_CANCELLATION`].
+    pub kind: u32,
+    /// Nonzero where the event repeats, so the times are those of one occurrence.
+    pub repeats: u8,
+    pub title: SiftStr<'a>,
+    pub location: SiftStr<'a>,
+    /// The organizer's name, which is only a claim: shown beside the address and never alone
+    /// where there is one.
+    pub organizer_name: SiftStr<'a>,
+    pub organizer_address: SiftStr<'a>,
+    pub start: SiftMoment<'a>,
+    /// The last moment, or for a whole day the last day, that the event covers. Of no form
+    /// where the event states no end or ends as it starts.
+    pub end: SiftMoment<'a>,
+}
+
+/// One of an event's times. The shell writes it out in the person's own locale (D-56).
+#[derive(Debug)]
+#[repr(C)]
+pub struct SiftMoment<'a> {
+    /// [`SIFT_MOMENT_NONE`], [`SIFT_MOMENT_INSTANT`], [`SIFT_MOMENT_DAY`] or
+    /// [`SIFT_MOMENT_CLOCK`], which says how `millis` is read.
+    pub form: u32,
+    /// Milliseconds since the Unix epoch. Signed: a date before 1970 is a date.
+    pub millis: i64,
+    /// The zone a clock reading was named in. Null for every other form.
+    pub zone: SiftStr<'a>,
+}
+
+/// An invitation to an event.
+pub const SIFT_INVITATION_REQUEST: u32 = 0;
+/// A change to an event already sent.
+pub const SIFT_INVITATION_UPDATE: u32 = 1;
+/// The event was cancelled.
+pub const SIFT_INVITATION_CANCELLATION: u32 = 2;
+
+/// No time is stated.
+pub const SIFT_MOMENT_NONE: u32 = 0;
+/// A point in time, shown in the person's own time zone.
+pub const SIFT_MOMENT_INSTANT: u32 = 1;
+/// A whole day, as its midnight in UTC. **Read in UTC**: a day is the same day in every zone.
+pub const SIFT_MOMENT_DAY: u32 = 2;
+/// A clock reading, as though it were UTC, in the zone `zone` names and the message does not
+/// define — or, with no zone, on whatever clock the person reads it by.
+pub const SIFT_MOMENT_CLOCK: u32 = 3;
+
+impl SiftInvitation<'static> {
+    /// # Safety
+    /// The borrowed document must outlive every use of the result.
+    pub(super) unsafe fn of(i: &sift_app::document::invitation::Summary) -> Self {
+        use sift_app::document::invitation::{Kind, Moment, When};
+        use sift_foundation::state::ContentValue;
+        let words = |value: &Option<ContentValue>| {
+            value.as_ref().map_or_else(SiftStr::null, |v| {
+                SiftStr::new(unsafe { extend(v.as_str()) })
+            })
+        };
+        let moment = |when: &Option<When>| SiftMoment {
+            form: match when.as_ref().map(|w| &w.moment) {
+                None => SIFT_MOMENT_NONE,
+                Some(Moment::Instant(_)) => SIFT_MOMENT_INSTANT,
+                Some(Moment::Day(_)) => SIFT_MOMENT_DAY,
+                Some(Moment::Local { .. }) => SIFT_MOMENT_CLOCK,
+            },
+            millis: when.as_ref().map_or(0, |w| w.moment.millis()),
+            zone: when.as_ref().map_or_else(SiftStr::null, |w| words(&w.zone)),
+        };
+        Self {
+            kind: match i.kind {
+                Kind::Request => SIFT_INVITATION_REQUEST,
+                Kind::Update => SIFT_INVITATION_UPDATE,
+                Kind::Cancellation => SIFT_INVITATION_CANCELLATION,
+            },
+            repeats: u8::from(i.repeats),
+            title: words(&i.title),
+            location: words(&i.location),
+            organizer_name: words(&i.organizer_name),
+            organizer_address: words(&i.organizer_address),
+            start: moment(&i.start),
+            end: moment(&i.end),
         }
     }
 }

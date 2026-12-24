@@ -316,8 +316,11 @@ fn cached_unverified() -> (App, LocalId, std::sync::Arc<std::sync::atomic::Atomi
     crate::body_cache::put(
         store,
         id,
-        &structure,
-        &[("1".to_owned(), html.to_vec())],
+        &crate::body_cache::Body {
+            structure,
+            parts: vec![("1".to_owned(), html.to_vec())],
+            invitation: None,
+        },
         now,
     )
     .expect("cached");

@@ -17,6 +17,7 @@
 //!    absolute URLs; one naming any other host is refused rather than fetched, because the
 //!    bearer token travels with every request this adapter makes.
 
+use sift_provider::adapter::calendar::{self, Invitation, Kind, Moment, Organizer};
 use sift_provider::adapter::{
     AuthenticationReport, Change, Envelope, Provenance, RemoteFolderId, RemoteMessageId, SearchTerm,
 };
@@ -92,6 +93,28 @@ pub const ENVELOPE_SELECT: &[&str] = &[
 /// Exchange Online mail it is about ten kilobytes before compression — several times the rest
 /// of the envelope — so it is asked for only by [`authentication_target`].
 pub const AUTHENTICATION_SELECT: &[&str] = &["from", "internetMessageHeaders"];
+
+/// What FR-45's summary is read from: the meeting fields the provider keeps on the message.
+///
+/// **Not the event behind them.** That is the `event` navigation property, which belongs to
+/// the person's calendar and needs a calendar scope; these are properties of the message and
+/// are read under the mail scope alone. They belong to two types derived from the message, so
+/// each is named with its type, which is the form a selection on the base type takes.
+pub const INVITATION_SELECT: &[&str] = &[
+    "subject",
+    "from",
+    "microsoft.graph.eventMessage/meetingMessageType",
+    "microsoft.graph.eventMessage/startDateTime",
+    "microsoft.graph.eventMessage/endDateTime",
+    "microsoft.graph.eventMessage/isAllDay",
+    "microsoft.graph.eventMessage/location",
+    "microsoft.graph.eventMessage/recurrence",
+    "microsoft.graph.eventMessageRequest/meetingRequestType",
+];
+
+/// The preference header an invitation's read sends: every time in UTC, stated rather than
+/// left to a default the provider may change.
+pub const INVITATION_PREFERENCE: &str = "outlook.timezone=\"UTC\"";
 
 /// What a folder listing asks for.
 pub const FOLDER_SELECT: &[&str] = &["id", "displayName", "parentFolderId", "childFolderCount"];

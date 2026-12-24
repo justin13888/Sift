@@ -216,6 +216,35 @@ pub unsafe extern "C" fn sift_document_unsubscribe(
     }
 }
 
+/// FR-45: the event an open document's message is an invitation to.
+///
+/// Fails where it is not one, which the shell already knows from `has_invitation`. Nothing is
+/// asked of a provider: the event was read with the body. The strings borrow from the document
+/// and are valid until [`sift_close_document`].
+///
+/// # Safety
+/// `app` and `out` must be valid; `token` must point to `token_len` bytes of UTF-8.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sift_document_invitation(
+    app: *mut SiftApp,
+    token: *const u8,
+    token_len: usize,
+    out: *mut SiftInvitation<'static>,
+) -> SiftStatus {
+    unsafe {
+        guard_out(out, || {
+            let layer = layer(app).ok_or(())?;
+            let name = borrowed(token, token_len)?;
+            let open = layer.documents.lock().map_err(|_| ())?;
+            let held = open.get(name).ok_or(())?;
+            let invitation = held.document.invitation.as_ref().ok_or(())?;
+            // SAFETY: the strings live in `held.document`, which only `sift_close_document`
+            // removes.
+            Ok(SiftInvitation::of(invitation))
+        })
+    }
+}
+
 /// FR-9's plain-text view of an open document: the text a reader sees, read back from the
 /// sanitized tree with a line break wherever a block begins or ends.
 ///

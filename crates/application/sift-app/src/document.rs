@@ -23,12 +23,16 @@ pub use sift_mime::select::{Scheme, Sealed, Wrapper};
 use crate::App;
 
 mod fetch;
+pub mod invitation;
 mod link;
+mod select;
 
 pub(crate) use fetch::{BodyTarget, Fetched, fetch_body, fetch_source, fetches_on_demand};
 pub use fetch::{Remote, ResourceStream, fetch_resource, index_body};
 use fetch::{declares_verdict_read, source_too_large, stored_origin};
 use link::{describe, unsubscribe_among};
+use select::NOTHING_TO_RENDER;
+pub(crate) use select::{nothing_but_an_event, select_or_seal};
 
 /// A rendered message body, and everything a reader needs to draw its chrome.
 ///
@@ -95,87 +99,8 @@ pub struct Document {
     /// identifier and a scheme (D-56). The raw source and the attachment list are unaffected:
     /// both are read by message, not through this document.
     pub sealed: Option<sift_mime::select::Sealed>,
-}
-
-/// Stage 2, or D-39's state where the message is sealed.
-///
-/// `fetch` reads one part's bytes. It is called for the body chosen, for the S/MIME part whose
-/// wrapper must be told apart, or — only where a sealed part sits beside a body described with
-/// no size — for that body and then the S/MIME part. Never for anything else.
-///
-/// A sealed message is handed to the pipeline as an empty plain-text body rather than refused,
-/// so it still gets a document and a token: the reader's lifetime is the same for every
-/// message, and nothing of the ciphertext is rendered as text, which D-39 rejects.
-pub(crate) fn select_or_seal(
-    parts: &[sift_mime::select::PartDescriptor],
-    mut fetch: impl FnMut(&str) -> Result<Vec<u8>, String>,
-) -> Result<(sift_pipeline::Selected, Option<sift_mime::select::Sealed>), String> {
-    use sift_mime::select::{Scheme, Sealed, Wrapper};
-    let empty = |reason: &str| sift_pipeline::Selected {
-        html: None,
-        text: Some(String::new()),
-        reason: Some(reason.to_owned()),
-    };
-    let seal = |fetch: &mut dyn FnMut(&str) -> Result<Vec<u8>, String>,
-                part: &sift_mime::select::PartDescriptor,
-                scheme: Scheme| {
-        let wrapper = match scheme {
-            // Unread means encrypted — `pkcs7_wrapper`'s own rule for bytes it cannot place.
-            // A part that cannot be fetched (L-13, a transport failure) is still the message's
-            // sealed content, and D-39's state says more than "could not be displayed".
-            Scheme::Smime => fetch(&part.id).map_or(Wrapper::Encrypted, |bytes| {
-                sift_mime::select::pkcs7_wrapper(&bytes)
-            }),
-            Scheme::OpenPgp => Wrapper::Encrypted,
-        };
-        (empty("Sealed"), Some(Sealed { scheme, wrapper }))
-    };
-    let candidate = sift_mime::select::sealed_part(parts);
-    // A body described with no size is one a provider offers whatever the message holds;
-    // beside a sealed candidate, whether it is empty decides, and only reading it says.
-    let unsized_body = parts.iter().any(|p| p.is_body() && p.size == 0);
-    if let Some((part, scheme)) = candidate
-        && !unsized_body
-    {
-        return Ok(seal(&mut fetch, part, scheme));
-    }
-
-    // Stage 2: HTML preferred, plain text as the fallback, and plain text where the HTML
-    // exceeds L-1 — which rejects rather than truncating.
-    let chosen =
-        sift_mime::select::choose(parts).ok_or("this message carries no renderable part")?;
-    let text = match fetch(&chosen.part) {
-        Ok(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
-        Err(_) if candidate.is_some() => String::new(),
-        Err(error) => return Err(error),
-    };
-    if let Some((part, scheme)) = candidate
-        && sift_mime::select::is_blank(&text, chosen.is_html)
-    {
-        return Ok(seal(&mut fetch, part, scheme));
-    }
-    let armored = if chosen.is_html {
-        sift_mime::select::is_armored_html(&text)
-    } else {
-        sift_mime::select::is_armored_message(&text)
-    };
-    if armored {
-        return Ok((
-            empty("Sealed"),
-            Some(Sealed {
-                scheme: Scheme::OpenPgp,
-                wrapper: Wrapper::Encrypted,
-            }),
-        ));
-    }
-    Ok((
-        sift_pipeline::Selected {
-            html: chosen.is_html.then(|| text.clone()),
-            text: (!chosen.is_html).then_some(text),
-            reason: Some(format!("{:?}", chosen.reason)),
-        },
-        None,
-    ))
+    /// FR-45's summary, where the message is an invitation. Read-only: nothing answers one.
+    pub invitation: Option<invitation::Summary>,
 }
 
 /// One link in a body, as FR-30 requires it be shown.
@@ -364,10 +289,10 @@ impl App {
                 })
             })
             .ok()?;
-            (!missed).then_some((cached.structure, chosen))
+            (!missed).then_some((cached.structure, chosen, cached.invitation))
         });
         self.count_lookup(selected.is_some());
-        let (parts, (selected, sealed)) = selected?;
+        let (parts, (selected, sealed), invitation) = selected?;
         let authentication = authenticate
             .then(|| self.cached_authentication(&owner, id))
             .flatten();
@@ -380,10 +305,11 @@ impl App {
                     parts,
                     selected,
                     sealed,
+                    invitation,
                 },
                 authentication,
                 cached: true,
-                kept: Vec::new(),
+                kept: None,
             },
             dark,
             increased_contrast,
@@ -595,8 +521,15 @@ impl App {
         // NFR-14: what a fetch brought back is kept, under the budget. A write that fails leaves
         // the message uncached — an FR-12 state, never a reason to withhold it. A body the
         // cache answered is already there.
-        if !cached {
-            let _ = self.cache_body(id, &body.parts, &kept);
+        if !cached && let Some(parts) = kept {
+            let _ = self.cache_body(
+                id,
+                &crate::body_cache::Body {
+                    structure: body.parts.clone(),
+                    parts,
+                    invitation: body.invitation.clone(),
+                },
+            );
         }
 
         // Nothing keys a durable allowance unless the origin is attested, so the control that
@@ -687,6 +620,7 @@ impl App {
             links,
             stages: rendered.stages.iter().map(|s| (*s).to_owned()).collect(),
             sealed: body.sealed,
+            invitation: body.invitation.as_ref().map(invitation::Summary::of),
         })
     }
 

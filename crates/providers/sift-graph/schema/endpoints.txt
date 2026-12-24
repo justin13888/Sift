@@ -22,7 +22,9 @@
 #   documented:NAME     published in the reference documentation but not declared in the
 #                       metadata, so the live check reports it as unchecked rather than passed
 #
-# SELECT lines name the fields a `$select` asks for, per entity type.
+# SELECT lines name the fields a `$select` asks for, per entity type. A field of a type
+# derived from the message is asked for as `microsoft.graph.TYPE/FIELD`, and is listed here
+# under that type.
 #
 # **Nothing may be added here that sends.** The published metadata binds `send`, `reply`,
 # `replyAll`, `forward` and their `create*` forms to the message type; none appears below, and
@@ -42,6 +44,8 @@ GET    /me/messages/{id}/attachments                           # nav:message.att
 GET    /me/messages/{id}/attachments/{id}/$value               # nav:message.attachments
 
 SELECT message     id conversationId internetMessageId subject from toRecipients ccRecipients receivedDateTime sentDateTime bodyPreview parentFolderId categories isRead flag hasAttachments body internetMessageHeaders
+SELECT eventMessage         meetingMessageType startDateTime endDateTime isAllDay location recurrence
+SELECT eventMessageRequest  meetingRequestType
 SELECT mailFolder  id displayName parentFolderId childFolderCount
 SELECT attachment  id name contentType size isInline
 SELECT user        mail userPrincipalName

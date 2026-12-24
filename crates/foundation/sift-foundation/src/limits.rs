@@ -1,6 +1,6 @@
 //! Every numeric bound Sift enforces at runtime, in one place.
 //!
-//! Owns L-1 through L-44. See `docs/limits.md`.
+//! Owns L-1 through L-45. See `docs/limits.md`.
 //!
 //! # Why this is a register rather than a scattered set of constants
 //!
@@ -256,6 +256,13 @@ pub const L43_SAVED_SEARCH_COUNT: u64 = 99;
 /// shell action waits behind a rebuild rather than the account's whole text. The entries past
 /// it wait for the next step.
 pub const L44_REBUILD_STEP_ENTRIES: u64 = 200;
+
+/// L-45 · Bytes of a message's calendar part read for its invitation summary — FR-45.
+///
+/// Checked against the size the structure states before the part is asked for, and against the
+/// transferred length after. **A part past it gives no summary**; the message renders as it
+/// would without one, and the part stays in the attachment list.
+pub const L45_CALENDAR_PART_BYTES: u64 = MIB;
 
 // ---------------------------------------------------------------------------
 // Time limits. Bounds on behaviour, not performance targets: a target belongs to its
@@ -711,6 +718,12 @@ pub const ALL: &[Limit] = &[
         id: "L-36",
         magnitude: Bytes(L36_RAW_SOURCE_BYTES),
         bounds: "bytes of a message's raw source fetched for the raw view",
+        consequence: Refuse,
+    },
+    Limit {
+        id: "L-45",
+        magnitude: Bytes(L45_CALENDAR_PART_BYTES),
+        bounds: "bytes of a calendar part read for the invitation summary",
         consequence: Refuse,
     },
     Limit {

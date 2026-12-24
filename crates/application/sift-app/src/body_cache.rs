@@ -3,10 +3,10 @@
 //! # What an entry is
 //!
 //! One row per message in the account's store (schema version 5): the provider's description
-//! of the message's parts, the bytes of the parts the open actually fetched, what the two cost
-//! against the budget, when the message was last opened, and D-102's *retired* mark. **Never an
-//! attachment** — the open fetches the chosen body part and nothing else, so nothing else is
-//! here to keep.
+//! of the message's parts, the bytes of the parts the open chose, the event an invitation
+//! describes (FR-45), what they cost against the budget, when the message was last opened, and
+//! D-102's *retired* mark. **Never an attachment** — the open keeps the chosen body part, and
+//! of a calendar part only the few fields its summary shows.
 //!
 //! The cache is a tier and not the truth (D-73): anything here may go at any moment, and the
 //! open that misses fetches it again. That is what lets [`get`] treat an entry it cannot read
@@ -43,6 +43,7 @@
 use rusqlite::{Connection, OptionalExtension};
 use sift_blobs::evict::{Entry, Pass};
 use sift_foundation::identity::LocalId;
+use sift_mime::calendar::{Invitation, Kind, Moment, Organizer};
 use sift_mime::select::PartDescriptor;
 use sift_observe::cache::Report;
 use sift_provider::adapter::SpecialUse;
@@ -63,8 +64,16 @@ pub const NAME: &str = "body-cache";
 /// One day, in the milliseconds `cache.budget-days` is measured against.
 const DAY_MILLIS: u64 = 24 * 60 * 60 * 1000;
 
-/// The format of the two encoded columns. An entry in another is a miss, and is dropped.
+/// The format of the encoded structure. An entry in another is a miss, and is dropped.
 const FORMAT: u8 = 1;
+
+/// The format of the encoded parts: 2 ends with the invitation (FR-45), and 1 is the same
+/// without it.
+///
+/// **An entry in 1 is still read**, because dropping every one at an update would take away
+/// what offline reading rests on (FR-12) — except where its structure lists a calendar part.
+/// That one is a miss, so the invitation is fetched again and opens with its event.
+const PARTS_FORMAT: u8 = 2;
 
 /// A cached body: the message's structure, and the parts its open fetched.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -72,6 +81,8 @@ pub struct Body {
     pub structure: Vec<PartDescriptor>,
     /// `(part identifier, bytes)`, for the parts an open asked the provider for.
     pub parts: Vec<(String, Vec<u8>)>,
+    /// FR-45's event, as it was read: raw, and normalized when it is shown.
+    pub invitation: Option<Invitation>,
 }
 
 impl Body {
@@ -131,7 +142,7 @@ pub fn get(store: &Connection, message: LocalId, now_millis: u64) -> Option<Body
     Some(body)
 }
 
-/// Keep a message's structure and fetched parts, opened now. Replaces what was there.
+/// Keep a message's fetched body, opened now. Replaces what was there.
 ///
 /// Returns what the entry costs against the budget. The retired mark is computed here from
 /// where the message is, so an entry is ordered correctly before the next sync recomputes it.
@@ -142,18 +153,10 @@ pub fn get(store: &Connection, message: LocalId, now_millis: u64) -> Option<Body
 pub fn put(
     store: &Connection,
     message: LocalId,
-    structure: &[PartDescriptor],
-    parts: &[(String, Vec<u8>)],
+    body: &Body,
     now_millis: u64,
 ) -> Result<u64, String> {
-    write(
-        store,
-        message,
-        structure,
-        parts,
-        now_millis,
-        Some(now_millis),
-    )
+    write(store, message, body, now_millis, Some(now_millis))
 }
 
 /// Keep a body nobody has opened yet — D-73's prefetch — stored now and opened never.
@@ -167,24 +170,22 @@ pub fn put(
 pub fn put_unopened(
     store: &Connection,
     message: LocalId,
-    structure: &[PartDescriptor],
-    parts: &[(String, Vec<u8>)],
+    body: &Body,
     now_millis: u64,
 ) -> Result<u64, String> {
-    write(store, message, structure, parts, now_millis, None)
+    write(store, message, body, now_millis, None)
 }
 
 /// `opened_millis` of zero is "never opened": no wall clock reads zero for an open.
 fn write(
     store: &Connection,
     message: LocalId,
-    structure: &[PartDescriptor],
-    parts: &[(String, Vec<u8>)],
+    body: &Body,
     now_millis: u64,
     opened_millis: Option<u64>,
 ) -> Result<u64, String> {
-    let structure = encode_structure(structure);
-    let parts = encode_parts(parts);
+    let structure = encode_structure(&body.structure);
+    let parts = encode_parts(&body.parts, body.invitation.as_ref());
     let bytes = (structure.len() + parts.len()) as u64;
     store
         .execute(
@@ -370,24 +371,19 @@ impl App {
         body
     }
 
-    /// The body cache's `put`: keep a message's structure and the parts its open fetched.
+    /// The body cache's `put`: keep what a message's open fetched.
     ///
     /// A put that takes the cache past its budget runs a pass, sparing the message just put.
     ///
     /// # Errors
     /// No account holds the message, or the store refused the write.
-    pub fn cache_body(
-        &mut self,
-        message: LocalId,
-        structure: &[PartDescriptor],
-        parts: &[(String, Vec<u8>)],
-    ) -> Result<(), String> {
+    pub fn cache_body(&mut self, message: LocalId, body: &Body) -> Result<(), String> {
         let now = self.clock.wall_millis();
         let owner = self
             .owner_of_stored(message)
             .ok_or("no account holds this message")?;
         let account = self.accounts.get(&owner).ok_or("the account vanished")?;
-        put(&account.store.store, message, structure, parts, now)?;
+        put(&account.store.store, message, body, now)?;
         if self.body_cache_live().1 > self.body_cache_budget().0 {
             self.tend_bodies(Some(message));
         }
@@ -540,14 +536,58 @@ fn encode_structure(parts: &[PartDescriptor]) -> Vec<u8> {
     out
 }
 
-fn encode_parts(parts: &[(String, Vec<u8>)]) -> Vec<u8> {
-    let mut out = vec![FORMAT];
+fn encode_parts(parts: &[(String, Vec<u8>)], invitation: Option<&Invitation>) -> Vec<u8> {
+    let mut out = vec![PARTS_FORMAT];
     out.extend_from_slice(&(parts.len() as u64).to_le_bytes());
     for (id, bytes) in parts {
         field(&mut out, id.as_bytes());
         field(&mut out, bytes);
     }
+    encode_invitation(&mut out, invitation);
     out
+}
+
+fn optional(out: &mut Vec<u8>, text: Option<&str>) {
+    out.push(u8::from(text.is_some()));
+    if let Some(text) = text {
+        field(out, text.as_bytes());
+    }
+}
+
+fn encode_invitation(out: &mut Vec<u8>, invitation: Option<&Invitation>) {
+    let Some(i) = invitation else {
+        out.push(0);
+        return;
+    };
+    out.push(match i.kind {
+        Kind::Request => 1,
+        Kind::Update => 2,
+        Kind::Cancellation => 3,
+    });
+    for text in [
+        &i.title,
+        &i.location,
+        &i.organizer.name,
+        &i.organizer.address,
+    ] {
+        optional(out, text.as_deref());
+    }
+    for moment in [&i.start, &i.end] {
+        let (form, zone) = match moment {
+            None => (0, None),
+            Some(Moment::Instant(_)) => (1, None),
+            Some(Moment::Day(_)) => (2, None),
+            Some(Moment::Local { zone, .. }) => (3, zone.as_deref()),
+        };
+        out.push(form);
+        if let Some(moment) = moment {
+            out.extend_from_slice(&moment.millis().to_le_bytes());
+        }
+        if form == 3 {
+            optional(out, zone);
+        }
+    }
+    out.push(u8::from(i.repeats));
 }
 
 struct Reader<'a>(&'a [u8]);
@@ -579,6 +619,62 @@ impl<'a> Reader<'a> {
 
     fn text(&mut self) -> Option<String> {
         String::from_utf8(self.field()?.to_vec()).ok()
+    }
+
+    fn flag(&mut self) -> Option<bool> {
+        match self.byte()? {
+            0 => Some(false),
+            1 => Some(true),
+            _ => None,
+        }
+    }
+
+    /// Text that may be absent: `Some(None)` where it is, `None` where the row is damaged.
+    fn optional(&mut self) -> Option<Option<String>> {
+        if self.flag()? {
+            self.text().map(Some)
+        } else {
+            Some(None)
+        }
+    }
+
+    fn moment(&mut self) -> Option<Option<Moment>> {
+        let form = self.byte()?;
+        if form == 0 {
+            return Some(None);
+        }
+        let millis = self.number()?.cast_signed();
+        Some(Some(match form {
+            1 => Moment::Instant(millis),
+            2 => Moment::Day(millis),
+            3 => Moment::Local {
+                millis,
+                zone: self.optional()?,
+            },
+            _ => return None,
+        }))
+    }
+
+    fn invitation(&mut self) -> Option<Option<Invitation>> {
+        let kind = match self.byte()? {
+            0 => return Some(None),
+            1 => Kind::Request,
+            2 => Kind::Update,
+            3 => Kind::Cancellation,
+            _ => return None,
+        };
+        Some(Some(Invitation {
+            kind,
+            title: self.optional()?,
+            location: self.optional()?,
+            organizer: Organizer {
+                name: self.optional()?,
+                address: self.optional()?,
+            },
+            start: self.moment()?,
+            end: self.moment()?,
+            repeats: self.flag()?,
+        }))
     }
 
     /// A count, bounded by what is left — each item takes at least one byte.
@@ -616,9 +712,11 @@ fn decode(structure: &[u8], parts: &[u8]) -> Option<Body> {
     }
 
     let mut r = Reader(parts);
-    if r.byte()? != FORMAT {
-        return None;
-    }
+    let says_invitation = match r.byte()? {
+        PARTS_FORMAT => true,
+        1 if sift_mime::calendar::calendar_part(&descriptors).is_none() => false,
+        _ => return None,
+    };
     let n = r.count()?;
     let mut fetched = Vec::with_capacity(n);
     for _ in 0..n {
@@ -626,12 +724,18 @@ fn decode(structure: &[u8], parts: &[u8]) -> Option<Body> {
         let bytes = r.field()?.to_vec();
         fetched.push((id, bytes));
     }
+    let invitation = if says_invitation {
+        r.invitation()?
+    } else {
+        None
+    };
     if !r.0.is_empty() {
         return None;
     }
     Some(Body {
         structure: descriptors,
         parts: fetched,
+        invitation,
     })
 }
 

@@ -1,0 +1,14 @@
+{
+ "@odata.context": "https://graph.microsoft.com/v1.0/$metadata#users('scrubbed')/messages/$entity",
+ "@odata.type": "#microsoft.graph.eventMessageRequest",
+ "id": "AAMk-m1",
+ "subject": "Planning",
+ "from": {"emailAddress": {"name": "Jane Doe", "address": "jane@example.invalid"}},
+ "meetingMessageType": "meetingRequest",
+ "meetingRequestType": "newMeetingRequest",
+ "isAllDay": false,
+ "startDateTime": {"dateTime": "2026-03-10T13:00:00.0000000", "timeZone": "UTC"},
+ "endDateTime": {"dateTime": "2026-03-10T14:00:00.0000000", "timeZone": "UTC"},
+ "location": {"displayName": "Room 4", "locationType": "default", "uniqueIdType": "unknown"},
+ "recurrence": null
+}
