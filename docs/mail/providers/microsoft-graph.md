@@ -99,6 +99,33 @@ fetched stores no verdict, and its sender's origin stays null until it is. Every
 change, a search hit — leaves the stored verdict where it is, as
 [sender origin](../../rendering/sender-origin.md) requires.
 
+## Invitations
+
+**This provider exposes no calendar part.** The attachment listing leaves out the part an invitation
+arrived with, and the service reads the meeting out of it into fields of its own, kept on the message. So
+[FR-45](../../rendering/pipeline.md)'s summary is read from those fields: whether the message is a request,
+an update or a cancellation, the start and end, whether they are whole days, the location, and whether the
+meeting repeats. The title is the message's subject and the organizer its sender.
+
+**No permission is added.** The fields belong to the message and are read under the mail scope the adapter
+already holds. The event *behind* the message belongs to the person's calendar, needs a calendar scope, and
+is never asked for.
+
+**The service's own answer decides the kind.** It states an update as such, so the organizer's revision
+count is not consulted here. An attendee's acceptance or refusal is a meeting message too, and is not an
+invitation. Times are asked for in UTC. A whole day is stated as a midnight, and is read as the nearest one,
+so that a midnight moved into UTC still names its day.
+
+**What it costs.** Neither the body nor the attachment listing says whether a message is a meeting message,
+so the fields are asked for with **every** body fetched, as one more request beside it. A refusal that will
+not change is kept as *not an invitation*, and never withholds the body.
+
+**Not observed on a live account.** The fields and their types are the published schema's, checked by the
+same drift check as every other field. That the service answers a selection naming the derived type's fields
+on an ordinary message, and what it puts in them for an invitation from outside the organisation, are read
+from its documentation. If the selection is refused, no summary is shown on this provider and nothing else
+changes; [QA](../../../packaging/QA_CHECKLIST.md) is where that would be seen.
+
 ## Authorization
 
 A public client with PKCE and no secret, per [D-88](../../security/credentials.md), returning through

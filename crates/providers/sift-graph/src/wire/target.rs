@@ -164,6 +164,17 @@ pub fn authentication_target(id: &RemoteMessageId) -> String {
     )
 }
 
+/// One message's meeting fields — FR-45, asked for **one message at a time**, where its body
+/// is fetched.
+#[must_use]
+pub fn invitation_target(id: &RemoteMessageId) -> String {
+    format!(
+        "/me/messages/{}?{}",
+        encode(&id.0),
+        select(INVITATION_SELECT)
+    )
+}
+
 /// One message's categories, which a tag change has to read before it writes: the provider
 /// replaces the list whole rather than adding to it.
 #[must_use]

@@ -24,6 +24,7 @@ use crate::adapter::{
     WireMutation,
 };
 use crate::capability::Capabilities;
+use sift_mime::calendar::Invitation;
 
 /// A failure from an adapter whose concrete error type is no longer visible.
 ///
@@ -80,6 +81,11 @@ pub trait ErasedAdapter: Send {
     fn fetch_source(&self, id: &RemoteMessageId) -> Result<Option<Vec<u8>>, ProviderError>;
     /// FR-28's per-message verdict, where the envelope fetch does not carry it.
     fn authentication(&self, id: &RemoteMessageId) -> Result<AuthenticationReport, ProviderError>;
+    /// FR-45's event, where the provider keeps it on the message rather than in a part. By
+    /// default it keeps none, as [`Adapter::invitation`] answers.
+    fn invitation(&self, _id: &RemoteMessageId) -> Result<Option<Invitation>, ProviderError> {
+        Ok(None)
+    }
     fn apply(&self, batch: &[WireMutation]) -> Result<Vec<MutationOutcome>, ProviderError>;
     /// One blocking hold of the change stream, as [`Adapter::watch`] says — on an adapter lent
     /// to nothing else.
@@ -151,6 +157,11 @@ where
     fn authentication(&self, id: &RemoteMessageId) -> Result<AuthenticationReport, ProviderError> {
         round_trip();
         Adapter::authentication(self, id).map_err(|e| self.erase(&e))
+    }
+
+    fn invitation(&self, id: &RemoteMessageId) -> Result<Option<Invitation>, ProviderError> {
+        round_trip();
+        Adapter::invitation(self, id).map_err(|e| self.erase(&e))
     }
 
     fn apply(&self, batch: &[WireMutation]) -> Result<Vec<MutationOutcome>, ProviderError> {
@@ -262,6 +273,10 @@ impl Adapter for dyn ErasedAdapter + '_ {
         ErasedAdapter::authentication(self, id)
     }
 
+    fn invitation(&self, id: &RemoteMessageId) -> Result<Option<Invitation>, Self::Error> {
+        ErasedAdapter::invitation(self, id)
+    }
+
     fn apply(&self, batch: &[WireMutation]) -> Result<Vec<MutationOutcome>, Self::Error> {
         ErasedAdapter::apply(self, batch)
     }
@@ -351,6 +366,10 @@ impl<A: Adapter + ?Sized> Adapter for Box<A> {
 
     fn authentication(&self, id: &RemoteMessageId) -> Result<AuthenticationReport, Self::Error> {
         (**self).authentication(id)
+    }
+
+    fn invitation(&self, id: &RemoteMessageId) -> Result<Option<Invitation>, Self::Error> {
+        (**self).invitation(id)
     }
 
     fn apply(&self, batch: &[WireMutation]) -> Result<Vec<MutationOutcome>, Self::Error> {
@@ -476,6 +495,9 @@ mod tests {
         fn fetch_source(&self, _: &RemoteMessageId) -> Result<Option<Vec<u8>>, Wire> {
             Err(Wire("the provider said no"))
         }
+        fn invitation(&self, _: &RemoteMessageId) -> Result<Option<Invitation>, Wire> {
+            Err(Wire("the provider said no"))
+        }
         fn apply(&self, _: &[WireMutation]) -> Result<Vec<MutationOutcome>, Wire> {
             Err(Wire("the provider said no"))
         }
@@ -505,6 +527,8 @@ mod tests {
             Reason::Method(crate::adapter::MethodError::InvalidArguments)
         );
         let boxed: Box<dyn ErasedAdapter> = Box::new(Failing::new(Failure::Permanent));
+        // Forwarded, and not answered by the default that keeps no event.
+        assert!(Adapter::invitation(&boxed, &RemoteMessageId::default()).is_err());
         let again = Adapter::delta(&boxed, &RemoteFolderId::default(), None).unwrap_err();
         assert_eq!(
             Adapter::reason(&boxed, &again),
@@ -539,6 +563,7 @@ mod tests {
             ErasedAdapter::enumerate_folders(&a).unwrap_err().failure,
             ErasedAdapter::delta(&a, &folder, None).unwrap_err().failure,
             ErasedAdapter::fetch_envelopes(&a, &[]).unwrap_err().failure,
+            ErasedAdapter::invitation(&a, &message).unwrap_err().failure,
             ErasedAdapter::structure(&a, &message).unwrap_err().failure,
             ErasedAdapter::fetch_part(&a, &message, "1")
                 .unwrap_err()
@@ -553,11 +578,11 @@ mod tests {
 
         assert_eq!(
             calls.len(),
-            9,
-            "the seven responsibilities, with structure, part and source counted apart"
+            10,
+            "the seven responsibilities, with structure, part, source and event counted apart"
         );
         assert!(calls.iter().all(|f| *f == Failure::Permanent));
-        assert_eq!(a.classified.get(), 9);
+        assert_eq!(a.classified.get(), 10);
     }
 
     #[test]

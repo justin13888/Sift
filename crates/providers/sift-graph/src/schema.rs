@@ -149,6 +149,7 @@ mod tests {
                 Some("message"),
             ),
             ("GET", wire::body_target(&message()), Some("message")),
+            ("GET", wire::invitation_target(&message()), Some("message")),
             ("PATCH", wire::message_target(&message()), None),
             ("POST", wire::move_target(&message()), None),
             ("POST", wire::permanent_delete_target(&message()), None),
@@ -186,14 +187,19 @@ mod tests {
                 assert!(fields.is_empty(), "{target} selects with no entity named");
                 continue;
             };
-            let listed = selections
-                .iter()
-                .find(|s| s.entity == entity)
-                .unwrap_or_else(|| panic!("no SELECT line for {entity}"));
             assert!(!fields.is_empty(), "{target} names no fields");
             for field in fields {
+                // A field of a derived type names the type it belongs to.
+                let (entity, field) = match field.strip_prefix("microsoft.graph.") {
+                    Some(cast) => cast.split_once('/').expect("a type and its field"),
+                    None => (entity, field.as_str()),
+                };
+                let listed = selections
+                    .iter()
+                    .find(|s| s.entity == entity)
+                    .unwrap_or_else(|| panic!("no SELECT line for {entity}"));
                 assert!(
-                    listed.fields.contains(&field),
+                    listed.fields.iter().any(|f| f == field),
                     "{target} selects `{field}`, which the SELECT line for {entity} does not list"
                 );
             }
@@ -208,7 +214,7 @@ mod tests {
             "the header's count and the list disagree"
         );
         assert!(ENDPOINTS.contains("endpoints used here: 12"));
-        assert_eq!(selections().len(), 4);
+        assert_eq!(selections().len(), 6);
     }
 
     #[test]

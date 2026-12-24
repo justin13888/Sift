@@ -8,7 +8,7 @@ use sift_foundation::limits::{
 use sift_provider::adapter::{
     Adapter, AuthenticationReport, Cursor, Delta, Envelope, Failure, MutationOutcome, Operation,
     PartDescriptor, Reason, RemoteFolder, RemoteFolderId, RemoteMessageId, SearchTerm, SpecialUse,
-    WireMutation,
+    WireMutation, calendar,
 };
 use sift_provider::capability::Capabilities;
 use sift_provider::transport::{Request, Response, Transport, TransportError};
@@ -448,6 +448,22 @@ impl<T: Transport> Adapter for Graph<T> {
     /// adapter returns says it did not ask.
     fn authentication(&self, id: &RemoteMessageId) -> Result<AuthenticationReport, Self::Error> {
         Graph::authentication(self, id).map(AuthenticationReport::Reported)
+    }
+
+    /// FR-45: the message's own meeting fields, at the cost of one request.
+    ///
+    /// Asked for every message whose body is fetched, because nothing this adapter has already
+    /// read says which of them is an invitation: the body and the attachment listing are the
+    /// same shape for both.
+    fn invitation(
+        &self,
+        id: &RemoteMessageId,
+    ) -> Result<Option<calendar::Invitation>, Self::Error> {
+        let body = self.get(
+            &wire::rooted(&wire::invitation_target(id)),
+            Some(wire::INVITATION_PREFERENCE),
+        )?;
+        Ok(wire::parse_invitation(&body)?)
     }
 
     /// Resolved **per element, never for the batch**. A batch that half-succeeds is the
