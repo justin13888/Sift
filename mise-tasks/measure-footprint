@@ -4,6 +4,7 @@
 #USAGE flag "--idle <seconds>" help="How long the window and L3 states are left; idle is defined as at least 300 (default 300)"
 #USAGE flag "--samples <n>" help="Samples per state, one second apart; the median is reported (default 5)"
 #USAGE flag "--out <file>" help="Where the TSV goes (default target/measure/footprint-ARCH.tsv)"
+#USAGE flag "--cycles <n>" help="Instead of the footprint: close and reopen the main window N times, and fail if a closed one is not freed (#360)"
 #USAGE flag "--no-build" help="Measure the Release bundle already built rather than building it"
 #
 # **What this measures, and over which states.** Q-12 needs three figures re-derived together
@@ -27,6 +28,11 @@
 # no user input for at least five minutes, so those two states are left for `--idle` rather than
 # `--settle`. Nothing here sends input in that time; a person using the window would.
 #
+# **`--cycles N` measures one other thing, and no footprint** (#360): whether a closed main window
+# is freed. It closes and reopens the window N times through the close and the open the
+# application itself uses, asks after each close how many windows it made are still in the
+# toolkit's list, and prints the counts. docs/runtime/memory-pressure.md requires none, so any fails.
+#
 # **The metric is D-16's.** `phys_footprint`, read by the platform's own `footprint` tool, for
 # Sift's process **and every engine process it owns** — the body view is out of process, so a
 # figure for Sift alone would omit exactly the allocation L2 exists to reclaim. Ownership is
@@ -42,8 +48,10 @@
 #                   and no access prompt waits for a person who is not there
 #   SIFT_FIXTURES   D-65's recorded corpus
 #   SIFT_MEASURE    SIGUSR2 clears the selection, or selects the first message where there is
-#                   none; SIGUSR1 is a critical pressure signal; SIGTERM quits through AppKit,
-#                   which is what removes the scratch session
+#                   none; SIGUSR1 is a critical pressure signal; SIGWINCH closes the main
+#                   window, or opens one where there is none; SIGINFO writes the count of open
+#                   and closed windows to standard error; SIGTERM quits through AppKit, which is
+#                   what removes the scratch session
 #
 # **The signature and the identity are not the shipping ones**, and that is stated rather than
 # hidden. What runs is a copy of the Release bundle under an identifier of its own, signed ad
@@ -81,6 +89,7 @@ cd "${MISE_PROJECT_ROOT:-$(git rev-parse --show-toplevel)}"
 settle=30
 idle=300
 samples=5
+cycles=0
 out=""
 build=true
 while [[ $# -gt 0 ]]; do
@@ -88,12 +97,18 @@ while [[ $# -gt 0 ]]; do
         --settle) settle="$2"; shift ;;
         --idle) idle="$2"; shift ;;
         --samples) samples="$2"; shift ;;
+        --cycles) cycles="$2"; shift ;;
         --out) out="$2"; shift ;;
         --no-build) build=false ;;
         *) echo "measure-footprint: unknown argument '$1'" >&2; exit 1 ;;
     esac
     shift
 done
+
+[[ "$cycles" =~ ^[0-9]+$ ]] || {
+    echo "measure-footprint: --cycles must be a number, got '$cycles'." >&2
+    exit 1
+}
 
 arch="$(uname -m)"
 translated="$(sysctl -n sysctl.proc_translated 2>/dev/null || echo 0)"
@@ -197,6 +212,41 @@ alive() {
         exit 1
     }
 }
+
+# The window counts Sift last wrote, `open closed`. Each request appends one line to its log.
+window_counts() {
+    kill -INFO "$pid"; sleep 1; alive
+    sed -n 's/^windows: open=\([0-9]*\) closed=\([0-9]*\)$/\1 \2/p' "$scratch/sift.log" | tail -1
+}
+
+if ((cycles > 0)); then
+    # Three seconds is past the second the shell waits before it ends the event loop's turn.
+    sleep "$settle"; alive
+    worst=0
+    for i in $(seq 1 "$cycles"); do
+        read -r open closed <<<"$(window_counts)"
+        [[ "${open:-}" == 1 ]] || {
+            echo "measure-footprint: cycle $i has ${open:-no count of} open windows, not one." >&2
+            exit 1
+        }
+        kill -WINCH "$pid"; sleep 3
+        read -r open closed <<<"$(window_counts)"
+        [[ "${open:-}" == 0 ]] || {
+            echo "measure-footprint: cycle $i did not close the window." >&2
+            exit 1
+        }
+        echo "cycle $i: $closed closed window(s) still listed"
+        if ((closed > worst)); then worst=$closed; fi
+        kill -WINCH "$pid"; sleep 3
+    done
+    echo "measure-footprint: at most $worst closed window(s) after any of $cycles closes," \
+        "macOS $(sw_vers -productVersion) $arch"
+    if ((worst > 0)); then
+        echo "measure-footprint: a closed window was not freed." >&2
+        exit 1
+    fi
+    exit 0
+fi
 
 {
     printf 'arch\tstate\tcomponent\tbytes\n'
