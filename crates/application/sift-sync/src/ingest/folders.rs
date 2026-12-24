@@ -148,6 +148,23 @@ pub fn watched_folders(store: &Connection) -> Result<Vec<(i64, RemoteFolderId)>,
     Ok(rows.collect::<Result<_, _>>()?)
 }
 
+/// The account's inbox — the folder FR-5 resolves to that use — or `None` where no folder
+/// discovered so far is one.
+///
+/// # Errors
+/// See [`IngestError`].
+pub fn inbox(store: &Connection) -> Result<Option<i64>, IngestError> {
+    Ok(store
+        .query_row(
+            "SELECT id FROM folder
+             WHERE special_use = ?1 AND retired = 0 AND remote_id IS NOT NULL
+             ORDER BY id LIMIT 1",
+            params![special_use_name(SpecialUse::Inbox)],
+            |r| r.get(0),
+        )
+        .optional()?)
+}
+
 /// Put a folder into, or out of, FR-43's watched set.
 ///
 /// # Errors

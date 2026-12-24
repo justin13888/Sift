@@ -594,3 +594,51 @@ fn while_the_index_is_rebuilt_nothing_is_evicted_or_latched_for_its_second_copy(
     let evicted = budget::evict_oldest(&mut account.store, before / 2, &BTreeSet::new()).unwrap();
     assert!(evicted.messages > 0, "{evicted:?}");
 }
+
+/// #169: a tier that defers what nobody asked for does not resume history either; the latch
+/// stands, so the walk is owed rather than forgotten.
+#[test]
+fn a_hold_that_defers_history_does_not_resume_it() {
+    struct Deferring<'a>(Bounded<'a>);
+    impl run::Hold for Deferring<'_> {
+        fn with<R>(
+            &mut self,
+            step: impl FnOnce(&mut Account, &LocalIdGenerator) -> R,
+        ) -> Option<R> {
+            self.0.with(step)
+        }
+        fn envelope_budget(&self) -> Option<u64> {
+            self.0.envelope_budget()
+        }
+        fn resumes_history(&self) -> bool {
+            false
+        }
+    }
+
+    let s = Scratch::new("budget-resume-deferred");
+    let mut account = s.open();
+    let (first, envelopes) = mail("new", 60, 100_000);
+    let (passed, _) = mail("old", 20, 10_000);
+    let adapter = Scripted::new(vec![inbox()]).answering(
+        vec![
+            page(first, "c1", true),
+            page(passed, "c2", false),
+            // The budget is raised, and the delta is all that is asked for.
+            page(Vec::new(), "d1", false),
+        ],
+        envelopes,
+    );
+    run::discover_folders(&adapter, &account).unwrap();
+    let ids = ids();
+    let small = half_a_page(&ids);
+    for budget in [small, u64::MAX] {
+        let mut hold = Deferring(Bounded {
+            account: &mut account,
+            ids: &ids,
+            budget,
+        });
+        run::sync_account_held(&adapter, &mut hold, 10).unwrap();
+        assert_eq!(latched(&account), 1);
+    }
+    assert_eq!(adapter.walked.borrow().len(), 3);
+}

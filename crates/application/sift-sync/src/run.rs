@@ -41,6 +41,12 @@ pub trait Hold {
     fn envelope_budget(&self) -> Option<u64> {
         None
     }
+
+    /// Whether a walk may resume the history NFR-52's budget passed over (#357). `false` where
+    /// the network tier defers everything a person did not ask for.
+    fn resumes_history(&self) -> bool {
+        true
+    }
 }
 
 /// An account the caller holds outright, for the whole walk.
@@ -601,10 +607,79 @@ where
     A::Error: core::fmt::Display,
 {
     let watched = held(hold, |account, _| ingest::watched_folders(&account.store))?;
-    let mut window = MoveWindow::for_account(adapter.capabilities().identifier_survives_a_move());
+    let window = MoveWindow::for_account(adapter.capabilities().identifier_survives_a_move());
+    walk_folders(adapter, hold, &watched, max_pages_per_folder, window)
+}
+
+/// What [`sync_inbox_held`] did.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct InboxWalk {
+    pub page: PageReport,
+    /// Folders discovered, where the walk had to enumerate them.
+    pub discovered: usize,
+    /// Whether every watched folder was walked, because the inbox is the only one. What was
+    /// applied to a message elsewhere is confirmed only by a walk that was.
+    pub whole: bool,
+}
+
+/// The Minimal tier's poll (#169): the inbox alone, where FR-43 watches it.
+///
+/// Folders are enumerated only where the answer is needed — no inbox has been discovered yet,
+/// or the adapter has not yet read what its server says of the account — because a folder list
+/// nobody asked for is most of what a quiet poll would otherwise carry. An account whose
+/// server names no inbox has every watched folder walked, rather than nothing at all.
+///
+/// # Errors
+/// See [`RunError`].
+pub fn sync_inbox_held<A: Adapter + ?Sized, H: Hold + ?Sized>(
+    adapter: &A,
+    hold: &mut H,
+    max_pages: usize,
+) -> Result<InboxWalk, RunError>
+where
+    A::Error: core::fmt::Display,
+{
+    let read = |account: &mut Account, _: &LocalIdGenerator| {
+        Ok((
+            ingest::inbox(&account.store)?,
+            ingest::watched_folders(&account.store)?,
+        ))
+    };
+    let mut discovered = 0;
+    let (mut inbox, mut watched) = held(hold, read)?;
+    if inbox.is_none() || !adapter.capabilities_refined() {
+        discovered = discover_folders_held(adapter, hold)?.discovered.len();
+        (inbox, watched) = held(hold, read)?;
+    }
+    let all = watched.len();
+    if let Some(inbox) = inbox {
+        watched.retain(|(folder, _)| *folder == inbox);
+    }
+    let whole = watched.len() == all;
+    let window = MoveWindow::for_account(adapter.capabilities().identifier_survives_a_move())
+        .in_part(!whole);
+    let page = walk_folders(adapter, hold, &watched, max_pages, window)?;
+    Ok(InboxWalk {
+        page,
+        discovered,
+        whole,
+    })
+}
+
+/// Walk `folders` in one move window, and settle it.
+fn walk_folders<A: Adapter + ?Sized, H: Hold + ?Sized>(
+    adapter: &A,
+    hold: &mut H,
+    folders: &[(i64, RemoteFolderId)],
+    max_pages_per_folder: usize,
+    mut window: MoveWindow,
+) -> Result<PageReport, RunError>
+where
+    A::Error: core::fmt::Display,
+{
     let mut walk = || {
         let mut total = PageReport::default();
-        for (folder, remote) in &watched {
+        for (folder, remote) in folders {
             let report = walk_folder(
                 adapter,
                 hold,
@@ -614,8 +689,10 @@ where
                 &mut window,
             )?;
             total.absorb(&report);
-            let resumed = resume_history(adapter, hold, *folder, remote, max_pages_per_folder)?;
-            total.absorb(&resumed);
+            if hold.resumes_history() {
+                let resumed = resume_history(adapter, hold, *folder, remote, max_pages_per_folder)?;
+                total.absorb(&resumed);
+            }
         }
         Ok(total)
     };

@@ -409,3 +409,68 @@ fn an_account_whose_identifiers_survive_a_move_never_holds() {
     assert!(!ingest::MoveWindow::for_account(true).holds());
     assert!(!ingest::MoveWindow::default().holds());
 }
+
+#[test]
+fn a_move_out_of_an_inbox_walked_alone_keeps_its_identity_until_every_folder_is() {
+    // #169: the Minimal tier's poll reads the inbox's half of a move and not the archive's.
+    // Settling on that half would delete the message, and the archive would later bring it
+    // back as another one — announced as new mail, and lost to any intent that named it.
+    let s = Scratch::new("move-inbox-alone");
+    let quiet = || page(vec![], "quiet", false);
+    let (mut account, mut adapter, _, archive) = account_with(
+        &s,
+        false,
+        vec![[
+            page(vec![present("m1", Provenance::Discovered)], "c1", false),
+            quiet(),
+        ]],
+        vec![unread("m1"), unread("m1-moved")],
+    );
+    let ids = ids();
+    run::sync_account(&adapter, &mut account, &ids, 1).unwrap();
+    let before = local_of(&account, "m1");
+
+    adapter = adapter.answering(
+        vec![
+            page(
+                vec![Change::Removed {
+                    id: RemoteMessageId("m1".into()),
+                }],
+                "c2",
+                false,
+            ),
+            quiet(),
+            page(
+                vec![present("m1-moved", Provenance::Delivered)],
+                "c2",
+                false,
+            ),
+        ],
+        vec![unread("m1"), unread("m1-moved")],
+    );
+    let mut hold = run::Direct {
+        account: &mut account,
+        ids: &ids,
+    };
+    let narrow = run::sync_inbox_held(&adapter, &mut hold, 1).unwrap();
+    assert!(!narrow.whole, "the archive is watched and was not walked");
+    assert_eq!(
+        count(
+            &account,
+            "SELECT count(*) FROM message WHERE remote_id IS NULL"
+        ),
+        1,
+        "the departure was settled on half a move"
+    );
+
+    let report = run::sync_account(&adapter, &mut account, &ids, 1).unwrap();
+    assert_eq!(local_of(&account, "m1-moved"), before);
+    assert_eq!((report.rejoined, report.delivered), (1, 0));
+    assert_eq!(
+        count(
+            &account,
+            &format!("SELECT count(*) FROM message_location WHERE folder_id = {archive}")
+        ),
+        1
+    );
+}

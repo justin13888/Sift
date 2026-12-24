@@ -24,6 +24,7 @@ mod budget;
 mod driver;
 mod folders;
 mod hold;
+mod inbox;
 mod moves;
 mod pages;
 mod provenance;
@@ -90,6 +91,12 @@ struct Scripted {
     /// How many identifiers each envelope fetch named, one entry per round trip.
     fetch_sizes: RefCell<Vec<usize>>,
     cursors_seen: RefCell<Vec<Option<Cursor>>>,
+    /// The folders whose delta was asked for, in order.
+    walked: RefCell<Vec<String>>,
+    /// How many times the folders were enumerated.
+    enumerated: Cell<usize>,
+    /// Whether the adapter has read what its server says of the account.
+    refined: bool,
     /// Set while a [`Watched`] hold is inside a step. D-122: no round trip may start then.
     inside: Rc<Cell<bool>>,
 }
@@ -104,6 +111,9 @@ impl Scripted {
             asked_for: RefCell::new(Vec::new()),
             fetch_sizes: RefCell::new(Vec::new()),
             cursors_seen: RefCell::new(Vec::new()),
+            walked: RefCell::new(Vec::new()),
+            enumerated: Cell::new(0),
+            refined: true,
             inside: Rc::new(Cell::new(false)),
         }
     }
@@ -163,17 +173,23 @@ impl Adapter for Scripted {
         &self.capabilities
     }
 
+    fn capabilities_refined(&self) -> bool {
+        self.refined
+    }
+
     fn enumerate_folders(&self) -> Result<Vec<RemoteFolder>, Self::Error> {
         self.outside("enumerate_folders");
+        self.enumerated.set(self.enumerated.get() + 1);
         Ok(self.folders.clone())
     }
 
     fn delta(
         &self,
-        _folder: &RemoteFolderId,
+        folder: &RemoteFolderId,
         cursor: Option<&Cursor>,
     ) -> Result<Delta, Self::Error> {
         self.outside("delta");
+        self.walked.borrow_mut().push(folder.0.clone());
         self.cursors_seen.borrow_mut().push(cursor.cloned());
         let mut pages = self.pages.borrow_mut();
         if pages.is_empty() {

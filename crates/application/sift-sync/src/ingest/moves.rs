@@ -19,6 +19,8 @@ use super::*;
 #[derive(Debug, Default)]
 pub struct MoveWindow {
     pub(super) holding: bool,
+    /// Set for a round that walks only some of the watched folders ([`MoveWindow::in_part`]).
+    in_part: bool,
     pub(super) arrived: Vec<Arrived>,
 }
 
@@ -40,8 +42,21 @@ impl MoveWindow {
     pub fn for_account(identifier_survives_a_move: bool) -> Self {
         Self {
             holding: !identifier_survives_a_move,
+            in_part: false,
             arrived: Vec::new(),
         }
+    }
+
+    /// The same window for a round that leaves some watched folders unwalked.
+    ///
+    /// A departure nothing rejoined may have arrived in a folder this round did not read, so
+    /// it stays held in the store and the next round that walks them all settles it. Deleting
+    /// it would cost a message moved from the inbox its identity, for nothing but the order
+    /// the folders were read in.
+    #[must_use]
+    pub const fn in_part(mut self, in_part: bool) -> Self {
+        self.in_part = in_part;
+        self
     }
 
     /// Whether this window holds departures for [`settle_moves`].
@@ -52,7 +67,7 @@ impl MoveWindow {
 }
 
 /// Close a [`MoveWindow`]: rejoin what arrived to what departed under D-44, delete every
-/// departure nothing rejoined, and correct `report` — the round's summed report — for it.
+/// departure nothing rejoined — unless the round was [`MoveWindow::in_part`] — and correct `report` — the round's summed report — for it.
 ///
 /// One transaction. A rejoined arrival's row is folded into the departed one, which keeps its
 /// local identity, its **provenance** (a message moved into a folder was not delivered there,
@@ -139,7 +154,7 @@ pub fn settle_moves(
         }
     }
     for (held, kept) in departed.iter().zip(kept) {
-        if !kept {
+        if !kept && !window.in_part {
             tx.execute("DELETE FROM message WHERE id = ?1", params![held.id])?;
         }
     }
