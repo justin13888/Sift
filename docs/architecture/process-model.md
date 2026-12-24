@@ -40,19 +40,19 @@ a decoder panic is caught per image request under D-47. The process count stays 
 weaker than a sandbox, and if the formats mail carries turn out to be mostly ones without a safe decoder,
 that answer reopens here.
 
-**Contestable because:** the toolkit-residue figure is measured on one of the four platform and
-architecture pairs P0 owes, and only provisionally. The Linux figure is still the weakest number in this
-documentation set — GTK4's renderer loads a graphics driver stack with no clean in-process release path.
-If P0 measurement shows Linux residue far above the macOS figure, the two-process design returns as the
+**Contestable because:** toolkit residue is not measured anywhere yet: one of the four platform and
+architecture pairs P0 owes has an upper bound on it, and only a provisional one. The Linux
+figure is still the weakest number in this documentation set — GTK4's renderer loads a graphics driver
+stack with no clean in-process release path. If P0 measurement shows Linux residue far above the macOS figure, the two-process design returns as the
 answer for that platform, and a per-platform process model would be worse than either uniform answer. See
 [roadmap](../product/roadmap.md).
 
 The first figure is macOS on Apple silicon, from the provisional interim rig in the
-[reference environment](../product/reference-environment.md), and so it passes no gate. At L3 the whole
-process held about 45 MB, and the one engine process that outlived every window about 12 MB. See
+[reference environment](../product/reference-environment.md), and so it passes no gate. At L3, once
+idle, Sift held about 41 MB and no engine process remained. See
 [memory pressure](../runtime/memory-pressure.md#provisional-figures). That is an upper bound on what a
 second process could have returned, because it contains the core's own floor as well. **It is inconclusive
-about this decision.** The residue inside a bound of about 57 MB may be 30 MB, or less, or more, and
+about this decision.** The residue inside a bound of about 41 MB may be 30 MB, or less, or more, and
 nothing measured separates it from the core's floor. The trigger quoted above was written for the earlier
 two-process decision, where a delta as small as 30 MB was the reason to come back to one process. So a
 small residue supports this decision, a large one counts against it, and this figure shows neither.

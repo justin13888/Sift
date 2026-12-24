@@ -123,11 +123,13 @@ back, so a window open with
 nothing selected holds no engine content process, and NFR-9's state exists in the shell rather than only
 in this document. At L3 the windows go, the last body view goes with them, and the content process exits.
 A window object that the toolkit keeps after its close is emptied of its content as it closes, so the
-toolkit's hold on it keeps nothing of Sift's. Two things outlive L3 and are **recorded as toolkit residue
-rather than chased**: the engine's GPU process, which the engine starts for the first web view and which
-outlived L3 in every measured launch, and that empty window object. Both are counted in the floor; neither
-is something a tier can release. What either costs is a hypothesis left to Q-12 to derive with the rest of
-the floor, not a figure this section states. The empty window is recorded as **one** window: what keeps it
+toolkit's hold on it keeps nothing of Sift's. Two things outlive the shed itself and
+are **recorded rather than chased**: the engine's GPU process, which the engine starts for the first web
+view, and that empty window object. Neither is something a tier can release. The GPU process is not part
+of the idle floor: it was still there 30 seconds after L3, and the engine had ended it by the time the
+state had been idle for five minutes, in every measured launch. So a shed answers pressure without that
+memory at first. What either costs is a hypothesis left to Q-12 to derive with the rest of the floor, not
+a figure this section states. The empty window is recorded as **one** window: what keeps it
 after its close is not yet identified, and whether repeated close and reopen leaves one per cycle is
 unmeasured (#360). Two toolkit holders a static reading could rule out without a feature to lose are off:
 windows do not join automatic tab groups, which D-97's window kinds do not include, and the main window
@@ -270,18 +272,33 @@ states the targets name.
 credential store, and the recorded fixture corpus loaded. It is a copy under an identity of its own,
 carrying every release entitlement except the credential store's access group, which the scratch session
 never asks for, so a run shares nothing with an installed Sift. It is driven from outside the process
-through three states and left to settle for 30 seconds in each. The figure is the median of five
-`phys_footprint` samples under D-16. It covers Sift **and every engine process it owns**, found through
-the application's own launchd domain. The protocol is automated, and the per-integration tier is where
-it runs natively on both architectures.
+through the three states. The reading peak is sampled 30 seconds after the message is shown. The other two
+are sampled after five minutes with no input to Sift, because the
+[reference environment](../product/reference-environment.md#the-protocol) defines idle that way and NFR-8
+and NFR-9 are stated over it. L3 is entered from the reading state shown a second time, and a run in
+which that state holds no content process fails. The figure is the median of five `phys_footprint`
+samples under D-16, where each sample adds up Sift **and every engine process it owns**, found through
+the application's own launchd domain. The protocol is automated, and the per-integration tier is where it
+runs natively on both architectures.
 
 | State | Sift | Content | GPU | Networking | Total |
 |---|---:|---:|---:|---:|---:|
-| Newest message selected, as a window opens (the reading peak) | 46–47 | 28 | 12 | 4 | **91** |
-| Selection cleared and L-18 passed: window open, no reader visible (NFR-9's state) | 46 | — | 11–12 | — | **57** |
-| L3 from the reading state: every window destroyed, allocator collected (NFR-8's state) | 44–45 | — | 11–12 | — | **55–57** |
+| Newest message selected, as a window opens (the reading peak) | 43–47 | 19–28 | 11–12 | 4 | **77–91** |
+| Selection cleared, L-18 passed, then idle: window open, no reader visible (NFR-9's state) | 42 | — | — | — | **42** |
+| L3 from the reading state, then idle: every window destroyed, allocator collected (NFR-8's state) | 41–42 | — | — | — | **41–42** |
 
-The figures are MiB, the range over five launches on arm64 with macOS 26.6.1 and a 16 KB page.
+The figures are MiB on arm64 with macOS 26.6.1 and a 16 KB page. The two idle rows are the range over
+three launches in one sitting.
+
+**The reading peak did not reproduce between sittings, and why is unknown.** Its row is the range over
+eight launches of the same code on the same machine. Five in the first sitting gave 91 each time, with 28
+in the content process. Three in the second gave 77 to 78, with 19. Within a sitting these totals
+varied by about 1. Shorter trial launches in the second sitting ranged from 78 to 83. They covered the
+window, changed its size and forced a light appearance, once each, and none brought the higher figure
+back: the content process stayed between 19 and 21. The window's size is
+now fixed by the protocol, and each run records the system's appearance and memory pressure level. Until
+the cause is found, a single sitting MUST NOT be read as the reading peak, and the upper end is the one
+to budget against.
 
 What they do not measure is stated so that a total is not read as more than it is:
 
@@ -296,10 +313,11 @@ The figures show three things:
   networking process remained in any launch. A window opens with its newest message selected, so this is
   the state after the selection goes and not the state a launch arrives in: **a window left alone after
   it opens stays at the reading peak**, which no requirement budgets.
-- **L3 released the body view in every launch**, reached each time from a warm one.
-- **An open window with no reader costs almost nothing over the floor**: about 2 MB at most. Almost all of the
-  floor is Sift's own process. The rest is the engine's GPU process, at about 12 MB, which outlived L3 in
-  every launch and is the residue recorded [above](#shed-tiers).
+- **L3 released the body view in every launch**, and each time a content process was observed just before
+  it.
+- **An open window with no reader costs almost nothing over the floor**: about 1 MB. Once idle, both
+  states are Sift's own process alone. The engine's GPU process, at about 12 MB, is still present 30
+  seconds into either state and gone after five idle minutes, so a figure taken early overstates both.
 
 What remains before the three targets can be re-derived together: the same protocol on Intel; Linux,
 with PSS in place of `phys_footprint`, which has no instrument yet; the scale corpus; and the reference
