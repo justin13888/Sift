@@ -163,6 +163,10 @@ pub unsafe extern "C" fn sift_reader_attention(
 /// the shell owns and the layer is told — every `Window`-scoped action in the register turns
 /// on it, and a layer that assumed one would offer a menu to nobody.
 ///
+/// **It returns at once.** The filter engine a window needs is built on the layer's worker, and
+/// until it is ready every remote fetch is refused; a document drawn meanwhile that was refused
+/// something for that alone arrives with `verifying` set.
+///
 /// # Safety
 /// `app` must be valid.
 #[unsafe(no_mangle)]
@@ -170,10 +174,17 @@ pub unsafe extern "C" fn sift_set_window_present(app: *mut SiftApp, present: u8)
     guard(|| {
         // SAFETY: the caller's obligation.
         let layer = (unsafe { layer(app) }).ok_or(())?;
-        let mut session = layer.session.lock().map_err(|_| ())?;
-        // Through the method rather than the field: a window opening is when NFR-42's filter
-        // engine is loaded, and the last one closing is when it is released.
-        session.app_mut().set_window_present(present != 0);
+        let engine = {
+            let mut session = layer.session.lock().map_err(|_| ())?;
+            // Through the method rather than the field: the last window closing is when
+            // NFR-42's filter engine is released, and one opening is when it is built.
+            let app = session.app_mut();
+            app.set_window_present(present != 0);
+            app.start_filter_build()
+        };
+        if engine {
+            super::worker::ask_filter_build(layer);
+        }
         Ok(())
     })
 }

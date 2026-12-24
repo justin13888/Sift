@@ -423,10 +423,10 @@ impl Authority {
     /// Whether the engine is loaded and the first body may therefore render with remote
     /// content decided rather than refused.
     ///
-    /// Content blocking requires "the engine MUST be loaded before the first body renders",
-    /// and D-69 moves the *list parse* off the cold-start critical path — so the two
-    /// together mean a body view opened before the parse finishes renders with everything
-    /// refused, and says so, rather than waiting.
+    /// D-69 moves the *list parse* off the cold-start critical path and content blocking keeps
+    /// it off the call that opens a window, so a body view opened before the parse finishes
+    /// renders with everything refused, says so, and is refreshed when the engine arrives,
+    /// rather than waiting for it.
     #[must_use]
     pub const fn is_loaded(&self) -> bool {
         matches!(self, Self::Loaded(_))

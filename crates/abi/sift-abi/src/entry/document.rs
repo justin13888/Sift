@@ -34,7 +34,9 @@ pub struct SiftDocument<'a> {
     pub has_invitation: u8,
     /// Nonzero where the body opened from the cache before its sender's FR-28 verdict was
     /// stored, so it was drawn under a null origin and the verdict is being read behind it
-    /// (#269). Ask what it changes with [`sift_request_verdict`].
+    /// (#269) — or where the filter engine a window opening builds was not ready yet, and the
+    /// body was refused something for that alone (#120). Ask what either changes with
+    /// [`sift_request_verdict`]: it is how a body drawn too early is refreshed.
     pub verifying: u8,
     /// D-39's *message is encrypted and unreadable* state: [`SIFT_SEALED_NONE`],
     /// [`SIFT_SEALED_ENCRYPTED`] or [`SIFT_SEALED_SIGNED`].

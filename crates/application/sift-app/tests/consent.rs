@@ -76,6 +76,7 @@ fn with_a_window_open_loading_once_actually_fetches() {
 
     let mut app = App::new();
     app.set_window_present(true);
+    app.build_filter_engine();
     assert!(app.filter_engine_loaded(), "a window is open at L0");
     let id = a_message_with_remote_content(&mut app);
 
@@ -164,6 +165,7 @@ fn after_allowing_the_addresses_in_the_document_serve_the_image_bytes() {
 
     let mut app = App::new();
     app.set_window_present(true);
+    app.build_filter_engine();
     let id = a_message_with_remote_content(&mut app);
 
     let before = app.open_document(id, false, false).expect("opened");
@@ -230,6 +232,7 @@ fn after_consent_a_pixel_and_a_hidden_image_are_still_withheld_as_trackers() {
 
     let mut app = App::new();
     app.set_window_present(true);
+    app.build_filter_engine();
     let id = a_message_with_remote_content(&mut app);
     app.allow_remote_content_once(id);
     let document = app.open_document(id, false, false).expect("re-opened");
@@ -305,6 +308,7 @@ fn the_engine_is_held_only_while_a_window_is_open() {
     let mut app = App::new();
     assert!(!app.filter_engine_loaded(), "loaded with no window open");
     app.set_window_present(true);
+    app.build_filter_engine();
     assert!(app.filter_engine_loaded());
     app.set_window_present(false);
     assert!(
@@ -319,11 +323,13 @@ fn a_shed_tier_releases_the_engine_and_a_window_does_not_bring_it_back() {
     // exactly the demand that must not reload it.
     let mut app = App::new();
     app.set_window_present(true);
+    app.build_filter_engine();
     app.memory_pressure(sift_governor::Pressure::Warning);
     assert!(!app.filter_engine_loaded(), "L2 kept the engine");
 
     app.set_window_present(false);
     app.set_window_present(true);
+    app.build_filter_engine();
     assert!(
         !app.filter_engine_loaded(),
         "a new window reloaded the engine while the tier was still shed"

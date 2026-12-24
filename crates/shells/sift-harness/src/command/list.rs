@@ -265,6 +265,9 @@ pub(super) fn window(app: &mut App, args: &[&str]) -> Output {
     match args {
         ["open"] => {
             app.set_window_present(true);
+            // There is no loop here to keep free, so the engine a shell builds behind the
+            // window is built before the next command.
+            app.build_filter_engine();
             Ok(vec!["window open".to_owned()])
         }
         ["close"] => {

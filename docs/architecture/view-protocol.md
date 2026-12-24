@@ -150,6 +150,12 @@ it — changes asks, and is answered once through that request's callback: wheth
 sender* is now available, and whether the body should be opened again. The read is the one the open
 already queued; asking adds none.
 
+**Amended (#120): a body drawn before the filter engine was ready asks the same question.** Such a body
+says so where something was refused for the engine's absence alone, and the same request is answered when
+the engine has been built, or its build discarded. It is how that body is refreshed: the reader opens it
+again only where the answer says more is now permitted. See
+[content blocking](../rendering/content-blocking.md#d-10--a-browser-grade-filter-engine-as-authority-compiled-engine-rules-as-backstop).
+
 These callbacks are **answers to calls, not host callbacks**: each belongs to one request, and nothing
 in [D-67](#d-67--the-boundary-has-a-second-direction-and-it-is-not-an-observation)'s closed set grows
 for them.

@@ -55,10 +55,27 @@ Reloading is a list parse on window open, ahead of any message selection. It was
 falling on NFR-1 rather than on NFR-3; [D-69](../architecture/lifecycle.md) moves it off the cold-start
 critical path, because a 40 MB parse is a large fraction of that budget spent preparing an authority the
 first painted list does not consult. **What was being protected is unchanged and is the obligation that
-matters: the engine MUST be loaded before the first body renders**, and until it is, the tier below
-applies — the broker blocks by default, so a body reached before the engine is ready is under-permissive
-rather than over-permissive. The compiled engine-level backstop rules are installed with the body view's
-configuration and follow the same lifetime.
+matters: no body is rendered as though the engine had been consulted when it had not.** Until it is
+loaded the tier below applies — the broker blocks by default, so a body reached before the engine is
+ready is under-permissive rather than over-permissive. The compiled engine-level backstop rules are
+installed with the body view's configuration and follow the same lifetime.
+
+**The engine is built on [D-19](../architecture/overview.md)'s blocking pool, never in the call that opens
+a window**, and installed when it is ready. Three rules follow:
+
+- **One build at a time, and its result is judged when it arrives.** Whatever made the engine
+  unwanted meanwhile — the last window closing, a shed tier — decides then, and the result is
+  discarded. A build is not interrupted, so a shed that lands during one waits for that build's transient
+  to pass. A window closed and opened again is served by the build already out.
+- **A body does not wait for it.** It is drawn at once with every remote fetch refused, which is the
+  absent authority's answer below.
+- **A body refused only because the engine was not ready has a way to refresh.** A document that withheld
+  something for that reason alone, while a build was out, says so to the reader, and the reader's
+  [request](../architecture/view-protocol.md) to hear what changes is answered when the build comes back.
+  The body is opened again only where the engine now permits what was withheld: a sender the user has
+  allowed gets their images without a gesture, and a body the engine would change nothing in is left
+  alone. A body drawn at a shed tier is not in this case, because no engine is on its way; opening it
+  again after the engine has returned is what shows its images.
 
 **Being dropped at L1 leaves a window open with no authority loaded, and that state needs a stated
 answer.** L1 is a mild-pressure tier, so a user may well open a message while the engine is gone. Sift

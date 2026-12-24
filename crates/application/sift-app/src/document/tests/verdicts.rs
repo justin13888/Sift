@@ -303,6 +303,7 @@ fn signer() -> sift_block::origin::Origin {
 fn cached_unverified() -> (App, LocalId, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
     let (mut app, id, counter) = offering(Ok(signed()));
     app.set_window_present(true);
+    app.build_filter_engine();
     app.set_network_tier(sift_net::tier::Tier::Unrestricted);
     let html = br#"<p>Hello</p><img src="https://images.elsewhere.test/photo.png" width="600" height="400" alt="a photo">"#;
     let structure = vec![PartDescriptor {
@@ -540,3 +541,5 @@ fn no_read_is_queued_where_the_verdict_is_stored() {
     assert_eq!(asked(&counter), 1);
     assert_eq!(app.origin_of_stored(id), signer());
 }
+
+mod engine_build;

@@ -159,7 +159,8 @@ extension ReaderViewController {
     }
 
     /// Ask what the sender's verdict, read behind a body drawn from the cache, changes (#269).
-    /// The layer already queued the read; this asks to hear its answer.
+    /// The layer already queued the read; this asks to hear its answer. Asked too for a body
+    /// drawn before the filter engine was built (#120), and answered when it has been.
     private func requestVerdict(_ document: Opened, app: OpaquePointer) {
         relay.app = app
         let context = Unmanaged.passRetained(relay).toOpaque()
@@ -188,7 +189,7 @@ extension ReaderViewController {
 
     /// The answer to `requestVerdict`, for the document still on screen only.
     ///
-    /// **The body is opened again only where the verdict permits content it withheld** — an
+    /// **The body is opened again only where the answer permits content it withheld** — an
     /// allowed sender's images, which only a new document can load. Otherwise the bar is
     /// redrawn where the verdict changed whether the sender can be always allowed, and nothing
     /// else moves: the layer already judges the document on screen by the verdict.

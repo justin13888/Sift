@@ -43,9 +43,9 @@ sift-subsystem.workspace = true
 sift-net.workspace = true
 # D-19's blocking pool, where a sync and a wheel fire's work run instead of on the shell's loop.
 sift-runtime.workspace = true
-# The filter engine's crate, named here for its `public-lists` feature below. Tests also use
-# its origin and authority: a stream's revocation is tested at the boundary without a network
-# or a rendered message behind it.
+# The filter engine, which the layer's worker builds (#120), and its `public-lists` feature
+# below. Tests also use its origin and authority: a stream's revocation is tested at the
+# boundary without a network or a rendered message behind it.
 sift-block.workspace = true
 # A credential store in memory, so a test can open a real container — FR-44's saved searches
 # are kept nowhere else — without reaching the developer's login keychain.

@@ -80,6 +80,10 @@ pub struct Document {
     /// [`crate::body::Kind::Verdict`]; the answer says whether the sender can now carry a
     /// durable allowance, and whether the body should be opened again because the verdict
     /// permits content this document withheld. Nothing else about the document changes.
+    ///
+    /// Also set where the filter engine was still being built when the body was drawn and
+    /// something was refused for that alone (#120). The same question asks it, and the answer
+    /// waits for the build.
     pub verifying: bool,
     /// Links, as the confirmation sheet must show them.
     pub links: Vec<Link>,
@@ -342,45 +346,60 @@ impl App {
         })
     }
 
-    /// What the verdict stored for `message` changes about its documents drawn unverified
-    /// (#269) — each one's origin, in the broker, and whether it now withholds less.
+    /// What is now known about `message` changes about its documents drawn before it was — the
+    /// verdict stored for it (#269), and the filter engine having been built (#120): each
+    /// one's origin, in the broker, and whether it now withholds less.
+    ///
+    /// `None` where it cannot be said yet: the engine is still being built, and a document
+    /// withholds a position for its absence alone.
     ///
     /// **A document drawn under a null origin is attested in place** once its verdict says the
     /// sender is attested, so the bar's *Always Load From This Sender* — which keys on the
     /// document's origin — works on the document on screen without opening it again. Opening
     /// it again is for the one case the reader cannot avoid: the verdict permits content the
     /// body view was already refused, which only a new document can load.
-    pub(crate) fn reconsider(&mut self, message: LocalId) -> crate::body::Reconsidered {
+    pub(crate) fn reconsider(&mut self, message: LocalId) -> Option<crate::body::Reconsidered> {
         let origin = self.origin_of_stored(message);
         let may_always_allow = origin.can_carry_a_durable_allowance();
         let mut permits_more = false;
-        if origin != sift_block::origin::Origin::Null {
-            self.reconcile_filter_engine();
-            self.resources_under_tier();
-            let drawn: Vec<(String, usize)> = self
-                .structures
-                .iter()
-                .filter(|(_, (m, _))| *m == message)
-                .filter_map(|(token, _)| {
-                    self.unverified
-                        .get(token)
-                        .map(|blocked| (token.clone(), *blocked))
-                })
-                .collect();
-            let infrastructure = sift_block::origin::Infrastructure::default();
-            for (token, blocked) in drawn {
+        let mut waits = false;
+        self.reconcile_filter_engine();
+        self.resources_under_tier();
+        let drawn: Vec<(String, usize)> = self
+            .structures
+            .iter()
+            .filter(|(_, (m, _))| *m == message)
+            .filter_map(|(token, _)| {
+                self.unverified
+                    .get(token)
+                    .map(|blocked| (token.clone(), *blocked))
+            })
+            .collect();
+        let infrastructure = sift_block::origin::Infrastructure::default();
+        for (token, blocked) in drawn {
+            if origin != sift_block::origin::Origin::Null {
                 self.resources.attest(&token, origin.clone());
-                let now = self
-                    .resources
-                    .withheld(&token, &self.filter, &infrastructure)
-                    .map(|refusals| refusals.iter().filter(|r| r.is_some()).count());
-                permits_more |= now.is_some_and(|now| now < blocked);
             }
+            let Some(refusals) = self
+                .resources
+                .withheld(&token, &self.filter, &infrastructure)
+            else {
+                continue;
+            };
+            permits_more |= refusals.iter().filter(|r| r.is_some()).count() < blocked;
+            waits |= self.awaits_engine(&refusals);
         }
-        crate::body::Reconsidered {
+        (!waits).then_some(crate::body::Reconsidered {
             may_always_allow,
             permits_more,
-        }
+        })
+    }
+
+    /// Whether any of a document's refusals is the absent engine's alone, while the engine is
+    /// being built: the refusal its arrival may lift. An engine pressure shed is not on its
+    /// way, so a document drawn without one is final (D-10).
+    fn awaits_engine(&self, refusals: &[Option<Reason>]) -> bool {
+        self.filter_building && refusals.iter().any(|r| r == &Some(Reason::Shed))
     }
 
     /// FR-28's verdict for a cached body, where it is still to be read and the account's own
@@ -421,8 +440,6 @@ impl App {
     /// No account holds the message, the account may not send — a refused password — or the
     /// message has not been synced far enough to have a remote identifier.
     pub(crate) fn body_target(&mut self, id: LocalId) -> Result<BodyTarget, String> {
-        // "The engine MUST be loaded before the first body renders." Where a window is open
-        // at L0 this loads it if nothing has yet; anywhere else it stays absent and denies.
         self.reconcile_filter_engine();
         let owner = self
             .owner_of_stored(id)
@@ -590,6 +607,7 @@ impl App {
             .withheld(rendered.token.as_str(), &self.filter, &infrastructure)
             .unwrap_or_else(|| vec![Some(Reason::Shed); rendered.positions.len()]);
         let authority_loaded = self.filter.is_loaded();
+        let awaits_engine = self.awaits_engine(&refusals);
         // In step by construction: the pipeline binds one broker position per sanitized
         // position, in order.
         let withheld: Vec<Withheld> = rendered
@@ -607,6 +625,13 @@ impl App {
             })
             .collect();
 
+        // Drawn before the engine was ready, and refused something for that alone: the reader
+        // asks what the engine changes, exactly as it asks what a verdict does.
+        if awaits_engine {
+            self.unverified
+                .insert(rendered.token.as_str().to_owned(), withheld.len());
+        }
+
         Ok(Document {
             html: rendered.html,
             text: rendered.text,
@@ -615,7 +640,7 @@ impl App {
             blocked: withheld.len(),
             withheld,
             may_always_allow,
-            verifying: false,
+            verifying: awaits_engine,
             unsubscribe: unsubscribe_among(&links),
             links,
             stages: rendered.stages.iter().map(|s| (*s).to_owned()).collect(),

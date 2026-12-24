@@ -2,6 +2,7 @@
 //! annunciator, which reads what each account is.
 
 use crate::{AccessRefusal, App, settings};
+use sift_block::engine::{Authority, Blocker};
 use sift_foundation::condition::AccountCondition;
 use sift_foundation::identity::LocalId;
 use sift_foundation::limits::L42_ACCOUNT_PAGE_CACHE;
@@ -103,10 +104,9 @@ impl App {
             // NFR-55 — every change of tier, the releases a wheel fire makes included.
             self.diagnose_pressure(t.to);
         }
-        // After the shed rather than inside it: a transition *down* to L0 is how the engine
-        // comes back, and only once L-19 of clear signal has passed — the governor's
-        // hysteresis is what makes this a return rather than the reload-on-demand D-10 bans.
-        self.reconcile_filter_engine();
+        // A transition *down* to L0 is how the engine comes back, and only once L-19 of clear
+        // signal has passed — the governor's hysteresis is what makes this a return rather than
+        // the reload-on-demand D-10 bans. The caller asks `start_filter_build` for it.
         // The wheel is the governor's clock, and a tier entered with nothing armed would never
         // be released. Armed here rather than only at the boundary so that any caller which
         // can raise a tier also gives it a way down.
@@ -150,15 +150,16 @@ impl App {
         // may well stay open, and that is D-10's stated case: the authority is absent, so
         // every remote fetch is refused and the reason names the shed.
         if transition.to.releases_filter_engine() {
-            self.filter = sift_block::engine::Authority::Absent;
+            self.filter = Authority::Absent;
         }
     }
 
     /// Tell the layer whether a window exists — FR-25, and NFR-42's eviction policy.
     ///
-    /// A method rather than only the field, because a window opening is when the filter
-    /// engine is loaded and the last one closing is when it is released: a shell that only
-    /// wrote the flag would leave forty megabytes resident with no body view to use them.
+    /// A method rather than only the field, because the last window closing is when the filter
+    /// engine is released: a shell that only wrote the flag would leave forty megabytes
+    /// resident with no body view to use them. A window opening is when it is built, which the
+    /// caller does next through [`App::start_filter_build`].
     pub fn set_window_present(&mut self, present: bool) {
         self.has_window = present;
         self.reconcile_filter_engine();
@@ -170,26 +171,72 @@ impl App {
         self.filter.is_loaded()
     }
 
-    /// Bring the filter engine into line with the governor and the window.
+    /// Release the filter engine where it may no longer be held.
     ///
     /// **One predicate decides both directions**, `Governor::filter_engine_may_return`: held
-    /// while a window is open at L0, absent otherwise. Loading is therefore never a response
-    /// to a pressure signal — at any tier above L0 this only ever releases.
+    /// while a window is open at L0, absent otherwise. This is the half that only ever
+    /// releases, so it costs a comparison and may be called anywhere; the half that loads is
+    /// [`App::start_filter_build`], because loading is a list parse and is never done here.
     ///
-    /// Called where the answer can change (a window opening or closing, a governor
-    /// transition) and again before a body renders or a resource is answered. The second
-    /// pair is what makes "the engine MUST be loaded before the first body renders" hold
-    /// even for a caller that wrote `has_window` directly, and it is cheap when nothing
-    /// changes: a comparison and no allocation.
+    /// Called where the answer can change and again before a body renders or a resource is
+    /// answered, so a caller that wrote `has_window` directly is still decided correctly.
     pub(crate) fn reconcile_filter_engine(&mut self) {
-        use sift_block::engine::{Authority, Blocker};
-        let may_hold = self.governor.filter_engine_may_return(self.has_window);
-        match (&self.filter, may_hold) {
-            (Authority::Loaded(_), false) => self.filter = Authority::Absent,
-            (Authority::Absent, true) => {
-                self.filter = Authority::Loaded(Box::new(Blocker::bundled()));
+        if !self.governor.filter_engine_may_return(self.has_window) {
+            self.filter = Authority::Absent;
+        }
+    }
+
+    /// Whether the filter engine should be built now, and claim the build if so.
+    ///
+    /// **`true` obliges the caller to build [`Blocker::bundled`] with nothing of the
+    /// application held, and to hand the result to [`App::finish_filter_build`]** — also where
+    /// the build failed. It is D-19's blocking pool's work: with every list bundled it is a
+    /// quarter of a second, and a window opening must not wait for it. Asked wherever a window
+    /// opens or the governor may have returned to L0, under the hold that made the change, so
+    /// there is no moment at which the engine is wanted and nobody is building it.
+    ///
+    /// **One at a time.** A window closed and opened again while a build is out is served by
+    /// that build, because the lists are the binary's and every build of them is the same.
+    pub fn start_filter_build(&mut self) -> bool {
+        let wanted = self.governor.filter_engine_may_return(self.has_window)
+            && !self.filter.is_loaded()
+            && !self.filter_building;
+        if wanted {
+            self.filter_building = true;
+        }
+        wanted
+    }
+
+    /// Install what a build came to, where it is still wanted, and answer the readers waiting
+    /// to hear whether their bodies change.
+    ///
+    /// **Decided by the same predicate as everything else, at the moment it arrives**: a build
+    /// that comes back after the last window closed, or after pressure shed the engine, is
+    /// discarded. `None` is a build that failed; the engine stays absent, which denies, and
+    /// the next call to [`App::start_filter_build`] asks for another.
+    ///
+    /// Returns the engine that was not installed, for the caller to drop with nothing held.
+    pub fn finish_filter_build(&mut self, built: Option<Box<Blocker>>) -> Option<Box<Blocker>> {
+        self.filter_building = false;
+        let wanted =
+            self.governor.filter_engine_may_return(self.has_window) && !self.filter.is_loaded();
+        let discarded = match built {
+            Some(engine) if wanted => {
+                self.filter = Authority::Loaded(engine);
+                None
             }
-            _ => {}
+            other => other,
+        };
+        self.answer_waiting_for_engine();
+        discarded
+    }
+
+    /// Build the filter engine here and now, where it is wanted.
+    ///
+    /// For a caller with no shell's loop to keep free: the scripted harness, and the tests.
+    pub fn build_filter_engine(&mut self) {
+        if self.start_filter_build() {
+            let _ = self.finish_filter_build(Some(Box::new(Blocker::bundled())));
         }
     }
 

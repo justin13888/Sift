@@ -115,7 +115,7 @@ pub unsafe extern "C" fn sift_memory_pressure(
                 // level Sift does not know is telling it about *more* pressure, not less.
                 _ => sift_governor::Pressure::Critical,
             };
-            let (transition, tier) = {
+            let (transition, tier, engine) = {
                 let mut session = layer.session.lock().map_err(|_| ())?;
                 let app = session.app_mut();
                 let transition = app.memory_pressure(level);
@@ -126,8 +126,11 @@ pub unsafe extern "C" fn sift_memory_pressure(
                 // and nothing to bring it back. This is the only path that can put the
                 // application into a tier, so it is the path that has to give it a clock.
                 app.arm_periodic();
-                (transition, app.tier())
+                (transition, app.tier(), app.start_filter_build())
             };
+            if engine {
+                super::worker::ask_filter_build(layer);
+            }
             crate::layer::ensure_timer(layer);
 
             // Outside the session lock, because it calls into the shell and a shell destroying
