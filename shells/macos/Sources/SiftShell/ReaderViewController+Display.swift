@@ -67,6 +67,12 @@ extension ReaderViewController {
         plainText.scrollToBeginningOfDocument(nil)
     }
 
+    /// Hide what is said about a document above its body: what was withheld, and its event.
+    func hideBars() {
+        blockedBar.isHidden = true
+        invitation.isHidden = true
+    }
+
     /// Put the rendered view back, emptying the text so nothing of a message outlives it.
     func hidePlainText() {
         sourceShown = nil

@@ -39,6 +39,8 @@ final class ReaderViewController: NSViewController {
     /// layer says only which state and which scheme (D-56).
     let sealedNotice = NSTextField(wrappingLabelWithString: "")
     let unsubscribe = NSButton()
+    /// FR-45's event, above the message that carried it.
+    let invitation = InvitationCard(frame: .zero)
     let blockedBar = BlockedContentBar(frame: .zero)
     let attachments = AttachmentBar(frame: .zero)
     private let empty = NSTextField(labelWithString: "No message selected")
@@ -206,7 +208,9 @@ final class ReaderViewController: NSViewController {
 
         // The body goes between the sealed notice and the text view when it is made.
         column.orientation = .vertical
-        for band in [header, blockedBar, findBar, sealedNotice, plainScroll, attachments] {
+        for band in [
+            header, invitation, blockedBar, findBar, sealedNotice, plainScroll, attachments,
+        ] {
             column.addArrangedSubview(band)
         }
         column.alignment = .leading
@@ -230,6 +234,7 @@ final class ReaderViewController: NSViewController {
             column.trailingAnchor.constraint(equalTo: container.trailingAnchor),
             column.bottomAnchor.constraint(equalTo: container.bottomAnchor),
             header.widthAnchor.constraint(equalTo: column.widthAnchor),
+            invitation.widthAnchor.constraint(equalTo: column.widthAnchor),
             blockedBar.widthAnchor.constraint(equalTo: column.widthAnchor),
             findBar.widthAnchor.constraint(equalTo: column.widthAnchor),
             sealedNotice.leadingAnchor.constraint(equalTo: column.leadingAnchor, constant: 24),
@@ -295,7 +300,7 @@ final class ReaderViewController: NSViewController {
         failure.isHidden = true
         sealedNotice.isHidden = true
         unsubscribe.isHidden = true
-        blockedBar.isHidden = true
+        hideBars()
         attachments.clear()
         hidePlainText()
         empty.isHidden = false
@@ -398,7 +403,7 @@ final class ReaderViewController: NSViewController {
         closedBody = reason
         sealedNotice.isHidden = true
         hidePlainText()
-        blockedBar.isHidden = true
+        hideBars()
         attachments.clear()
         unsubscribe.isHidden = true
         unsubscribeDestination = nil
@@ -564,7 +569,7 @@ final class ReaderViewController: NSViewController {
             plain = false
             raw = false
             hidePlainText()
-            blockedBar.isHidden = true
+            hideBars()
             attachments.clear()
             body.clear()
             pendingTicket = nil
@@ -604,6 +609,7 @@ final class ReaderViewController: NSViewController {
         let blocked: UInt32
         let mayAlwaysAllow: Bool
         let hasUnsubscribe: Bool
+        let hasInvitation: Bool
         let sealed: UInt32
         let scheme: UInt32
         /// Drawn from the cache before the sender's verdict was stored, and the verdict is being
@@ -614,8 +620,8 @@ final class ReaderViewController: NSViewController {
         func allowing(_ mayAlwaysAllow: Bool) -> Opened {
             Opened(
                 message: message, html: html, token: token, blocked: blocked,
-                mayAlwaysAllow: mayAlwaysAllow, hasUnsubscribe: hasUnsubscribe, sealed: sealed,
-                scheme: scheme, verifying: false)
+                mayAlwaysAllow: mayAlwaysAllow, hasUnsubscribe: hasUnsubscribe,
+                hasInvitation: hasInvitation, sealed: sealed, scheme: scheme, verifying: false)
         }
     }
 
@@ -645,7 +651,7 @@ final class ReaderViewController: NSViewController {
         raw = false
         opened = nil
         hidePlainText()
-        blockedBar.isHidden = true
+        hideBars()
         attachments.clear()
         unsubscribe.isHidden = true
         unsubscribeDestination = nil
@@ -690,7 +696,7 @@ final class ReaderViewController: NSViewController {
         if raw {
             sealedNotice.isHidden = true
             links = []
-            blockedBar.isHidden = true
+            hideBars()
             unsubscribe.isHidden = true
             unsubscribeDestination = nil
             let held = sourceShown?.same(as: row.id) == true
@@ -717,7 +723,7 @@ final class ReaderViewController: NSViewController {
             plain = false
             hidePlainText()
             links = []
-            blockedBar.isHidden = true
+            hideBars()
             unsubscribe.isHidden = true
             unsubscribeDestination = nil
             attachments.show(app: app, message: row.id)
@@ -725,6 +731,7 @@ final class ReaderViewController: NSViewController {
             return
         }
         sealedNotice.isHidden = true
+        invitation.show(app: app, token: token, declared: document.hasInvitation)
 
         // FR-9's plain-text view. The body view is handed an empty document under this token,
         // as for a sealed message, so the token is revoked at the next navigation like any

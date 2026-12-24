@@ -205,7 +205,8 @@ the local time zone, the location, and the organizer. It MUST offer no response 
 **Chosen:** the event is read out of the message's own calendar part — or, from a provider that exposes no
 part, out of the meeting fields it keeps on the message itself ([Microsoft](../mail/providers/microsoft-graph.md)).
 It is drawn in native chrome, beside the envelope and never in the document. A time is resolved to an instant
-by the time-zone rules the part carries, and is shown as written, with its zone named, where it carries none.
+by the time-zone rules the part carries, then by the platform's own for a zone name it holds exactly, and is
+otherwise shown as written with its zone named.
 **Rejected:** a calendar store or sync; asking a provider for calendar access to read the event behind the
 message; accept, decline or tentative; a general calendar library; drawing the summary into the body.
 
@@ -226,8 +227,9 @@ name it is claimed under. The summary says what the message says; it does not sa
 
 **Why the part's own zone rules.** An invitation names a zone and defines it, so the definition is what the
 sender meant even where the name is one the platform does not know. Where a definition is missing or is
-written in a form Sift does not read, the time is shown as written rather than resolved by a guess: an hour
-that is confidently wrong is the worst thing this summary could say.
+written in a form Sift does not read, a name the platform's own zone database holds exactly is resolved by
+that database, and any other time is shown as written, with its zone named, rather than resolved by a guess:
+an hour that is confidently wrong is the worst thing this summary could say.
 
 **Kept with the body, and only there.** The [body cache](../storage/cache-and-blobs.md) holds what was read
 beside the body it was read with, so a cached invitation opens with its summary and no request. A read that
