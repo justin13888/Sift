@@ -229,7 +229,9 @@ name it is claimed under. The summary says what the message says; it does not sa
 sender meant even where the name is one the platform does not know. Where a definition is missing or is
 written in a form Sift does not read, a name the platform's own zone database holds exactly is resolved by
 that database, and any other time is shown as written, with its zone named, rather than resolved by a guess:
-an hour that is confidently wrong is the worst thing this summary could say.
+an hour that is confidently wrong is the worst thing this summary could say. A stated end is left out only
+where it is known not to come after the start: two times on clocks Sift cannot relate are both shown, even
+where the end reads earlier.
 
 **Kept with the body, and only there.** The [body cache](../storage/cache-and-blobs.md) holds what was read
 beside the body it was read with, so a cached invitation opens with its summary and no request. A read that

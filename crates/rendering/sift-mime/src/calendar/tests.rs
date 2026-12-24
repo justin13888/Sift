@@ -224,7 +224,7 @@ fn an_end_is_a_length_after_the_start_and_never_before_it() {
     assert_eq!(end("DURATION:P1D"), Some(Moment::Instant(noon + 23 * HOUR)));
     for refused in [
         "DTEND:20260307T120000Z",
-        "DTEND;VALUE=DATE:20260309",
+        "DTEND;VALUE=DATE:20260306",
         "DURATION:-PT1H",
         "DURATION:PT",
         "DURATION:P99999999999D",
@@ -232,6 +232,45 @@ fn an_end_is_a_length_after_the_start_and_never_before_it() {
         "DTEND:nonsense",
     ] {
         assert_eq!(end(refused), None, "{refused}");
+    }
+}
+
+/// D-131: a time that cannot be resolved is shown as written, so it is not dropped for reading
+/// earlier than a time on another clock.
+#[test]
+fn an_end_on_another_clock_is_kept_unless_no_clock_could_put_it_after_the_start() {
+    let clock = |hours: i64, zone: Option<&str>| Moment::Local {
+        millis: MARCH_10 + hours * HOUR,
+        zone: zone.map(str::to_owned),
+    };
+    let instant = |hours: i64| Moment::Instant(MARCH_10 + hours * HOUR);
+    let day = |hours: i64| Moment::Day(MARCH_10 + hours * HOUR);
+    for (start, end) in [
+        // A flight that lands before it left, by the clocks at each end.
+        (clock(17, Some("Tokyo")), clock(11, Some("Honolulu"))),
+        (clock(17, Some("Tokyo")), clock(11, None)),
+        (instant(13), clock(9, Some("Nowhere"))),
+        (clock(18, Some("Nowhere")), instant(13)),
+        (instant(27), clock(2, Some("Nowhere"))),
+    ] {
+        assert_eq!(shown_end(Some(&start), Some(end.clone())), Some(end));
+    }
+    // A last day beside a time, stated as the day after it.
+    assert_eq!(shown_end(Some(&instant(17)), Some(day(48))), Some(day(24)));
+    assert_eq!(
+        shown_end(Some(&clock(17, Some("Tokyo"))), Some(day(24))),
+        Some(day(0))
+    );
+    for (start, end) in [
+        (clock(17, Some("Tokyo")), clock(11, Some("Tokyo"))),
+        (clock(17, None), clock(17, None)),
+        (clock(17, None), day(0)),
+        (instant(13), instant(13)),
+        (instant(28), clock(2, Some("Nowhere"))),
+        (clock(17, Some("Tokyo")), clock(-9, Some("Honolulu"))),
+        (instant(50), day(24)),
+    ] {
+        assert_eq!(shown_end(Some(&start), Some(end)), None, "{start:?}");
     }
 }
 

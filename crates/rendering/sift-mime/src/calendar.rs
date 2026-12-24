@@ -306,8 +306,14 @@ impl Read {
     }
 }
 
+/// How far apart two clocks can read at one instant: twelve hours behind UTC to fourteen ahead.
+const CLOCKS_APART: i64 = 26 * 60 * 60 * 1000;
+
 /// The end as it is shown: a whole-day event's last day rather than the day after it, and
-/// nothing where it is not after the start or is not comparable to it.
+/// nothing where it is **known** not to be after the start.
+///
+/// Two times on clocks this crate cannot relate are each shown as written (D-131), so an end
+/// that merely reads earlier is kept, unless no two clocks are far enough apart to explain it.
 #[must_use]
 pub fn shown_end(start: Option<&Moment>, end: Option<Moment>) -> Option<Moment> {
     let start = start?;
@@ -315,9 +321,19 @@ pub fn shown_end(start: Option<&Moment>, end: Option<Moment>) -> Option<Moment> 
         Moment::Day(m) => Moment::Day(m - time::DAY),
         other => other,
     };
-    (core::mem::discriminant(start) == core::mem::discriminant(&end)
-        && end.millis() > start.millis())
-    .then_some(end)
+    // Beside a time, a last day runs to its midnight; beside a first day, it is a later one.
+    let until = match (start, &end) {
+        (Moment::Instant(_) | Moment::Local { .. }, Moment::Day(m)) => m + time::DAY,
+        _ => end.millis(),
+    };
+    let apart = match (start, &end) {
+        (Moment::Local { zone: a, .. }, Moment::Local { zone: b, .. }) if a != b => CLOCKS_APART,
+        (Moment::Instant(_), Moment::Local { .. } | Moment::Day(_))
+        | (Moment::Local { .. } | Moment::Day(_), Moment::Instant(_)) => CLOCKS_APART,
+        // One clock, or a date, which is read on whichever clock is beside it.
+        _ => 0,
+    };
+    (until + apart > start.millis()).then_some(end)
 }
 
 impl Event {
