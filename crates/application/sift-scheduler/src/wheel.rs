@@ -41,7 +41,7 @@
 use crate::clock::Monotonic;
 use core::time::Duration;
 use sift_foundation::identity::AccountId;
-use sift_foundation::limits::{L24_BACKOFF_CAP, L24_BACKOFF_JITTER};
+use sift_foundation::limits::{L24_BACKOFF_CAP, L24_BACKOFF_JITTER, L30_SYNC_POLL};
 use std::collections::BTreeMap;
 
 /// Identifies an armed timer, so it can be cancelled.
@@ -66,14 +66,13 @@ pub struct Entry {
 /// scheduled, which FR-34 requires, and so that a fire is inspectable in a test.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Work {
-    /// Poll a folder for changes, or re-establish a push watch.
+    /// Poll a folder for changes, or re-establish a push watch. After consecutive failures it
+    /// is armed later, by [`poll_wait`], and is still this kind.
     Sync,
     /// Flush the mutation queue.
     FlushMutations,
     /// Re-issue an IMAP idle watch before it expires — L-27.
     RenewWatch,
-    /// Retry after a failure, under the backoff curve.
-    Retry,
     /// Reattempt while a captive portal is present — L-28.
     PortalReattempt,
     /// Work belonging to the installation rather than an account.
@@ -258,7 +257,7 @@ impl Wheel {
     }
 }
 
-/// The backoff delay after `attempt` consecutive failures.
+/// The backoff delay after `attempt` consecutive failures, starting from `base`.
 ///
 /// Exponential, capped at L-24, with ±25% jitter. Two properties matter more than the
 /// curve:
@@ -271,8 +270,7 @@ impl Wheel {
 ///
 /// `attempt` is the count of failures so far; `0` is the first retry.
 #[must_use]
-pub fn backoff(attempt: u32, jitter_source: u64) -> Duration {
-    let base = Duration::from_secs(1);
+pub fn backoff(base: Duration, attempt: u32, jitter_source: u64) -> Duration {
     let uncapped = base.saturating_mul(1u32.checked_shl(attempt.min(31)).unwrap_or(u32::MAX));
     let capped = uncapped.min(L24_BACKOFF_CAP);
 
@@ -281,6 +279,25 @@ pub fn backoff(attempt: u32, jitter_source: u64) -> Duration {
     let spread = (jitter_source % 2001) as f64 / 1000.0 - 1.0; // −1.0 ..= 1.0
     let factor = 1.0 + spread * L24_BACKOFF_JITTER;
     capped.mul_f64(factor.max(0.0))
+}
+
+/// How many aligned L-30 instants after the one an account's poll failed at its next poll is
+/// made, once `failures` in a row have not been answered (D-137).
+///
+/// One failure is not backed off: the next poll is the ordinary one, so L-37's two are counted
+/// within two polls. From the second on, [`backoff`] from L-30, to L-24's cap.
+///
+/// **Whole instants, never a time between two**: the poll then lands on a fire the wheel takes
+/// anyway, so an account backing off costs no wakeup, and jitter spreads accounts across fires
+/// rather than adding fires.
+#[must_use]
+pub fn poll_wait(failures: u32, jitter_source: u64) -> u64 {
+    if failures <= 1 {
+        return 1;
+    }
+    let wait = backoff(L30_SYNC_POLL, failures - 1, jitter_source);
+    let instants = (wait + L30_SYNC_POLL / 2).as_millis() / L30_SYNC_POLL.as_millis().max(1);
+    u64::try_from(instants).unwrap_or(u64::MAX).max(1)
 }
 
 #[cfg(test)]
@@ -581,10 +598,28 @@ mod tests {
     #[test]
     fn backoff_grows_and_stops_at_the_cap() {
         let no_jitter = 1000; // maps to a spread of exactly 0
-        assert_eq!(backoff(0, no_jitter), Duration::from_secs(1));
-        assert_eq!(backoff(3, no_jitter), Duration::from_secs(8));
-        assert_eq!(backoff(60, no_jitter), L24_BACKOFF_CAP);
-        assert_eq!(backoff(u32::MAX, no_jitter), L24_BACKOFF_CAP);
+        let base = Duration::from_secs(1);
+        assert_eq!(backoff(base, 0, no_jitter), Duration::from_secs(1));
+        assert_eq!(backoff(base, 3, no_jitter), Duration::from_secs(8));
+        assert_eq!(backoff(base, 60, no_jitter), L24_BACKOFF_CAP);
+        assert_eq!(backoff(base, u32::MAX, no_jitter), L24_BACKOFF_CAP);
+    }
+
+    #[test]
+    fn a_failing_poll_waits_the_ordinary_interval_once_and_then_doubles_to_the_cap() {
+        let no_jitter = 1000;
+        let waits: Vec<u64> = (0..=7).map(|n| poll_wait(n, no_jitter)).collect();
+        assert_eq!(waits, [1, 1, 2, 4, 8, 15, 15, 15]);
+        assert_eq!(poll_wait(u32::MAX, no_jitter), 15);
+    }
+
+    #[test]
+    fn a_polls_wait_is_whole_instants_within_the_stated_quarter() {
+        let capped: std::collections::BTreeSet<u64> =
+            (0..=2000).map(|source| poll_wait(10, source)).collect();
+        // 11.25 to 18.75 minutes, to the nearest L-30 instant.
+        assert_eq!(capped, (11..=19).collect());
+        assert!((0..=2000).all(|source| (2..=3).contains(&poll_wait(2, source))));
     }
 
     #[test]
@@ -593,7 +628,7 @@ mod tests {
         let low = capped.mul_f64(1.0 - L24_BACKOFF_JITTER);
         let high = capped.mul_f64(1.0 + L24_BACKOFF_JITTER);
         for source in 0..2001 {
-            let d = backoff(60, source);
+            let d = backoff(L30_SYNC_POLL, 60, source);
             assert!(
                 d >= low && d <= high,
                 "backoff {d:?} escaped ±25% at source {source}"
@@ -605,8 +640,9 @@ mod tests {
     fn jitter_actually_spreads_a_shared_cause() {
         // Fifteen connections dropped by one network change must not all return at the same
         // instant — that is NFR-38's storm arriving from the network rather than the clock.
-        let delays: std::collections::BTreeSet<Duration> =
-            (0..15).map(|i| backoff(60, i * 137)).collect();
+        let delays: std::collections::BTreeSet<Duration> = (0..15)
+            .map(|i| backoff(L30_SYNC_POLL, 60, i * 137))
+            .collect();
         assert!(
             delays.len() > 10,
             "jitter collapsed: only {} distinct delays",
@@ -625,7 +661,7 @@ mod tests {
         w.arm(
             Monotonic::ORIGIN.after(L24_BACKOFF_CAP),
             account(2),
-            Work::Retry,
+            Work::Sync,
         );
         assert_eq!(
             w.wakeups_scheduled(),
