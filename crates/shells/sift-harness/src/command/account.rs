@@ -111,11 +111,7 @@ pub(super) fn account(app: &mut App, args: &[&str]) -> Output {
             // the grant at the provider: that would mean an account the user asked to remove
             // staying until a server answered.
             app.broker.erase(id).map_err(|e| e.to_string())?;
-            let remaining = app.broker.store().remaining(id);
-            Ok(vec![format!(
-                "{name}: {} credential item(s) remain",
-                remaining.len()
-            )])
+            credentials_left(name, app.broker.store(), id)
         }
         ["condition", name] => Ok(vec![format!(
             "`{name}` condition: {}",
@@ -142,6 +138,22 @@ pub(super) fn account(app: &mut App, args: &[&str]) -> Output {
         }
         _ => Err("account add <name> <shape> | account list".to_owned()),
     }
+}
+
+/// What `account forget` says once the erasure has run: how many credential items are left, or
+/// that the store would not say — never a count it did not establish (FR-4).
+pub(super) fn credentials_left(
+    name: &str,
+    store: &impl sift_credentials::store::CredentialStore,
+    account: sift_foundation::identity::AccountId,
+) -> Output {
+    let remaining = store
+        .remaining(account)
+        .map_err(|e| format!("{name}: the erasure is not confirmed: {e}"))?;
+    Ok(vec![format!(
+        "{name}: {} credential item(s) remain",
+        remaining.len()
+    )])
 }
 
 pub(super) fn ingest(app: &mut App, args: &[&str]) -> Output {
