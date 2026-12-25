@@ -347,6 +347,16 @@ impl Layer {
 /// FR-4's removal, on the worker: the account taken out of the list, erased with the session
 /// let go of, and put back in the list where the erasure was refused (D-147).
 fn forget_now(layer: &Layer, account: AccountId) -> Result<AccountId, Failed> {
+    forget_through(layer, &mut Held::new(layer), account)
+}
+
+/// [`forget_now`], its held steps after the first made through `lock` — which is how a test has
+/// one refuse without a credential store to refuse it.
+fn forget_through<L: sift_app::Locked>(
+    layer: &Layer,
+    lock: &mut L,
+    account: AccountId,
+) -> Result<AccountId, Failed> {
     let wanted = account.as_u128();
     let forgetting = {
         let mut session = layer.session.lock()?;
@@ -361,7 +371,7 @@ fn forget_now(layer: &Layer, account: AccountId) -> Result<AccountId, Failed> {
     // The wheel is armed through the shell, so only while it is here.
     layer.while_live(|| rearm_accounts(layer));
 
-    let forgotten = match sift_app::App::complete_forget_held(&mut Held::new(layer), forgetting) {
+    let forgotten = match sift_app::App::complete_forget_held(lock, forgetting) {
         Ok(forgotten) => forgotten,
         Err(why) => {
             // Its deadlines are the wheel's again, and its lists fill again.
@@ -512,4 +522,141 @@ pub(crate) fn set_aside_now(layer: &Layer) -> Result<(), Failed> {
         return Err(Failed);
     }
     open_now(layer)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::{Arc, Mutex};
+    use std::time::Duration;
+
+    use super::*;
+    use crate::Init;
+
+    /// A shell whose loop the test turns: it keeps what it was asked to run and to time.
+    #[derive(Clone, Default)]
+    struct Loop {
+        scheduled: Arc<Mutex<Vec<u64>>>,
+        timers: Arc<Mutex<Vec<u64>>>,
+    }
+
+    impl Loop {
+        /// Run what was scheduled, as a turn of the loop does.
+        fn turn(&self) {
+            let tickets = std::mem::take(&mut *self.scheduled.lock().expect("scheduled"));
+            for ticket in tickets {
+                crate::run_scheduled(ticket);
+            }
+        }
+
+        fn take_timers(&self) -> Vec<u64> {
+            std::mem::take(&mut *self.timers.lock().expect("timers"))
+        }
+    }
+
+    impl crate::Host for Loop {
+        fn schedule(&self, ticket: u64) {
+            self.scheduled.lock().expect("scheduled").push(ticket);
+        }
+        fn arm_timer(&self, ticket: u64, _: Duration, _: Duration) {
+            self.timers.lock().expect("timers").push(ticket);
+        }
+        fn destroy_every_window(&self) {}
+        fn reauthentication_needed(&self, _: AccountId) {}
+        fn bundle_replaced(&self) {}
+        fn notification_activated(&self, _: AccountId, _: crate::model::LocalId) {}
+        fn account_condition_changed(&self, _: AccountId, _: AccountCondition) {}
+        fn authorization_callback(&self, _: &str) {}
+        fn new_mail(&self, _: AccountId, _: u32, _: Option<&crate::model::MessageRow>) {}
+        fn account_returned(&self, _: AccountId) {}
+        fn reconciliation_notice(&self, _: AccountId, _: &str, _: u64) {}
+        fn destroy_every_body_view(&self) {}
+    }
+
+    /// The layer's hold, refusing its first step once `meanwhile` has run.
+    struct RefusesOnce<'a, F> {
+        held: Held<'a>,
+        meanwhile: Option<F>,
+    }
+
+    impl<F: FnOnce()> sift_app::Locked for RefusesOnce<'_, F> {
+        fn with<R>(&mut self, step: impl FnOnce(&mut sift_app::App) -> R) -> Option<R> {
+            if let Some(meanwhile) = self.meanwhile.take() {
+                meanwhile();
+                return None;
+            }
+            self.held.with(step)
+        }
+    }
+
+    fn idle(layer: &Layer) {
+        let worker = layer.worker.get().expect("a worker");
+        assert!(worker.wait_idle(Duration::from_secs(30)));
+    }
+
+    #[test]
+    fn a_refused_removal_fills_the_accounts_lists_again_and_goes_on_polling_it() {
+        let shell = Loop::default();
+        let layer = Layer::start(
+            Box::new(shell.clone()),
+            Init {
+                container_root: "/nonexistent/sift-layer-ignored-container".to_owned(),
+                ephemeral: true,
+                ..Init::default()
+            },
+        )
+        .expect("a layer");
+        let account = layer.add_replayed_account("mail").expect("added");
+        layer.sync_account("mail").expect("asked");
+        idle(&layer);
+        let rows: Arc<Mutex<Vec<usize>>> = Arc::default();
+        let drawn = rows.clone();
+        layer
+            .observe_messages(Some(account), None, 50, move |_, _, window| {
+                drawn.lock().expect("rows").push(window.len());
+            })
+            .expect("observing");
+        shell.turn();
+        let full = *rows.lock().expect("rows").last().expect("drawn");
+        assert!(full > 0, "an empty list proves nothing");
+        let timers = shell.take_timers();
+        assert!(
+            !timers.is_empty(),
+            "nothing polls the account to begin with"
+        );
+
+        // Off the shell's loop, as the worker makes it. While the account is out of the list a
+        // turn of the loop empties what observes it, and the outstanding timer fires and finds
+        // nothing to arm the next one for.
+        let refused = std::thread::scope(|scope| {
+            scope
+                .spawn(|| {
+                    let mut lock = RefusesOnce {
+                        held: Held::new(&layer),
+                        meanwhile: Some(|| {
+                            for ticket in timers {
+                                crate::run_scheduled(ticket);
+                            }
+                            idle(&layer);
+                            shell.turn();
+                            assert_eq!(rows.lock().expect("rows").last(), Some(&0));
+                            assert!(shell.take_timers().is_empty());
+                        }),
+                    };
+                    forget_through(&layer, &mut lock, account)
+                })
+                .join()
+                .expect("no panic")
+        });
+        assert!(refused.is_err(), "answered as done");
+        assert_eq!(layer.account_count(), 1, "not listed again");
+
+        shell.turn();
+        assert_eq!(
+            rows.lock().expect("rows").last(),
+            Some(&full),
+            "its list stayed empty"
+        );
+        assert_eq!(shell.take_timers().len(), 1, "nothing polls it any more");
+        layer.shut_down();
+    }
 }
