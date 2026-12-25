@@ -270,11 +270,13 @@ the generic family it declares. **A script outside the chain falls through to th
 the divergence left open: it is named here rather than discovered in a snapshot.
 
 **This set is the rendering baseline, so it is chosen before the corpora are built.** Replacing a face
-later changes wrapping everywhere that face is used, which invalidates every NFR-26 snapshot and NFR-47
-measurement at once. **So the faces are bundled on both platforms before the first render is kept as a
-baseline**, which means before NFR-26's threshold is calibrated (#95) and before any NFR-47 figure is
-recorded. Collecting messages for the corpus (#92) does not wait, because a message carries no face, and
-neither does the WebKitGTK spike ([D-139](../rendering/webview-isolation.md)), whose verdict measures no text.
+later changes wrapping everywhere that face is used, which invalidates every NFR-26 snapshot at once.
+**So the faces are bundled on both platforms before the first render is kept as a baseline**, which means
+before NFR-26's threshold is calibrated (#95). NFR-47 does not wait: its metric is a ratio between two
+resolved colours, computed without drawing any text, so the figure [dark mode](../rendering/dark-mode.md)
+records stands whichever face is bundled. Collecting messages for the corpus (#92) does not wait, because a
+message carries no face, and neither does the WebKitGTK spike ([D-139](../rendering/webview-isolation.md)),
+whose verdict measures no text.
 No build bundles the faces yet, on either platform (#410). The engine lays text out in a process of its own,
 so a face counts as bundled only once the body view is shown to use it, not once the application can.
 
