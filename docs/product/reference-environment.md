@@ -176,7 +176,7 @@ decides whether a phase is complete on macOS. If Linux is given a no-go there is
 and the diff stops blocking. This is a separate check from the Linux figures
 [D-136](#d-136--the-reference-rig-is-the-development-machine) keeps from blocking anything on macOS.
 
-Until then nothing checks that the two platforms agree. With one platform shipping there is nothing for it to
+Until the diff blocks, nothing holds the two platforms together. With one platform shipping there is nothing for it to
 drift from.
 
 ## Measurement discipline
