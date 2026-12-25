@@ -5,11 +5,12 @@ use std::collections::BTreeSet;
 
 #[test]
 fn the_register_holds_every_identifier_the_document_owns_exactly_once() {
-    // docs/limits.md says it owns L-1 through L-52. A gap here means a bound that
+    // docs/limits.md says it owns L-1 through L-56. A gap here means a bound that
     // exists in the specification and is enforced by nothing, or the reverse.
     let ids: BTreeSet<&str> = ALL.iter().map(|l| l.id).collect();
     assert_eq!(ids.len(), ALL.len(), "an identifier appears twice");
-    for n in 1..=52 {
+    // L-53 arrives with #433.
+    for n in (1..=56).filter(|n| *n != 53) {
         let id = format!("L-{n}");
         assert!(
             ids.contains(id.as_str()),
@@ -18,7 +19,7 @@ fn the_register_holds_every_identifier_the_document_owns_exactly_once() {
     }
     assert_eq!(
         ALL.len(),
-        52,
+        55,
         "an identifier is here and not in docs/limits.md"
     );
 }

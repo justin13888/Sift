@@ -1,6 +1,6 @@
 //! Every numeric bound Sift enforces at runtime, in one place.
 //!
-//! Owns L-1 through L-52. See `docs/limits.md`.
+//! Owns L-1 through L-56. See `docs/limits.md`.
 //!
 //! # Why this is a register rather than a scattered set of constants
 //!
@@ -289,6 +289,29 @@ pub const L51_UNSUBSCRIBE_ENTRIES: u64 = 8;
 /// cascade follows groups to, so the cascade never skips a rule the engine applies: the two
 /// move together.
 pub const L52_CSS_GROUP_DEPTH: u64 = 8;
+
+/// L-54 · Bytes of one response line read while signing in to an IMAP server — D-148.
+///
+/// The server has proven only its name by then, and before a STARTTLS handshake not even that.
+/// **A line past it ends the sign-in.** The protocol's own guidance for a line's length.
+pub const L54_SIGN_IN_LINE_BYTES: u64 = 8 * KIB;
+
+/// L-55 · Response lines read during one IMAP sign-in — D-148.
+///
+/// An untagged line is legal at any point and answers nothing, so without this a server could
+/// keep a sign-in alive for as long as it liked. **One more line ends the sign-in.**
+pub const L55_SIGN_IN_LINES: u64 = 100;
+
+/// L-56 · Iterations of the password hash a server may ask for in a SCRAM sign-in — D-148.
+///
+/// The server states the count and Sift does the work, so an unbounded one is a stall the
+/// server chooses. **A count past it is refused before any of it is computed.** See
+/// [`L56_SCRAM_ITERATIONS_FLOOR`].
+pub const L56_SCRAM_ITERATIONS: u64 = 1_000_000;
+
+/// The fewest iterations [`L56_SCRAM_ITERATIONS`]'s exchange accepts: the mechanism's own
+/// minimum. Fewer makes the proof Sift sends cheap to guess the password from.
+pub const L56_SCRAM_ITERATIONS_FLOOR: u64 = 4096;
 
 // ---------------------------------------------------------------------------
 // Time limits. Bounds on behaviour, not performance targets: a target belongs to its

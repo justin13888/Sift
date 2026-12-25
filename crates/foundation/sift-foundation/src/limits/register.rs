@@ -367,6 +367,24 @@ pub const ALL: &[Limit] = &[
         consequence: Refuse,
     },
     Limit {
+        id: "L-54",
+        magnitude: Bytes(L54_SIGN_IN_LINE_BYTES),
+        bounds: "bytes of one response line read while signing in to an IMAP server",
+        consequence: Refuse,
+    },
+    Limit {
+        id: "L-55",
+        magnitude: Count(L55_SIGN_IN_LINES),
+        bounds: "response lines read during one IMAP sign-in",
+        consequence: Refuse,
+    },
+    Limit {
+        id: "L-56",
+        magnitude: Count(L56_SCRAM_ITERATIONS),
+        bounds: "iterations of the password hash a server may ask for in a sign-in",
+        consequence: Refuse,
+    },
+    Limit {
         id: "L-42",
         magnitude: Bytes(L42_ACCOUNT_PAGE_CACHE),
         bounds: "bytes of page cache one account's databases hold in memory",
