@@ -1,6 +1,6 @@
 # Cache and blobs
 
-**Owns:** D-23, D-57, D-73, D-77, D-102, FR-10, FR-12, NFR-14, NFR-49, NFR-52, NFR-53.
+**Owns:** D-23, D-57, D-73, D-77, D-102, D-141, FR-10, FR-12, NFR-14, NFR-49, NFR-52, NFR-53.
 
 ## The cache is not the source of truth
 
@@ -387,6 +387,30 @@ there the sandbox **does** mark a file the process writes before the shell looks
 marking is a backstop that changes nothing on that channel. `mise run keychain-access-probe` repeats the
 check on the exported bundle, for a file in the process's own container; the QA checklist checks a file
 saved through the panel into a directory the user chose.
+
+## D-141 — On Linux a saved attachment is not marked, and the save says so
+
+**Chosen:** Sift writes no provenance marking on Linux. Every save, and every attachment dragged out,
+tells the user that this system does not mark the file as coming from someone else, so nothing will warn them
+when it is opened later.
+**Rejected:** writing the extended attributes freedesktop.org proposes for mail attachments; clearing the
+file's permission to execute and presenting that as the marking; saying it once, in settings or
+documentation.
+
+**Why.** NFR-49 wants a marking that another part of the system acts on. The nearest thing on Linux is
+freedesktop.org's [list of common extended attributes](https://www.freedesktop.org/wiki/CommonExtendedAttributes/),
+read on 2026-12-25. It proposes recording an attachment's subject, sender and message identifier, so that the
+message can be traced. It describes nothing that checks them when a file is opened. Writing them would look
+like protection and give none, and would attach a correspondent's details to a file the user may pass on.
+Whether some desktop acts on them is unverified. If one is shown to, this decision reopens.
+
+A file is still written without permission to execute, as an ordinary file is. That is not provenance, and the
+interface does not call it that.
+
+**What it costs:** a sentence on every save, which people stop reading.
+
+**Contestable because:** a notice repeated on every save becomes noise. It is still said each time because
+the risk belongs to the file being saved, and a notice shown once is forgotten by the time it matters.
 
 ## FR-12 — Offline read, and honest state
 
