@@ -200,9 +200,10 @@ Microsoft 365 in particular is the common case rather than the edge one. If that
 users, the provider contacts API returns as a question, and the answer would then have to face the second
 sync domain honestly rather than through this back door.
 
-Whether Flatpak's portal supplies this at all is [an open question](../open-questions.md), of the same
-shape as the network and credential portal risks in
-[platforms and distribution](../product/platforms-and-distribution.md).
+**Under Flatpak the feature is absent.** The desktop portals define no contacts interface, so a sandboxed
+Sift has no platform contact store to read, and asking for one desktop's own address-book service instead
+would trade a wide permission for a feature on that desktop alone. Every address is shown as it is on a
+platform that refused the permission. This is revisited if a contacts portal is defined.
 
 ## NFR-51 — Locale awareness is designed in, not retrofitted
 
