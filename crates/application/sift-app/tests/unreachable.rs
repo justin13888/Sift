@@ -134,6 +134,10 @@ fn consecutive_transport_failures_while_the_path_is_up_set_it_with_their_reason(
         (Reason::NameUnresolved, OutOfReach::NameUnresolved),
         (Reason::Unreachable, OutOfReach::NoAddressAnswered),
         (
+            Reason::CertificateUntrusted,
+            OutOfReach::CertificateUntrusted,
+        ),
+        (
             Reason::NoAnswer(Stage::Reset),
             OutOfReach::NoAnswer(Stage::Reset),
         ),
@@ -202,6 +206,32 @@ fn an_exchange_the_server_answers_clears_it_a_refusal_included() {
     app.sync("home", 1).expect_err("the server's own trouble");
     assert_eq!(condition(&mut app), AccountCondition::Healthy);
     assert_eq!(app.account("home").expect("open").transport_failures, 0);
+}
+
+/// #405: a certificate that stops being trusted after the account was added used to count as an
+/// answer, which cleared a condition already set and started the count again.
+#[test]
+fn an_untrusted_certificate_keeps_the_condition_and_renames_its_cause() {
+    let server = Server::new();
+    let mut app = added(&server);
+    app.observe_network(path(Reachability::Online));
+    server.fail_as(Some(Reason::Unreachable));
+    for _ in 0..L37_UNREACHABLE_AFTER {
+        app.sync("home", 1).expect_err("unreachable");
+    }
+    server.fail_as(Some(Reason::CertificateUntrusted));
+    app.sync("home", 1).expect_err("not trusted");
+    assert_eq!(condition(&mut app), AccountCondition::ServerUnreachable);
+    assert_eq!(
+        app.account("home").expect("open").server_unreachable,
+        Some(OutOfReach::CertificateUntrusted),
+        "the cause is the last failure's"
+    );
+
+    server.fail_as(None);
+    app.sync("home", 1).expect("trusted again");
+    assert_eq!(condition(&mut app), AccountCondition::Healthy);
+    assert_eq!(app.account("home").expect("open").server_unreachable, None);
 }
 
 #[test]

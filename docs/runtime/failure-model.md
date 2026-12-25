@@ -60,7 +60,7 @@ Ordered by precedence: the first that applies is the account's condition.
 | **Storage unavailable** | the credential store or the account database being unreadable — see below | the underlying access succeeding | retry, or unlock the credential store |
 | **Paused by the user** | the always-on surface's pause, FR-22 | the user resuming | resume |
 | **Paused by the data cap** | cumulative usage reaching the FR-36 cap | the accounting period rolling over, or the cap being raised | raise the cap, wait, or switch networks |
-| **Server unreachable** | [L-37](../limits.md) consecutive syncs failing in transport — the name did not resolve, no address answered, the connection was refused or timed out, a secure connection could not be set up, or the server closed the connection before answering — while the network path is up; the condition says which | the next exchange the server answers | connect to the VPN or network that reaches the server, check its address, or wait for it to come back |
+| **Server unreachable** | [L-37](../limits.md) consecutive syncs failing in transport — the name did not resolve, no address answered, the connection was refused or timed out, a secure connection could not be set up, the server's certificate was not trusted, or the server closed the connection before answering — while the network path is up; the condition says which | the next exchange the server answers | connect to the VPN or network that reaches the server, check its address, check its certificate or whatever on the network inspects secure connections, or wait for it to come back |
 | **Access refused** | a sync the server answered with a settled refusal of the whole account, by a machine reason the adapter states — the provider's API turned off for the application Sift signs in as, or a refusal by policy | the next sync that succeeds | turn the API on for the application, or ask whoever sets the policy; nothing in Sift fixes it |
 | **Recovering** | a cursor invalidation under NFR-18, or an initial backfill still running | recovery completing | nothing, and that is the point — it is progress, not a fault |
 | **Degraded** | a probed capability that has gone away, or a server without efficient resynchronization, NFR-29; or an account this build cannot reach at all — no adapter or no OAuth client for its kind, or no server recorded | a probe succeeding, or the account being reached | narrow the watched folder set, accept the cost, or change servers |
@@ -92,7 +92,14 @@ every account would fail at once and that is offline's, which the shells already
 server answers clears it, a refusal included, since a server that refuses has been reached. It sits below
 the pauses, because a paused account asks nothing of its server, and above *recovering* and *degraded*,
 because a backfill that cannot reach its server is not progress and nothing syncs at all. Its reason —
-which of the three transport failures it was — travels with it, so a shell can say which.
+which transport failure it was — travels with it, so a shell can say which.
+
+**An untrusted certificate is a server that was not reached.** Something answered, but nothing showed it
+to be the account's server, so nothing was sent and it does not count as an answer. A certificate can stop
+being trusted long after the account was added — it expires, or the network starts inspecting connections —
+and counted as an answer it left the account *healthy* while nothing synced. Its cause is its own, because
+it is one the person can act on. Sift knows only that the platform's trust store refused the certificate,
+so it MUST NOT say which check failed, and it offers no way to connect regardless.
 
 **Access refused is a server that answered and said no.** A freshly added account can sign in and then
 have every sync refused: the provider's API is not turned on for the application the sign-in was made

@@ -49,7 +49,7 @@
 /**
  * A connection was made and the secure connection over it could not be set up — a protocol
  * the server would not agree to, or a close during the handshake. The certificate was not the
- * cause; an untrusted one is told apart before this (#284).
+ * cause; that is [`SIFT_UNREACHABLE_CERTIFICATE_UNTRUSTED`] (#284).
  */
 #define SIFT_UNREACHABLE_SECURE_CONNECTION_FAILED 4
 
@@ -62,6 +62,13 @@
  * The request was sent and no answer began before the transport stopped waiting (#284).
  */
 #define SIFT_UNREACHABLE_NO_ANSWER_IN_TIME 6
+
+/**
+ * The certificate the server presented is not trusted by this machine, so nothing was sent
+ * (#405). It may have expired, name another host, be private to the server, or belong to
+ * something on the network that inspects secure connections; which is not known.
+ */
+#define SIFT_UNREACHABLE_CERTIFICATE_UNTRUSTED 7
 
 /**
  * The account's server has not refused it.

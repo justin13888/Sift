@@ -421,14 +421,23 @@ fn an_exchange_lost_with_no_answer_says_where_on_the_row() {
     ] {
         assert_eq!(unreachable(OutOfReach::NoAnswer(stage)), wire, "{stage:?}");
     }
+    // #405: a certificate that is not trusted is not a handshake that failed some other way.
+    assert_eq!(
+        unreachable(OutOfReach::CertificateUntrusted),
+        SIFT_UNREACHABLE_CERTIFICATE_UNTRUSTED
+    );
     assert_eq!(
         [
             SIFT_UNREACHABLE_NONE,
             SIFT_UNREACHABLE_NAME_UNRESOLVED,
             SIFT_UNREACHABLE_NO_ADDRESS_ANSWERED,
             SIFT_UNREACHABLE_NO_ANSWER,
+            SIFT_UNREACHABLE_SECURE_CONNECTION_FAILED,
+            SIFT_UNREACHABLE_CLOSED_WITHOUT_ANSWER,
+            SIFT_UNREACHABLE_NO_ANSWER_IN_TIME,
+            SIFT_UNREACHABLE_CERTIFICATE_UNTRUSTED,
         ],
-        [0, 1, 2, 3],
+        [0, 1, 2, 3, 4, 5, 6, 7],
         "a value an earlier shell words was renumbered"
     );
     assert_eq!(unsafe { sift_shutdown(app) }, SiftStatus::Ok);

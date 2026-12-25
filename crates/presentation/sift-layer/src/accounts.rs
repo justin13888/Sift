@@ -44,6 +44,7 @@ pub struct Account {
 pub enum Unreachable {
     NameUnresolved,
     NoAddressAnswered,
+    CertificateUntrusted,
     NoAnswer,
     SecureConnectionFailed,
     ClosedWithoutAnswer,
@@ -56,6 +57,7 @@ impl Unreachable {
         match why {
             OutOfReach::NameUnresolved => Self::NameUnresolved,
             OutOfReach::NoAddressAnswered => Self::NoAddressAnswered,
+            OutOfReach::CertificateUntrusted => Self::CertificateUntrusted,
             OutOfReach::NoAnswer(Stage::Tls) => Self::SecureConnectionFailed,
             OutOfReach::NoAnswer(Stage::Reset) => Self::ClosedWithoutAnswer,
             OutOfReach::NoAnswer(Stage::FirstByte) => Self::NoAnswerInTime,
