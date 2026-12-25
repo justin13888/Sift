@@ -83,8 +83,8 @@ Each answer is recorded in its own issue, so one can pass while a later one is o
 
 **Why one judge.** The pass condition covers both engines, and two implementations of it could disagree
 about what a pass is. So a recorder reports, for every sample in the hardened view and in the control view,
-what loaded, navigated and executed, how many events it dropped, and the engine's version. The judge alone
-knows the rules:
+what loaded, navigated and executed, how many events it dropped, and the engine's version. On WebKitGTK it
+also reports the filter-only view D-140 adds. The judge alone knows the rules:
 
 - a sample that is missing, reported twice, or never rendered fails the run, as does a dropped event or a
   record that stops early;
@@ -143,13 +143,31 @@ content process, so nothing secret may ever be placed there.
 engine's network process keeps the application's own access, and it is what performs a load, so the
 filter is what stops one.
 
-**Two things WKWebView's answer cannot be carried over for.** The macOS probe sees egress by taking over
-http and https in its own process, which this engine refuses. The Linux recorder uses the engine's report of
-each resource it starts to load, and whether that report also covers a load the filter refused is unknown; until
-the control shows the difference, a report of any foreign scheme fails the sample. Second, the engine's
-migration guide says the content process is always replaced on navigation between security origins. Whether
-two messages count as two origins, given D-28's token per document, is unknown. If they do, D-90's reuse
-saves nothing here and NFR-3's budget pays for a process launch on every message, so the probe reports it.
+**Two things WKWebView's answer cannot be carried over for.** First, the macOS probe sees egress by taking
+over http and https in its own process, which this engine refuses. The Linux recorder uses the engine's report
+of each resource it starts to load, and whether that report also covers a load the filter refused is unknown.
+The control cannot say, because it has no filter and refuses nothing.
+
+**So a third view answers it, before the corpus runs.** It carries the filter and no other defence, so that
+nothing else can be what refused the load. Its document names one resource under a scheme that the probe
+registers on this view and the control, and never on the hardened view. The filter must refuse that scheme like any other foreign
+one, and the scheme's handler is a witness that does not depend on the report:
+
+- The control loads the same document first. If the handler is not called there, the witness proves nothing
+  and the run fails, as it does for any detector the control never heard.
+- If the handler is called in the filter-only view, the filter refused nothing, and the spike fails.
+- If it is not called and nothing is reported, refused loads are not reported. Any foreign scheme reported in
+  the hardened view is then a load that got past the filter, and fails its sample.
+- If it is not called and the load is reported, the report covers refused loads too. A report then fails its
+  sample unless it ends the way the witness's refusal did, and that ending counts only if the control's
+  http and https loads, which have no network either, end differently. Where they end alike, the report cannot
+  tell a refusal from an escape: the egress question has **no verdict** until another detector is found, which
+  is neither a pass nor a reason to reopen D-3.
+
+Second, the engine's migration guide says the content process is always replaced on navigation between
+security origins. Whether two messages count as two origins, given D-28's token per document, is unknown. If
+they do, D-90's reuse saves nothing here and NFR-3's budget pays for a process launch on every message, so the
+probe reports it.
 
 Socket-level hints and websockets stand where they stand on WKWebView: not shown closed by the engine until a
 detector can see them.
