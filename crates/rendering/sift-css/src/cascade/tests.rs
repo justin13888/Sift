@@ -238,6 +238,72 @@ fn a_shorthand_sets_the_longhand_the_transform_reads() {
 }
 
 #[test]
+fn a_function_value_keeps_its_arguments() {
+    let nodes = [node("p", None)];
+    let c = resolve_css(
+        "p { color: rgb(1, 2, 3) !important; width: calc(1px + (2px * min(3, 4))); \
+         grid-area: [a] / b; height: 2px } p { color: red }",
+        &nodes,
+        &[None],
+    );
+    let value = |property: &str| c[0].get(property).map(String::as_str);
+    assert_eq!(value("color"), Some("rgb(1, 2, 3)"));
+    assert_eq!(value("width"), Some("calc(1px + (2px * min(3, 4)))"));
+    assert_eq!(value("grid-area"), Some("[a] / b"));
+    // What follows a function is still read, and so is a semicolon inside one.
+    assert_eq!(value("height"), Some("2px"));
+    let c = resolve_css("p { width: f(a;b:c); height: 1px }", &nodes, &[None]);
+    assert_eq!(c[0].get("width").map(String::as_str), Some("f(a;b:c)"));
+    assert_eq!(c[0].len(), 2);
+}
+
+#[test]
+fn an_unclosed_function_takes_the_rest_of_the_stylesheet() {
+    // What an engine does, so the colour is invalid there and must not become valid here.
+    let nodes = [node("p", None)];
+    let c = resolve_css("p { color: rgb(1, 2, 3 } p { color: red }", &nodes, &[None]);
+    assert_eq!(
+        c[0].get("color").map(String::as_str),
+        Some("rgb(1, 2, 3 } p { color: red }")
+    );
+}
+
+#[test]
+fn nfr19_nested_brackets_do_not_exhaust_a_workers_stack() {
+    // An overflow aborts the test binary, so returning at all is the assertion that there was
+    // none. L-1 admits eight times this, but at this size a call per level already has less
+    // than twenty bytes of stack, which no call fits in.
+    const BYTES: usize = 1024 * 1024;
+    for (before, open, close) in [
+        ("p{color:", "f(", ")"),
+        ("p{color:", "(", ")"),
+        ("p{color:", "[", "]"),
+        ("p{", "f(", ")"),
+        ("p", "[", "]"),
+        ("p:is", "(", ")"),
+        ("p", ":is(", ")"),
+        ("@media ", "(", ")"),
+    ] {
+        let unclosed = before.to_owned() + &open.repeat((BYTES - before.len()) / open.len());
+        let depth = (BYTES - before.len()) / (open.len() + close.len());
+        let closed = before.to_owned() + &open.repeat(depth) + &close.repeat(depth);
+        for css in [unclosed, closed] {
+            std::thread::Builder::new()
+                .stack_size(2 * 1024 * 1024)
+                .spawn(move || {
+                    let computed = resolve_css(&css, &[node("p", None)], &[None]);
+                    if let Some(colour) = computed[0].get("color") {
+                        assert_eq!(crate::colour::parse(colour), None);
+                    }
+                })
+                .expect("a thread")
+                .join()
+                .expect("no panic");
+        }
+    }
+}
+
+#[test]
 fn a_malformed_rule_is_skipped_and_the_stylesheet_continues() {
     // What an engine does. A stylesheet that stopped at the first bad rule would render
     // differently from the document beside it.

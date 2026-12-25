@@ -263,6 +263,20 @@ fn parse_declarations(
                         Ok(())
                     });
             }
+            // A function or bracket is kept as the sender wrote it, to its closing bracket. The
+            // skip keeps its own list of what is open: a call per level would let a value
+            // nested to L-1 exhaust the stack. A bracket the sender never closed takes
+            // everything after it, as it does in an engine, and none is added here.
+            Token::Function(_) | Token::ParenthesisBlock | Token::SquareBracketBlock => {
+                let text = if in_value { &mut value } else { &mut property };
+                append(text, &token);
+                let inside = parser.position();
+                let _ =
+                    parser.parse_nested_block(|_| -> Result<(), cssparser::ParseError<'_, ()>> {
+                        Ok(())
+                    });
+                text.push_str(parser.slice_from(inside));
+            }
             ref other => {
                 if in_value {
                     append(&mut value, other);
