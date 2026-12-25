@@ -71,11 +71,10 @@ exists. I2 is satisfied at *S*, before any token is minted.
 
 ## I7 is a bound on time, so one check runs before the parse
 
-Depth and node count are bounded by looking at the finished tree, because building it costs time in
-proportion to its size. **Attribute count is not like that.** The tokenizer compares each attribute of a
-tag with every one before it, so a single tag costs time in proportion to the square of its attribute
-count, and a tag reaches the tree only once that has been paid. A message refused by a check on the tree
-has already stalled the application, and stalls it again each time it is opened.
+The tokenizer compares each attribute of a tag with every one before it, so a single tag costs time in
+proportion to the square of its attribute count, and a tag reaches the tree only once that has been paid.
+A message refused by a check on the tree has already stalled the application, and stalls it again each
+time it is opened.
 
 So L-8 is also held over **each tag as written**, before the tokenizer reads it:
 
@@ -88,8 +87,15 @@ So L-8 is also held over **each tag as written**, before the tokenizer reads it:
   follows the parser through the document and takes its state from it. Where the two disagree even so, the
   message goes to the raw view.
 
-This bounds the time one tag can take. It does not replace the cap on an element of the tree, which can
-hold attributes from more than one tag.
+This bounds what a tag's attribute count can cost, and nothing else about the tag: one long attribute value
+can still be slow to serialize. Nor does it replace the cap on an element of the tree, which can hold
+attributes from more than one tag.
+
+**Depth and node count are still checked on the finished tree, and that is too late for them too.** Building
+a deeply nested tree can cost time in proportion to the square of its depth, and formatting elements left
+open are built again in each later paragraph, so a short document can build far more nodes than L-7 allows
+before it is refused. L-6 and L-7 bound what the policy walks and what reaches the reader. They do not yet
+bound the time or memory the parse takes, and until they do I7 does not hold for those inputs.
 
 ## I9 says what its name says
 
