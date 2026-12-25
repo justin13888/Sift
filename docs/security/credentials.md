@@ -373,7 +373,7 @@ one gains only the power to show it, once per launch.
 session does. The sign-in stays on screen with a way to cancel it, and says that it timed out when D-88's limit is
 reached. A callback that comes later is discarded like any other.
 
-**Quitting ends a sign-in in progress.** Where [D-119](../architecture/process-model.md) makes closing the last
+**Quitting ends a sign-in in progress.** Where [D-119](../architecture/process-model.md#d-119-on-linux-settings-holds-the-choice-and-sift-cannot-read-it-back) makes closing the last
 window a quit, the notice it already shows says that this ends the sign-in too.
 
 #### Google is not offered on Linux

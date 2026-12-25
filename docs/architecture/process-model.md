@@ -146,7 +146,9 @@ when an account exists. If Sift is already running, it exits without asking the 
 **A refusal means closing the last window quits.** Where the user has turned off background running, the portal
 kills the process, with no warning to it, within seconds of its last window closing. Being resident is then not
 possible, and pretending otherwise is what FR-25 forbids. Once Sift has been told of a refusal, it MUST say that
-closing the last window will quit, and then quit in order rather than wait to be killed. With no portal at all
+closing the last window will quit, and then quit in order rather than wait to be killed. **While a sign-in is
+waiting for its browser, the same notice MUST also say that quitting ends the sign-in**, because the callback
+[cannot be redeemed](../security/credentials.md#when-the-callback-arrives) once Sift has closed. With no portal at all
 nothing enforces this, so Sift stays running, and the toggle says starting at login is not available.
 
 **Only the user closing the last window does that. [L3](../runtime/memory-pressure.md) does not.** Memory pressure

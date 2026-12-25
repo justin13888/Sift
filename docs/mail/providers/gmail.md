@@ -165,10 +165,11 @@ cost, timeline and decision — unverified on test users for the release candida
 ahead of general availability — are in
 [the Gmail verification blocker](../../security/credentials.md#the-gmail-verification-blocker).
 
-**Gmail is not offered on Linux.** The provider documents no return for a Linux application that Sift may use: the
-one it recommends needs a listening socket, which NFR-24 forbids. The reasons, and what would reopen this, are in
-[credentials](../../security/credentials.md#google-is-not-offered-on-linux). It is read from the provider's
-published pages, and no sign-in has been tried.
+**Gmail is not offered on Linux, provisionally.** The provider documents no return for a Linux application that Sift
+may use: the one it recommends needs a listening socket, which NFR-24 forbids. It is read from the provider's
+published pages, and no sign-in has been tried. Two things from the provider would change it: a documented return
+for Linux that needs no listener, or a written statement that the client type Sift uses on macOS may be used there.
+The reasons are in [credentials](../../security/credentials.md#google-is-not-offered-on-linux).
 
 The scope set is exactly one scope — the provider's *modify* scope — and it is permanent. It reads,
 searches, labels, trashes, untrashes and reports junk in both directions. It cannot permanently delete.

@@ -19,12 +19,18 @@ own launch machinery, and on Linux the single-instance mechanism is a well-known
 both are addressable by any process running as the user. What NFR-24 buys is that the endpoint is the
 platform's, with the platform's own access rules, rather than one Sift wrote — and that the input arriving
 on it is small and closed rather than an arbitrary protocol. On the scheme it is a URL. On the bus name it is
-one of [D-145](../architecture/process-model.md)'s few requests — open, pause, resume, quit — of which an open may
-carry a message or an account identifier. That input is untrusted like any other, on both. A bus request says
-nothing about who sent it, so none is treated as the user's own: an identifier is looked up and never believed,
-one that is not found opens the window and nothing more, and no request can ask for a change to mail or be
-answered with any. On the scheme, the authorization state parameter in [D-36](../security/credentials.md) is doing real work against a forged
+one of [D-145](../architecture/process-model.md)'s few requests — open, pause, resume, quit, or take an address on
+Sift's own scheme — of which an open may carry a message or an account identifier. That input is untrusted like any
+other, on both. A bus request says nothing about who sent it, so none is treated as the user's own: an identifier
+is looked up and never believed, one that is not found opens the window and nothing more, and no request can ask
+for a change to mail or be answered with any. On the scheme, the authorization state parameter in [D-36](../security/credentials.md) is doing real work against a forged
 callback, and it is the reason that requirement calls it more than ceremony.
+
+**On Linux the scheme arrives through the bus name, so any program of the same user can send an address there.** It
+is either a sign-in's callback, which counts only if its state parameter matches a sign-in in progress, or the
+[test of the route](credentials.md#before-the-browser-opens), which counts only if it carries the one random value
+Sift is waiting for. Anything else is discarded, and none of it is logged. A forged address that starts Sift can do
+one thing more: bring up the fixed sentence that a sign-in did not finish, which takes nothing from the address.
 
 **Out of scope:** a malicious provider, and physical attacks against a running machine.
 
