@@ -20,7 +20,8 @@ impl App {
     /// a quarter of an hour.
     ///
     /// **An account whose polls go unanswered is polled later** (D-137): never sooner than the
-    /// tier's own poll, and on an instant the flush already fires at.
+    /// tier's own poll, and on an instant the flush already fires at. Behind a captive portal it
+    /// is not: L-28 has the account's own operation reattempted every minute there.
     ///
     /// Idempotent by construction — it clears what it armed before re-arming, so a caller
     /// that runs it after every account change cannot accumulate duplicate timers, which
@@ -38,8 +39,9 @@ impl App {
         );
         let next_poll = self.next_minimal_poll(deadline);
         let wall = self.clock.wall_millis();
+        let tier = self.network;
         for account in self.accounts.values_mut() {
-            let poll = poll_deadline(account, deadline, next_poll, wall);
+            let poll = poll_deadline(account, tier, deadline, next_poll, wall);
             let timer = self.wheel.arm(poll, Some(account.id), Work::Sync);
             account.poll_timer = Some(timer);
             self.armed.push(timer);
@@ -76,13 +78,14 @@ impl App {
         );
         let next_poll = self.next_minimal_poll(deadline);
         let wall = self.clock.wall_millis();
+        let tier = self.network;
         let Some(account) = self.accounts.values_mut().find(|a| a.id == id) else {
             return;
         };
         if let Some(timer) = account.poll_timer.take() {
             self.wheel.cancel(timer);
         }
-        let poll = poll_deadline(account, deadline, next_poll, wall);
+        let poll = poll_deadline(account, tier, deadline, next_poll, wall);
         let timer = self.wheel.arm(poll, Some(id), Work::Sync);
         account.poll_timer = Some(timer);
         self.armed.push(timer);
@@ -100,7 +103,7 @@ impl App {
         }
     }
 
-    /// `id`'s server answered, or the path to it changed: its next poll is the ordinary one.
+    /// `id`'s server answered: its next poll is the ordinary one.
     pub(crate) fn end_poll_wait(&mut self, id: AccountId) {
         let held = self
             .by_id(id)
@@ -111,11 +114,27 @@ impl App {
     }
 
     /// The network path changed, so how the servers behaved over the last one says nothing
-    /// about this one: every account is polled at the next fire its tier allows.
+    /// about this one: every account whose last poll went unanswered is polled at the wheel's
+    /// next fire.
+    ///
+    /// In Minimal too, where that poll counted for its L-46 interval: it brought nothing back,
+    /// so the interval's poll is still owed. An account whose last poll was answered keeps its
+    /// interval, or moving between two metered networks would spend NFR-31's budget.
     pub(crate) fn end_poll_waits(&mut self) {
-        let accounts: Vec<AccountId> = self.accounts.values().map(|a| a.id).collect();
-        for id in accounts {
-            self.end_poll_wait(id);
+        let minimal = self.network.polls_inbox_only();
+        let mut moved = Vec::new();
+        for account in self.accounts.values_mut() {
+            let wait = std::mem::take(&mut account.poll_wait);
+            if !wait.unanswered() {
+                continue;
+            }
+            let owed = account.polled.take().is_some() && minimal;
+            if owed || wait.holds() {
+                moved.push(account.id);
+            }
+        }
+        for id in moved {
+            self.rearm_poll(id);
         }
     }
 
@@ -307,12 +326,14 @@ impl App {
 
 /// When `account` is polled next: at `deadline`, the wheel's next aligned instant; at
 /// `next_poll`, where it has been polled in this L-46 interval already; and in either case not
-/// before its wait is over (D-137).
+/// before its wait is over (D-137) — except behind a captive portal, where no wait applies and
+/// the ordinary instant is L-28's reattempt.
 ///
 /// The wait is added to `deadline` in whole L-30 steps, so the poll lands on an instant the
 /// flush fires at.
 fn poll_deadline(
     account: &OpenAccount,
+    tier: sift_net::tier::Tier,
     deadline: Monotonic,
     next_poll: Monotonic,
     wall_millis: u64,
@@ -322,6 +343,9 @@ fn poll_deadline(
         .polled
         .is_some_and(|at| u128::from(at) / interval == u128::from(wall_millis) / interval);
     let poll = if polled { next_poll } else { deadline };
+    if tier == sift_net::tier::Tier::OfflinePortal {
+        return poll;
+    }
     let past = u32::try_from(account.poll_wait.past_next(wall_millis)).unwrap_or(u32::MAX);
     poll.max(deadline.after(sift_foundation::limits::L30_SYNC_POLL.saturating_mul(past)))
 }

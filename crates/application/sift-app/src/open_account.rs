@@ -246,6 +246,11 @@ impl PollWait {
         self.instants = sift_scheduler::wheel::poll_wait(self.failures, jitter_source);
     }
 
+    /// Whether the last poll went unanswered.
+    pub(crate) const fn unanswered(&self) -> bool {
+        self.failures > 0
+    }
+
     /// Whether the next poll is held back past the ordinary one.
     pub(crate) const fn holds(&self) -> bool {
         self.instants > 1

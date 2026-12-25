@@ -285,6 +285,60 @@ fn a_path_change_ends_the_wait_and_a_change_of_price_does_not() {
 }
 
 #[test]
+fn behind_a_captive_portal_a_failing_account_is_reattempted_every_minute() {
+    use sift_foundation::limits::L28_PORTAL_REATTEMPT;
+    assert_eq!(L28_PORTAL_REATTEMPT, L30_SYNC_POLL, "one fire is one L-28");
+    let (mut app, hand, [server]) = polling(["home"]);
+    server.fail_as(Some(Reason::CertificateUntrusted));
+    let mut portal = path(LinkClass::Wifi);
+    portal.reachability = Reachability::CaptivePortal;
+    app.observe_network(portal);
+    assert_eq!(app.network_tier(), Tier::OfflinePortal);
+    for _ in 0..20 {
+        assert_eq!(fires_until_asked(&mut app, &hand, &server), 1);
+    }
+
+    // Signed in to it: what failed behind the portal is not held against the server.
+    app.observe_network(path(LinkClass::Wifi));
+    assert_eq!(fires_until_asked(&mut app, &hand, &server), 1);
+    assert_eq!(fires_until_asked(&mut app, &hand, &server), 1);
+}
+
+#[test]
+fn a_path_change_within_minimal_polls_a_failed_account_at_the_next_fire_and_no_other() {
+    let metered = |link| {
+        let mut conditions = path(link);
+        conditions.metered = Metered::Yes;
+        conditions
+    };
+    // After one failure, which holds nothing back, and after five, whose wait is still running.
+    // No more: a wait past L-46 can end in the last minute of an interval, where the next fire
+    // is the other account's ordinary poll.
+    for failures in [1, 5] {
+        let (mut app, hand, [failing, well]) = polling(["failing", "well"]);
+        app.observe_network(metered(LinkClass::Wifi));
+        assert_eq!(app.network_tier(), Tier::Minimal);
+        failing.fail_as(Some(Reason::Unreachable));
+        for _ in 0..failures {
+            fires_until_asked(&mut app, &hand, &failing);
+        }
+        // Into an interval both have been polled in.
+        while well.asked() < failing.asked() {
+            fire(&mut app, &hand);
+        }
+        let before = well.asked();
+        app.observe_network(metered(LinkClass::Cellular));
+        assert_eq!(app.network_tier(), Tier::Minimal);
+        assert_eq!(
+            fires_until_asked(&mut app, &hand, &failing),
+            1,
+            "after {failures} failures the new path waited out the interval"
+        );
+        assert_eq!(well.asked(), before, "an answered account was polled again");
+    }
+}
+
+#[test]
 fn a_refused_handshake_and_an_untrusted_certificate_follow_the_same_curve() {
     for reason in [
         Reason::NoAnswer(Stage::Tls),

@@ -35,8 +35,9 @@ impl App {
     /// change of path is one of reachability, link or network identity; a report that changes
     /// only how the same path is metered or constrained is a change of tier, not of path.
     ///
-    /// **It also ends every account's wait after failed polls** (D-137), so each is polled at
-    /// the wheel's next fire: a server out of reach over the last path may answer over this one.
+    /// **It also ends every account's wait after failed polls** (D-137), so each account whose
+    /// last poll failed is polled at the wheel's next fire, in Minimal too: a server out of
+    /// reach over the last path may answer over this one.
     pub fn observe_network(&mut self, conditions: sift_net::condition::Conditions) {
         let moved = self.observed.as_ref().is_none_or(|before| {
             before.reachability != conditions.reachability

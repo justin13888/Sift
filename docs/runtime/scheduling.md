@@ -85,9 +85,9 @@ denies is one too, for an account that has to ask it before it can sync. A refus
 error are answers, and end the wait. L-37 decides separately what the person is told.
 
 **One curve for all of them.** A refused handshake or an untrusted certificate is unlikely to clear in a
-minute, but a captive portal, an inspection proxy and a server half-way through a renewal all look like one
-and do clear. The curve reaches the cap about a quarter of an hour after the first failure, so skipping it
-would save about three attempts and cost a transient fault a quarter of an hour.
+minute, but an unreported captive portal, an inspection proxy and a server half-way through a renewal all
+look like one and do clear. The curve reaches the cap about a quarter of an hour after the first failure, so
+skipping it would save about three attempts and cost a transient fault a quarter of an hour.
 
 **The first failure keeps the ordinary interval**, so L-37's two failures are still counted within two
 polls, and one dropped poll costs nothing.
@@ -98,10 +98,18 @@ fires. Only that account's poll moves. In the Minimal tier the later of the wait
 The wait is counted on the wall clock, because the monotonic one stops in sleep: a wait slept through is
 over at the next fire, and one whose clock was set back to before it began is over too.
 
-**A path change ends every wait**, and each account is polled at the wheel's next fire, as a change stream
-is opened again. It is not polled between fires: every account would dial at the instant the path changed,
-which is NFR-38's storm, on a path whose names often do not resolve yet. The failures are forgotten with
-the wait, because they were the last path's.
+**Behind a captive portal the wait does not apply.** The offline-portal tier reattempts an account's own
+operation every L-28 ([D-96](network-conditions.md)), and the ordinary poll is that reattempt: a portal ends
+when the person signs in to it, and a wait would leave mail stale long after. A portal the platform has not
+reported does not put Sift in that tier, looks like an untrusted certificate, and follows the curve.
+
+**A path change ends every wait**, and each account whose last poll went unanswered is polled at the wheel's
+next fire, as a change stream is opened again. That holds in the Minimal tier too, where a poll nothing
+answered does not use up L-46's interval on the new path; an account whose last poll was answered keeps its
+interval, or moving between metered networks would spend [NFR-31](network-conditions.md)'s budget. None is
+polled between fires: every account would dial at the instant the path changed, which is NFR-38's storm, on
+a path whose names often do not resolve yet. The failures are forgotten with the wait, because they were the
+last path's.
 
 **A person's own sync that fails does not lengthen the wait.** Asking repeatedly while a server restarts
 would otherwise put off the poll that finds it back.
