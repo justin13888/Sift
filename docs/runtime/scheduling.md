@@ -1,6 +1,6 @@
 # Scheduling and wakeups
 
-**Owns:** D-25, D-94, FR-43, NFR-10, NFR-11, NFR-15.
+**Owns:** D-25, D-94, D-137, FR-43, NFR-10, NFR-11, NFR-15.
 
 ## The enemy is wakeups, not cycles
 
@@ -62,7 +62,64 @@ rather than raw timers, and MUST respect low-power and metered states. The mecha
 
 **Backoff on failure.** Reconnection after network loss MUST use exponential backoff with the cap
 and jitter of L-24 in [limits](../limits.md). Hot-looping reconnect is the classic "the mail client
-ate my battery on a flaky hotspot" bug and MUST NOT be possible by construction.
+ate my battery on a flaky hotspot" bug and MUST NOT be possible by construction. An account's poll follows
+it under D-137 below, and a change stream under the rule above.
+
+## D-137 — A poll nothing answers is made less often
+
+**Chosen:** consecutive polls of one account that end with no answer lengthen the wait before its next one,
+doubling from L-30 to L-24's cap with L-24's jitter. The first failure is not backed off. Any answer to a
+sync ends the wait, and so does a change of network path. A sync a person asks for is never held back.
+**Rejected:** polling at the tier's interval whatever happened last; going straight to the cap for a
+handshake or a certificate the two ends will not agree on; counting the wait from
+[L-37](../limits.md)'s failures.
+
+**Why.** An account whose server refused every connection was asked again every L-30 for as long as the
+application ran (#369). It costs a radio wake and a handshake each time, on both machines, and tells nobody
+anything after the second.
+
+**What counts as no answer** is every way an exchange ends before the server says anything about the
+account: the name did not resolve, nothing accepted a connection, no secure connection could be agreed, the
+certificate was not trusted, or the connection was lost first. A token endpoint that neither grants nor
+denies is one too, for an account that has to ask it before it can sync. A refusal, a throttle and a server
+error are answers, and end the wait. L-37 decides separately what the person is told.
+
+**One curve for all of them.** A refused handshake or an untrusted certificate is unlikely to clear in a
+minute, but an unreported captive portal, an inspection proxy and a server half-way through a renewal all
+look like one and do clear. The curve reaches the cap about a quarter of an hour after the first failure, so
+skipping it would save about three attempts and cost a transient fault a quarter of an hour.
+
+**The first failure keeps the ordinary interval**, so L-37's two failures are still counted within two
+polls, and one dropped poll costs nothing.
+
+**The wait is whole L-30 instants on the one wheel.** The poll lands on a fire the flush already takes, so an
+account backing off adds no wakeup (D-94), and jitter spreads accounts across fires rather than adding
+fires. Only that account's poll moves. In the Minimal tier the later of the wait and L-46's own poll wins.
+The wait is counted on the wall clock, because the monotonic one stops in sleep: a wait slept through is
+over at the next fire, and one whose clock was set back to before it began is over too.
+
+**Behind a captive portal the wait does not apply.** The offline-portal tier reattempts an account's own
+operation every L-28 ([D-96](network-conditions.md)), and the ordinary poll is that reattempt: a portal ends
+when the person signs in to it, and a wait would leave mail stale long after. A portal the platform has not
+reported does not put Sift in that tier, looks like an untrusted certificate, and follows the curve.
+
+**A path change ends every wait**, and each account whose last poll went unanswered is polled at the wheel's
+next fire, as a change stream is opened again. That holds in the Minimal tier too, where a poll nothing
+answered does not use up L-46's interval on the new path; an account whose last poll was answered keeps its
+interval, or moving between metered networks would spend [NFR-31](network-conditions.md)'s budget. None is
+polled between fires: every account would dial at the instant the path changed, which is NFR-38's storm, on
+a path whose names often do not resolve yet. The failures are forgotten with the wait, because they were the
+last path's.
+
+**A person's own sync that fails does not lengthen the wait.** Asking repeatedly while a server restarts
+would otherwise put off the poll that finds it back.
+
+**What it costs:** a server that comes back while nothing else changes is noticed up to L-24's cap, jitter
+included, after it does, unless the person asks. The flush keeps L-30, so a change a person made is still
+tried each time.
+
+**Contestable because:** a server that is down for ten minutes a week now delays mail by up to twice that,
+and the person sees *server unreachable* for longer than it is true.
 
 ## D-94 — NFR-11 is an application bound wearing a per-account label
 
