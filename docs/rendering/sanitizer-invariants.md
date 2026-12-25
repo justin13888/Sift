@@ -69,6 +69,28 @@ because the per-sender allowlist and the network policy tier both change without
 [capability token](webview-isolation.md) of D-28 is applied at the pipeline's bind stage, once a view
 exists. I2 is satisfied at *S*, before any token is minted.
 
+## I7 is a bound on time, so one check runs before the parse
+
+Depth and node count are bounded by looking at the finished tree, because building it costs time in
+proportion to its size. **Attribute count is not like that.** The tokenizer compares each attribute of a
+tag with every one before it, so a single tag costs time in proportion to the square of its attribute
+count, and a tag reaches the tree only once that has been paid. A message refused by a check on the tree
+has already stalled the application, and stalls it again each time it is opened.
+
+So L-8 is also held over **each tag as written**, before the tokenizer reads it:
+
+- **Every attribute written counts**, including a duplicate the tree builder would drop, because a
+  duplicate is compared like any other. End tags count, and so does a tag the input ends inside.
+- **Only tags count.** Text that looks like a tag inside a comment, a quoted value, a stylesheet or a
+  character-data section is not one, and MUST NOT cause a refusal.
+- **The parser decides what is a tag.** A second reader that guessed would disagree with the parser
+  somewhere, and each disagreement is either a stall that gets through or ordinary mail refused. The check
+  follows the parser through the document and takes its state from it. Where the two disagree even so, the
+  message goes to the raw view.
+
+This bounds the time one tag can take. It does not replace the cap on an element of the tree, which can
+hold attributes from more than one tag.
+
 ## I9 says what its name says
 
 I9 was previously stated as a subset relation over visible text, and it was recorded as needing tightening
