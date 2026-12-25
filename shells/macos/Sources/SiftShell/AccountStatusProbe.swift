@@ -173,7 +173,20 @@ enum AccountStatusProbe {
         if distrust.standing != .warning || distrust.remedy != .tryAgain {
             failures.append("untrusted certificate: not a warning that can be tried again")
         }
-        checked += 3
+        // The badge has one sentence for every cause, so it states none and points at the list.
+        for accounts: UInt32 in [1, 2] {
+            let badge = Annunciator.words(
+                Annunciator.State(
+                    condition: Annunciator.serverUnreachable, accounts: accounts,
+                    asksSomething: true, reachesTheUserWithoutAWindow: true)
+            ).detail
+            if !badge.contains("account list says why") || badge.contains("VPN")
+                || badge.contains("answer")
+            {
+                failures.append("badge for \(accounts): \u{201C}\(badge)\u{201D} claims a cause")
+            }
+        }
+        checked += 5
 
         for failure in failures { print("probe: FAIL  \(failure)") }
         guard failures.isEmpty else { return 1 }

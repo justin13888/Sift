@@ -69,10 +69,12 @@ enum Annunciator {
                 "Syncing resumes on its own when the period rolls over, or when you raise the limit."
             )
         case Annunciator.serverUnreachable:
-            // Per account, and not offline: the network is up and this server is not answering.
+            // Per account, and not offline: the network is up and this server was not reached. The
+            // badge carries no cause, so it claims none — a server whose certificate is not
+            // trusted did answer (#405) — and says where the cause is.
             return (
                 many ? "\(state.accounts) servers can't be reached" : "Server can't be reached",
-                "The network is up, but \(many ? "these accounts' servers" : "this account's server") did not answer. Connect to the VPN or network that reaches it, or check its address."
+                "The network is up, but Sift can't reach \(many ? "these accounts' servers" : "this account's server"). The account list says why."
             )
         case Annunciator.accessRefused:
             // The server answered and said no: nothing here fixes it, and the words say where.
