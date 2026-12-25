@@ -44,6 +44,11 @@ all". Against this adversary, per-account keys held in the OS credential store w
 access rules are a real boundary: reading the file yields ciphertext, and reaching the key means
 satisfying the credential store rather than satisfying the filesystem.
 
+**On Linux that boundary holds only while the keyring is locked.** The Secret Service does not tell one program
+of the user from another, so once it is unlocked a peer process can ask for Sift's keys and be given them. What
+remains is protection of the files on their own: a stolen disk, a copied home directory, a backup.
+[D-146](credentials.md#what-it-costs) accepts this, because the alternative puts the credentials in a file.
+
 **Out of scope: what an attacker reaches by entering Sift.** Attaching a debugger, injecting code, or
 otherwise reading the running process's memory. Once that is possible, decrypted pages, credential
 material read out of the store to be used, and the keys themselves are all readable, and no design in

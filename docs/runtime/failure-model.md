@@ -216,10 +216,12 @@ request through the always-on surface, exactly as FR-2 requires for a failed ref
 reason. A retry loop here is both futile and a wakeup
 source counted against NFR-11.
 
-This is a different question from [R-10](../open-questions.md), which asks whether the Flatpak secrets
-portal supplies what is needed at all. This is the ordinary runtime state on both platforms where the
-mechanism exists and the answer right now is *not yet* — a keychain the user has not unlocked, a secret
-service that has not started.
+This is the ordinary runtime state on both platforms where the mechanism exists and the answer right now is
+*not yet* — a keychain the user has not unlocked, a keyring that is locked. On Linux
+[D-146](../security/credentials.md#locked-or-missing-when-sift-starts) says what the person sees: a launch raises
+no password prompt, the window offers to unlock, and a session with no keyring at all is the same condition with
+its own explanation. The store announcing that it was unlocked, or that it has appeared, is one attempt and not a
+loop.
 
 ## Related
 
