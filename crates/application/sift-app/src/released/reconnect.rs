@@ -28,6 +28,8 @@ enum How {
         registration: Box<sift_credentials::oauth::Registration>,
         transport: Box<dyn sift_provider::transport::Transport + Send>,
         tokens: Credentials,
+        /// Where the pair goes if the account is being removed when it is granted (#437).
+        grants: Grants,
         bearer: BearerConnect,
     },
 }
@@ -94,6 +96,7 @@ impl Reconnecting {
                 registration,
                 mut transport,
                 tokens,
+                grants,
                 bearer,
             } => {
                 use sift_credentials::oauth::AuthError;
@@ -133,7 +136,7 @@ impl Reconnecting {
                     }
                 };
                 let answer = refreshing.exchange(&mut *transport);
-                match refreshing.settle(&tokens, answer) {
+                match grants.settle(&tokens, id, refreshing, answer) {
                     Ok(pair) => Reconnected {
                         id,
                         claimed: true,
@@ -328,6 +331,7 @@ impl App {
             registration: Box::new(registration),
             transport,
             tokens: self.broker.store().clone(),
+            grants: self.grants.clone(),
             bearer: self.bearer.clone(),
         }))
     }
@@ -381,7 +385,8 @@ impl App {
         // One still being removed too: a refusal puts it back (D-147).
         let Some(account) = self.by_id_or_leaving(id) else {
             // Removed while the credential store or the token endpoint was asked: FR-4 has
-            // erased its credentials, and the adapter is dropped with nothing to return to.
+            // erased its credentials, a pair granted since was not stored (#437), and the
+            // adapter is dropped with nothing to return to.
             return Err(Unreached {
                 skip: diagnostics::Skip::NotAProvider,
                 why: "the account was removed while it was being reconnected".to_owned(),

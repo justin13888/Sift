@@ -32,10 +32,12 @@ use std::path::PathBuf;
 
 mod discard;
 mod forget;
+mod grants;
 mod password;
 mod reconnect;
 mod sign_in;
 
 pub use forget::Forgetting;
+pub(crate) use grants::Grants;
 pub use password::PasswordChange;
 pub use sign_in::{Completion, Exchanged};

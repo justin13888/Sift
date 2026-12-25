@@ -520,7 +520,7 @@ impl App {
     /// # Errors
     /// The refresh could not be made, or the provider did not grant it. A well-formed denial
     /// has latched FR-2's *needs authentication* by the time this returns; nothing else does.
-    fn refresh_held<L: Locked + ?Sized>(
+    pub(crate) fn refresh_held<L: Locked + ?Sized>(
         lock: &mut L,
         id: AccountId,
     ) -> Result<Option<String>, String> {
@@ -592,7 +592,8 @@ impl App {
     }
 
     /// The last held step of [`Self::refresh_held`]: store what was granted — or, for an
-    /// account removed while the request was out, nothing — and latch a denial.
+    /// account removed while the request was out, what [`crate::released::Grants`] says — and
+    /// latch a denial.
     fn finish_token_refresh(
         &mut self,
         id: AccountId,
@@ -600,15 +601,14 @@ impl App {
         answer: Result<sift_provider::oauth::TokenAnswer, sift_credentials::oauth::AuthError>,
     ) -> Result<String, String> {
         use sift_credentials::oauth::AuthError;
-        // FR-4 erased this account's credentials when it was removed. A pair granted after
-        // that must not put them back, so the answer is discarded and the slot given back.
+        let settled = self
+            .grants
+            .settle(self.broker.store(), id, refreshing, answer);
+        self.broker.release_refresh(id);
         if self.by_id(id).is_none() {
-            let _ = self
-                .broker
-                .finish_refresh(refreshing, Err(AuthError::NoSuchFlow));
             return Err("the account was removed while its token was being renewed".to_owned());
         }
-        match self.broker.finish_refresh(refreshing, answer) {
+        match settled {
             Ok(pair) => {
                 self.diagnose(&diagnostics::refresh_renewed_event(id.as_u128()));
                 Ok(pair.access)

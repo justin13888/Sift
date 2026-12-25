@@ -177,7 +177,10 @@ token endpoint is made with the application let go of, as every other round trip
 storing the new pair are held. A refresh that fails transiently latches nothing and is tried again on the
 next refusal; a denial latches *needs authentication*, after which the account's refusals stop asking
 the token endpoint until a person signs in again. A pair granted for an account removed while the
-request was out is discarded, never stored, because removal has already erased its credentials.
+request was out is discarded, never stored, because removal has already erased its credentials. That holds
+for every request for a pair, a reconnect's included, and whichever of the two finishes first;
+[D-147](#d-147--a-refused-removal-leaves-the-account-listed-and-the-keys-go-last) says what becomes of it
+where the removal is refused.
 
 **The write precedes the use, and the old pair is kept until the new one works.** The dangerous window is
 between receiving a rotated pair and durably storing it: a crash there leaves the provider having retired
@@ -550,6 +553,11 @@ through removing one account would cost the person every account they have.
 it still has somewhere to return to. A request that comes back gives up the account, and an answer to a sent
 change is still recorded, so an account that goes back in the list is neither busy for ever nor unsure what it
 sent. What its provider was found to support is written down only once it is listed again.
+
+**A token pair granted once the erasure has begun is held in memory, and stored only if the account comes
+back.** Storing it at once could leave it in the credential store after the account has gone. Discarding it at
+once could lock out an account whose removal was then refused, because a provider that rotates refresh tokens
+has already retired the one it replaces.
 
 **What it costs.** A person who changes their mind after the record is made cannot keep the account. Revocation
 reads the grant before the sign-in is erased, so a removal that finishes on a later attempt may have no grant

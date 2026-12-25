@@ -19,8 +19,10 @@ pub struct Forgetting {
     root: Option<PathBuf>,
     /// The credential store, where a container is open — the scratch mode stores none.
     store: Option<Credentials>,
-    /// The store the broker reads a pair from, for the revocation's token.
+    /// The store the broker keeps a pair in: the revocation's token is read from it, and a pair
+    /// granted meanwhile goes back to it if the removal is refused.
     tokens: Credentials,
+    grants: Grants,
 }
 
 impl Forgetting {
@@ -28,6 +30,8 @@ impl Forgetting {
     /// sign-in. The account's keys and files are untouched.
     fn erase_sign_in(&self) -> Result<Option<Revocation>, String> {
         assert_off("erasing an account");
+        // First, so no pair is stored behind the erasure's back (#437).
+        self.grants.removing(self.id);
         let revocation = self.revoke_as.as_ref().and_then(|(kind, client_id)| {
             let token = sift_credentials::oauth::usable(&self.tokens, self.id)
                 .ok()?
@@ -106,6 +110,7 @@ impl App {
             root,
             store: self.container.is_some().then(|| self.credentials.clone()),
             tokens: self.broker.store().clone(),
+            grants: self.grants.clone(),
         })
     }
 
@@ -187,7 +192,10 @@ impl App {
             lock.with(|app| app.finish_forget(&forgetting, revocation))
                 .ok_or(UNREACHABLE)?
         }));
-        if !matches!(erased, Ok(Ok(_))) {
+        if matches!(erased, Ok(Ok(_))) {
+            forgetting.grants.removed(forgetting.id);
+        } else {
+            forgetting.grants.kept(forgetting.id, &forgetting.tokens);
             lock.with(|app| app.put_back(&forgetting.name));
         }
         erased.unwrap_or_else(|panic| std::panic::resume_unwind(panic))
