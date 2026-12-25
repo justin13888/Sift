@@ -256,11 +256,8 @@ extension ApplicationShell {
     /// known here, and the account is listed again either way.
     private func removalFailed() {
         let alert = NSAlert()
-        alert.messageText = "Sift did not finish removing this account."
-        alert.informativeText =
-            "Part of what Sift holds for it, such as its sign-in, may already be erased. The "
-            + "account is still listed, so you can remove it again. Otherwise Sift may finish "
-            + "removing it the next time it opens."
+        alert.messageText = RemovalWords.unfinished
+        alert.informativeText = RemovalWords.unfinishedDetail
         alert.runModal()
     }
 
