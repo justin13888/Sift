@@ -6,7 +6,7 @@
 //!
 //! `SIFT_ACCESS_TOKEN=... cargo run -p sift-gmail --example reach`
 
-// Printing is what a diagnostic *is*. See the note in `schema-check`.
+// Printing is what a diagnostic *is*. See the note in `gmail-schema-check`.
 #![allow(clippy::print_stdout, clippy::print_stderr)]
 
 use sift_gmail::{Gmail, GmailError};

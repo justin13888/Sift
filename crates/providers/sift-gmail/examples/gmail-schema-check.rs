@@ -5,7 +5,7 @@
 //! is an example rather than a test — D-63 puts a gate that cannot run on a hosted runner in
 //! the per-integration tier.
 //!
-//! `cargo run -p sift-gmail --example schema-check`
+//! `cargo run -p sift-gmail --example gmail-schema-check`
 
 // Printing is what a diagnostic *is*. The workspace denies it everywhere else because
 // a library that prints has no way to be quiet, and NFR-55 bounds what Sift writes
