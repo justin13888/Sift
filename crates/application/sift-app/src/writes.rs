@@ -364,8 +364,9 @@ impl App {
         }
         // L-17, before anything that can end this flush early: a provider that is throttling or
         // cannot be reached is what an intent runs out of time against. Only here, past both
-        // gates above, because an intent either one holds is waiting for a person. The flush is
-        // the wheel's (D-25), so the sweep takes no timer of its own.
+        // gates above, because an intent either one holds is waiting for a person. A refused
+        // password is not such a hold: it is the provider's answer, and L-17 runs through it.
+        // The flush is the wheel's (D-25), so the sweep takes no timer of its own.
         let wall = self.clock.wall_millis();
         self.account(name)?.expire_queued(wall)?;
         // D-87: a delay the provider stated is a floor under the next batch, honoured by the

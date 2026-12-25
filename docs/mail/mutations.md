@@ -389,6 +389,17 @@ stays. A gesture that replaces a pending one under the coalescing rule also has 
 it is the later gesture the user is waiting on. **What it costs:** pausing and resuming an account extends
 what it holds, so L-17 bounds the time an intent could have been sent in rather than its age.
 
+**A refused sign-in is not a hold: the queue expires under it.** An account whose password or grant the
+provider refused gets nothing through until the user signs in again, and its intents run out of L-17 as
+they would against a server that cannot be reached. The two holds above are choices the user made and Sift
+records; a refusal is the provider's answer, and *needs authentication* already carries it to the user
+with no window open. Exempting it was rejected on two grounds. The refusal is kept for the life of the
+process ([D-88](../security/credentials.md)), so an exemption would end at the next launch, before the
+password had been tried again. And a queue released weeks later is the replay onto changed mail that L-17
+exists to prevent. **What it costs:** someone who leaves a refused account for longer than L-17 signs in
+to find those changes expired. They are still in the queue and still visible, and *attention* says so
+once the sign-in no longer outranks it.
+
 **An intent whose message is gone is settled, not expired.** Where a sync has deleted the message from
 the store, the next flush takes the intent out of the queue without sending it and without a notice.
 Waiting out L-17 was rejected: a message that comes back is given a new local identity, so nothing can

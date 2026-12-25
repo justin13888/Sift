@@ -83,6 +83,35 @@ fn journalled(app: &mut App) -> Vec<String> {
     rows.collect::<Result<_, _>>().expect("rows")
 }
 
+/// The deadline the journal holds for the one intent in it, which is what a restart restores.
+fn journalled_expiry(app: &mut App) -> u64 {
+    let expires: i64 = app
+        .account(NAME)
+        .expect("open")
+        .store
+        .journal
+        .query_row("SELECT expires_millis FROM intent", [], |r| r.get(0))
+        .expect("the row");
+    u64::try_from(expires).expect("positive")
+}
+
+/// Have the journal refuse every `statement` ("UPDATE", "DELETE") against an intent from now on.
+fn refuse(app: &mut App, statement: &str) {
+    app.account(NAME)
+        .expect("open")
+        .store
+        .journal
+        .execute_batch(&format!(
+            "CREATE TEMP TRIGGER refuse BEFORE {statement} ON intent
+             BEGIN SELECT RAISE(ABORT, 'refused'); END;"
+        ))
+        .expect("trigger");
+}
+
+fn l17_millis() -> u64 {
+    u64::try_from(L17_INTENT_EXPIRY.as_millis()).expect("fits")
+}
+
 /// Take the message's provider identifier away, as a departure D-44 holds loses it: the intent
 /// cannot be sent, and the message is still held.
 fn unidentify(app: &mut App, message: LocalId) {
@@ -161,17 +190,9 @@ fn a_watched_accounts_queue_never_expires_and_its_clock_starts_at_authorization(
         [State::Pending],
         "expired on the old clock"
     );
-    let expires: i64 = app
-        .account(NAME)
-        .expect("open")
-        .store
-        .journal
-        .query_row("SELECT expires_millis FROM intent", [], |r| r.get(0))
-        .expect("the row");
-    let full = u64::try_from(L17_INTENT_EXPIRY.as_millis()).expect("fits");
     assert_eq!(
-        u64::try_from(expires).expect("positive"),
-        hand.wall_millis() + full,
+        journalled_expiry(&mut app),
+        hand.wall_millis() + l17_millis(),
         "a restart would expire it on the old clock"
     );
 
@@ -187,13 +208,7 @@ fn a_watched_accounts_queue_never_expires_and_its_clock_starts_at_authorization(
 fn a_hold_the_journal_cannot_restart_the_clock_for_is_not_lifted() {
     let (mut app, hand, messages) = watched("gmail-bulk");
     enqueue(&mut app, &hand, messages[0], &Intent::Archive);
-    let journal = &app.account(NAME).expect("open").store.journal;
-    journal
-        .execute_batch(
-            "CREATE TEMP TRIGGER refuse BEFORE UPDATE ON intent
-             BEGIN SELECT RAISE(ABORT, 'refused'); END;",
-        )
-        .expect("trigger");
+    refuse(&mut app, "UPDATE");
     app.set_writes_enabled(NAME, true)
         .expect_err("the journal refused");
     assert!(!app.may_issue(NAME));
@@ -230,4 +245,103 @@ fn intents_whose_messages_are_gone_are_settled_and_the_rest_go_out_in_the_same_f
         journalled(&mut app).is_empty(),
         "a restart would restore them"
     );
+}
+
+/// A gesture that replaces a pending one has L-17 of its own in the row a restart restores, not
+/// only in the queue.
+#[test]
+fn a_replacing_gesture_restarts_the_deadline_the_journal_holds() {
+    let (mut app, hand, messages) = watched("gmail-bulk");
+    enqueue(&mut app, &hand, messages[0], &Intent::Archive);
+    let first = journalled_expiry(&mut app);
+    assert_eq!(first, hand.wall_millis() + l17_millis());
+
+    hand.advance(HOUR);
+    enqueue(&mut app, &hand, messages[0], &Intent::MoveTo { folder: 1 });
+    assert_eq!(states(&mut app).len(), 1, "the move replaced the archive");
+    assert_eq!(
+        journalled_expiry(&mut app),
+        hand.wall_millis() + l17_millis(),
+        "a restart would expire the move on the archive's clock"
+    );
+}
+
+/// A refused password is the provider's answer and not a hold the user chose, so L-17 runs
+/// through it.
+#[test]
+fn a_refused_passwords_queue_expires_and_a_new_password_does_not_restart_its_clock() {
+    let (mut app, hand, messages) = watched("gmail-bulk");
+    app.set_writes_enabled(NAME, true).expect("authorized");
+    enqueue(&mut app, &hand, messages[0], &Intent::Archive);
+    unidentify(&mut app, messages[0]);
+    let kind = sift_registry::KINDS
+        .iter()
+        .find(|d| d.authentication == sift_registry::Authentication::Password)
+        .expect("a kind that takes a password")
+        .kind
+        .as_str();
+    let account = app.account(NAME).expect("open");
+    account.kind = kind.to_owned();
+    account.needs_authentication = true;
+    account.may_send(NAME).expect_err("the password is refused");
+
+    hand.advance(L17_INTENT_EXPIRY - HOUR);
+    assert_eq!(fire(&mut app).failures.len(), 1, "nothing may be sent");
+    assert_eq!(states(&mut app), [State::Pending]);
+
+    app.set_password(NAME, "new").expect("a new password");
+    app.account(NAME).expect("open").needs_authentication = true;
+    hand.advance(HOUR);
+    fire(&mut app);
+    assert_eq!(states(&mut app), [State::Expired]);
+    assert_eq!(journalled(&mut app), ["Expired"]);
+}
+
+#[test]
+fn an_expiry_the_journal_refuses_fails_the_flush_and_nothing_expired_is_sent() {
+    let (mut app, hand, messages) = watched("gmail-bulk");
+    app.set_writes_enabled(NAME, true).expect("authorized");
+    enqueue(&mut app, &hand, messages[0], &Intent::Archive);
+    refuse(&mut app, "UPDATE");
+    hand.advance(L17_INTENT_EXPIRY);
+
+    let report = fire(&mut app);
+    let [(name, why)] = report.failures.as_slice() else {
+        panic!("one failure: {report:?}");
+    };
+    assert_eq!(name, NAME);
+    assert!(why.contains("refused the expired intents"), "{why}");
+    assert!(report.batches.is_empty(), "{report:?}");
+    assert_eq!(states(&mut app), [State::Expired]);
+    // The row still waits on the old deadline, so the next launch's first flush expires it.
+    assert_eq!(journalled(&mut app), ["Pending"]);
+    assert!(journalled_expiry(&mut app) <= hand.wall_millis());
+}
+
+#[test]
+fn a_gone_intent_the_journal_refuses_to_drop_is_reported_where_nothing_was_sent() {
+    let (mut app, hand, messages) = watched("gmail-bulk");
+    app.set_writes_enabled(NAME, true).expect("authorized");
+    enqueue(&mut app, &hand, messages[0], &Intent::Archive);
+    app.account(NAME)
+        .expect("open")
+        .store
+        .store
+        .execute(
+            "DELETE FROM message WHERE id = ?1",
+            [messages[0].to_bytes().to_vec()],
+        )
+        .expect("deleted");
+    refuse(&mut app, "DELETE");
+
+    let flushed = app.flush(NAME).expect("the flush itself ran");
+    assert_eq!(flushed.report.gone.len(), 1, "{flushed:?}");
+    let why = flushed.error.expect("the refusal is reported");
+    assert!(why.contains("refused the settled intents"), "{why}");
+    assert!(states(&mut app).is_empty());
+    assert_eq!(journalled(&mut app), ["Pending"]);
+
+    // The adapter came back, so the account still flushes.
+    let again = app.flush(NAME).expect("still reachable");
+    assert!(again.error.is_none(), "{again:?}");
 }

@@ -446,7 +446,8 @@ impl Queue {
     /// week before authorizing writes would otherwise watch every gesture they made silently
     /// expire — which is the one failure the durable queue exists to prevent, arriving
     /// through the door that was meant to bound it. The caller skips such an account, and
-    /// calls [`restart_expiry`](Self::restart_expiry) when it may write again.
+    /// calls [`restart_expiry`](Self::restart_expiry) when it may write again. An account whose
+    /// sign-in the provider refused is not held in this sense, and does expire.
     pub fn expire(&mut self, now_millis: u64) -> Vec<u128> {
         let mut expired = Vec::new();
         for q in &mut self.entries {
