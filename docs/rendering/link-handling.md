@@ -2,7 +2,7 @@
 
 What happens between a click in a message and a page in a browser.
 
-**Owns:** FR-30, FR-42.
+**Owns:** FR-30, FR-42, D-138.
 
 ## Navigation never happens in place
 
@@ -72,3 +72,48 @@ Sift's job is to be honest about where the user is going rather than to go there
 A `mailto:` unsubscribe destination is shown and reported as requiring a mail handler, exactly as FR-41's
 absent-handler case is. It is not silently omitted, because a user who cannot see it cannot know it
 existed.
+
+## D-138 — The header names the destination, and the confirmation says what opening it does
+
+**Chosen:** FR-42's destination is the one the message's own unsubscribe header declares. It is read with
+the envelope where the provider gives headers there, and otherwise in the same one-time read as FR-28's
+verdict; it is stored with the message, so a body opened from the cache has it. The link found in the body
+is the fallback. The confirmation names the host, says when the connection is not encrypted, and warns when
+the sender is not attested.
+**Rejected:** the body's link alone; one-click unsubscribing; showing every destination and asking which;
+refusing an unencrypted address or an unattested sender outright.
+
+**The header outranks the body because it is a declaration and the link is a guess.** Sift finds the
+body's link by what its address says, which misses a destination that says nothing and can pick the wrong
+link in a message about unsubscribing. The guess stays, because many messages carry no header.
+
+**A secure web address is preferred; otherwise the sender's own order decides.** The browser can finish the
+first without sending anything as the user. Between an unencrypted address and a mail one neither is
+plainly safer: one shows the token to the network, the other writes from the user's own address. The
+header's standard makes the order the sender's preference, so that is what is used.
+
+**What is refused.** Only secure web, plain web and mail addresses are offered, from the header or from the
+body. An address whose host can be read two ways (a user name before it, an escape inside it, a reversed
+slash, characters outside the standard's own set) is dropped rather than repaired, because the browser may
+repair it differently from the way it was shown. A mail address naming several recipients is dropped too.
+The header is the sender's text, so [L-50 and L-51](../limits.md) bound its length and its entries.
+
+**What the confirmation says, beyond the address FR-30 shows:**
+
+- **The host**, on its own, because an address with a long path hides it.
+- **That the connection is not encrypted**, for a plain web address.
+- **That opening it can tell the sender the address is in use**, where [FR-28](sender-origin.md) attests
+  nobody. A message whose sender is unproven is the one where unsubscribing is most likely to be the point
+  of the message. It is a warning and not a refusal, because plenty of honest lists do not authenticate.
+
+**Reading the header sends nothing.** Sift asks nothing of the destination before the confirmation, resolves
+no name for it, and does not read the header that offers the one-click form, since it would never use it.
+The address carries a per-recipient token, so it is kept out of the diagnostic log and out of anything a
+crash report could carry.
+
+**Mail already held.** Where the header comes with the envelope, a message stored before this was read has
+none until its envelope is fetched again, and offers its body's link meanwhile. Where it comes with the
+verdict, one stored without it is asked for once more, at the next open.
+
+**Contestable because:** the header is not visible to the person and the link is. Where the two disagree,
+Sift opens the one nobody can see in the message, and relies on the confirmation to say where that is.
