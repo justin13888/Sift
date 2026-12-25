@@ -1,6 +1,6 @@
 use super::*;
 
-use sift_app::container::OpenRefusal;
+use sift_layer::model::OpenRefusal;
 
 /// Which step refused the launch's open — #231. What the shell words the startup alert from,
 /// and nothing a person wrote: D-56 leaves every word to the shell.
@@ -28,7 +28,7 @@ impl SiftOpenRefusal {
     /// An account's journal could not be read back into its queue.
     pub const JOURNAL: Self = Self(6);
 
-    pub(super) const fn of(refusal: OpenRefusal) -> Self {
+    const fn of(refusal: OpenRefusal) -> Self {
         match refusal {
             OpenRefusal::Root => Self::ROOT,
             OpenRefusal::CredentialStore => Self::CREDENTIAL_STORE,
@@ -67,9 +67,7 @@ pub unsafe extern "C" fn sift_open_refusal(
 ) -> SiftStatus {
     unsafe {
         guard_out(out, || {
-            let layer = layer(app).ok_or(())?;
-            let accounts = layer.accounts.lock().map_err(|_| ())?;
-            Ok(accounts.refused.map_or(
+            Ok(layer(app)?.open_refusal()?.map_or(
                 SiftOpenRefused {
                     reason: SiftOpenRefusal::NONE,
                     can_set_aside: 0,
@@ -109,40 +107,7 @@ pub unsafe extern "C" fn sift_request_set_aside_registry(
 ) -> SiftStatus {
     unsafe {
         guard_out(ticket, || {
-            let layer = layer(app).ok_or(())?;
-            {
-                let mut accounts = layer.accounts.lock().map_err(|_| ())?;
-                if accounts.refused != Some((OpenRefusal::Registry, true)) {
-                    return Err(());
-                }
-                // Asked once per refusal: a second ask before the first is answered would
-                // find the registry already gone.
-                accounts.refused = None;
-            }
-            ask_worker(
-                layer,
-                crate::layer::AccountRequest::SetAsideRegistry,
-                callback,
-                context,
-            )
+            layer(app)?.request_set_aside_registry(answered(callback, context))
         })
     }
-}
-
-/// The set-aside, on the worker: the rename, then the launch's open again.
-pub(super) fn set_aside_now(layer: &Layer) -> Result<(), ()> {
-    let root = {
-        let launch = layer.launch.lock().map_err(|_| ())?;
-        std::path::PathBuf::from(&launch.as_ref().ok_or(())?.root)
-    };
-    if sift_app::container::set_aside_registry(&root, std::time::SystemTime::now()).is_err() {
-        // Nothing moved. Still the registry's refusal, and whether a later ask could move it
-        // is read again rather than assumed.
-        let can = sift_app::container::registry_can_be_set_aside(&root);
-        if let Ok(mut accounts) = layer.accounts.lock() {
-            accounts.refused = Some((OpenRefusal::Registry, can));
-        }
-        return Err(());
-    }
-    open_now(layer)
 }

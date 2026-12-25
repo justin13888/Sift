@@ -53,8 +53,9 @@ are not sockets.
 
 ## D-17 — A narrow C ABI between the core and the shells
 
-**Chosen:** the presentation layer exposes a C ABI; the macOS shell binds it through generated Swift
-declarations, and the GTK shell links the Rust crate directly.
+**Chosen:** the running layer — the presentation layer with the worker, the answers and the timer that
+drive it — is one safe Rust surface. The C ABI wraps it, and the macOS shell binds that through generated
+Swift declarations. The GTK shell calls the same surface directly.
 **Rejected:** a serialized message protocol retained in-process; per-language bindings generated from a
 schema.
 
@@ -76,6 +77,29 @@ becomes the poorer of two interfaces, the two shells drift apart in what they ca
 [presentation layer](presentation-layer.md)'s whole argument — one UI codebase, two view layers — is lost
 one convenience at a time. It is the same failure mode that document names for designing against a single
 consumer, running in the opposite direction.
+
+**Where the runtime lives.** Between a call and its answer there is a worker, a ticket, a hop onto the
+shell's main loop and one coalesced timer, and none of it is about C. It belongs to the running layer, so
+there is one implementation of it and both shells hold the same one. **An entry point of the C ABI MUST be
+a conversion around what that layer offers**: what the ABI adds is representation — pointers, fixed-layout
+records, and the memory a borrowed row lives in — and nothing a shell could observe as behaviour. The GTK
+shell reaches the layer without unsafe code.
+
+That is one call into the layer, with three exceptions, each named because a fourth needs its own reason:
+
+- **The images a proxy did not deliver** take two calls: one for the images, and one for the open document
+  whose memory the rows are lent from. The second decides nothing.
+- **Closing a resource stream** takes none. It releases a value the layer handed out, which a Rust shell
+  does by dropping it.
+- **The counters a crash report copies** do not come through the layer. A fatal-signal handler reads them
+  from the global allocator, because it may interrupt the layer at any point and can neither take its locks
+  nor allocate. The GTK shell links that allocator itself, so it can read the same counters.
+
+**Both halves of the rule are checked by the build, because neither is visible in review.** The crate graph
+fails if the GTK shell depends on anything of the core but the running layer and the global allocator its
+binary has to install. A test of the ABI fails if the running layer offers a call that no entry point
+makes. The layer's inside, which holds the session and through it the store, is open to the
+ABI's own tests and to nothing that ships.
 
 **What it costs:** every type crossing the boundary needs an explicit, stable representation, and the
 ownership rules for anything passed across it must be written down rather than inferred. Memory-safety

@@ -190,7 +190,7 @@ fn a_rendered_message_brings_the_timer_forward_to_its_dwell() {
     if after.len() > 1 {
         assert_eq!(after.last(), Some(&ticket));
         assert!(
-            crate::layer::take(before[0]).is_none(),
+            !layer.is_waiting(before[0]),
             "the later timer was left live beside the earlier one"
         );
     }
@@ -243,7 +243,7 @@ fn a_sync_and_a_wheel_fire_return_without_waiting_for_the_work() {
         "a wheel fire waited for the session, so its work ran on the shell's loop"
     );
     assert!(
-        layer.worker.get().expect("a worker").running(),
+        layer.worker_running(),
         "the work is not running anywhere, so the calls above returned by dropping it"
     );
 
@@ -279,21 +279,18 @@ fn a_sync_and_a_wheel_fire_return_without_waiting_for_the_work() {
 pub(super) struct Watched {
     /// Its count is who holds the layer.
     layer: std::sync::Weak<Layer>,
-    /// Its count is whether the layer has been dropped: `Layer::dropped_last`.
+    /// Its count is whether the layer has been dropped: `Testing::dropped_last`.
     dropped_last: std::sync::Weak<()>,
 }
 
 /// Watch the layer behind `app`.
 pub(super) fn watch(app: *mut SiftApp) -> Watched {
-    // SAFETY: `app` came from `sift_initialize` and is live; the reference taken here is
-    // handed straight back, so the count is unchanged.
-    let strong = unsafe { std::sync::Arc::from_raw(app.cast::<Layer>().cast_const()) };
-    let watched = Watched {
-        layer: std::sync::Arc::downgrade(&strong),
-        dropped_last: std::sync::Arc::downgrade(&strong.dropped_last),
-    };
-    let _ = std::sync::Arc::into_raw(strong);
-    watched
+    // SAFETY: `app` came from `sift_initialize` and is live.
+    let layer = unsafe { layer(app) }.expect("a live layer");
+    Watched {
+        layer: layer.weak(),
+        dropped_last: layer.dropped_last(),
+    }
 }
 
 /// Wait until a job on the worker holds its own reference to the layer.
@@ -373,7 +370,7 @@ fn the_timer_stays_claimed_while_a_fire_is_still_working() {
     assert!(
         returns_promptly(move || {
             let live = unsafe { super::layer(handle as *mut SiftApp) }.expect("a live layer");
-            crate::layer::ensure_timer(live);
+            live.ensure_timer();
         }),
         "a mid-fire claim went past the timer claim and waited on the fire's session"
     );

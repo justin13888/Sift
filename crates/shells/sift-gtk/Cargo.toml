@@ -29,14 +29,12 @@ name = "sift"
 path = "src/main.rs"
 
 [dependencies]
-sift-presentation.workspace = true
-sift-foundation.workspace = true
+# D-17: the running layer, and the whole of what this shell may reach of the core. The crate
+# graph gate fails any other core crate here, a test's included.
+sift-layer.workspace = true
 # D-24's tagging allocator. Cargo owns this binary (D-61), so the binary is the one artifact
 # that can declare it the global allocator; FR-34's counters read zero without it.
 sift-alloc.workspace = true
-# Named only for its `public-lists` feature below, and optional so no other build of this
-# shell reaches it.
-sift-block = { workspace = true, optional = true }
 
 # D-61 inverts the macOS relationship here: **Cargo owns the Linux binary** and the GTK shell
 # is Rust in the same workspace, so the Flatpak manifest wraps an ordinary Cargo build.
@@ -54,6 +52,5 @@ libadwaita = { version = "0.8", optional = true }
 # Off by default so the workspace builds anywhere. The Flatpak manifest turns it on.
 toolkit = ["dep:gtk4", "dep:libadwaita"]
 # D-112: EasyList and EasyPrivacy, which the Flatpak may carry. The Flatpak manifest turns it
-# on. This shell does not link the filter engine yet, so today it selects the lists for the
-# day it does rather than putting them in the binary. Registered in docs/build/workspace.md.
-public-lists = ["dep:sift-block", "sift-block/public-lists"]
+# on. Registered in docs/build/workspace.md.
+public-lists = ["sift-layer/public-lists"]

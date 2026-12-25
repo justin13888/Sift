@@ -15,15 +15,19 @@
 //!
 //! # What this shell may and may not reach
 //!
-//! D-17 lets a Rust shell link the presentation crate directly rather than going through
-//! generated declarations — but the constraint travels with the privilege:
+//! D-17 lets a Rust shell call the running layer directly rather than going through generated
+//! declarations — but the constraint travels with the privilege:
 //!
 //! > **The GTK shell MUST NOT reach presentation-layer API the ABI never exposes.** Anything
 //! > a shell is permitted to use must be expressible across the C ABI, and **a capability
 //! > existing for one shell and not the other is a defect in this boundary, not a Linux
 //! > feature.**
 //!
-//! [`abi_surface`] is where that is checked rather than trusted.
+//! It is checked rather than trusted, in two halves. `cargo xtask arch` fails if this crate
+//! depends on anything of the core but `sift-layer` and the allocator, and a test in `sift-abi`
+//! fails if `sift-layer` offers anything no C entry point calls.
 
-pub mod abi_surface;
+pub mod bindings;
+#[cfg(test)]
+mod layer_tests;
 pub mod shell;

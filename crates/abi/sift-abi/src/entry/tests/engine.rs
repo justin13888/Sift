@@ -20,8 +20,7 @@ fn a_window_opens_without_building_the_engine_and_the_worker_installs_it() {
     // a call that built it itself would come back with it loaded.
     let layer = unsafe { layer(app) }.expect("a live layer");
     {
-        let _held = layer.accounts.lock().expect("accounts");
-        assert!(layer.dispatch(crate::layer::Job::Accounts));
+        let _held = layer.hold_account_lane();
         assert_eq!(unsafe { sift_set_window_present(app, 1) }, SiftStatus::Ok);
         assert!(!loaded(app), "the window waited for the engine");
     }
@@ -40,7 +39,7 @@ fn a_wheel_fire_builds_the_engine_a_window_is_without() {
     let app = start(run_inline, ignored_root());
     with_app(app, |app| app.set_window_present(true));
     assert!(!loaded(app));
-    super::worker::run_tick(unsafe { layer(app) }.expect("a live layer"));
+    unsafe { layer(app) }.expect("a live layer").run_tick();
     settle(app);
     assert!(loaded(app));
     let _ = unsafe { sift_shutdown(app) };
@@ -80,7 +79,9 @@ fn a_body_drawn_before_the_engine_is_answered_when_the_worker_has_built_it() {
     settle(app);
     assert_eq!(heard.count(), 0, "answered while the engine was out");
 
-    super::worker::ask_filter_build(unsafe { layer(app) }.expect("a live layer"));
+    unsafe { layer(app) }
+        .expect("a live layer")
+        .ask_filter_build();
     let answer = heard.answer(app, ticket);
     assert_eq!(answer.status, SiftStatus::Ok);
     assert_eq!(answer.reconsidered.map(|(_, more)| more), Some(1));

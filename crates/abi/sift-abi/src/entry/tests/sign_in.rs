@@ -118,13 +118,7 @@ fn two_kinds_with_two_clients_resolve_independently() {
     // The flow remembers the kind it was begun for, which is what the callback is
     // completed against.
     // SAFETY: `app` is live until the shutdown below.
-    let kind = unsafe { layer(app) }
-        .expect("live")
-        .flows
-        .lock()
-        .expect("unpoisoned")
-        .kind
-        .map(|k| k.as_str());
+    let kind = unsafe { layer(app) }.expect("live").flow_kind();
     assert_eq!(kind, Some(b));
     assert_eq!(unsafe { sift_shutdown(app) }, SiftStatus::Ok);
 }

@@ -19,11 +19,12 @@
 //! handled correctly, the other is a defect somebody has to see.
 
 use crate::repr::SiftStatus;
+use sift_layer::Failed;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 /// Run an entry point's body, terminating any unwind at this boundary.
 ///
-/// `body` returns `Ok(())` on success, or `Err(())` where the failure is one the design
+/// `body` returns `Ok(())` on success, or `Err(Failed)` where the failure is one the design
 /// anticipated — in which case the identified state is delivered separately, because **a
 /// failure crossing this boundary is a state, never a message**.
 ///
@@ -35,7 +36,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 /// reading half an answer.
 pub fn guard<F>(body: F) -> SiftStatus
 where
-    F: FnOnce() -> Result<(), ()>,
+    F: FnOnce() -> Result<(), Failed>,
 {
     // AssertUnwindSafe: the boundary is not reentrant under D-48 and the layer owns every
     // value crossing it, so there is no shell-visible state a partially-completed body
@@ -45,7 +46,7 @@ where
     // cleanly.
     match catch_unwind(AssertUnwindSafe(body)) {
         Ok(Ok(())) => SiftStatus::Ok,
-        Ok(Err(())) => SiftStatus::Failed,
+        Ok(Err(Failed)) => SiftStatus::Failed,
         Err(_) => SiftStatus::Panicked,
     }
 }
@@ -57,7 +58,7 @@ where
 /// `out` must be a valid, aligned, writable pointer to a `T` the caller owns, or null.
 pub unsafe fn guard_out<T, F>(out: *mut T, body: F) -> SiftStatus
 where
-    F: FnOnce() -> Result<T, ()>,
+    F: FnOnce() -> Result<T, Failed>,
 {
     let mut produced = None;
     let status = guard(|| {
@@ -96,7 +97,7 @@ mod tests {
 
     #[test]
     fn an_anticipated_failure_is_failed() {
-        assert_eq!(guard(|| Err(())), SiftStatus::Failed);
+        assert_eq!(guard(|| Err(Failed)), SiftStatus::Failed);
     }
 
     #[test]
@@ -112,7 +113,7 @@ mod tests {
         // were the same value the shell could not tell a message Sift handled correctly
         // from a defect somebody has to see.
         let panicked = quietly(|| guard(|| panic!()));
-        assert_ne!(panicked, guard(|| Err(())));
+        assert_ne!(panicked, guard(|| Err(Failed)));
     }
 
     #[test]
@@ -129,7 +130,7 @@ mod tests {
         // answer, so the write happens last or not at all.
         let mut out: u32 = 0xDEAD;
         let status =
-            quietly(|| unsafe { guard_out(&raw mut out, || -> Result<u32, ()> { panic!() }) });
+            quietly(|| unsafe { guard_out(&raw mut out, || -> Result<u32, Failed> { panic!() }) });
         assert_eq!(status, SiftStatus::Panicked);
         assert_eq!(
             out, 0xDEAD,
@@ -140,7 +141,7 @@ mod tests {
     #[test]
     fn a_failing_body_leaves_the_out_parameter_untouched() {
         let mut out: u32 = 0xBEEF;
-        let status = unsafe { guard_out(&raw mut out, || Err(())) };
+        let status = unsafe { guard_out(&raw mut out, || Err(Failed)) };
         assert_eq!(status, SiftStatus::Failed);
         assert_eq!(out, 0xBEEF);
     }

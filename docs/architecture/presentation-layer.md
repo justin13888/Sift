@@ -23,6 +23,11 @@ It exposes a platform-neutral **view model plus command protocol** across the
 [shell boundary](shell-boundary.md). The shells bind to view models, lay them out, and forward events.
 They MUST NOT reimplement any of the above.
 
+**Both shells reach it through the same surface**, which is the running layer of
+[D-17](shell-boundary.md#d-17--a-narrow-c-abi-between-the-core-and-the-shells): the view models above, and
+the worker, the answers and the timer that keep them current. The C ABI wraps that surface for the macOS
+shell and the GTK shell calls it, so neither has a call the other lacks.
+
 The layer is resident for the life of the process; the shells are not. A shell is created when a window
 opens and destroyed when it closes, so **the presentation layer MUST hold no state that only a live shell
 can reconstruct** — see [process model](process-model.md).

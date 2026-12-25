@@ -7,7 +7,7 @@ use super::*;
 /// no runtime fallback for one.
 #[unsafe(no_mangle)]
 pub extern "C" fn sift_action_count() -> u32 {
-    u32::try_from(action::ACTIONS.len()).unwrap_or(u32::MAX)
+    u32::try_from(sift_layer::action_ids().len()).unwrap_or(u32::MAX)
 }
 
 /// The identifier of the *n*th action.
@@ -18,10 +18,10 @@ pub extern "C" fn sift_action_count() -> u32 {
 pub unsafe extern "C" fn sift_action_id(index: u32, out: *mut SiftStr<'static>) -> SiftStatus {
     unsafe {
         guard_out(out, || {
-            action::ACTIONS
-                .get(index as usize)
-                .map(|a| SiftStr::new(a.id))
-                .ok_or(())
+            sift_layer::action_ids()
+                .nth(index as usize)
+                .map(SiftStr::new)
+                .ok_or(Failed)
         })
     }
 }

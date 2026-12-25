@@ -302,7 +302,7 @@ fn a_null_string_is_a_failure_rather_than_a_dereference() {
 fn every_action_is_reachable_across_the_boundary_by_index() {
     // What lets a shell assert at build time that it handles every one.
     let count = sift_action_count();
-    assert_eq!(count as usize, action::ACTIONS.len());
+    assert_eq!(count as usize, sift_presentation::action::ACTIONS.len());
     for i in 0..count {
         let mut out = SiftStr::null();
         assert_eq!(unsafe { sift_action_id(i, &raw mut out) }, SiftStatus::Ok);

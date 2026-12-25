@@ -189,19 +189,7 @@ impl core::fmt::Debug for SiftHostCallbacks {
     }
 }
 
-/// The entries in D-67's closed table, for the test that keeps them in step with it.
-pub const HOST_CALLBACKS: &[(&str, &str)] = &[
-    ("destroy_every_window", "L3 in memory pressure"),
-    ("reauthentication_needed", "FR-2"),
-    ("bundle_replaced", "FR-26"),
-    ("notification_activated", "FR-23"),
-    ("account_condition_changed", "D-49"),
-    ("authorization_callback", "D-36"),
-    ("new_mail", "FR-23"),
-    ("account_returned", "D-122"),
-    ("reconciliation_notice", "D-38"),
-    ("destroy_every_body_view", "L2 in memory pressure"),
-];
+pub use sift_layer::HOST_CALLBACKS;
 
 #[cfg(test)]
 mod tests {

@@ -1,5 +1,7 @@
 use super::*;
 
+use sift_layer::model::CacheReport;
+
 /// One declared in-memory cache, as FR-34's panel shows it.
 ///
 /// The budget beside the live size, because either without the other says nothing: a cache is
@@ -34,26 +36,22 @@ pub unsafe extern "C" fn sift_caches(
 ) -> SiftStatus {
     unsafe {
         guard_out(out, || {
-            let layer = layer(app).ok_or(())?;
-            let declared = {
-                let session = layer.session.lock().map_err(|_| ())?;
-                session.app().declared_caches()
-            };
-            let mut table = layer.cache_rows.lock().map_err(|_| ())?;
-            *table = declared
-                .reports()
-                .iter()
-                .map(|cache| SiftCache {
-                    name: SiftStr::new(cache.name),
-                    live_bytes: cache.live_bytes,
-                    budget_bytes: cache.capacity_bytes,
-                    entries: cache.entries,
-                    hits: cache.hits,
-                    misses: cache.misses,
-                    evictions: cache.evictions,
-                })
-                .collect();
-            Ok(SiftRows::new(extend_rows(&table)))
+            let handle = handle(app)?;
+            handle.caches.lend(handle.layer.caches()?, SiftCache::of)
         })
+    }
+}
+
+impl SiftCache<'static> {
+    fn of(cache: &'static CacheReport) -> Self {
+        Self {
+            name: SiftStr::new(cache.name),
+            live_bytes: cache.live_bytes,
+            budget_bytes: cache.capacity_bytes,
+            entries: cache.entries,
+            hits: cache.hits,
+            misses: cache.misses,
+            evictions: cache.evictions,
+        }
     }
 }

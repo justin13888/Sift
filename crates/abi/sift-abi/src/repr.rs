@@ -20,6 +20,8 @@
 use core::marker::PhantomData;
 use core::slice;
 
+use sift_layer::model::{AccountId, LocalId};
+
 /// The result of every entry point.
 ///
 /// **No entry point encodes failure in its return value's domain.** Sentinel returns,
@@ -253,6 +255,21 @@ impl SiftId {
     #[must_use]
     pub const fn to_u128(self) -> u128 {
         u128::from_be_bytes(self.bytes)
+    }
+
+    /// Read as an account's identity.
+    pub(crate) const fn account(self) -> AccountId {
+        AccountId::from_u128(self.to_u128())
+    }
+
+    /// Read as an anchor, where zero is every account — D-4 — rather than one nobody has.
+    pub(crate) fn anchor(self) -> Option<AccountId> {
+        (self.to_u128() != 0).then_some(self.account())
+    }
+
+    /// Read as a message's identity.
+    pub(crate) const fn message(self) -> LocalId {
+        LocalId::from_u128(self.to_u128())
     }
 }
 

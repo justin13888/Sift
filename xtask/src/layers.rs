@@ -18,10 +18,9 @@ pub(crate) const LAYERS: &[&str] = &[
     // the binary and the GTK shell is Rust in the same workspace"), and D-65's
     // command-driven harness is a shell by the same definition.
     //
-    // D-17's constraint travels with them: a Rust shell links the crate directly rather
-    // than through generated declarations, and **MUST NOT reach presentation-layer API the
-    // ABI never exposes**. A capability existing for one shell and not the other is a defect
-    // in the boundary, not a Linux feature.
+    // D-17's constraint travels with them: a Rust shell links the running layer directly
+    // rather than through generated declarations, and **MUST NOT reach presentation-layer API
+    // the ABI never exposes**. `SHELL_MAY_LINK` below is that rule.
     "shells",
 ];
 
@@ -66,6 +65,24 @@ pub(crate) const FORBIDDEN: &[(&str, &str, &str)] = &[
         "an adapter may not reach the store's internals",
     ),
 ];
+
+/// What a shell a person runs may link of this workspace, by shell — D-17.
+///
+/// `sift-layer` is the surface the C ABI wraps, so a shell held to it reaches nothing the ABI
+/// does not expose; `sift-abi` holds the other half, a test that every function there has an
+/// entry point calling it. `sift-alloc` is not a capability: D-24's tagging allocator has to be
+/// installed by whoever owns the binary.
+///
+/// The harness and the soak are not here. They are instruments that look underneath the
+/// boundary, and nobody ships them.
+pub(crate) const SHELL_MAY_LINK: &[(&str, &[&str])] =
+    &[("sift-gtk", &["sift-layer", "sift-alloc"])];
+
+/// The feature that opens the running layer's inside, session and store included, and the one
+/// crate whose tests may ask for it.
+pub(crate) const LAYER: &str = "sift-layer";
+pub(crate) const LAYER_INSIDE: &str = "test-support";
+pub(crate) const MAY_SEE_INSIDE: &str = "sift-abi";
 
 pub(crate) fn rank(layer: &str) -> Option<usize> {
     LAYERS.iter().position(|l| *l == layer)

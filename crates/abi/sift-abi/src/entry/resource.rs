@@ -1,5 +1,7 @@
 use super::*;
 
+use sift_layer::{ResourceAnswer, ResourceLoad};
+
 /// What the broker said about one resource load.
 ///
 /// Three answers, kept apart. "Sift refused this" and "this did not arrive" are different
@@ -46,28 +48,17 @@ pub unsafe extern "C" fn sift_resolve_resource(
 ) -> SiftStatus {
     unsafe {
         guard_out(out, || {
-            if url.is_null() {
-                return Err(());
-            }
-            let bytes = core::slice::from_raw_parts(url, url_len);
-            let address = core::str::from_utf8(bytes).map_err(|_| ())?;
-            let Some(layer) = layer(app) else {
-                return Err(());
-            };
-            let answer = {
-                let mut session = layer.session.lock().map_err(|_| ())?;
-                session.app_mut().resolve_resource(address, None)
-            };
-            Ok(answer_code(&answer))
+            let answer = layer(app)?.resolve_resource(borrowed(url, url_len)?)?;
+            Ok(answer_code(answer))
         })
     }
 }
 
-fn answer_code(answer: &sift_broker::broker::Answer) -> SiftResourceAnswer {
+const fn answer_code(answer: ResourceAnswer) -> SiftResourceAnswer {
     match answer {
-        sift_broker::broker::Answer::Bytes { .. } => SiftResourceAnswer::BYTES,
-        sift_broker::broker::Answer::Blocked(_) => SiftResourceAnswer::BLOCKED,
-        sift_broker::broker::Answer::Unavailable(_) => SiftResourceAnswer::UNAVAILABLE,
+        ResourceAnswer::Bytes => SiftResourceAnswer::BYTES,
+        ResourceAnswer::Blocked => SiftResourceAnswer::BLOCKED,
+        ResourceAnswer::Unavailable => SiftResourceAnswer::UNAVAILABLE,
     }
 }
 
@@ -81,20 +72,6 @@ fn answer_code(answer: &sift_broker::broker::Answer) -> SiftResourceAnswer {
 #[repr(C)]
 pub struct SiftResourceStream {
     _private: [u8; 0],
-}
-
-/// Where one stream is. Behind [`SiftResourceStream`].
-pub(super) enum Fetching {
-    /// Decided and granted, with where to read which way it leaves when it does (D-135);
-    /// nothing is on the wire yet.
-    Granted(
-        sift_broker::broker::Grant,
-        sift_app::document::proxied::ImageRoute,
-    ),
-    /// Validated, with bytes to hand out.
-    Open(Box<sift_app::document::ResourceStream>),
-    /// Ended, one way or the other. Every later call fails.
-    Finished,
 }
 
 /// Answer one address under the internal scheme and, where the answer is the bytes, hand back
@@ -125,25 +102,12 @@ pub unsafe extern "C" fn sift_resource_open(
         }
         let mut stream = core::ptr::null_mut();
         let status = guard_out(out_answer, || {
-            let address = borrowed(url, url_len)?;
-            let layer = layer(app).ok_or(())?;
-            let granted = {
-                let mut session = layer.session.lock().map_err(|_| ())?;
-                let app = session.app_mut();
-                app.grant_resource(address)
-                    .map(|grant| (grant, app.image_route()))
-            };
-            Ok(match granted {
-                Ok((grant, route)) => {
-                    if grant.is_held() {
-                        // D-134: the end of the delay may be sooner than the next poll.
-                        crate::layer::hasten_timer(layer);
-                    }
-                    stream = Box::into_raw(Box::new(Fetching::Granted(grant, route)))
-                        .cast::<SiftResourceStream>();
+            Ok(match layer(app)?.open_resource(borrowed(url, url_len)?)? {
+                Ok(load) => {
+                    stream = Box::into_raw(Box::new(load)).cast::<SiftResourceStream>();
                     SiftResourceAnswer::BYTES
                 }
-                Err(refused) => answer_code(&refused),
+                Err(refused) => answer_code(refused),
             })
         });
         *out_stream = if status == SiftStatus::Ok {
@@ -175,17 +139,10 @@ pub unsafe extern "C" fn sift_resource_begin(
     unsafe {
         guard_out(out_mime, || {
             // #262: blocking by contract, so never on the shell's loop. Inside the guard, so
-            // a debug build's panic is a status rather than an unwind across the boundary.
+            // a debug build's panic is a status rather than an unwind across the boundary,
+            // and before the stream is read, so it does not depend on what was passed.
             sift_foundation::shell_loop::assert_off("sift_resource_begin");
-            let fetching = fetching(stream)?;
-            let Fetching::Granted(grant, route) = core::mem::replace(fetching, Fetching::Finished)
-            else {
-                return Err(());
-            };
-            let open = sift_app::document::fetch_resource(grant, route).map_err(|_| ())?;
-            let mime = open.format().mime();
-            *fetching = Fetching::Open(Box::new(open));
-            Ok(SiftStr::new(mime))
+            Ok(SiftStr::new(load(stream)?.begin()?))
         })
     }
 }
@@ -211,28 +168,12 @@ pub unsafe extern "C" fn sift_resource_read(
         guard_out(out_len, || {
             // #262: as `sift_resource_begin`.
             sift_foundation::shell_loop::assert_off("sift_resource_read");
-            if buf.is_null() || buf_len == 0 {
-                return Err(());
+            if buf.is_null() {
+                return Err(Failed);
             }
-            let fetching = fetching(stream)?;
-            let Fetching::Open(open) = fetching else {
-                return Err(());
-            };
+            let load = load(stream)?;
             // SAFETY: the caller's obligation.
-            let buf = core::slice::from_raw_parts_mut(buf, buf_len);
-            match open.read(buf) {
-                Ok(n) => {
-                    if n == 0 {
-                        // Ended: the connection and the slot go now, not at close.
-                        *fetching = Fetching::Finished;
-                    }
-                    Ok(n)
-                }
-                Err(_) => {
-                    *fetching = Fetching::Finished;
-                    Err(())
-                }
-            }
+            load.read(core::slice::from_raw_parts_mut(buf, buf_len))
         })
     }
 }
@@ -252,7 +193,7 @@ pub unsafe extern "C" fn sift_resource_close(stream: *mut SiftResourceStream) ->
         if !stream.is_null() {
             // SAFETY: the caller's obligation — this pointer came from `Box::into_raw` in
             // `sift_resource_open` and is released exactly once, here.
-            drop(unsafe { Box::from_raw(stream.cast::<Fetching>()) });
+            drop(unsafe { Box::from_raw(stream.cast::<ResourceLoad>()) });
         }
         Ok(())
     })
@@ -265,19 +206,45 @@ pub unsafe extern "C" fn sift_resource_close(stream: *mut SiftResourceStream) ->
 /// is a thread; a shell that queues its own work to this width parks none.
 #[unsafe(no_mangle)]
 pub extern "C" fn sift_resource_concurrency() -> u32 {
-    u32::try_from(sift_foundation::limits::L29_DOC_CONCURRENCY).unwrap_or(u32::MAX)
+    sift_layer::resource_concurrency()
+}
+
+/// The one scheme a body view registers a handler for — N-1 and D-28.
+///
+/// A shell registers it with its web engine and **never with the operating system**, and MUST
+/// NOT restate it: the addresses in a rendered document are written with this word, and a
+/// handler registered under another serves none of them. `out` is static.
+///
+/// # Safety
+/// `out` must be a valid writable pointer.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sift_internal_scheme(out: *mut SiftStr<'static>) -> SiftStatus {
+    unsafe { guard_out(out, || Ok(SiftStr::new(sift_layer::internal_scheme()))) }
+}
+
+/// N-1's per-load policy, in the content-blocker format both ports of the engine compile: every
+/// scheme refused, and the internal one excepted.
+///
+/// A shell compiles it and installs it before a body view shows its first document. **One that
+/// cannot compile it renders nothing**, and MUST NOT render without it. `out` is static.
+///
+/// # Safety
+/// `out` must be a valid writable pointer.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sift_body_view_rules(out: *mut SiftStr<'static>) -> SiftStatus {
+    unsafe { guard_out(out, || Ok(SiftStr::new(sift_layer::body_view_rules()))) }
 }
 
 /// The state behind a stream handle.
 ///
 /// # Safety
 /// `stream` must be a live handle from [`sift_resource_open`] that no other call is using.
-unsafe fn fetching<'a>(stream: *mut SiftResourceStream) -> Result<&'a mut Fetching, ()> {
+unsafe fn load<'a>(stream: *mut SiftResourceStream) -> Result<&'a mut ResourceLoad, Failed> {
     if stream.is_null() {
-        return Err(());
+        return Err(Failed);
     }
     // SAFETY: the caller's obligation.
-    Ok(unsafe { &mut *stream.cast::<Fetching>() })
+    Ok(unsafe { &mut *stream.cast::<ResourceLoad>() })
 }
 
 /// Borrow layer-owned text for as long as the document that owns it is open.
@@ -289,24 +256,24 @@ unsafe fn fetching<'a>(stream: *mut SiftResourceStream) -> Result<&'a mut Fetchi
 ///
 /// # Safety
 /// `p` must point to `len` bytes, or be null.
-pub(super) unsafe fn borrowed<'a>(p: *const u8, len: usize) -> Result<&'a str, ()> {
+pub(super) unsafe fn borrowed<'a>(p: *const u8, len: usize) -> Result<&'a str, Failed> {
     if p.is_null() {
-        return Err(());
+        return Err(Failed);
     }
     // SAFETY: the caller's obligation.
     let bytes = unsafe { core::slice::from_raw_parts(p, len) };
-    core::str::from_utf8(bytes).map_err(|_| ())
+    core::str::from_utf8(bytes).map_err(|_| Failed)
 }
 
 /// # Safety
 /// The rows must live in layer-owned storage freed only by the call that tells the shell to
 /// stop reading them.
-pub(super) unsafe fn extend_rows<T>(rows: &[T]) -> &'static [T] {
+pub(crate) unsafe fn extend_rows<T>(rows: &[T]) -> &'static [T] {
     // SAFETY: the caller's obligation.
     unsafe { &*(std::ptr::from_ref::<[T]>(rows)) }
 }
 
-pub(super) unsafe fn extend(s: &str) -> &'static str {
+pub(crate) unsafe fn extend(s: &str) -> &'static str {
     // SAFETY: the string lives in the layer's document table and is removed only by
     // `sift_close_document`, which is also what tells the shell to stop using it.
     unsafe { &*(std::ptr::from_ref::<str>(s)) }

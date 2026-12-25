@@ -27,11 +27,11 @@
 
 use crate::barrier::{guard, guard_out};
 use crate::host::SiftHostCallbacks;
-use crate::layer::{Layer, OpenDocument, SiftInit, Sink, Task};
+use crate::layer::{CHost, Handle, SearchResult, SiftInit};
 use crate::repr::{Generation, SiftId, SiftObservation, SiftRows, SiftStatus, SiftStr};
 use core::ffi::c_void;
-use sift_presentation::action;
-use sift_session::{Session, Watching};
+use sift_layer::model::LocalId;
+use sift_layer::{Failed, Layer};
 
 /// An opaque handle to the running layer.
 ///
@@ -43,17 +43,47 @@ pub struct SiftApp {
     _private: [u8; 0],
 }
 
-/// Borrow the layer behind a handle the shell gave back.
+/// What the shell's pointer points at: the layer, and the rows it was last lent.
 ///
 /// # Safety
-/// `app` must be a pointer this crate handed out from `sift_initialize` and has not since
-/// torn down.
-unsafe fn layer<'a>(app: *mut SiftApp) -> Option<&'a Layer> {
+/// `app` must be null or a pointer from [`sift_initialize`] not yet passed to
+/// [`sift_shutdown`].
+unsafe fn handle<'a>(app: *mut SiftApp) -> Result<&'a Handle, Failed> {
     if app.is_null() {
-        return None;
+        return Err(Failed);
     }
     // SAFETY: the caller's obligation, stated on every entry point that takes one.
-    Some(unsafe { &*app.cast::<Layer>() })
+    Ok(unsafe { &*app.cast::<Handle>() })
+}
+
+/// The layer behind the shell's pointer.
+///
+/// # Safety
+/// As [`handle`].
+unsafe fn layer<'a>(app: *mut SiftApp) -> Result<&'a Layer, Failed> {
+    // SAFETY: the caller's obligation.
+    unsafe { handle(app) }.map(|handle| &*handle.layer)
+}
+
+/// A folder as the boundary spells one, where zero is all of them (#196).
+fn folder_of(folder: i64) -> Option<i64> {
+    (folder != 0).then_some(folder)
+}
+
+/// The messages a shell named, by identity.
+///
+/// # Safety
+/// `ids` must point to `count` identifiers, or `count` be zero.
+unsafe fn messages(ids: *const SiftId, count: usize) -> Result<Vec<LocalId>, Failed> {
+    if count == 0 {
+        return Ok(Vec::new());
+    }
+    if ids.is_null() {
+        return Err(Failed);
+    }
+    // SAFETY: the caller's obligation.
+    let ids = unsafe { core::slice::from_raw_parts(ids, count) };
+    Ok(ids.iter().map(|id| id.message()).collect())
 }
 
 /// A message row, as the list receives it.
@@ -136,166 +166,18 @@ pub unsafe extern "C" fn sift_initialize(
 ) -> SiftStatus {
     unsafe {
         guard_out(out, || {
-            // The container is the shell's to name and is not optional. A layer that fell
-            // back to a path of its own would be wrong under the sandbox and under Flatpak,
-            // and would give the harness no way to ask for a scratch root.
-            let root = init.container_root.as_str().ok_or(())?;
-            if root.is_empty() {
-                return Err(());
-            }
-            let mut app = sift_app::App::new();
-            // D-36, D-71 and D-109 in one place, and deliberately *here* rather than in the
-            // shell that reported the facts. The shell says which clients it was configured
-            // with and which schemes its bundle claims; which scheme each client requires is
-            // the derivation in `sift-foundation`, and whether it is among them is arithmetic.
-            // A shell has nothing left to assert, which is what stops the previous failure —
-            // a hardcoded `true` beside a bundle that registered no such scheme — recurring.
-            let oauth_clients = init.oauth_clients.as_str().unwrap_or("").to_owned();
-            let registered_schemes: Vec<String> = init
-                .registered_schemes
-                .as_str()
-                .unwrap_or("")
-                .lines()
-                .map(|claimed| claimed.trim().to_owned())
-                .filter(|claimed| !claimed.is_empty())
-                .collect();
-            app.configure_oauth_clients(&oauth_clients);
-            app.registered_schemes.clone_from(&registered_schemes);
-            // The tests run without a credential store, which on a machine with one would
-            // prompt. `SIFT_EPHEMERAL` is what they set, and what `mise run measure-footprint`
-            // sets on the shell it launches, for the same reason; a shell never sets it itself.
-            //
-            // **It ignores the root it was given rather than sharing it.** An ephemeral
-            // session writing into the real container collides with what is already there —
-            // an identity that is taken, a file that is sealed under a key this session does
-            // not have — and the collision surfaces as an account that silently fails to be
-            // added and a first-run screen where a mailbox should be. Which is how it was
-            // found.
-            //
-            // **Opened here rather than by the open**, because it waits on nothing: a temporary
-            // directory, no registry and no credential store. **Owned by the `App`, and removed
-            // with it** — #137. The `App` deletes it when [`sift_shutdown`] frees the layer.
-            let ephemeral = std::env::var_os("SIFT_EPHEMERAL").is_some();
-            if ephemeral {
-                app.open_scratch("sift-ephemeral").map_err(|_| ())?;
-                // NFR-55's log. **Never a refused launch:** a log Sift cannot write is a
-                // missing diagnostic, not a missing application.
-                let _ = app.open_diagnostic_log(init.core_dumps_disabled != 0);
-            }
-            let launch = crate::layer::Launch {
-                root: root.to_owned(),
-                oauth_clients,
-                registered_schemes,
-                core_dumps_disabled: init.core_dumps_disabled != 0,
-                ephemeral,
-            };
-
-            // **Shared, not boxed** — #49. The worker can be inside a provider round trip
-            // when the shell quits, and D-70 forbids waiting for it, so the layer cannot be
-            // freed out from under it at shutdown. The shell's handle is one reference and a
-            // running job holds another; whichever is dropped last frees it.
-            let layer = std::sync::Arc::new(Layer {
-                session: std::sync::Mutex::new(Session::new(app)),
-                refused: std::sync::Mutex::new(std::collections::BTreeMap::new()),
-                host: callbacks,
-                schedule: init.schedule,
-                schedule_context: init.schedule_context as usize,
-                arm_timer: init.arm_timer,
-                timer_pending: std::sync::atomic::AtomicBool::new(false),
-                timer_posted: std::sync::Mutex::new(None),
-                sinks: std::sync::Mutex::new(std::collections::BTreeMap::new()),
-                documents: std::sync::Mutex::new(std::collections::BTreeMap::new()),
-                bodies: std::sync::Mutex::new(crate::layer::BodySinks::default()),
-                plans: std::sync::Mutex::new(std::collections::BTreeMap::new()),
-                next_plan: std::sync::Mutex::new(1),
-                flows: std::sync::Mutex::new(crate::layer::Flow::default()),
-                queue_rows: std::sync::Mutex::new(Vec::new()),
-                memory_rows: std::sync::Mutex::new(Vec::new()),
-                cache_rows: std::sync::Mutex::new(Vec::new()),
-                stage_rows: std::sync::Mutex::new(Vec::new()),
-                setting_rows: std::sync::Mutex::new(Vec::new()),
-                setting_values: std::sync::Mutex::new(Vec::new()),
-                account_rows: std::sync::Mutex::new(Vec::new()),
-                account_names: std::sync::Mutex::new(Vec::new()),
-                folder_rows: std::sync::Mutex::new(Vec::new()),
-                folder_names: std::sync::Mutex::new(Vec::new()),
-                tag_rows: std::sync::Mutex::new(Vec::new()),
-                tag_names: std::sync::Mutex::new(Vec::new()),
-                tag_tree_rows: std::sync::Mutex::new(Vec::new()),
-                tag_tree: std::sync::Mutex::new(Vec::new()),
-                saved_rows: std::sync::Mutex::new(Vec::new()),
-                saved_text: std::sync::Mutex::new(Vec::new()),
-                query_operators: std::sync::Mutex::new((Vec::new(), Vec::new())),
-                query_check: std::sync::Mutex::new(Vec::new()),
-                provider_rows: std::sync::Mutex::new(Vec::new()),
-                account_setting_value: std::sync::Mutex::new(String::new()),
-                same_mailbox: std::sync::Mutex::new(String::new()),
-                conditions: std::sync::Mutex::new(std::collections::BTreeMap::new()),
-                statuses: std::sync::Mutex::new(std::collections::BTreeMap::new()),
-                new_mail: std::sync::Mutex::new(std::collections::BTreeMap::new()),
-                notices: std::sync::Mutex::new(std::collections::BTreeMap::new()),
-                looked_up: std::sync::Mutex::new(None),
-                thread: std::sync::Mutex::new(crate::layer::ThreadRows::default()),
-                search: std::sync::Mutex::new(crate::layer::SearchResult::default()),
-                search_generation: std::sync::atomic::AtomicU64::new(0),
-                server_search: std::sync::Mutex::new(crate::layer::ServerSearch::default()),
-                sign_in: std::sync::Mutex::new(crate::layer::SignIn::default()),
-                flushes: std::sync::Mutex::new(crate::layer::Flushes::default()),
-                accounts: std::sync::Mutex::new(crate::layer::AccountRequests::default()),
-                launch: std::sync::Mutex::new(Some(launch)),
-                worker: std::sync::OnceLock::new(),
-                account_worker: std::sync::OnceLock::new(),
-                live: std::sync::Mutex::new(true),
-                #[cfg(test)]
-                dropped_last: std::sync::Arc::new(()),
-            });
-            // The worker holds the layer **weakly**. A strong reference would be a cycle —
-            // the layer owns the worker — and the layer would never be freed; a job upgrades
-            // it for as long as it runs and no longer.
-            let weak = std::sync::Arc::downgrade(&layer);
-            let worker = sift_runtime::worker::Worker::spawn("sift-worker", move |job| {
-                if let Some(layer) = weak.upgrade() {
-                    run_job(&layer, job);
-                }
-            })
-            // A layer that cannot start its worker has nowhere to sync, and the fallback
-            // would be the main loop this exists to keep the network off. D-71's rule for the
-            // scheduler's wheel is the same shape: refuse rather than degrade into the thing
-            // the constraint forbids.
-            .map_err(|_| ())?;
-            let _ = layer.worker.set(worker);
-            // The account work's own lane (#271), held weakly for the same reason.
-            let weak = std::sync::Arc::downgrade(&layer);
-            let account_worker = sift_runtime::worker::Worker::spawn("sift-accounts", move |job| {
-                if let Some(layer) = weak.upgrade() {
-                    run_job(&layer, job);
-                }
-            })
-            .map_err(|_| ())?;
-            let _ = layer.account_worker.set(account_worker);
-            let layer = std::sync::Arc::into_raw(layer).cast_mut();
-
-            // **Arm the wheel before handing the layer back.** Everything periodic in the
-            // specification — the aligned poll, the queue flush — was armed by nobody, so
-            // mail arrived only when a person did something. The first timer is posted here
-            // because this is the first moment there is both a wheel to read and a shell to
-            // ask; any later point is a policy about when residency begins, and residency
-            // begins at initialization.
-            //
-            // SAFETY: `layer` was just created here and nothing else holds it yet. Already
-            // inside this entry point's own `unsafe` block, so no second one.
-            let armed = &*layer;
-            {
-                if let Ok(mut session) = armed.session.lock() {
-                    session.app_mut().arm_periodic();
-                }
-            }
-            crate::layer::ensure_timer(armed);
-            // D-48 rule 2 makes the thread that initializes the boundary the shell's loop, and
-            // #262's guard holds it to that: a provider round trip asked for on this thread
-            // fails a debug build.
-            sift_foundation::shell_loop::enter();
-            Ok(layer.cast::<SiftApp>())
+            let layer = Layer::start(
+                Box::new(CHost::new(callbacks, &init)),
+                sift_layer::Init {
+                    container_root: init.container_root.as_str().ok_or(Failed)?.to_owned(),
+                    oauth_clients: init.oauth_clients.as_str().unwrap_or("").to_owned(),
+                    registered_schemes: init.registered_schemes.as_str().unwrap_or("").to_owned(),
+                    core_dumps_disabled: init.core_dumps_disabled != 0,
+                    // `SIFT_EPHEMERAL` in the environment is how this boundary's tests ask.
+                    ephemeral: false,
+                },
+            )?;
+            Ok(Box::into_raw(Box::new(Handle::new(layer))).cast::<SiftApp>())
         })
     }
 }
@@ -317,18 +199,12 @@ pub unsafe extern "C" fn sift_shutdown(app: *mut SiftApp) -> SiftStatus {
         }
         // SAFETY: the caller's obligation — the pointer came from `sift_initialize` and is
         // not used again.
-        let layer = unsafe { std::sync::Arc::from_raw(app.cast::<Layer>().cast_const()) };
-        // The worker first: after this it reaches the shell no more and takes no more work.
-        // A job already running is **abandoned, not joined** — D-70 awaits no provider call —
-        // and finishes on its own time holding its own reference, so the layer outlives it.
-        layer.retire();
-        // Every ticket the shell never ran, reclaimed rather than waited for. D-70's
-        // teardown is bounded and flushes nothing.
-        crate::layer::abandon_all(&layer);
-        // The shell's reference. Where no job is running this frees the layer here; where one
-        // is, the job's own reference does, when it returns.
-        drop(layer);
-        sift_foundation::shell_loop::leave();
+        let handle = unsafe { Box::from_raw(app.cast::<Handle>()) };
+        handle.layer.shut_down();
+        // The shell's reference to the layer goes with the handle. Where no job is running
+        // this frees the layer here; where one is, the job's own reference does, when it
+        // returns — D-70 awaits no provider call.
+        drop(handle);
         Ok(())
     })
 }
@@ -353,40 +229,13 @@ pub unsafe extern "C" fn sift_invoke_action(
 ) -> SiftStatus {
     unsafe {
         guard_out(out, || {
-            let name = borrowed(id, id_len)?;
-            // An identifier the register does not know is an identified failure rather than a
-            // panic: a shell built against a newer register is a version skew D-2 removed as
-            // a category, but the boundary still answers honestly rather than aborting.
-            action::by_id(name).ok_or(())?;
             let parameter = if parameter.is_null() {
                 None
             } else {
                 Some(borrowed(parameter, parameter_len)?)
             };
-            let layer = layer(app).ok_or(())?;
-
-            let gesture = {
-                let mut session = layer.session.lock().map_err(|_| ())?;
-                session
-                    .invoke(name, parameter, confirmed != 0, now_millis())
-                    .map_err(|_| ())?
-            };
-
-            // Anything that could have changed a window is followed by a delivery, posted
-            // rather than run: running it here would hand the shell a callback from inside
-            // the call that caused it, which is the reentrancy D-48 forbids.
-            crate::layer::post(
-                layer,
-                Task::Deliver {
-                    layer: app as usize,
-                },
-            );
-            Ok(SiftGesture {
-                mutated: u8::from(gesture.mutates),
-                enqueued: u32::try_from(gesture.enqueued.len()).unwrap_or(u32::MAX),
-                skipped: u32::try_from(gesture.skipped.len()).unwrap_or(u32::MAX),
-                optimistic: u8::from(gesture.optimistic),
-            })
+            let done = layer(app)?.invoke(borrowed(id, id_len)?, parameter, confirmed != 0)?;
+            Ok(SiftGesture::of(done))
         })
     }
 }
@@ -409,6 +258,17 @@ pub struct SiftGesture {
     pub optimistic: u8,
 }
 
+impl SiftGesture {
+    fn of(done: sift_layer::Done) -> Self {
+        Self {
+            mutated: u8::from(done.mutated),
+            enqueued: done.enqueued,
+            skipped: done.skipped,
+            optimistic: u8::from(done.optimistic),
+        }
+    }
+}
+
 /// What could be undone right now.
 ///
 /// D-86 puts this record **in the layer**, and this is why it can be: a window shell is
@@ -428,18 +288,11 @@ pub struct SiftGesture {
 pub unsafe extern "C" fn sift_undoable(app: *mut SiftApp, out: *mut SiftUndoable) -> SiftStatus {
     unsafe {
         guard_out(out, || {
-            let layer = layer(app).ok_or(())?;
-            let session = layer.session.lock().map_err(|_| ())?;
-            let record = session.undoable().ok_or(())?;
-            let now = now_millis();
+            let record = layer(app)?.undoable()?;
             Ok(SiftUndoable {
-                messages: u32::try_from(record.messages).unwrap_or(u32::MAX),
+                messages: record.messages,
                 timed: u8::from(record.timed),
-                remaining_millis: if record.timed {
-                    record.remaining_millis(now)
-                } else {
-                    0
-                },
+                remaining_millis: record.remaining_millis,
                 intent: SiftStr::new(record.intent),
                 junk_reporting: SiftJunkReporting::of(record.junk_reporting),
             })

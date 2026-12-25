@@ -63,6 +63,9 @@ members = [
     "crates/presentation/sift-presentation",
     # The observation registry, above the application and below the ABI.
     "crates/presentation/sift-session",
+    # The layer's runtime: the worker, the tickets, the sinks and the timer, behind safe Rust.
+    # The C ABI wraps it and the GTK shell links it.
+    "crates/presentation/sift-layer",
 
     # ABI — the C entry points of D-17, and nothing else. A leaf.
     "crates/abi/sift-abi",
@@ -151,6 +154,7 @@ sift-app        = { path = "crates/application/sift-app" }
 sift-corpus     = { path = "crates/application/sift-corpus" }
 sift-presentation = { path = "crates/presentation/sift-presentation" }
 sift-session    = { path = "crates/presentation/sift-session" }
+sift-layer      = { path = "crates/presentation/sift-layer" }
 
 [profile.release]
 # D-47: the release binary unwinds. The pipeline establishes a catch boundary at each
