@@ -173,3 +173,25 @@ jobs:
       - uses: jdx/mise-action@v2
       - uses: Swatinem/rust-cache@v2
       - run: mise run bench-search -- --divide 100
+
+  # NFR-40 method 4, D-120's per-change leg (#416): both fuzz targets, seeded from the fidelity
+  # corpus, a fixed number of executions from a fixed seed. `mise run fuzz` is the same command
+  # locally; the unbounded run is `mise run fuzz-continuous` and belongs to the continuous tier.
+  #
+  # The task installs the dated nightly the targets need. No rust-cache: the instrumented build
+  # goes under target/fuzz, which no other job shares and that action does not keep.
+  fuzz:
+    name: NFR-40 fuzz the sanitizer and the MIME parser
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: jdx/mise-action@v2
+      - run: mise run fuzz
+      # The input that crashed, to minimize and admit as a vector. A build failure leaves none.
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: fuzz-artifacts
+          path: target/fuzz/artifacts
+          if-no-files-found: ignore
