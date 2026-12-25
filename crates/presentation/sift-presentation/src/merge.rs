@@ -97,33 +97,56 @@ pub struct Merged {
 /// `streams` are each already in D-55's order, which is what makes this a merge rather than
 /// a sort — the per-account query did the ordering, and doing it again here would be the
 /// second implementation the comparator rule forbids.
+///
+/// Only the streams' heads are ordered, and only until the page is full. Marking duplicates
+/// still looks at every row once, without ordering it.
 #[must_use]
 pub fn merge_page(streams: &[Vec<Row>], offset: usize, limit: usize) -> Vec<Merged> {
-    let mut all: Vec<Row> = streams.iter().flatten().copied().collect();
-    all.sort_by(compare);
+    merge_page_by(streams, offset, limit, compare)
+}
 
-    // Duplicates are marked from the digest, across the whole merged set rather than within
+/// [`merge_page`], with the comparator passed in so a test can count its calls.
+fn merge_page_by(
+    streams: &[Vec<Row>],
+    offset: usize,
+    limit: usize,
+    mut order: impl FnMut(&Row, &Row) -> Ordering,
+) -> Vec<Merged> {
+    let mut taken = vec![0_usize; streams.len()];
+    let page: Vec<Row> = std::iter::from_fn(|| {
+        let (from, row) = streams
+            .iter()
+            .enumerate()
+            .filter_map(|(i, stream)| stream.get(taken[i]).map(|row| (i, *row)))
+            .min_by(|(_, a), (_, b)| order(a, b))?;
+        taken[from] += 1;
+        Some(row)
+    })
+    .skip(offset)
+    .take(limit)
+    .collect();
+
+    // Duplicates are marked from the digest, across everything held rather than within
     // a page — otherwise whether a message was marked would depend on where the page
-    // boundary fell.
+    // boundary fell. Only the page's own digests are looked for.
     //
     // Keyed on the whole digest and its rule version, and counting distinct accounts: two rows
     // in one account that share a digest are not "in another account". A row without a
     // digest — or with the all-zero one an envelope-less presence is stored with, however it
     // was built — takes no part.
     let key = |row: &Row| row.digest.filter(|d| d.bytes != [0; 32]);
-    let mut accounts_by_digest: BTreeMap<Digest, BTreeSet<u128>> = BTreeMap::new();
-    for row in &all {
-        if let Some(digest) = key(row) {
-            accounts_by_digest
-                .entry(digest)
-                .or_default()
-                .insert(row.account);
+    let mut accounts_by_digest: BTreeMap<Digest, BTreeSet<u128>> = page
+        .iter()
+        .filter_map(key)
+        .map(|digest| (digest, BTreeSet::new()))
+        .collect();
+    for row in streams.iter().flatten() {
+        if let Some(accounts) = key(row).and_then(|d| accounts_by_digest.get_mut(&d)) {
+            accounts.insert(row.account);
         }
     }
 
-    all.into_iter()
-        .skip(offset)
-        .take(limit)
+    page.into_iter()
         .map(|row| {
             let accounts = key(&row)
                 .and_then(|d| accounts_by_digest.get(&d))
@@ -330,10 +353,13 @@ mod tests {
     #[test]
     fn merging_is_a_merge_rather_than_a_sort_of_everything() {
         // NFR-2 budgets a warm switch at 50 ms p95, and this is on that path. The per-account
-        // queries already produced D-55's order, so the work here is proportional to what is
-        // shown rather than to what is held — which is the property that keeps a five-account
-        // switch from being a five-account sort.
-        let streams: Vec<Vec<Row>> = (0..5)
+        // queries already produced D-55's order, so the ordering done here follows what is
+        // shown rather than what is held — which is the property that keeps a five-account
+        // switch from being a five-account sort. Counted rather than timed, so a busy machine
+        // cannot fail it.
+        const ACCOUNTS: usize = 5;
+        const PAGE: usize = 50;
+        let streams: Vec<Vec<Row>> = (0..ACCOUNTS as u128)
             .map(|a| {
                 (0..2_000)
                     .map(|i| {
@@ -347,16 +373,49 @@ mod tests {
                     .collect()
             })
             .collect();
-        let start = std::time::Instant::now();
-        let page = merge_page(&streams, 0, 50);
-        let elapsed = start.elapsed();
-        assert_eq!(page.len(), 50);
+        let mut comparisons = 0;
+        let page = merge_page_by(&streams, 0, PAGE, |a, b| {
+            comparisons += 1;
+            compare(a, b)
+        });
+        assert_eq!(page.len(), PAGE);
+        // Each row shown is the first of one head per account.
         assert!(
-            elapsed < std::time::Duration::from_millis(200),
-            "a five-account first page took {elapsed:?}; NFR-2's budget is 50 ms at the 95th \
-             percentile of a release build on the reference rig, and this bound is four times \
-             it because one debug-build sample on any machine is not that measurement"
+            (1..=PAGE * ACCOUNTS).contains(&comparisons),
+            "a page of {PAGE} rows from {ACCOUNTS} accounts took {comparisons} comparisons"
         );
+    }
+
+    #[test]
+    fn every_page_is_a_slice_of_the_whole_order() {
+        // Streams of different lengths, one of them empty, and a received time they share.
+        let streams = [
+            vec![row(1, 1, 900, 1), row(3, 1, 500, 3), row(2, 1, 500, 2)],
+            vec![],
+            vec![row(4, 2, 500, 2)],
+            (5..12)
+                .map(|i| row(i, 3, 1_000 - 100 * u64::try_from(i - 5).unwrap(), 9))
+                .collect(),
+        ];
+        let mut sorted: Vec<Row> = streams.iter().flatten().copied().collect();
+        sorted.sort_by(compare);
+        for offset in 0..=sorted.len() + 1 {
+            for limit in [0, 1, 4, usize::MAX] {
+                let page = merge_page(&streams, offset, limit);
+                let expected: Vec<(Row, bool)> = sorted
+                    .iter()
+                    .skip(offset)
+                    .take(limit)
+                    // Rows 2 and 4 are one message in two accounts.
+                    .map(|row| (*row, [2, 4].contains(&row.id)))
+                    .collect();
+                let page: Vec<(Row, bool)> = page
+                    .iter()
+                    .map(|m| (m.row, m.duplicate_of_another_account))
+                    .collect();
+                assert_eq!(page, expected, "offset {offset}, limit {limit}");
+            }
+        }
     }
 
     #[test]
