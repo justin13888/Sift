@@ -21,6 +21,7 @@
 
 use core::fmt;
 
+use sift_foundation::destination::reach;
 use sift_foundation::limits::{L50_UNSUBSCRIBE_HEADER_BYTES, L51_UNSUBSCRIBE_ENTRIES};
 
 /// One accepted destination: an `https`, `http` or `mailto` address, printable ASCII, its
@@ -141,38 +142,19 @@ fn past_comments(text: &str) -> &str {
 ///
 /// Whitespace inside the brackets is folding, and is removed. What is left must be printable
 /// ASCII, as a URI is: a control character, a bidirectional override or a homograph host written
-/// raw is not repaired, because the browser and the reader could repair it differently. A
-/// backslash is refused for the same reason — a browser reads it as a slash.
+/// raw is not repaired, because the browser and the reader could repair it differently. Where it
+/// goes is [`reach`]'s to say.
 fn accept(entry: &str) -> Option<Destination> {
     let address: String = entry.chars().filter(|c| !c.is_ascii_whitespace()).collect();
-    if !address.bytes().all(|b| b.is_ascii_graphic() && b != b'\\') {
+    if !address.bytes().all(|b| b.is_ascii_graphic()) {
         return None;
     }
+    reach(&address)?;
     let (scheme, rest) = address.split_once(':')?;
-    let scheme = scheme.to_ascii_lowercase();
-    let host = match scheme.as_str() {
-        "https" | "http" => {
-            let authority = rest.strip_prefix("//")?;
-            authority.split(['/', '?', '#']).next()?
-        }
-        // One recipient: a list of them is a message to somebody the confirmation does not name.
-        "mailto" => {
-            let recipient = rest.split(['?', '#']).next()?;
-            let (mailbox, host) = recipient.split_once('@')?;
-            if mailbox.is_empty() || mailbox.contains(',') {
-                return None;
-            }
-            host
-        }
-        _ => return None,
-    };
-    // No user name before the host, and nothing escaped inside it: each is a way to show one
-    // host and reach another.
-    let plain = !host.is_empty()
-        && host.bytes().all(|b| {
-            b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b':' | b'[' | b']')
-        });
-    plain.then(|| Destination(format!("{scheme}:{rest}")))
+    Some(Destination(format!(
+        "{}:{rest}",
+        scheme.to_ascii_lowercase()
+    )))
 }
 
 #[cfg(test)]
