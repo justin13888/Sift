@@ -82,8 +82,9 @@ two homes and one of them would go stale.
 
 | ID | Requirement | Owner |
 |---|---|---|
-| NFR-8 | Resident idle footprint with no window open at or under 90 MB, excluding the filter engine — a placeholder pending P0 measurement | [runtime/memory-pressure](runtime/memory-pressure.md) |
+| NFR-8 | Resident idle footprint with no window open at or under 90 MB, excluding the filter engine | [runtime/memory-pressure](runtime/memory-pressure.md) |
 | NFR-9 | Full application idle footprint, window open and no reader visible, at or under 150 MB, inclusive of NFR-42 | [runtime/memory-pressure](runtime/memory-pressure.md) |
+| NFR-56 | Reading peak, one window open with one message shown and settled, at or under 197 MB across Sift and its engine processes, inclusive of NFR-42; a launch's transient is outside it | [runtime/memory-pressure](runtime/memory-pressure.md) |
 | NFR-10 | Idle CPU at or under 0.1% over 5 minutes | [runtime/scheduling](runtime/scheduling.md) |
 | NFR-11 | At most 2 wakeups per minute per account at idle, timer fires and socket wakes alike | [runtime/scheduling](runtime/scheduling.md) |
 | NFR-12 | Footprint growth at or under 5% over 14 days: no ratchet | [runtime/memory-pressure](runtime/memory-pressure.md) |

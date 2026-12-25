@@ -82,8 +82,8 @@ audience; it would retire the reasoning behind a decision this set already made.
 **What it costs, and it is not small.** Page size differs between the two architectures, which changes
 allocator arena granularity, what `phys_footprint` reports, and what a purge actually returns. **NFR-8,
 NFR-9 and NFR-12's slope are therefore different numbers on the two architectures**, so
-[Q-12](../open-questions.md)'s re-derivation produces one answer per architecture rather than one answer,
-and NFR-26 needs a baseline on each.
+[their derivation](../runtime/memory-pressure.md#the-derivation) produces one answer per architecture
+rather than one answer, and NFR-26 needs a baseline on each. Only Apple silicon's exists.
 
 **Contestable because:** that doubling lands on the P0 measurements that gate everything else, and Intel
 Macs are a shrinking population. A reader who thinks the cost outweighs D-23's argument should say so

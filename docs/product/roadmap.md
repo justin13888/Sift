@@ -16,7 +16,7 @@ Nothing else starts until these resolve. Each is capable of invalidating a settl
 |---|---|
 | Hardened body webview on both platforms against the hostile-HTML corpus | [D-3](../rendering/webview-isolation.md), invariant N-1 |
 | Memory soak harness with allocation attribution | [D-1](../architecture/ui-shell.md), NFR-12, and [D-24](../runtime/observability.md)'s attribution overhead against NFR-44 |
-| Toolkit residue measured on both platforms, window destroyed and allocator collected; a warm body view measured alongside it | [D-2](../architecture/process-model.md) and **NFR-8's and NFR-9's numbers, with the reading peak neither of them names**, which are placeholders and MUST be re-derived together — see [Q-12](../open-questions.md) |
+| Toolkit residue measured on both platforms, window destroyed and allocator collected; a warm body view measured alongside it | [D-2](../architecture/process-model.md), and the numbers of **NFR-8, NFR-9 and NFR-56**, which are always derived together — see [memory pressure](../runtime/memory-pressure.md#the-derivation) |
 | Sandboxed login-item residency on macOS | whether the App Store is a channel at all — [D-33](platforms-and-distribution.md) |
 | Google OAuth restricted-scope verification path | the top business risk — see [credentials](../security/credentials.md). **Passed:** answered, and the assessment deferred to general availability |
 | Non-script content sizing and find-in-message in the body view | [D-50](../rendering/webview-isolation.md), and FR-24's keyboard reachability of finding text |
@@ -31,7 +31,7 @@ named decision, so each has an answer that decides it:
 |---|---|
 | Hardened body webview against the hostile-HTML corpus | No sample achieves script execution, network egress, or storage shared with another view, on both engines. Any single failure fails the spike, because N-1 and NFR-20 are absolutes rather than rates. **Passed on WKWebView:** [webview isolation](../rendering/webview-isolation.md) records the verdict and what it corrected; the WebKitGTK half is deferred with the Linux shell |
 | Memory soak harness with allocation attribution | The harness runs 72 hours unattended, produces a per-subsystem series, and D-24's attribution measures at or under NFR-44's 2% |
-| Toolkit residue, and a warm body view alongside it | Figures exist for both architectures and both platforms, separately, and NFR-8 and NFR-9 have been re-derived from them together with the reading peak — see D-105 below, which is what "passes" means for a spike whose output is a number. **Not passed:** the instrument exists for macOS (the automated protocol, which the per-integration tier is set to run natively on both architectures), and one cell has provisional figures from the interim rig — macOS on Apple silicon, recorded in [memory pressure](../runtime/memory-pressure.md#provisional-figures). The Intel and Linux cells and the reference rig do not exist yet, so nothing has been re-derived |
+| Toolkit residue, and a warm body view alongside it | Figures exist for macOS and Linux, separately, and NFR-8, NFR-9 and NFR-56 have been derived from them together — see D-105 below, which is what "passes" means for a spike whose output is a number. An Intel figure is reported when it exists and blocks nothing ([D-136](reference-environment.md)). **Passed on macOS:** the three limits are [derived on the reference rig](../runtime/memory-pressure.md#the-derivation), on Apple silicon. The Linux half is deferred with the Linux shell, and D-2 still waits on it |
 | Sandboxed login-item residency on macOS | A sandboxed build registered as a login item stays resident with no window, syncs, and posts a notification. **If it cannot, the App Store is not a channel** and [D-33](platforms-and-distribution.md) and [D-45](platform-baseline.md) both reopen — which is why this is the spike whose failure is most expensive. **Registration half passed:** the sandboxed, hardened, team-signed bundle registers *the application itself* as a per-user login item — no helper executable, no privilege — and the platform records it enabled, observed on macOS 26 on Apple silicon. Registration is the user's choice, from the always-on surface, never made on their behalf. **Open:** a login actually starting that build, and it syncing and notifying with no window from there — one login cycle, which no probe running inside a session can perform. Staying resident, syncing and notifying once the last window closes is already the shipped behaviour of every launch ([process model](../architecture/process-model.md)), so what remains is the launch path rather than the residency. That a launch the login item makes opens no window is the design ([D-119](../architecture/process-model.md)), not an observation, until that cycle is run. The App Store channel is deferred ([D-33](platforms-and-distribution.md)), so this no longer gates the first release's channel; it gates the store's return |
 | Google OAuth restricted-scope verification path | The requirements, the cost and the timeline are documented well enough for [R-1](../open-questions.md) to become a budget decision rather than an unknown. It does not pass by being granted; it passes by being answerable. **Passed:** [credentials](../security/credentials.md) records the requirements, both cost branches and a one-to-three-month timeline, and the decision taken on them |
 | Non-script content sizing and find-in-message | Both work in a view with script disabled engine-wide, on both engines, through a non-script platform interface. [D-50](../rendering/webview-isolation.md) depends on it and FR-24 requires the second. **Passed on WKWebView:** [D-116](../rendering/webview-isolation.md) records the answer — the body view scrolls itself, so no height is reported, and find is the engine's own — and the body-view probe demonstrates both with script off; the WebKitGTK half is deferred with the Linux shell |
@@ -45,7 +45,7 @@ which states the same phase requirement.
 than in P1 because [D-2](../architecture/process-model.md) rests on it, and because the Linux figure is
 the one most likely to invalidate a settled decision. It MUST also measure a warm body view — not because
 NFR-9 contains one, since NFR-46's teardown means it cannot, but because the state that *does* contain one
-is what reading a message costs and no requirement budgets it. The shed-tier targets are stated as
+is what reading a message costs, which is what NFR-56 bounds. The shed-tier targets are stated as
 subtractions from that family of figures, so replacing any one of them alone leaves the tiers describing a
 budget that no longer exists.
 
@@ -53,20 +53,20 @@ budget that no longer exists.
 
 **Chosen:** two kinds of gate. A **conformance gate** requires a measurement to meet a stated target. A
 **derivation gate** requires that a target be *produced*, recorded in its owning document, and derived by
-the stated protocol. P0 gates NFR-8, NFR-9 and the reading peak as derivation; every later phase gates
+the stated protocol. P0 gates NFR-8, NFR-9 and NFR-56, the reading peak, as derivation; every later phase gates
 them as conformance.
 **Rejected:** treating P0's gate on those requirements as a conformance gate; removing them from P0's
 gates; letting a phase self-certify a number it produced.
 
-**Why.** P0's Gates column names NFR-8 and NFR-9, and [Q-12](../open-questions.md) says both *"are
-placeholders and MUST be re-derived together"* by the spike P0 contains. **A phase cannot be gated on
+**Why.** P0's Gates column names NFR-8 and NFR-9, and when this was decided both were placeholders, to be
+re-derived together by the spike P0 contains ([Q-12](../open-questions.md), since answered on macOS). **A phase cannot be gated on
 numbers the phase exists to produce** — read as conformance, the gate is satisfied by whatever the spike
 measured, which is to say by nothing. Read as "not applicable", the two hardest resource requirements in
 the set are gated by no phase at all, which this document calls a defect in its own coverage rules.
 
-The derivation gate is neither. It says what P0 owes: figures for both architectures and both platforms,
-separately, arrived at through the [measurement protocol](reference-environment.md), for all three of
-NFR-8, NFR-9 and the reading peak **together** — because the shed-tier targets are stated as subtractions
+The derivation gate is neither. It says what P0 owes: figures for both platforms, separately, arrived at
+through the [measurement protocol](reference-environment.md), for all three of NFR-8, NFR-9 and the
+reading peak **together** — because the shed-tier targets are stated as subtractions
 from that family and replacing one alone leaves the tiers describing a budget that no longer exists.
 
 **A derived number is recorded by amendment, which is what makes it accepted.** There is no separate
@@ -85,8 +85,9 @@ is the rule [docs/README](../README.md) already applies to adjusting a number to
 
 **Contestable because:** a derivation gate is weak by construction — it can be satisfied by a measurement
 that is honest and terrible, and nothing here says what NFR-8 must not exceed for the design to remain
-viable. That threshold exists in Q-12's own terms (a bad Linux figure reopens D-2), and stating it as a
-number now would be inventing the answer the spike is for.
+viable. On macOS the derivation answered that with a ceiling: no limit may be looser than the one it
+replaced. On Linux the threshold is still only that a bad figure reopens D-2, and stating it as a number
+now would be inventing the answer the spike is for.
 
 ## P1 — Vertical slice
 
@@ -146,13 +147,14 @@ alpha shipping while it is open is the exception D-124 makes, not a waiver of it
 |---|---|
 | Hardened body webview | The WebKitGTK half, deferred with the Linux shell |
 | Memory soak harness with allocation attribution | The 72-hour unattended run, and NFR-44's figure of record; a shipped build also does not yet attribute its allocations, so it reports no per-subsystem figure |
-| Toolkit residue, and a warm body view alongside it | All of it on Linux; the Intel figures and the reference-rig measurement on macOS; and the re-derivation of NFR-8, NFR-9 and the reading peak together ([Q-12](../open-questions.md)) |
+| Toolkit residue, and a warm body view alongside it | All of it on Linux, deferred with the Linux shell. On macOS the three limits are [derived](../runtime/memory-pressure.md#the-derivation), and the build does not yet meet NFR-8 in every run (#382) |
 | Sandboxed login-item residency on macOS | One login cycle actually starting the sandboxed build, and it syncing and notifying with no window |
 | Non-script content sizing and find-in-message | The WebKitGTK half, deferred with the Linux shell |
 | The accessibility tree crossing the body view | The Linux half, deferred with the Linux shell |
 
-The Google verification spike is the only one passed in full. P0's gates — NFR-8 and NFR-9 as
-derivation, NFR-12, NFR-44 and NFR-45 as conformance — are none of them met.
+The Google verification spike is the only one passed in full. Of P0's gates, the derivation of NFR-8,
+NFR-9 and NFR-56 is met on macOS and not on Linux; NFR-12, NFR-44 and NFR-45, as conformance, are not
+met.
 
 **Rejected:** declaring P0 complete on its macOS halves so that a release could follow it, which
 would make the derivation gate D-105 defines satisfiable by half a measurement; withholding every
@@ -189,7 +191,7 @@ what makes deferring them different from deferring a feature.
 | Phase | Ships | Gates |
 |---|---|---|
 | Standing | — | NFR-14, NFR-16, NFR-19, NFR-20, NFR-21, NFR-22, NFR-23, NFR-24, NFR-51, NFR-52, NFR-54, NFR-55 |
-| P0 | — (spikes only) | NFR-8, NFR-9, NFR-12, NFR-44, NFR-45 — the first two and the reading peak as **derivation** gates under D-105, the rest as conformance |
+| P0 | — (spikes only) | NFR-8, NFR-9, NFR-56, NFR-12, NFR-44, NFR-45 — the first three as **derivation** gates under D-105, the rest as conformance |
 | P1 | FR-2, FR-5, FR-6, FR-8, FR-9, FR-11, FR-12, FR-13, FR-14, FR-19, FR-22, FR-24, FR-25, FR-28, FR-30, FR-33, FR-34, FR-41 | NFR-1, NFR-3, NFR-5, NFR-10, NFR-11, NFR-15, NFR-25, NFR-28, NFR-40, NFR-41, NFR-46, NFR-50 |
 | P2 | FR-1, FR-3, FR-4, FR-20, FR-21, FR-37, FR-43 | NFR-2, NFR-18, NFR-29, NFR-30, NFR-31, NFR-32, NFR-33, NFR-34, NFR-35, NFR-37, NFR-38, NFR-39, NFR-48 |
 | P3 | FR-15, FR-16, FR-17, FR-18, FR-38, FR-39, FR-42 | NFR-7, NFR-17 |

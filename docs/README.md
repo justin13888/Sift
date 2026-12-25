@@ -124,24 +124,25 @@ contestable. A decision without its counter-argument is an assertion.
 **Open questions are not resolved by deletion.** Answering one means writing the answer into its owning
 document and striking the entry in [open questions](open-questions.md) with a pointer.
 
-**The design is settled *pending* five open questions, two of which are load-bearing. That is a
-weaker claim than settled, and the distinction between the two groups is the useful part.**
+**The design is settled *pending* four open questions and one unmeasured figure. That is a weaker claim
+than settled, and the distinction between them is the useful part.**
 
-The two that can still move the design: Q-10 leaves every number in this set unfalsifiable until the
-reference rig is recorded. And **Q-12 belongs in this group rather than the next one**: it is
-usually described as a set of numbers needing measurement, but [its own entry](open-questions.md) and
-[process model](architecture/process-model.md) both say a bad Linux figure reopens D-2 — the process
-model, which is the second document in the reading order and the thing most of the rest hangs from. A
-question that can reverse a settled structural decision is not bounded, whatever its units.
+What can still move the design is the figure. Nobody has measured Sift's memory on Linux, and
+[process model](architecture/process-model.md) says a bad number there reopens D-2 — the process model,
+which is the second document in the reading order and the thing most of the rest hangs from. Q-12
+carried that risk until the memory limits were
+[derived on macOS](runtime/memory-pressure.md#the-derivation); answering it did not remove the risk, and
+D-2 now carries it alone.
 
-Q-14 and Q-15 were in this group for the same reason until each was answered. Q-14 asked where hostile
+Q-14 and Q-15 could move the design in the same way until each was answered. Q-14 asked where hostile
 image bytes are decoded, and one of its three answers was "in a separate process" — which is D-2 again,
 arrived at from the rendering side rather than the memory one; its answer is below. Q-15 observed that
 D-27's resolved cascade depended on viewport width while the transform built from it did not, and the
 answer — a body view pinned to the width the cascade resolves at — keeps D-27 whole rather than
 narrowing it.
 
-The remaining three are bounded. Q-9, which needed a number per provider, was answered by splitting the
+The four are bounded. Q-10 now asks only for the relevance corpus, because its other half is answered:
+the [reference rig](product/reference-environment.md) is recorded. Q-9, which needed a number per provider, was answered by splitting the
 batch row in two and giving each provider a value and source for both. Q-13 asks whether one feature
 works on one platform. Q-20 asks whether one guarantee survives one sandbox, and Q-22 now asks only for
 the threshold [D-64](build/verification.md) requires of every gate — its metric and derivation rule are

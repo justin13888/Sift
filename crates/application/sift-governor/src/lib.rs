@@ -39,7 +39,8 @@ pub enum Pressure {
 /// The shed tiers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Tier {
-    /// Steady state — NFR-9's 150 MB with a window open.
+    /// Steady state — NFR-9's 150 MB with a window open, and NFR-56's 197 MB while it shows a
+    /// message.
     L0,
     /// Mild. Drops decoded-image caches, rendered-body caches and prefetch queues, and
     /// **releases the filter engine**.
@@ -60,7 +61,7 @@ pub enum Tier {
     ///
     /// **L3 terminates nothing.** Removing the tray would leave the application unreachable,
     /// and the honest floor is toolkit residue — whatever the toolkit keeps resident once
-    /// initialized, which Q-12 says is unmeasured and which is why NFR-8 is a placeholder.
+    /// initialized, which NFR-8 has to absorb.
     L3,
 }
 

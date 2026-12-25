@@ -163,8 +163,8 @@ The three that were procedure without a value:
 NFR-12 permits 5% footprint growth over 14 days, so the soak passes when the fitted slope — least-squares,
 first hour discarded, per the measurement protocol — extrapolated over 14 days stays within 5% of that
 run's own post-first-hour baseline. Expressing it as a fraction of the run's own baseline rather than as
-an absolute byte rate is deliberate: NFR-8 and NFR-9 are placeholders under
-[Q-12](../open-questions.md), and a gate keyed on an absolute number would have to be re-derived every
+an absolute byte rate is deliberate: NFR-8 and NFR-9 are derived from measurements on one architecture,
+and a gate keyed on an absolute number would have to be re-derived every
 time they move, which is exactly when nobody would notice it had been loosened.
 
 **NFR-26's perceptual diff** needs a metric as well as a number, and the metric is the harder half: a

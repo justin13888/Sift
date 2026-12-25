@@ -20,8 +20,8 @@
 //! ratchet and including it would fail every run.
 //!
 //! Expressed as a fraction of the run's own baseline rather than an absolute byte rate,
-//! because NFR-8 and NFR-9 are placeholders under Q-12 and a gate keyed to a placeholder
-//! measures the placeholder.
+//! because NFR-8 and NFR-9 are re-derived whenever a measurement moves them, and a gate keyed to
+//! either would have to move with it.
 
 use core::time::Duration;
 use sift_subsystem::Subsystem;
@@ -477,8 +477,8 @@ mod tests {
     #[test]
     fn the_gate_is_relative_to_the_runs_own_baseline() {
         // Expressed as a fraction rather than an absolute byte rate, because NFR-8 and NFR-9
-        // are placeholders under Q-12 and a gate keyed to a placeholder measures the
-        // placeholder.
+        // are re-derived whenever a measurement moves them, and a gate keyed to either would
+        // have to move with it.
         let small = evaluate(&series(80, |h| 100_000_000 + h * 30_000_000));
         let large = evaluate(&series(80, |h| 1_000_000_000 + h * 300_000_000));
         assert_eq!(

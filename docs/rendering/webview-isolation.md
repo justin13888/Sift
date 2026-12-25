@@ -232,7 +232,7 @@ between message A and message B — and the two available answers cost different
 WebKit content-process launch inside [NFR-3](../rendering/pipeline.md)'s 80 ms budget on **every arrow-key
 press** through a thread, and collides with NFR-46's one-second reclaim: either successive opens serialize
 behind a teardown or two content processes exist at once, which falsifies D-54 and disturbs the
-determinate reading peak [Q-12](../open-questions.md) needs. Reuse costs neither.
+determinate reading peak [NFR-56](../runtime/memory-pressure.md) bounds. Reuse costs neither.
 
 **Why reuse is only safe because the token moves.** The obvious objection is D-28's own property — that
 *"two messages share no address space"* — which a reused view with a reused token would break outright.
@@ -250,9 +250,9 @@ already spent three decisions removing**, which is what makes reuse a saving rat
 scoped to "a window" which is really scoped to "any window open" MUST say the latter — and this is
 genuinely per window. A second window whose reader could not render would be a window that is not a
 window. The consequence is stated plainly rather than hidden: **the reading peak scales with the number
-of windows showing a body**, so Q-12's figure is a per-window quantity and a two-window reading state
+of windows showing a body**, so NFR-56's figure is a per-window quantity and a two-window reading state
 costs roughly twice the body-view component. That is a real cost of *"windows are plural"* and it is one
-NFR-9 does not budget, because NFR-9's own text excludes a visible reader.
+NFR-56 does not budget, because it is stated over one window showing one message.
 
 **What "no reader visible" means, and why it is not occlusion.** A reader is visible when a window that is
 on screen and not minimized is showing a message body. **Occlusion by other windows does not count as
@@ -349,14 +349,14 @@ problem the requirement never had to consider — one sender's styles apply to a
 a hostile sender can restyle the mail above theirs in a thread they were merely copied on.
 
 A view per message preserves isolation and still reads as one scroll, and it fails on memory instead.
-Each view is a separate engine content process, and the reading state is already the tightest in the
-design: NFR-9 leaves roughly twenty megabytes above the window-less floor, and
+Each view is a separate engine content process, measured at 19 to 28 MiB for a message of a few words,
+beside the filter engine and everything else a window holds, and
 [memory pressure](../runtime/memory-pressure.md) calls the body view "the largest single allocation in the
 running application". A ten-message thread would be ten of them.
 
-**What this fixes beyond itself.** [Q-12](../open-questions.md) requires NFR-8, NFR-9 and the reading peak
-to be re-derived together, and describes that peak as "a warm body view" — singular — without anything
-having fixed the count at one. It does now, so the state P0 measures is determinate rather than a function
+**What this fixes beyond itself.** NFR-8, NFR-9 and [NFR-56](../runtime/memory-pressure.md) are derived
+together, and the last was described as "a warm body view" — singular — without anything having fixed the
+count at one. It does now, so the state P0 measures is determinate rather than a function
 of how a thread happens to be presented. It also keeps NFR-46's teardown trigger meaningful: "no reader
 visible" is a state one view either is or is not in, where with N views it would need a policy of its own.
 

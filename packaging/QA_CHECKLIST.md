@@ -272,6 +272,7 @@ It is not a threshold this run passes or fails.
 | PERF-9 | WebKit content processes after a standalone reader is closed by hand | With no Sift window open, count `pgrep -f com.apple.WebKit.WebContent`; open a message from its notification, which opens it in its own window, and count again; close that window and count a third time. Record the three counts, and whether Sift stays in the Dock after the close | NFR-46, FR-25 | #358 | |
 | PERF-10 | WebKit content processes at L2, with the window kept | With a message open in the main window, count `pgrep -f com.apple.WebKit.WebContent`; `sudo memory_pressure -S -l warn`, and count again. Record both counts, whether the window stayed open with the envelope and *This message was closed to free memory.*, and whether *Show Message* shows the body again | NFR-13, NFR-46, D-67 | #359 | |
 | PERF-11 | WebKit content processes in a minimized or hidden window | With a message open, count as PERF-10; minimize the window, wait a minute (L-18 is 30 seconds), and count again; restore it and record whether the message shows again. Repeat with the window open and Sift hidden (⌘H), then shown | NFR-46, D-90 | #359 | |
+| PERF-12 | Footprint with one message shown | Open one message in the main window, wait a minute, and add `footprint` as PERF-2 for Sift and for each WebKit process it owns (Activity Monitor lists them under Sift) | NFR-56 | #99 | |
 
 ## Diagnostics
 
