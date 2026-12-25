@@ -44,7 +44,8 @@ that answer reopens here.
 Linux it has nothing, and that is the weakest number in this documentation set — GTK4's renderer loads a
 graphics driver stack with no clean in-process release path. If measurement shows Linux residue far above
 the macOS figure, the two-process design returns as the answer for that platform, and a per-platform
-process model would be worse than either uniform answer. See [roadmap](../product/roadmap.md).
+process model would be worse than either uniform answer. What *far above* means is
+[stated below](#what-reopens-this-decision-on-linux). See [roadmap](../product/roadmap.md).
 
 The macOS bound comes from the [runs the memory limits were derived from](../runtime/memory-pressure.md#the-derivation).
 At L3, once idle, no engine process remained and Sift held between 57 and 125 MB with the scale corpus
@@ -56,6 +57,35 @@ the earlier two-process decision, where a delta as small as 30 MB was the reason
 process. So a small residue supports this decision, a large one counts against it, and this figure shows
 neither. Separating the two needs the core's floor measured without a toolkit in the process. Linux is
 still the platform that decides whether this decision stands.
+
+### What reopens this decision on Linux
+
+The question a Linux measurement has to answer is whether one process can meet NFR-8 there. NFR-8 already
+has a limit, 90 MB, so the test uses it instead of a new number. **Like every figure here it is a hypothesis
+until somebody measures**, and nothing has been measured on Linux.
+
+Two quantities, each the worst of at least five runs, as PSS, taken
+[where a Linux figure counts](../product/platform-baseline.md#d-142--linux-means-gnome-on-x86-64-from-the-flatpak):
+
+- **The residue**: what a program that does nothing but open a GTK4 window, draw it, destroy it, drop its
+  caches and collect its allocator still holds, above the same program that never opened one.
+- **The core's floor**: what the core holds at idle with the scale corpus open and no toolkit in the process.
+
+| Result | Meaning |
+|---|---|
+| The residue alone is over 90 MB | **This decision reopens.** No improvement to the core could bring one process under the limit |
+| The core's floor is at or under 90 MB, and the two together are over it | **This decision reopens.** A second process is what would bring idle back under the limit |
+| The core's floor alone is over 90 MB, and the residue is not | No verdict. A daemon would miss the limit too, so this is a defect in the core, and the test is repeated once it is fixed |
+| The two together are at or under 90 MB | It stands. The finished application still has to meet NFR-8 itself |
+
+**The first row can be decided early**, by a small program and before there is a shell. The rows that use the
+core's floor wait for the allocator to give freed memory back ([D-20](../runtime/memory-pressure.md), #382).
+Until then the floor includes memory a second process would be holding as well.
+
+**Reopening is not reversing.** It means this decision is taken again with a figure in hand, for both
+platforms, because a different model on each is the worst of the three. macOS keeps shipping one process
+meanwhile, and the Linux build waits ([D-9](../product/platforms-and-distribution.md)). NFR-9 and NFR-56 do
+not enter this test: both have a window open, and a second process returns nothing then.
 
 ## Lifecycle
 

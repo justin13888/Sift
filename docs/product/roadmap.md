@@ -2,7 +2,7 @@
 
 Phasing, and what each phase is allowed to leave unproven.
 
-**Owns:** D-105, D-124.
+**Owns:** D-105, D-124, D-143.
 
 The ordering principle: **prove the risks that can kill the design before building on top of them.** A
 client that becomes fast later never does, so performance and resource targets are gates on every phase
@@ -86,8 +86,11 @@ is the rule [docs/README](../README.md) already applies to adjusting a number to
 **Contestable because:** a derivation gate is weak by construction — it can be satisfied by a measurement
 that is honest and terrible, and nothing here says what NFR-8 must not exceed for the design to remain
 viable. On macOS the derivation answered that with a ceiling: no limit may be looser than the one it
-replaced. On Linux the threshold is still only that a bad figure reopens D-2, and stating it as a number
-now would be inventing the answer the spike is for.
+replaced. **Linux takes the same ceiling**: its three limits are derived by the same rule, from its own runs,
+and none may be looser than the limit macOS has. That invents no number, because NFR-8, NFR-9 and NFR-56 are
+already stated for the product rather than for one platform. It may prove unreachable there, and
+[D-2](../architecture/process-model.md#what-reopens-this-decision-on-linux) and
+[D-9](platforms-and-distribution.md#what-the-linux-gono-go-decides) say what follows if it does.
 
 ## P1 — Vertical slice
 
@@ -123,7 +126,9 @@ included. The first is 0.1.0.
 
 - **macOS only** — the universal, Developer ID signed and notarized build through the Cask
   channel ([D-33](platforms-and-distribution.md), [D-46](platform-baseline.md)). The Linux shell is
-  deferred, and so is every Linux half of a P0 spike below.
+  deferred, and so is every Linux half of a P0 spike below. If Linux is ever given a go, its first build
+  is an alpha under these same rules, and
+  [D-9](platforms-and-distribution.md#the-first-build-is-an-alpha) says what it carries.
 - **For the maintainer.** Its one tester is the person who maintains it, testing their own
   mailboxes against the release QA checklist kept with the packaging. It is not offered to
   anyone else, and it makes no claim a stranger could rely on.
@@ -140,8 +145,9 @@ The requirements an alpha happens to meet are not thereby met for any phase: a p
 complete only when its gates are measured against the [reference environment](reference-environment.md),
 and a maintainer's QA run on their own machine is an observation, not that measurement.
 
-**P0 items that remain open** at the first alpha. Each still gates every phase after P0, and an
-alpha shipping while it is open is the exception D-124 makes, not a waiver of it:
+**P0 items that remain open** at the first alpha. Each still gates every phase after P0 on the platform it
+is open on ([D-143](#d-143--linux-comes-after-v1-and-a-phase-is-complete-per-platform)), and an alpha
+shipping while it is open is the exception D-124 makes, not a waiver of it:
 
 | Spike | What remains open |
 |---|---|
@@ -156,8 +162,8 @@ The Google verification spike is the only one passed in full. Of P0's gates, the
 NFR-9 and NFR-56 is met on macOS and not on Linux; NFR-12, NFR-44 and NFR-45, as conformance, are not
 met.
 
-**Rejected:** declaring P0 complete on its macOS halves so that a release could follow it, which
-would make the derivation gate D-105 defines satisfiable by half a measurement; withholding every
+**Rejected:** declaring P0 complete outright on its macOS halves so that a release could follow it,
+which would make the derivation gate D-105 defines satisfiable by half a measurement; withholding every
 installable build until P1's gates are met, which leaves the only person able to test the hostile
 and real-mailbox paths on real mail without a signed, sandboxed build to test them on; and giving
 the alpha a phase of its own, which would put a row in the coverage table that ships nothing and
@@ -167,6 +173,37 @@ gates nothing.
 Standing row without a gate noticing, and the one check left — a QA run by its own maintainer — is
 the self-certification D-105 refuses for phases. What bounds it is the audience: one person, who
 knows what is unproven because this section lists it.
+
+## D-143 — Linux comes after v1, and a phase is complete per platform
+
+**Chosen:** v1 is a macOS release. Linux has no place in it and no date after it: it follows if and when
+[D-9](platforms-and-distribution.md#what-the-linux-gono-go-decides)'s two decisions are taken. **A phase is
+complete on a platform when its gates are met on that platform**, and a statement that a phase is complete
+MUST name the platform. A P0 spike whose answer covers both platforms passes on each one separately.
+**Rejected:** holding v1 for the Linux halves of P0; dropping Linux from P0; a separate set of phases for
+Linux.
+
+**Why.** Three of P0's spikes are open on Linux alone, and the memory limits are derived on macOS alone. The
+Linux halves are deferred with no date. Read across both platforms at once, no phase could be declared
+complete on macOS until that work was done, and D-124 allows only an alpha before then. So v1 would wait on
+exactly the work that has been put off. Judging each platform by its own measurements keeps every gate and
+removes that wait.
+
+**What it does not do.** It waives nothing on macOS, where P0 is still open: the soak run, NFR-44's figure
+and the login cycle in the table above are macOS items. It does not make a macOS result evidence about
+Linux. And Linux inherits no phase: it starts at P0, with the same coverage table and the same gates.
+
+**Linux-shaped work that is not Linux work stays where it is.** A seam in shared code, a document or a check
+that needs no Linux shell may land at any time, before v1 or after. None of it blocks v1.
+
+**What it costs:** macOS goes on building on [D-2](../architecture/process-model.md) while the measurement
+most likely to overturn it has not been taken. The later that figure comes, the more there is to change if
+it is bad. That is the argument for taking #100 first when the deferral lifts.
+
+**Contestable because:** P0 exists to kill a bad design before anything is built on it, and this lets one
+platform go ahead while the other could still do that. It is accepted because the design is proven or
+disproven separately on each engine and each toolkit, and because the alternative is not that Linux gets
+measured sooner.
 
 ## Coverage
 
@@ -256,7 +293,8 @@ nowhere.
 
 ## Phase gates
 
-Every phase MUST satisfy every requirement the coverage table gates it on — performance, resource,
+Every phase MUST, on each platform it is declared complete on (D-143), satisfy every requirement the
+coverage table gates it on — performance, resource,
 reliability, security, network and quality alike — measured against the
 [reference environment](reference-environment.md). The gate was previously stated over performance and
 resource targets only, which left four of the seven requirement classes gated by nothing at all. A rule

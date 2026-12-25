@@ -2,7 +2,7 @@
 
 The floor Sift is built against, and the identifiers it consumes permanently.
 
-**Owns:** D-45, D-46, NFR-55.
+**Owns:** D-45, D-46, D-142, NFR-55.
 
 [Platforms and distribution](platforms-and-distribution.md) settles *which* platforms and *which*
 channels. This page settles what those choices commit Sift to before a line is written — the versions,
@@ -89,6 +89,53 @@ rather than one answer, and NFR-26 needs a baseline on each. Only Apple silicon'
 Macs are a shrinking population. A reader who thinks the cost outweighs D-23's argument should say so
 before P0 rather than after, because dropping Intel later is cheap and adding it later means re-running
 every measurement.
+
+## D-142 — Linux means GNOME, on x86-64, from the Flatpak
+
+**Chosen:** the Linux build is supported in one place: a GNOME release its own project still maintains, in a
+Wayland session, on x86-64, installed from the Flatpak. **This is a floor for a build that does not exist
+yet.** The work is deferred, and [D-9](platforms-and-distribution.md#what-the-linux-gono-go-decides) says
+what would start it.
+**Rejected:** supporting KDE Plasma from the first release; publishing arm64 alongside x86-64; a minimum
+distribution or kernel version.
+
+**Supported** means a release waits on it: the checks are run there and a failure there is a no-go. It does
+not mean Sift refuses to start anywhere else.
+
+**Why GNOME alone.** The shell is GTK4 and libadwaita ([D-1](../architecture/ui-shell.md)), so GNOME is the
+desktop whose conventions it already follows. It is also the harder case for the always-on surface: an
+unmodified GNOME shows no tray icons and Plasma does. An answer to FR-22 that works on GNOME is one Plasma
+can improve on, while one designed for a tray would leave GNOME with nothing.
+
+**On Plasma and other desktops Sift runs untested.** It MUST NOT check which desktop it is on in order to
+refuse. Where a portal or a freedesktop.org interface does the job, Sift uses that rather than one only
+GNOME provides, so that adding Plasma later is a matter of testing.
+
+**Why x86-64 first.** Most desktop Linux machines are x86-64, and it is the only Linux architecture the
+project's checks run on today. D-46 already records what a second architecture costs: memory figures of its
+own and render baselines of its own. The Flatpak channel builds for arm64 as well unless told not to, so the
+package has to say so. Publishing an architecture nobody measured is what that default would do.
+
+**arm64 is added later by passing the same criteria**, not by a new design. Nothing in the core may assume
+x86-64, and macOS on Apple silicon already keeps that honest.
+
+**Where a figure counts.** Memory is measured on x86-64, inside the Flatpak, on hardware with its real
+graphics driver, because the driver is most of what is in question. A virtual machine drawing in software
+can show that the instrument works; it cannot give a verdict. The machine and its driver are recorded with
+the figure. It does not have to be an old or slow one: [D-136](reference-environment.md)'s reasoning holds
+here too. D-139's three answers may be taken on either architecture, because the packaged application repeats
+that run on the one that ships.
+
+**The engine floor is not stated here.** [D-15](platforms-and-distribution.md) owns it: the series the pinned
+runtime carries. No distribution or kernel is named, because the runtime brings its own libraries. What the
+host must supply is a Flatpak able to give the body view its process sandbox
+([D-140](../rendering/webview-isolation.md)), and the portals the final permission set relies on (#392).
+
+**What it costs:** Plasma users get a build nobody checked, and arm64 users get none.
+
+**Contestable because:** Plasma is a large share of the people who would want this application, and "it runs
+but we did not test it" is a poor answer to them. If the FR-22 answer turns out to work unchanged on both,
+the case for leaving Plasma out is mostly gone.
 
 ## The reserved identifier register
 
@@ -203,6 +250,9 @@ The layout is published in the Cask zap stanza and depended on by every installe
 the register above in practice even though it is not a single string.
 
 ## Entitlements, and the requirement that differs between channels
+
+This section is about macOS. The Linux counterpart is the Flatpak's permission set, which is not settled
+(#392).
 
 The sandbox entitlement set is: the app sandbox itself, outgoing network connections, user-selected
 read-write file access for FR-10's save, Keychain access groups for NFR-23, and the address-book
