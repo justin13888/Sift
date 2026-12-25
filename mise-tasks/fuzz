@@ -16,9 +16,8 @@
 #                  explore the same inputs on every run, so the leg fails because of the change
 #                  under review — never because a runner happened to be fast enough to reach a
 #                  finding that was always there, which would block whichever change was unlucky.
-#                  `parse` does: two runs on one Mac end on the same `DONE` line. `sanitize` does
-#                  not yet, because the sanitizer hashes with random keys (#421). Neither has
-#                  been compared between hosts.
+#                  Both targets do on one Mac, where two runs end on the same cov, ft and corp
+#                  figures. Neither has been compared between hosts.
 #   --continuous   (`mise run fuzz-continuous`, the dedicated tier) a fresh random seed each run,
 #                  the discovered corpus kept between runs in target/fuzz/corpus/<target>, and
 #                  FUZZ_SECONDS per target — 0, the default, runs until stopped.

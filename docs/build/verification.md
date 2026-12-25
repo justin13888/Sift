@@ -125,8 +125,7 @@ fuzzing gate stops being one. A fixed seed and a fixed execution count make the 
 regression gate: it fails because of the change under review, and it fails the same way when rerun. That
 holds for one toolchain and one target. A different target is a different instrumented binary, so a finding
 on one platform is reproduced from the input it saved rather than by rerunning the leg on another.
-*Not yet met by the sanitizer's target*, whose hashing is randomly keyed on every run (#421); until it
-is, a finding there may belong to an earlier change, and the saved input is what reproduces it. Finding what has always been there is the continuous tier's job, which has the time the per-change tier
+Finding what has always been there is the continuous tier's job, which has the time the per-change tier
 lacks.
 
 **Why a workspace of their own.** Coverage instrumentation and the address sanitizer need a nightly
