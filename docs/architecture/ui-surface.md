@@ -55,14 +55,14 @@ show one message a user asked for by name is the wrong response to that gesture.
 | Attachment list, save, and warned open | within the reader | FR-10; the save destination is the platform's own chooser, and NFR-53's final path is shown |
 | Blocked-content chrome, and the count and reason | reader chrome, never in the document | [Resource broker](resource-broker.md) requires every affordance be native, because a control inside the document is one a sender can counterfeit |
 | Link confirmation, and FR-42's unsubscribe destination | a sheet on the window that raised it | [Link handling](../rendering/link-handling.md) |
-| Undo, and FR-16 conflict notices | transient, within the window; and the always-on presence when none is open | [D-86](../mail/mutations.md) puts the record in the layer for exactly this reason |
+| Undo, and FR-16 conflict notices | transient, within the window; and the always-on presence when none is open | [D-86](../mail/mutations.md) puts the record in the layer for exactly this reason. On Linux undo needs a window, an exception [D-144](ui-shell.md#d-144--on-linux-the-always-on-surface-is-three-places-the-desktop-already-has) records with its reason |
 | Permanent-delete confirmation | a sheet | [Mutations](../mail/mutations.md) makes this the one intent that is confirmed rather than optimistic |
 | Add account, provider choice, FR-3's disclosure, manual configuration | a sheet on the window that started it; a window of its own on first run | See below |
 | D-53 backfill progress | the sidebar, beside the account | It can run for a long time and must not be modal |
 | Account settings, and installation settings | settings window | Enumerated in D-101 |
 | FR-33 per-message debug view, FR-34 runtime panel | separate windows | Preference-gated and off by default; they are inspection surfaces, not part of the reading flow |
 | The annunciator — D-49 conditions, D-71 process conditions | main window chrome, and the always-on presence | Reaches the user with no window open, which is D-49's own requirement |
-| Re-authentication prompt, FR-26 restart prompt, quarantined intents | always-on presence, opening the relevant surface | The three [D-67](view-protocol.md) host callbacks that must work with no window |
+| Re-authentication prompt, FR-26 restart prompt, quarantined intents | always-on presence, opening the relevant surface | The three [D-67](view-protocol.md) host callbacks that must work with no window. D-144 says where each is on Linux |
 
 **Nothing in this table is modal to the application.** A sheet attaches to the window that raised it and
 leaves every other window usable, which matters because Sift is an application a user leaves open —
@@ -293,6 +293,7 @@ control carries that label for a screen reader.
 | Per-network overrides | none; detection decides | Network | [FR-35](../runtime/network-conditions.md) |
 | Quiet mode, and notification defaults for new accounts | quiet off; notify on new mail in the inbox only | General | [FR-23](ui-shell.md) |
 | Debug view and runtime panel | **off** | General | [FR-33, FR-34](../runtime/observability.md), preference-gated by their own decision |
+| Start at login — **Linux only**; on macOS the choice is in the menu-bar item and has no row here | **off** | General | [D-119](process-model.md#d-119-on-linux-settings-holds-the-choice-and-sift-cannot-read-it-back). Shown with the last answer the system gave, and, after a refusal, with the way to try again |
 
 ### Account settings
 

@@ -1,6 +1,6 @@
 # UI shell
 
-**Owns:** D-1, FR-6, FR-22, FR-23, FR-24, NFR-1, NFR-2, NFR-6, NFR-7, NFR-27.
+**Owns:** D-1, D-144, FR-6, FR-22, FR-23, FR-24, NFR-1, NFR-2, NFR-6, NFR-7, NFR-27.
 
 ## D-1 — Native shell per platform; a web engine only for message bodies
 
@@ -85,7 +85,9 @@ presentational ones.
 **FR-22.** A menu-bar or tray presence is the always-on surface, offering at minimum: open, quit, and
 pause sync. See [process model](process-model.md) for the quit semantics it must express, and
 [D-58](../runtime/network-conditions.md) for what pausing does — which is defined once, as a policy tier,
-so that this requirement and FR-36's cap three phases later cannot mean different things by one word.
+so that this requirement and FR-36's cap three phases later cannot mean different things by one word. On macOS
+it is a menu-bar item. What it is on Linux, where the supported desktop shows no tray icons, is
+[D-144](#d-144--on-linux-the-always-on-surface-is-three-places-the-desktop-already-has).
 
 **The shell has two lifetimes, and FR-22 is the requirement that proves it.** A menu-bar or tray presence
 must exist when no window does — that is what "always-on surface" means, and FR-2 and FR-25 are both
@@ -97,9 +99,10 @@ acceptable and the choice between them was never made.
 
 **The resolution is that "shell" names two things with different lifetimes, and they are separated here.**
 
-- The **application shell** is resident for the life of the process. It owns the tray or menu-bar item,
-  the application menu, notification delivery, and the [D-67](view-protocol.md) host callbacks. It holds
-  no view hierarchy, no window, and nothing authoritative.
+- The **application shell** is resident for the life of the process. It owns the menu-bar item, or on Linux
+  the status line and the actions the desktop may call (D-144), the application menu, notification
+  delivery, and the [D-67](view-protocol.md) host callbacks. It holds no view hierarchy, no window, and
+  nothing authoritative.
 - A **window shell** is created when a window opens and destroyed when it closes, and is what every
   existing statement about the shell being disposable is about.
 
@@ -109,7 +112,8 @@ changes is that it is named, so that "the shell is destroyed" has one meaning. *
 [memory pressure](../runtime/memory-pressure.md) destroys every window shell and not the application
 shell** — which is what that tier already intended, since a tier that removed the tray would make the
 application unreachable in the state it is trying to survive, and its own text says L3 *"terminates
-nothing"*.
+nothing"*. On Linux, where the system has refused to let Sift run without a window, one emptied window
+stays as well, [for the same reason](process-model.md#d-119-on-linux-settings-holds-the-choice-and-sift-cannot-read-it-back).
 
 **The application shell is still shell code, and the toolkit boundary is unmoved.** The core does not
 link AppKit; the resident native code sits above the C ABI like the rest of the shell. That is the whole
@@ -151,6 +155,157 @@ list that explains a duplicate is honest; two banners for one message is just no
 
 Activating a notification opens that message, which under FR-25 may mean opening a window on a process
 that has none.
+
+**On Linux, notifications go through the desktop's notification portal**, under D-144. Read from its
+[interface](https://github.com/flatpak/xdg-desktop-portal/blob/383383e02538af1487e14b9e2acda7a3684bc410/data/org.freedesktop.portal.Notification.xml)
+on 2026-12-25, and not run:
+
+- **The rules are Sift's, decided before anything is posted.** The portal has no idea of an account or a folder.
+  Per-account rules, per-folder rules and quiet mode are the same shared code macOS uses, and quiet mode posts
+  nothing rather than posting silently. The desktop's own do-not-disturb and per-application switches apply on
+  top, and Sift neither reads nor overrides them.
+- **One notification per account for new mail, one for signing in, and one for a change the provider refused**
+  ([D-38](../mail/mutations.md)), each with a fixed identity. A later one replaces the earlier one of its kind.
+  Sift itself has one more, for what D-144 says must reach a person and belongs to no account. A fixed identity
+  also means Sift can always withdraw it, even one posted by an earlier run: removing an account under
+  [FR-4](../mail/accounts.md) withdraws all three, and signing in withdraws its own. Quiet mode does not hold back
+  the sign-in notification or Sift's own, since neither is about new mail.
+- **The new-mail count is a running one, and the Linux shell keeps it.** The layer still delivers what one
+  scheduler tick brought in, on both platforms ([D-67](view-protocol.md)'s seventh entry). macOS posts that number
+  as it comes, because its notifications stack. On Linux a later one replaces the earlier one, so the tick's number
+  alone would erase mail the person was never shown. The resident application shell therefore adds each delivery to
+  one number per account, and starts it again when that notification is opened, while any window is open, and when
+  the account is removed. The [emptied
+  window](process-model.md#d-119-on-linux-settings-holds-the-choice-and-sift-cannot-read-it-back) L3 can leave
+  does not count as open here: it shows no mail, so the count runs on until its contents come back. The number is
+  held in memory only and is lost when Sift exits. The notification stays up, and the next run's first delivery
+  replaces it with a count that starts from that delivery. So the wording says how many messages *arrived*, never
+  how many are unread. Rejected: storing the count, a durable write per tick for a number the message list makes
+  exact as soon as it is opened; and keeping it in the layer, which would change what macOS receives.
+- **A notification outlives the process.** Activating one after Sift has exited starts it, on that message or
+  that account's sign-in. It carries identifiers and nothing else. If the message or account is gone, Sift opens
+  its window and says so.
+- **A refusal may be invisible.** The portal reports it when it refuses a notification itself. Whether it reports
+  a desktop's own per-application switch is unverified, and nothing says it does. So a notification is never the
+  only place a needed sign-in appears; the status line and the account's condition carry it too. Linux shows no
+  permission prompt for notifications, so Sift does not say it is about to.
+
+## D-144 — On Linux the always-on surface is three places the desktop already has
+
+**Chosen:** on Linux, FR-22's "tray presence" is not an icon Sift draws. It is these three together, none of
+which needs a window or an extension:
+
+| Place | What it carries |
+|---|---|
+| **The desktop's background-apps list**, with one status line Sift supplies | open, quit, and what Sift is doing or what is wrong |
+| **The application's own menu in the launcher**, from its desktop entry | pause sync, resume sync |
+| **A notification** | what must reach the person rather than wait to be looked for: an account needs signing in again, the credential store cannot be read, or Sift was updated and needs restarting |
+
+Whatever is there, **starting Sift again opens its window**, and the window's own menu holds pause, resume and
+quit. That is the fallback on a desktop with no background-apps list.
+**Rejected:** a StatusNotifierItem as the surface, alone or beside these; a notification that stays up for as
+long as Sift runs; asking the user to install a GNOME extension; dropping pause from Linux.
+
+**Nothing here has been run.** No Linux build exists. What follows was read on 2026-12-25 from the projects' own
+source and documentation, and each statement about a desktop's behaviour is a hypothesis until the packaged
+application shows it. So [D-9](../product/platforms-and-distribution.md#go-to-build)'s question about quitting and
+signing in with no window open has a designed answer, and still needs a demonstrated one.
+
+**What GNOME's list does** ([source](https://github.com/GNOME/gnome-shell/blob/119761e55a61a56d1098ef1bb402cd7da60bf3cf/js/ui/status/backgroundApps.js),
+GNOME Shell's development branch of 2026-12-21; the quit and lock-screen behaviour is also in release 50.7).
+It lists sandboxed applications that are running with no window. Each entry has a name, an icon and the
+application's status line. Pressing the entry opens the application. Its close button asks the application to
+run an action named *quit*, and ends it by force if that request fails. **An application cannot add an action
+of its own to the entry**, so pause has to live somewhere else. The list is hidden while the screen is locked.
+
+**Why the launcher menu for pause.** GNOME Shell shows a desktop entry's own actions when the application's icon
+is right-clicked, whether or not it has a window
+([source](https://github.com/GNOME/gnome-shell/blob/119761e55a61a56d1098ef1bb402cd7da60bf3cf/js/ui/appMenu.js)).
+[The specification](https://specifications.freedesktop.org/desktop-entry/latest/extra-actions.html) is shared
+by other desktops. The entries are fixed text, so both *pause* and *resume* are always offered. Each is
+[D-95](../runtime/network-conditions.md)'s gesture and is harmless when there is nothing for it to do. Quit is
+not repeated there: GNOME adds its own while a window is open, and starting Sift only to quit it is no use.
+
+**Why not a StatusNotifierItem.** The supported desktop does not show one
+([D-142](../product/platform-baseline.md)), so it could only be a second surface for a desktop nobody tests.
+It would also need a permission the three places do not. If Plasma is ever supported it is the first thing to
+reconsider, because Plasma shows one and it can hold a real menu.
+
+**Why not a standing notification.** The
+[notification portal](https://github.com/flatpak/xdg-desktop-portal/blob/383383e02538af1487e14b9e2acda7a3684bc410/data/org.freedesktop.portal.Notification.xml)
+allows one that cannot be dismissed only while the application has a window, which is the reverse of what is
+needed. One that can be dismissed is gone after the first time it is.
+
+**The status line says one thing**, because the
+[background portal](https://github.com/flatpak/xdg-desktop-portal/blob/383383e02538af1487e14b9e2acda7a3684bc410/data/org.freedesktop.portal.Background.xml)
+allows a single line of at most 96 characters. **It has no list of faults of its own.** It is a rendering of the
+two sets that already exist, [D-49](../runtime/failure-model.md)'s account conditions and
+[D-71](lifecycle.md)'s process conditions. Each member of either MUST have a line, checked when the shell is built
+as [D-66](view-protocol.md) requires, so a condition added later cannot be left out. The first of these that
+holds is shown:
+
+1. *needs authentication*, the one condition D-49 says MUST reach a person with no window open;
+2. a process condition whose answer is to refuse, because Sift then cannot do part of its job whatever each
+   account says: with no scheduler nothing syncs, and with no URI scheme nobody can sign in;
+3. the worst remaining account condition, in D-49's own order. Being offline is no condition of an account, and
+   goes just above *recovering*, since a backfill with no network is not progress;
+4. a process condition whose answer is to degrade;
+5. Sift was updated and needs restarting, FR-26;
+6. Sift is checking for mail, or has no account to check.
+
+**So "checking for mail" is said only when every account is healthy, the network is up, and nothing is wrong with
+Sift itself.** An account that is unreachable, refused, degraded or waiting on the person can never read as working.
+A line about accounts says how many of them it covers, which is also how D-95's *some accounts are paused* is told
+from all of them. Where something else on the list holds as well, the line ends by saying there is more to see in
+Sift, so a paused account does not hide an unreachable one. Both have to fit in the 96 characters.
+
+It names no account, address, sender or subject, because the desktop publishes it to every program in the
+session. It is sent when it changes and never on a timer. A failure to send it changes nothing else.
+
+**Each thing a person needs, with no window open:**
+
+| Need | On GNOME | With no background-apps list |
+|---|---|---|
+| Open | the list, the launcher, or a notification | the launcher |
+| Quit | the list's close button | open the window, then its menu |
+| Pause, resume | the launcher icon's menu | the same menu where the desktop shows one, or the window |
+| Sign in again | the notification; the status line says so too, and opening Sift shows the account's condition | the notification, or opening Sift |
+
+Signing in opens a window. FR-2 requires that the person is *reached* with none open, not that they finish there.
+
+**Everything [UI surface](ui-surface.md) gives the always-on presence has a place here, except undo:**
+
+| What | Where on Linux, with no window open |
+|---|---|
+| Account conditions, D-49 | the status line; opening Sift shows which account, why, and what to do. *Needs authentication* also has its notification |
+| Process conditions, D-71 | the status line; opening Sift explains it. A credential store that cannot be read also has a notification, because [failure model](../runtime/failure-model.md) requires it to be raised as a failed sign-in is |
+| The FR-26 restart prompt | a notification, and the status line; opening Sift shows the prompt |
+| Quarantined and expired intents | the status line, as D-49's *attention*; opening Sift shows the queue |
+| FR-16 conflict notices | the notification for a refused change, above |
+| Undo | **nowhere: it needs a window** |
+
+The credential store and the restart share **one notification that belongs to Sift rather than to an account**. If
+both hold it says the first. It is withdrawn when neither does, and a start withdraws one an earlier run left if it
+is no longer true. Pressing it opens the window.
+
+**Undo is a Linux exception.** A button on a notification would have to call Sift over the session bus, and
+[D-145](process-model.md) lets nothing there ask for a change to mail. What the person loses is undoing from outside
+a window. Closing the window does not end the countdown, since [D-86](../mail/mutations.md) keeps it in the layer,
+so opening Sift again in time still offers it. After that the message can still be put back by hand.
+
+**With no background-apps list there is no status line either.** There, what has a notification still reaches the
+person, and everything else waits until they open Sift. That is a loss on a desktop
+[D-142](../product/platform-baseline.md) does not support, and it is not hidden: nothing there says all is well.
+
+**What it costs:** pause is a right-click away on an icon, which is harder to find than a menu that is always on
+screen, and it cannot show whether sync is paused. The list's close button is an unlabelled cross, so FR-25's
+clear label rests on the status line above it and on the wording in the window. The list also takes a few
+seconds to show Sift after its last window closes, because the portal checks twice before it believes it.
+
+**Contestable because:** three places are harder to explain than one icon, and the person this serves worst is
+the one who wants to pause. If GNOME ever lets an application add an action to its entry, pause moves there. If a
+trial shows people do not find the launcher menu, the honest answer is pause in the window alone, not an icon
+most of them would never see.
 
 ## First run
 
