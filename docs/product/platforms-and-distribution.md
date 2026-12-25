@@ -39,7 +39,7 @@ for everything except the Linux build itself.
 
 #### Go to build
 
-Every row needs its answer. None of them needs the shell.
+Every row needs its answer, and a run that gives no verdict is not one. None of them needs the shell.
 
 | Question | Go | No-go, and what it reopens |
 |---|---|---|
