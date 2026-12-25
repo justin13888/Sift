@@ -1,6 +1,6 @@
 //! Every numeric bound Sift enforces at runtime, in one place.
 //!
-//! Owns L-1 through L-52. See `docs/limits.md`.
+//! Owns L-1 through L-53. See `docs/limits.md`.
 //!
 //! # Why this is a register rather than a scattered set of constants
 //!
