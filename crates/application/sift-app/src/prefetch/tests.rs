@@ -216,6 +216,36 @@ fn prefetch_reads_and_stores_the_verdict_beside_the_body() {
     assert!(document.may_always_allow && !document.verifying);
 }
 
+/// #376 — a message stored by a build that read only the verdict has one and no row for the
+/// address its header declares. Prefetch asks for it once more, and then has both.
+#[test]
+fn prefetch_asks_again_where_the_unsubscribe_header_was_never_read() {
+    let (mut app, ids) = inbox(2);
+    let store = &app.account("mail").expect("open").store.store;
+    for &id in &ids {
+        sift_sync::ingest::store_opened_headers(
+            store,
+            id,
+            &wire::AuthenticationReport::Reported(None).into(),
+        )
+        .expect("stored");
+    }
+    let earlier = ids[0];
+    let removed = store
+        .execute(
+            "DELETE FROM unsubscribe_destination WHERE message_id = ?1",
+            [earlier.to_bytes().to_vec()],
+        )
+        .expect("delete");
+    assert_eq!(removed, 1);
+
+    let (ran, _, asked) = run_counting(&mut app, usize::MAX);
+    assert_eq!(ran.expect("it ran").bodies, 2);
+    assert_eq!(asked, 1, "only the message missing the row is asked about");
+    let store = &app.account("mail").expect("open").store.store;
+    assert!(sift_sync::ingest::holds_opened_headers(store, earlier).expect("read"));
+}
+
 /// `(message, opened_millis)` for every entry, in message order.
 fn cached(app: &mut App) -> Vec<(LocalId, i64)> {
     let store = &app.account("mail").expect("open").store.store;
