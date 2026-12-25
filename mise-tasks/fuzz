@@ -10,8 +10,9 @@
 #
 # With no target named both run, in one of two modes (D-63's tiers, D-120):
 #
-#   per-change     (the default, and the CI leg) a fixed number of executions, FUZZ_RUNS per
-#                  target, from a fixed random seed and the seed corpus alone. The same commit
+#   per-change     (the default, and the leg `mise run ci` includes; no workflow calls it yet) a
+#                  fixed number of executions, FUZZ_RUNS per target, from a fixed random seed
+#                  and the seed corpus alone. The same commit
 #                  explores the same inputs on every run, so the leg fails because of the change
 #                  under review — never because a runner happened to be fast enough to reach a
 #                  finding that was always there, which would block whichever change was unlucky.

@@ -358,10 +358,10 @@ cargo run -q --release -p sift-soak --bin sift-bench-search -- --dir "$dir" "$@"
 
 # ── Fuzzing (NFR-40 method 4, D-120) ─────────────────────────────────────────
 #
-# `fuzz` is a script in mise-tasks/: the reproducible per-change leg CI runs, a fixed number of
-# executions from a fixed seed. `fuzz-continuous` is the same targets unbounded, for the
-# continuous tier. Both take target names (`sanitize`, `parse`); FUZZ_RUNS and FUZZ_SECONDS
-# set the bounds.
+# `fuzz` is a script in mise-tasks/: the reproducible per-change leg, a fixed number of
+# executions from a fixed seed. `mise run ci` includes it; no workflow calls it yet.
+# `fuzz-continuous` is the same targets unbounded, for the continuous tier. Both take
+# target names (`sanitize`, `parse`); FUZZ_RUNS and FUZZ_SECONDS set the bounds.
 
 [tasks.fuzz-continuous]
 description = "NFR-40 method 4 — fuzz until stopped (FUZZ_SECONDS bounds it), keeping the corpus. Args: [sanitize] [parse]"

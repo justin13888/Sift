@@ -49,7 +49,8 @@ lists everything.
 mise run test      # the whole core
 mise run gates     # the crate graph, the prohibitions, the dependency gates,
                    # the generated header, and requirement traceability
-mise run check     # the above plus formatting and lints — the pre-push sweep
+mise run check     # the above plus formatting, lints and doc links — the
+                   # pre-push sweep
 mise run harness   # drive the application with no window (D-65)
 ```
 
