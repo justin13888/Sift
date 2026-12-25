@@ -136,12 +136,21 @@ jobs:
 
   # The schema-diff job (docs/build/verification.md): it depends on a third party's document at
   # a third party's address, so it runs on a cadence rather than per change, and an unreachable
-  # document fails the run rather than passing it.
+  # document fails the run rather than passing it. One leg per provider that publishes a schema,
+  # so drift or an outage at one never keeps the other's check from running.
   schema:
-    name: D-13 — endpoints against the live discovery document
+    name: D-13 — ${{ matrix.name }} endpoints against the live schema
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: "Gmail",           task: gmail-schema }
+          - { name: "Microsoft Graph", task: graph-schema }
     steps:
       - uses: actions/checkout@v4
       - uses: jdx/mise-action@v2
       - uses: Swatinem/rust-cache@v2
-      - run: mise run gmail-schema
+        with:
+          key: ${{ matrix.task }}
+      - run: mise run ${{ matrix.task }}
