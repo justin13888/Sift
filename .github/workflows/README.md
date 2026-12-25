@@ -8,6 +8,14 @@ D-63 tiers gates by the machine they need, and only the cheapest tier blocks a c
 | Per-integration | dedicated macOS and Linux machines, on a fixed cadence | a release | [`per-integration.yml`](per-integration.yml) — a hosted scaffold, weekly; the dedicated machines are not yet owned |
 | Continuous | the reference rig, indefinitely, reporting a series rather than a verdict | a phase | [`continuous.yml`](continuous.yml) — NFR-5's full-size benchmark only, weekly on a hosted runner; the soak needs the dedicated hosts and #3 |
 
+**"Blocks a merge" is a rule this project keeps, not one GitHub enforces.** `master` has no branch
+protection and no required checks, and changes may be pushed to it directly, in which case
+per-change first runs after the change has landed. The rule is therefore: a red per-change run
+on `master` is fixed before anything else merges. A newer push to the same branch cancels the
+run in progress, so a commit can end with no verdict of its own; the newer run tests a tree that
+contains it, and a failure there may belong to either. `mise run ci` runs the same tasks before a
+push, on the one host it is run on.
+
 ## NFR-5's benchmark
 
 `mise run bench-search` builds the scale corpus in a scratch directory of its own — sealed, with
@@ -64,9 +72,9 @@ Two toolchains are deliberately not that one:
 
 - **The floor.** `toolchain-floor` builds on Cargo.toml's `rust-version`, derived by
   `mise run check-floor`, so the minimum Sift promises is checked on every change.
-- **The fuzz nightly** stays dated (D-120): the per-change fuzz leg is specified as a
-  fixed-seed gate that blocks a merge, and a moving compiler would move the inputs that seed
-  reaches. No workflow runs that leg yet; `mise run fuzz` and `mise run ci` do.
+- **The fuzz nightly** stays dated (D-120): the per-change `fuzz` job is a fixed-seed gate that
+  blocks a merge, and a moving compiler would move the inputs that seed reaches. When it fails
+  on a crash, the crashing input is the run's `fuzz-artifacts` artifact.
 
 R-13 applies to the compiler as well as the image: a stable release moves the toolchain under
 every gate with no Sift commit. `Swatinem/rust-cache` keys on the `rustc` version, so a new
