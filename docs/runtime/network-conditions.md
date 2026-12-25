@@ -222,7 +222,10 @@ its value at the shell boundary stay, for a platform that does report one.
 
 **Not tested:** what the macOS path monitor says behind a real portal, before or after the sign-in. If it
 reports no usable path until then, the account is in the row below this one. If it reports an online path,
-what follows applies.
+what follows applies. The same Apple reply says that behind a portal macOS has detected, the system *"won’t
+make the network the default route until it thinks it’s successfully negotiated the captive portal"*. That is
+Apple's statement and has not been tried here. If it holds, the online path, and the wait after signing in
+described next, mainly concern a portal macOS has not detected.
 
 **After signing in on macOS, mail can still be late.** The account has been backing off under
 [D-137](scheduling.md), and a sign-in the path monitor does not report as a change of path does not end
