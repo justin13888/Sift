@@ -19,6 +19,29 @@ final class QueueWordsTests: XCTestCase {
             "4 change(s) recorded, 1 of them already sent and 2 stopped and no longer being sent.")
     }
 
+    /// #406: the panel is told an intent it cannot read is unrecognised, and says so.
+    func testAnUnreadableChangeIsNotNamedAsAnother() {
+        XCTAssertEqual(QueueWords.change("unrecognised"), "unrecognised change")
+        XCTAssertEqual(QueueWords.change("archive"), "archive")
+        let said = QueueWords.remedy(
+            intent: "unrecognised", state: "Quarantined", canRetry: false)
+        XCTAssertTrue(said.contains("does not recognise"), said)
+    }
+
+    func testOnlyAChangeThatCanBeTriedAgainOffersIt() {
+        for state in ["Expired", "Quarantined"] {
+            XCTAssertTrue(
+                QueueWords.remedy(intent: "archive", state: state, canRetry: true)
+                    .contains("Try it again"))
+            XCTAssertTrue(
+                QueueWords.remedy(intent: "archive", state: state, canRetry: false)
+                    .contains("cannot be tried again"))
+        }
+        for state in ["Pending", "Issued", "Reconciling"] {
+            XCTAssertEqual(QueueWords.remedy(intent: "archive", state: state, canRetry: false), "")
+        }
+    }
+
     func testAQueueThatHasSentNothingSaysSo() {
         XCTAssertEqual(
             QueueWords.summary(["Pending", "Pending"]),

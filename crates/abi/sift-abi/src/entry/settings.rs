@@ -372,8 +372,12 @@ pub unsafe extern "C" fn sift_queue(
 #[derive(Debug)]
 #[repr(C)]
 pub struct SiftQueued<'a> {
+    /// The change's own identifier: what [`sift_retry_intent`] and [`sift_dismiss_intent`]
+    /// take. Not a message's.
+    pub id: SiftId,
     pub message: SiftId,
-    /// FR-13's closed set, by name.
+    /// FR-13's closed set, by name; or `unrecognised`, for one a later build queued and this
+    /// one cannot read (NFR-48).
     pub intent: SiftStr<'a>,
     /// D-85's six states. `Pending` for everything on an account that is watched and not
     /// written to — which is the whole point of being able to read this.
@@ -382,6 +386,10 @@ pub struct SiftQueued<'a> {
     /// Intents against one message apply strictly in this order. Always, including through
     /// batching, retry and a restart.
     pub sequence: u64,
+    /// Whether [`sift_retry_intent`] would take it: it has stopped, this build knows what it
+    /// is, and its account can carry it now. A stopped change this is zero for can still be
+    /// dismissed.
+    pub can_retry: u8,
 }
 
 /// FR-34's per-subsystem live bytes, and the residual nothing claimed.
@@ -585,13 +593,15 @@ impl SiftSetting<'static> {
 }
 
 impl SiftQueued<'static> {
-    const fn of(q: &'static Queued) -> Self {
+    fn of(q: &'static Queued) -> Self {
         Self {
+            id: SiftId::from_u128(q.id),
             message: SiftId::from_u128(q.message.as_u128()),
             intent: SiftStr::new(q.intent),
             state: SiftStr::new(q.state),
             attempts: q.attempts,
             sequence: q.sequence,
+            can_retry: u8::from(q.can_retry),
         }
     }
 }

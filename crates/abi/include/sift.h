@@ -1502,9 +1502,15 @@ typedef struct {
  * One durably enqueued intent, as FR-34 shows it.
  */
 typedef struct {
+  /**
+   * The change's own identifier: what [`sift_retry_intent`] and [`sift_dismiss_intent`]
+   * take. Not a message's.
+   */
+  SiftId id;
   SiftId message;
   /**
-   * FR-13's closed set, by name.
+   * FR-13's closed set, by name; or `unrecognised`, for one a later build queued and this
+   * one cannot read (NFR-48).
    */
   SiftStr intent;
   /**
@@ -1518,6 +1524,12 @@ typedef struct {
    * batching, retry and a restart.
    */
   uint64_t sequence;
+  /**
+   * Whether [`sift_retry_intent`] would take it: it has stopped, this build knows what it
+   * is, and its account can carry it now. A stopped change this is zero for can still be
+   * dismissed.
+   */
+  uint8_t can_retry;
 } SiftQueued;
 
 /**
@@ -2575,6 +2587,39 @@ SiftStatus sift_set_writes_enabled(SiftApp *app,
                                    const uint8_t *label,
                                    size_t label_len,
                                    uint8_t enabled);
+
+/**
+ * Try a stopped change again — D-85, over a row of [`sift_queue`] whose `can_retry` is set.
+ *
+ * It is `Pending` once more with the whole of L-17, takes its place as the latest gesture
+ * against its message, and is sent by the account's next flush. Nothing is sent here.
+ *
+ * `confirmed` is nonzero where the person was asked. Only a permanent delete needs it, and
+ * without it one is refused.
+ *
+ * `Failed` where the change is not one that can be tried again, or it could not be recorded;
+ * either way it is as it was.
+ *
+ * # Safety
+ * `app` must be valid; `label` must point to `label_len` bytes of UTF-8.
+ */
+SiftStatus sift_retry_intent(SiftApp *app,
+                             const uint8_t *label,
+                             size_t label_len,
+                             SiftId intent,
+                             uint8_t confirmed);
+
+/**
+ * Let a stopped change go — D-85: out of the queue, never sent, and the message stays as the
+ * server has it. Taken for any `Expired` or `Quarantined` row, `unrecognised` included.
+ *
+ * `Failed` where the change has not stopped, or its removal could not be recorded; either way
+ * it is still queued.
+ *
+ * # Safety
+ * `app` must be valid; `label` must point to `label_len` bytes of UTF-8.
+ */
+SiftStatus sift_dismiss_intent(SiftApp *app, const uint8_t *label, size_t label_len, SiftId intent);
 
 /**
  * Ask for what is queued for one account to be sent, once — FR-34's runtime panel (#262).

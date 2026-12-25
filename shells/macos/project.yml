@@ -175,9 +175,11 @@ targets:
     platform: macOS
     sources:
       - path: Tests/SiftShellTests
+      - path: Sources/SiftShell/Announce.swift
       - path: Sources/SiftShell/DiscardWords.swift
       - path: Sources/SiftShell/ImageWords.swift
       - path: Sources/SiftShell/InvitationWords.swift
+      - path: Sources/SiftShell/QueueList.swift
       - path: Sources/SiftShell/QueueWords.swift
       - path: Sources/SiftShell/SidebarModel.swift
       - path: Sources/SiftShell/SettingsTopic.swift

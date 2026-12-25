@@ -177,7 +177,7 @@ impl Overlay {
 
 /// One intent as the journal holds it, on the way back into the queue.
 ///
-/// A struct rather than a tuple because seven of its nine fields are integers and a caller
+/// A struct rather than a tuple because six of its ten fields are integers and a caller
 /// swapping two of them would compile.
 #[derive(Debug, Clone)]
 pub struct Restored {
@@ -185,6 +185,8 @@ pub struct Restored {
     pub undo_group: Option<u128>,
     pub message: LocalId,
     pub intent: Intent,
+    /// See [`Queued::recognised`].
+    pub recognised: bool,
     pub state: State,
     pub attempts: u32,
     pub created_millis: u64,
@@ -252,6 +254,7 @@ impl Queue {
                 undo_group: row.undo_group,
                 message: row.message,
                 intent: row.intent,
+                recognised: row.recognised,
                 state: row.state,
                 attempts: row.attempts,
                 created_millis: row.created_millis,
@@ -311,6 +314,7 @@ impl Queue {
                     undo_group: None,
                     message,
                     intent,
+                    recognised: true,
                     state: State::Pending,
                     attempts: 0,
                     created_millis: now_millis,
@@ -460,13 +464,67 @@ impl Queue {
     }
 
     /// Start L-17 again for every intent still in play: the account that held them may write
-    /// from now. One already expired stays so.
+    /// from now. One already expired stays so until a person [retries](Self::retry) it.
     pub fn restart_expiry(&mut self, now_millis: u64) {
         for q in &mut self.entries {
             if q.state.contributes_overlay() {
                 q.expires_millis = expiry_from(now_millis);
             }
         }
+    }
+
+    /// What [`retry`](Self::retry) would make of a stopped intent, changing nothing — so the
+    /// journal can go first, as [`preview`](Self::preview) lets it for a gesture.
+    ///
+    /// `None` where the intent is not one that stopped, or is one this build cannot read.
+    ///
+    /// **A gesture made now, under the identifier it always had.** It takes the whole of L-17,
+    /// and the message's next sequence rather than its old one: a person who tries an archive
+    /// again after undoing it is asking for the archive, and its old place would send it first
+    /// and the undo after. The overlay is ordered by the same sequence, so what the list shows
+    /// is what the server ends up with. **It counts as carried** even where no request ever
+    /// left: the server may have changed under it since, so cancelling it against a later
+    /// opposite gesture would leave the server wherever it is rather than where that gesture
+    /// asked for.
+    #[must_use]
+    pub fn retried(&self, id: u128, now_millis: u64) -> Option<Queued> {
+        let stopped = self
+            .entries
+            .iter()
+            .find(|q| q.id == id && q.recognised && q.state.needs_attention())?;
+        Some(Queued {
+            state: State::Pending,
+            attempts: stopped.attempts.max(1),
+            expires_millis: expiry_from(now_millis),
+            sequence: self
+                .next_sequence
+                .get(&stopped.message)
+                .copied()
+                .unwrap_or(0),
+            ..stopped.clone()
+        })
+    }
+
+    /// Put a stopped intent back in play, because a person asked. Returns whether it was one
+    /// that can be; what it becomes is exactly what [`retried`](Self::retried) said.
+    pub fn retry(&mut self, id: u128, now_millis: u64) -> bool {
+        let Some(again) = self.retried(id, now_millis) else {
+            return false;
+        };
+        self.next_sequence.insert(again.message, again.sequence + 1);
+        // Last, because an entry's position is what `decide` reads a message's latest by.
+        self.entries.retain(|q| q.id != id);
+        self.entries.push(again);
+        true
+    }
+
+    /// Let a stopped intent go: settled, and never sent. Returns whether it was one that had
+    /// stopped — an intent still in play is reversed by its compensation, never by this.
+    pub fn dismiss(&mut self, id: u128) -> bool {
+        let before = self.entries.len();
+        self.entries
+            .retain(|q| q.id != id || !q.state.needs_attention());
+        self.entries.len() != before
     }
 
     /// Quarantine an intent whose gating capability has gone away.

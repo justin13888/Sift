@@ -293,6 +293,7 @@ fn an_intent_the_account_can_no_longer_do_is_quarantined_rather_than_dropped() {
     let mut mark = |_: &[u128]| Ok(());
     let report = flush_once(&adapter, &mut queue, &Map, &mut mark).unwrap();
     assert_eq!(report.quarantined, 1);
+    assert_eq!(report.withdrawn, [1], "the caller cannot journal it");
     assert_eq!(queue.entries()[0].state, State::Quarantined);
     assert!(
         adapter.seen.borrow().is_empty(),

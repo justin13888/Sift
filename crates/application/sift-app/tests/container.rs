@@ -502,6 +502,7 @@ fn read_back(journal: &rusqlite::Connection) -> Vec<sift_mutations::queue::Resto
                 message: sift_foundation::identity::LocalId::from_bytes(bytes),
                 intent: Intent::from_parts(&operation, parameter.as_deref())
                     .unwrap_or(Intent::Archive),
+                recognised: Intent::from_parts(&operation, parameter.as_deref()).is_some(),
                 state: State::from_name(&state),
                 attempts: u32::try_from(r.get::<_, i64>(6)?).unwrap_or(0),
                 created_millis: u64::try_from(r.get::<_, i64>(7)?).unwrap_or(0),

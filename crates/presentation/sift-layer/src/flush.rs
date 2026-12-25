@@ -83,6 +83,35 @@ impl Layer {
             .app_mut()
             .set_writes_enabled(label, enabled)?)
     }
+
+    /// Try a stopped change again — D-85. `confirmed` says the person was asked, where the
+    /// change is a permanent delete.
+    ///
+    /// It goes back over its message at once, which arrives as a delivery, and is sent by the
+    /// account's next flush.
+    ///
+    /// # Errors
+    /// No account is under that label, the change is not one [`Queued::can_retry`] named, it
+    /// needed a confirmation it was not given, or the journal refused.
+    ///
+    /// [`Queued::can_retry`]: crate::settings::Queued::can_retry
+    pub fn retry_intent(&self, label: &str, intent: u128, confirmed: bool) -> Result<(), Failed> {
+        self.locked()?
+            .app_mut()
+            .retry_intent(label, intent, confirmed)?;
+        post(self, Task::Deliver);
+        Ok(())
+    }
+
+    /// Let a stopped change go, unsent — D-85.
+    ///
+    /// # Errors
+    /// No account is under that label, the change has not stopped, or the journal refused.
+    pub fn dismiss_intent(&self, label: &str, intent: u128) -> Result<(), Failed> {
+        self.locked()?.app_mut().dismiss_intent(label, intent)?;
+        post(self, Task::Deliver);
+        Ok(())
+    }
 }
 
 /// FR-34's flush, on the worker: send, answer the tickets that were waiting, and hop.

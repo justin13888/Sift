@@ -29,7 +29,7 @@ final class RuntimePanel: NSWindowController {
     private let writesToggle = NSButton(
         checkboxWithTitle: "Sift may change this mailbox", target: nil, action: nil)
     private let sendButton = NSButton(title: "Send Queued Changes", target: nil, action: nil)
-    private let queueTable = NSTextView()
+    private let queue = QueueList()
     private let memoryTable = NSTextView()
     private let summary = NSTextField(labelWithString: "")
     /// NFR-55's log against its budget, whether a D-114 report is waiting, and Q-20's answer
@@ -69,7 +69,7 @@ final class RuntimePanel: NSWindowController {
         sendButton.action = #selector(send)
         sendButton.toolTip = "Send this account's queued changes to its server now"
         writesToggle.toolTip = "Allow Sift to apply queued changes to this mailbox"
-        queueTable.setAccessibilityLabel("The mutation queue")
+        connectQueue()
         memoryTable.setAccessibilityLabel("Live bytes, by subsystem")
 
         summary.font = .preferredFont(forTextStyle: .callout)
@@ -85,6 +85,10 @@ final class RuntimePanel: NSWindowController {
         posture.orientation = .horizontal
         posture.spacing = 14
 
+        let actions = NSStackView(views: [queue.retryButton, queue.dismissButton])
+        actions.orientation = .horizontal
+        actions.spacing = 10
+
         diagnostics.font = .preferredFont(forTextStyle: .callout)
         diagnostics.preferredMaxLayoutWidth = 660
         let reveal = NSButton(
@@ -97,7 +101,9 @@ final class RuntimePanel: NSWindowController {
             summary,
             posture,
             heading("The mutation queue"),
-            scrolling(queueTable),
+            bordered(queue.table),
+            queue.remedy,
+            actions,
             heading("Live bytes, by subsystem"),
             scrolling(memoryTable),
             heading("Diagnostics"),
@@ -130,6 +136,10 @@ final class RuntimePanel: NSWindowController {
     private func scrolling(_ view: NSTextView) -> NSScrollView {
         view.isEditable = false
         view.font = .monospaced(.subheadline)
+        return bordered(view)
+    }
+
+    private func bordered(_ view: NSView) -> NSScrollView {
         let scroll = NSScrollView()
         scroll.documentView = view
         scroll.hasVerticalScroller = true
@@ -193,8 +203,8 @@ final class RuntimePanel: NSWindowController {
         diagnostics.stringValue = diagnosticsSentence()
         reloadAccounts()
         guard let chosen = selected() else {
-            queueTable.string = "There are no accounts yet."
-            summary.stringValue = ""
+            queue.show([], of: nil)
+            summary.stringValue = "There are no accounts yet."
             writesToggle.isEnabled = false
             sendButton.isEnabled = false
             return
@@ -211,32 +221,14 @@ final class RuntimePanel: NSWindowController {
             sift_queue(UnsafeMutablePointer(app), ptr, len, &rows) == Ok
         }
         guard ok, let ptr = rows.ptr else {
-            queueTable.string = "No account named \"\(account)\"."
-            summary.stringValue = ""
+            queue.show([], of: nil)
+            summary.stringValue = "No account named \"\(account)\"."
             return
         }
-        guard rows.len > 0 else {
-            queueTable.string = "The queue is empty."
-            summary.stringValue = QueueWords.empty
-            return
-        }
-
-        var lines: [String] = ["message                           intent            state       seq  tries"]
-        var states: [String] = []
-        for index in 0..<rows.len {
-            let row = ptr[index]
-            let state = SiftText.string(row.state)
-            states.append(state)
-            lines.append(
-                String(
-                    format: "%@  %-16@  %-10@  %3d  %5d",
-                    row.message.key, SiftText.string(row.intent) as NSString,
-                    state as NSString, row.sequence, row.attempts))
-        }
-        queueTable.string = lines.joined(separator: "\n")
+        queue.show((0..<rows.len).map { QueuedChange(ptr[$0]) }, of: account)
 
         // The sentence a person opens this window to read.
-        summary.stringValue = QueueWords.summary(states)
+        summary.stringValue = QueueWords.summary(queue.changes.map(\.state))
     }
 
     /// Authorize, or withdraw authorization for, writes to the chosen account.
@@ -360,5 +352,38 @@ final class RuntimePanel: NSWindowController {
                     row.hits, row.misses, row.evictions))
         }
         return lines.joined(separator: "\n")
+    }
+}
+
+extension QueuedChange {
+    init(_ row: SiftQueued) {
+        self.init(
+            key: row.id.key, message: row.message.key, intent: SiftText.string(row.intent),
+            state: SiftText.string(row.state), sequence: row.sequence, attempts: row.attempts,
+            canRetry: row.can_retry != 0)
+    }
+}
+
+// #406 — what a person decided about a stopped change, put to the layer.
+extension RuntimePanel {
+    private func connectQueue() {
+        queue.retry = { [app] account, change, confirmed in
+            guard let id = SiftId(key: change.key) else { return false }
+            return SiftText.withBytes(account) { ptr, len in
+                sift_retry_intent(UnsafeMutablePointer(app), ptr, len, id, confirmed ? 1 : 0) == Ok
+            }
+        }
+        queue.dismiss = { [app] account, change in
+            guard let id = SiftId(key: change.key) else { return false }
+            return SiftText.withBytes(account) { ptr, len in
+                sift_dismiss_intent(UnsafeMutablePointer(app), ptr, len, id) == Ok
+            }
+        }
+        queue.acted = { [weak self] said in
+            guard let self else { return }
+            refresh()
+            summary.stringValue = said + " " + summary.stringValue
+            announce(said, from: queue.table)
+        }
     }
 }

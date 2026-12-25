@@ -64,7 +64,7 @@ Ordered by precedence: the first that applies is the account's condition.
 | **Access refused** | a sync the server answered with a settled refusal of the whole account, by a machine reason the adapter states — the provider's API turned off for the application Sift signs in as, or a refusal by policy | the next sync that succeeds | turn the API on for the application, or ask whoever sets the policy; nothing in Sift fixes it |
 | **Recovering** | a cursor invalidation under NFR-18, or an initial backfill still running | recovery completing | nothing, and that is the point — it is progress, not a fault |
 | **Degraded** | a probed capability that has gone away, or a server without efficient resynchronization, NFR-29; or an account this build cannot reach at all — no adapter or no OAuth client for its kind, or no server recorded | a probe succeeding, or the account being reached | narrow the watched folder set, accept the cost, or change servers |
-| **Attention** | a quarantined intent under NFR-48; an intent that [expired](../mail/mutations.md) under [L-17](../limits.md), whether or not it was ever sent; or a mutation whose failure FR-16 could not resolve unambiguously | the user acting on the item | act on the queued item |
+| **Attention** | a quarantined intent under NFR-48; an intent that [expired](../mail/mutations.md) under [L-17](../limits.md), whether or not it was ever sent; or a mutation whose failure FR-16 could not resolve unambiguously | the user trying the item again or dismissing it, or a sync finding its message gone | try the queued item again, or dismiss it |
 | **Healthy** | — | — | — |
 
 **A sync that cannot begin is never silent.** An account restored from its container has no connection
@@ -122,12 +122,13 @@ told to look at, paused only for a stop nothing is wrong with — the user's own
 it, by pointer or from the keyboard, says the cause in the user's terms, when the account last synced, and
 offers the one action in Sift that serves the table's last column for that condition: sign in again;
 resume; open the settings that hold the cap; show the queue for *attention*, where the queued item is
-listed and, for an account Sift is only watching, where its changes are released; and try again for
-storage, an unreachable server and a refused one — for the last two, once the fix the cause names has
-been made outside Sift, rather than waiting for the next poll. Where the remedy is nothing, or lies
-outside Sift and the condition cannot say which of its causes applied — recovering, degraded, a sync
-under way, offline — the action is to show the log; a healthy account offers a sync now. Offline,
-though not a condition, is explained the same way. *Attention* says which of its two causes applies,
+listed, can be tried again or dismissed once it has stopped ([D-85](../mail/mutations.md)), and, for an
+account Sift is only watching, where its changes are released; and try again for storage, an
+unreachable server and a refused one — for the last two, once the fix the cause names has been made
+outside Sift, rather than waiting for the next poll. Where the remedy is nothing, or lies outside Sift
+and the condition cannot say which of its causes applied — recovering, degraded, a sync under way,
+offline — the action is to show the log; a healthy account offers a sync now. Offline, though not a condition,
+is explained the same way. *Attention* says which of its two causes applies,
 since a change the server would not take and triage held on a watched account ask different things of
 the user. A condition is never shown without its cause — *needs attention* alone is the generic badge
 this page rejects. The explanation is drawn only while it is open, so it adds nothing to the idle cost.

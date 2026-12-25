@@ -26,6 +26,56 @@ pub unsafe extern "C" fn sift_set_writes_enabled(
     guard(|| unsafe { layer(app)?.set_writes_enabled(borrowed(label, label_len)?, enabled != 0) })
 }
 
+/// Try a stopped change again — D-85, over a row of [`sift_queue`] whose `can_retry` is set.
+///
+/// It is `Pending` once more with the whole of L-17, takes its place as the latest gesture
+/// against its message, and is sent by the account's next flush. Nothing is sent here.
+///
+/// `confirmed` is nonzero where the person was asked. Only a permanent delete needs it, and
+/// without it one is refused.
+///
+/// `Failed` where the change is not one that can be tried again, or it could not be recorded;
+/// either way it is as it was.
+///
+/// # Safety
+/// `app` must be valid; `label` must point to `label_len` bytes of UTF-8.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sift_retry_intent(
+    app: *mut SiftApp,
+    label: *const u8,
+    label_len: usize,
+    intent: SiftId,
+    confirmed: u8,
+) -> SiftStatus {
+    // SAFETY: the caller's obligation.
+    guard(|| unsafe {
+        layer(app)?.retry_intent(
+            borrowed(label, label_len)?,
+            intent.to_u128(),
+            confirmed != 0,
+        )
+    })
+}
+
+/// Let a stopped change go — D-85: out of the queue, never sent, and the message stays as the
+/// server has it. Taken for any `Expired` or `Quarantined` row, `unrecognised` included.
+///
+/// `Failed` where the change has not stopped, or its removal could not be recorded; either way
+/// it is still queued.
+///
+/// # Safety
+/// `app` must be valid; `label` must point to `label_len` bytes of UTF-8.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sift_dismiss_intent(
+    app: *mut SiftApp,
+    label: *const u8,
+    label_len: usize,
+    intent: SiftId,
+) -> SiftStatus {
+    // SAFETY: the caller's obligation.
+    guard(|| unsafe { layer(app)?.dismiss_intent(borrowed(label, label_len)?, intent.to_u128()) })
+}
+
 /// What one turn of the flush did.
 ///
 /// **`authorized` is not a failure.** An account that is only being watched has a queue that

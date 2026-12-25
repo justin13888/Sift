@@ -48,6 +48,7 @@ mod pressure;
 mod push;
 mod schedule;
 mod selection;
+mod stopped;
 mod sync;
 mod writes;
 

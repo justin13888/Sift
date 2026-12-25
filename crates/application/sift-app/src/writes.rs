@@ -426,16 +426,18 @@ impl App {
             &resolve,
             &mut mark_issued,
         );
-        // Out of the journal in the step that settled them. A refusal is reported where nothing
-        // is on its way out; either way the row is found gone again by the next launch.
-        let gone = match &issued {
-            Ok(issued) => &issued.report().gone,
-            Err(failure) => &failure.report.gone,
+        // Out of the journal, or recorded there as quarantined, in the step that decided it. A
+        // refusal is reported where nothing is on its way out; either way the next launch's
+        // first flush finds the same again.
+        let done = match &issued {
+            Ok(issued) => issued.report(),
+            Err(failure) => &failure.report,
         };
-        let recorded = if gone.is_empty() {
+        let left = [done.gone.as_slice(), &done.withdrawn].concat();
+        let recorded = if left.is_empty() {
             Ok(())
         } else {
-            journal::record_settled(journal, gone, &account.queue)
+            journal::record_settled(journal, &left, &account.queue)
         };
         let mut ended = None;
         let (report, error) = match issued {
