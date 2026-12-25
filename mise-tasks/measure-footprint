@@ -251,6 +251,19 @@ window_counts() {
     sed -n 's/^windows: open=\([0-9]*\) closed=\([0-9]*\)$/\1 \2/p' "$scratch/sift.log" | tail -1
 }
 
+# Fail unless `$1` windows are open in the state `$2`. The measured copy is an ordinary
+# application on somebody's desktop: a person who closes its window, or opens one with a click on
+# its Dock icon, leaves the run in a state it would otherwise record under another's name.
+expect_open() {
+    local open closed
+    read -r open closed <<<"$(window_counts)"
+    [[ "${open:-}" == "$1" ]] || {
+        echo "measure-footprint: ${open:-no count of} open window(s) in the $2 state, not $1." >&2
+        echo "                   Something outside the run opened or closed one; run it again." >&2
+        exit 1
+    }
+}
+
 if ((cycles > 0)); then
     # Three seconds is past the second the shell waits before it ends the event loop's turn.
     sleep "$settle"; alive
@@ -290,14 +303,14 @@ fi
     if ! read_once | grep '^webcontent' >/dev/null; then
         kill -USR2 "$pid"; sleep "$settle"; alive
     fi
-    sample launch
+    expect_open 1 launch; sample launch
     # L-18 (docs/limits.md) is how long the body view outlives the last message shown; idle is
     # counted from after it.
-    kill -USR2 "$pid"; sleep 30; sleep "$idle"; alive; sample window
-    kill -USR2 "$pid"; sleep "$settle"; alive; sample reading
+    kill -USR2 "$pid"; sleep 30; sleep "$idle"; alive; expect_open 1 window; sample window
+    kill -USR2 "$pid"; sleep "$settle"; alive; expect_open 1 reading; sample reading
     # NFR-13 issues L3 within a second and NFR-46 gives the kernel a second more; `idle`
     # is far longer than both, so what is sampled is the state rather than the transition.
-    kill -USR1 "$pid"; sleep "$idle"; alive; sample l3
+    kill -USR1 "$pid"; sleep "$idle"; alive; expect_open 0 l3; sample l3
 } >"$out"
 
 # A launch or reading figure with no content process is not that state: the list was empty or
