@@ -2,7 +2,7 @@
 
 The containment boundary around message rendering.
 
-**Owns:** D-3, D-28, D-50, D-54, D-90, D-116, D-117, N-1, NFR-20, NFR-21, NFR-25, NFR-46, NFR-50.
+**Owns:** D-3, D-28, D-50, D-54, D-90, D-116, D-117, D-139, D-140, N-1, NFR-20, NFR-21, NFR-25, NFR-46, NFR-50.
 
 ## D-3 — Bodies render in a separate, hardened document
 
@@ -63,6 +63,121 @@ every detector first shown to fire in a view with no defences, produces no scrip
 forbidden-scheme load, no navigation in place, and no storage shared between two views. Socket-level hints
 (preconnect, dns-prefetch) and websocket connections reach no observable layer on this engine, so the
 engine is **not** shown to close them; the sanitizer's allowlist and the script detector do.
+
+## D-139 — The WebKitGTK half is one spike, run by a probe that precedes the shell
+
+**Chosen:** the three WebKitGTK questions — hardening (#104), the accessibility tree (#116), and sizing and
+find (#111) — are one spike with one probe and three recorded answers, taken in that order. The probe is a
+small program that shows the body view and nothing else, so it needs no GTK shell. **One judge, shared with
+macOS, decides the verdict:** each platform's probe only records what it observed.
+**Rejected:** three separate spikes; waiting for the GTK shell; a verdict written once per shell.
+
+**Why before the shell.** A failure here reopens D-3 or NFR-50 on Linux, and it is worth most before a
+second shell has been written around the view. The view the probe loads MUST be the component the shell will
+use, not a copy made for the probe, or a pass says nothing about what ships. The probe itself never ships.
+
+**Why this order.** Hardening is first because every other answer is about the hardened view, and a failure
+there stops the spike. The accessibility tree is second because it is the likelier of the other two to fail.
+Sizing and find are last because D-116 already settled the design and the engine documents the facility.
+Each answer is recorded in its own issue, so one can pass while a later one is open.
+
+**Why one judge.** The pass condition covers both engines, and two implementations of it could disagree
+about what a pass is. So a recorder reports, for every sample in the hardened view and in the control view,
+what loaded, navigated and executed, how many events it dropped, and the engine's version. On WebKitGTK it
+also reports the filter-only view D-140 adds. The judge alone knows the rules:
+
+- a sample that is missing, reported twice, or never rendered fails the run, as does a dropped event or a
+  record that stops early;
+- a detector that never fired in the control on that engine fails the run, because its silence is then no
+  evidence;
+- an engine's exemption, such as the blob addresses WKWebView mints for itself, is named in the judge for
+  that engine, and a recorder can never grant one.
+
+The macOS probe keeps its own verdict until the judge exists (#412), then gives it up. The judge runs inside
+neither shell, so the running layer gains nothing for it.
+
+**Where a run counts.** Inside a Flatpak sandbox on the runtime that ships, holding no permission the
+application will not hold. D-140 explains why a run outside it tests a different sandbox. The finished
+application manifest (#20) is not needed for that, and the packaged application repeats the run before
+the first Linux release. The probe runs with no network, so a load that gets past every layer is recorded and
+still reaches nobody.
+
+**What it costs:** a program and a record format that exist only for verification, and a change to a macOS
+probe that already passes.
+
+**Contestable because:** a view that passes alone can still be broken by the shell around it. That is why the
+shell reuses the component, and why the packaged application repeats the run.
+
+## D-140 — What enforces N-1 on WebKitGTK
+
+**Chosen:** the layers below, each using a facility the engine documents, and **a body is rendered only when
+all of them are in force**.
+**Rejected:** relying on the engine's process sandbox alone; the engine's setting that removes only a
+document's own script; running the content process unsandboxed where its sandbox is unavailable.
+
+**None of this has been run.** It is taken from WebKitGTK's
+[API reference](https://webkitgtk.org/reference/webkitgtk/stable/) and, where marked, its source at release
+2.54.6, both read on 2026-12-25. The probe is what turns it into a fact.
+
+| Property | Enforced by | What the probe must still show |
+|---|---|---|
+| No script (NFR-20, D-50) | The setting that turns script off for the page. The reference says host evaluation then does nothing, which is D-50's sense. The narrower setting only strips script from markup | No sample executes script |
+| Every scheme but the internal one refused | The core's own deny-all rule text, compiled by the engine's content-filter store and attached before the first document | Which schemes the filter matches: `data:`, `file:` and blob above all, since WKWebView's did not match the first |
+| `data:` and `file:` subresources | The CSP the document carries, and the same policy set on the view itself, which the reference says applies to everything it loads | That it refuses them, since it may again be the only layer that does |
+| Only the internal scheme registered | The engine's scheme registration. In the source, a request to take over http or https is refused with a warning | That registering it alone refuses nothing else, as on WKWebView |
+| No navigation in place | The policy decision for navigations and new windows, refusing all but the one the view started | That link activation, refresh, form submission and frames all reach it |
+| Isolated store (NFR-25) | An ephemeral network session for each view | That two views share no cookie. The reference says one network process serves every session |
+| Content process sandbox | Always on in this version of the engine's interface, with no path added to it | That it is in force inside Flatpak, as below |
+
+**A failed layer means no body.** If the filter does not compile or attach, the view holds the document
+and renders nothing, as on macOS.
+
+**The process sandbox needs its own check inside Flatpak.** The engine's source starts the content process in
+a sub-sandbox that Flatpak provides, with no network. Where Flatpak cannot provide one, the source prints a
+warning and **starts the process with no sandbox of its own**. That is the silent degradation D-15 forbids. So
+Sift MUST establish that the sub-sandbox is available before it creates the first body view, and where it is
+not, it MUST show no body and say why. The same source passes the application's whole environment to the
+content process, so nothing secret may ever be placed there.
+
+**That sandbox does not replace the filter.** Only the content process is started without a network. The
+engine's network process keeps the application's own access, and it is what performs a load, so the
+filter is what stops one.
+
+**Two things WKWebView's answer cannot be carried over for.** First, the macOS probe sees egress by taking
+over http and https in its own process, which this engine refuses. The Linux recorder uses the engine's report
+of each resource it starts to load, and whether that report also covers a load the filter refused is unknown.
+The control cannot say, because it has no filter and refuses nothing.
+
+**So a third view answers it, before the corpus runs.** It carries the filter and no other defence, so that
+nothing else can be what refused the load. Its document names one resource under a scheme that the probe
+registers on this view and the control, and never on the hardened view. The filter must refuse that scheme like any other foreign
+one, and the scheme's handler is a witness that does not depend on the report:
+
+- The control loads the same document first. If the handler is not called there, the witness proves nothing
+  and the run fails, as it does for any detector the control never heard.
+- If the handler is called in the filter-only view, the filter refused nothing, and the spike fails.
+- If it is not called and nothing is reported, refused loads are not reported. Any foreign scheme reported in
+  the hardened view is then a load that got past the filter, and fails its sample.
+- If it is not called and the load is reported, the report covers refused loads too. A report then fails its
+  sample unless it ends the way the witness's refusal did, and that ending counts only if the control's
+  http and https loads, which have no network either, end differently. Where they end alike, the report cannot
+  tell a refusal from an escape: the egress question has **no verdict** until another detector is found, which
+  is neither a pass nor a reason to reopen D-3.
+
+Second, the engine's migration guide says the content process is always replaced on navigation between
+security origins. Whether two messages count as two origins, given D-28's token per document, is unknown. If
+they do, D-90's reuse saves nothing here and NFR-3's budget pays for a process launch on every message, so the
+probe reports it.
+
+Socket-level hints and websockets stand where they stand on WKWebView: not shown closed by the engine until a
+detector can see them.
+
+**What it costs:** a check at startup that macOS does not need, and a Linux installation with a broken Flatpak
+sandbox shows no message bodies at all.
+
+**Contestable because:** the filter and the CSP would still hold without the process sandbox, so refusing
+bodies there trades reading for a second line of defence. NFR-25 asks for the tightest sandbox the platform
+offers, and a user told why can repair it.
 
 ## D-28 — The internal scheme addresses per-view capabilities
 
@@ -183,7 +298,7 @@ D-46's macOS floor and inside the WebKitGTK floor the Linux shell declares under
 off, that a document far taller than the pane leaves the web view at the pane's frame and the pinned width,
 and that find matches text that is present — forwards, backwards, and regardless of case — does not match
 text that is absent, and causes no load, no navigation and no execution. The WebKitGTK half is deferred
-with the Linux shell, as the hardened-view spike's is.
+with the Linux shell, and is the last of the three answers D-139's probe gives.
 
 **Contestable because:** a body view that scrolls itself inside a pane gives a long message a scroll region
 nested under the reader's chrome rather than one scroll for the whole reader, which some readers find worse
@@ -334,7 +449,7 @@ assumed: it reads the tree a screen reader reads and does not listen to one spea
 pass over the reader is part of release QA; it runs the host without the application sandbox, which the
 signed bundle has not yet adopted and under which the probe must be run again; and the Linux half — an
 accessibility-bus client reaching WebKitGTK's tree from outside the Flatpak sandbox — is deferred with the
-Linux shell, as the hardened-view spike's is.
+Linux shell, and is the second of the three answers D-139's probe gives.
 
 ## D-54 — One body view, and a thread is not one document
 
