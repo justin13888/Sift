@@ -53,4 +53,18 @@ final class UnreachableWordsTests: XCTestCase {
                     .components(separatedBy: "a VPN, is the VPN on?").count, 2, words)
         }
     }
+
+    /// #415, D-96: macOS reports no captive portal, so the causes one can look like offer it, as a
+    /// possibility. The others do not, and neither does anything shorter than the explanation.
+    func testOnlyTheCausesAPortalCanLookLikeSuggestSigningInToTheNetwork() {
+        let hint = "This network may need you to sign in first; open a web page to check."
+        for cause in UnreachableWords.Cause.allCases {
+            let expected = cause == .certificateUntrusted || cause == .secureConnectionFailed
+            let words = UnreachableWords.explanation(cause)
+            XCTAssertEqual(words.contains(hint), expected, words)
+            XCTAssertEqual(words.contains("sign in"), expected, words)
+            XCTAssertFalse(UnreachableWords.reason(cause).contains("sign in"))
+            XCTAssertFalse(UnreachableWords.headline(cause).contains("sign in"))
+        }
+    }
 }
