@@ -84,12 +84,6 @@ impl<'a> Testing<'a> {
         .all(|lane| lane.get().is_some_and(|worker| worker.wait_idle(limit)))
     }
 
-    /// Whether a job is running on the lane that lends adapters.
-    #[must_use]
-    pub fn worker_running(&self) -> bool {
-        self.layer.worker.get().is_some_and(|w| w.running())
-    }
-
     /// Hold the account lane where it is: its next job waits until what is returned is dropped.
     #[must_use]
     pub fn hold_account_lane(&self) -> impl Sized + 'a {

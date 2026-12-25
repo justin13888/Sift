@@ -126,14 +126,6 @@ where
 mod tests {
     use super::*;
 
-    fn quietly<R>(f: impl FnOnce() -> R) -> R {
-        let previous = std::panic::take_hook();
-        std::panic::set_hook(Box::new(|_| {}));
-        let r = f();
-        std::panic::set_hook(previous);
-        r
-    }
-
     #[test]
     fn the_stages_are_in_the_order_the_pipeline_fixes() {
         // Sanitize before cosmetic filtering, and transform last. Getting this backwards is
@@ -177,8 +169,7 @@ mod tests {
     fn a_caught_panic_names_the_stage_it_happened_in() {
         // It produces a state rather than only a degradation, and the state carries the
         // message and the stage.
-        let outcome: Outcome<u32> =
-            quietly(|| run_stage(Stage::Transform, || false, || panic!("hostile")));
+        let outcome: Outcome<u32> = run_stage(Stage::Transform, || false, || panic!("hostile"));
         assert_eq!(outcome, Outcome::Panicked(Stage::Transform));
     }
 
@@ -187,7 +178,7 @@ mod tests {
         // D-47 catches at exactly this point, so a tag left set would misattribute everything
         // that ran next on this thread.
         let before = sift_alloc::current();
-        let _: Outcome<u32> = quietly(|| run_stage(Stage::Sanitize, || false, || panic!()));
+        let _: Outcome<u32> = run_stage(Stage::Sanitize, || false, || panic!());
         assert_eq!(sift_alloc::current(), before);
     }
 
@@ -195,7 +186,7 @@ mod tests {
     fn a_panic_is_distinguishable_from_a_cancellation() {
         // One is a message Sift handled correctly; the other is a defect somebody has to see.
         let cancelled: Outcome<u32> = run_stage(Stage::Sanitize, || true, || 1);
-        let panicked: Outcome<u32> = quietly(|| run_stage(Stage::Sanitize, || false, || panic!()));
+        let panicked: Outcome<u32> = run_stage(Stage::Sanitize, || false, || panic!());
         assert_ne!(cancelled, panicked);
     }
 
