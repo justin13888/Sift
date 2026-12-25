@@ -28,6 +28,11 @@ trail a rolling distro by a year or more. The [dark-mode transform](../rendering
 that range, and compiled content-rule storage requires a recent-enough engine. Flatpak pins the runtime,
 which converts an unbounded compatibility matrix into one known version.
 
+**The minimum is the engine series the pinned runtime carries**, and moving the runtime moves the minimum in
+the same change. The oldest engine that merely has the interfaces Sift calls is not enough: it would admit an
+engine nothing was tested on, and one that no longer receives security fixes. The shell reads the version of
+the engine it is running on, not the one it was built against, before it creates the first body view.
+
 A **minimum WebKitGTK version MUST be declared and enforced at startup**; running below it MUST fail
 loudly rather than degrade silently.
 
