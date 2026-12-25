@@ -140,9 +140,10 @@ loudly rather than degrade silently.
 Flatpak constrains more than the engine version, and two of those constraints reach decisions made
 elsewhere. [D-14](../runtime/network-conditions.md) reads network state from NetworkManager over D-Bus,
 which requires a permission Flathub may resist; the desktop portal's network monitor is coarser and
-supplies neither the metered flag nor the link class D-14 depends on. Credential access likewise runs
-through the secrets portal rather than the session bus directly. Both are
-[tracked as risks](../open-questions.md) rather than assumed away.
+supplies neither the metered flag nor the link class D-14 depends on. That is
+[tracked as a risk](../open-questions.md) rather than assumed away. Credential access needs a permission too: it
+goes to the Secret Service on the session bus, and not through the desktop's Secret portal, for the reasons in
+[D-146](../security/credentials.md#d-146--on-linux-credentials-are-items-in-the-secret-service).
 
 ## D-33 — Platform channels only; Sift never updates itself
 

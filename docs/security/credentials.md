@@ -1,6 +1,6 @@
 # Credentials
 
-**Owns:** D-36, D-88, FR-2, NFR-23.
+**Owns:** D-36, D-88, D-146, FR-2, NFR-23.
 
 ## FR-2 — Authentication
 
@@ -85,8 +85,9 @@ can have: its secret (D-43), and the login for the image proxy where the user sa
 address it was entered for beside the user name and password, so it is never sent to another proxy. The
 address without the login is an ordinary setting. The item is read only when an image is fetched, is
 written and removed only when the user asks, and appears in no database, log or crash report, as NFR-23
-requires of every other. Removing an account does not touch it, and uninstalling with cleanup removes it
-with the rest, because that deletes by service name rather than by kind.
+requires of every other. Removing an account does not touch it, and on macOS uninstalling with cleanup
+removes it with the rest, because that deletes by service name rather than by kind. On Linux nothing does:
+[D-146](#d-146--on-linux-credentials-are-items-in-the-secret-service) says what an uninstall leaves.
 
 ### When the credential store goes away mid-session
 
@@ -298,6 +299,128 @@ registration that fails to install is a first-run failure with no obvious diagno
 refuses scheme redirects for the scopes Sift needs, NFR-24 gets its carve-out after all. The
 authentication session is also a platform affordance rather than a portable one, so a platform without an
 equivalent falls back to the operating system's routing and inherits its failure modes.
+
+## D-146 — On Linux, credentials are items in the Secret Service
+
+**Chosen:** on Linux the OS credential store is the desktop's **Secret Service**, reached over the session bus.
+Every credential kind is an item of its own there, exactly as on macOS. The Flatpak asks for that one bus name.
+Sift never asks for a password prompt unless the person has just asked for something that needs one, and it
+refuses when there is no store to use.
+**Rejected:** the desktop's Secret portal; using the portal when sandboxed and the Secret Service otherwise; a
+file, a database or a collection that lasts only for the session as a fallback; amending NFR-23.
+
+**The Linux work is deferred and none of this has been run.** What follows was read on 2026-12-25 from the
+projects' own source and specifications. Each statement about a desktop's behaviour is a hypothesis until the
+packaged application shows it. So [D-9](../product/platforms-and-distribution.md#go-to-build)'s question about
+storing credentials has a designed answer, and still needs a demonstrated one.
+
+**The portal is not a credential store.**
+[It returns one secret per application](https://github.com/flatpak/xdg-desktop-portal/blob/9c77482c56ae02e64b7838c2b21432b7275f9b82/data/org.freedesktop.portal.Secret.xml),
+"used for encrypting confidential data inside the sandbox", and stores nothing else. Refresh tokens and passwords
+would then sit in a file Sift writes, which NFR-23 forbids however well the file is encrypted. It would weaken
+FR-4 too. Removing one account would delete a record from a file while the key that opens every old copy of that
+file lived on, and that is the shape [the key lifecycle](../storage/encryption.md#key-lifecycle) already refuses
+for account keys. On GNOME the portal keeps its one secret
+[in the same keyring](https://gitlab.gnome.org/GNOME/gnome-keyring/-/blob/a353b46ae578590201ae0681170142adc7763d86/daemon/dbus/gkd-secret-portal.c),
+so it does not avoid depending on one either.
+
+**A client library must not make this choice.** At least one maintained library switches to the portal and a file
+of its own whenever it finds itself in a sandbox, without being asked. Whatever Sift links speaks to the Secret
+Service only, and its file storage is absent from the build, not merely unused.
+
+### What an item carries
+
+[The specification](https://specifications.freedesktop.org/secret-service/latest/) says attributes are not secret
+and are probably stored unencrypted. So an item is found by three: Sift's application identifier, the account's
+own identity under [D-89](../mail/accounts.md) or the reserved installation identity, and the kind. **No address,
+user name or server appears in an attribute or in the label** a person sees in their keyring application. The
+kinds are the ones macOS has:
+
+| Kept under | Kinds |
+|---|---|
+| An account | the access and refresh tokens; the superseded pair D-88 keeps; the password; the database key; the retiring database key |
+| The installation | its secret and, during a rotation, the retiring one, in the same two database-key kinds; the image proxy's login |
+
+The macOS attributes in [platform baseline](../product/platform-baseline.md#credential-storage-attributes) have no
+exact counterpart:
+
+| On macOS | On Linux |
+|---|---|
+| An access group: only Sift's signature opens the item | **Nothing.** While the keyring is unlocked, any program that can reach the service can read any item. The attributes find an item and protect nothing |
+| Available after first unlock | The keyring's own state. It can also be locked again at any time, which that macOS class rules out, so [the mid-session rule](#when-the-credential-store-goes-away-mid-session) is the ordinary case here |
+| Never synchronizable | No such attribute exists. Sift asks for no synchronization, and cannot stop a person or a keyring that copies its file elsewhere |
+| Not device-only | Holds: a keyring moved with the home directory still opens |
+
+**New items go in the person's default collection**, and never in one the service holds only until logout: a
+database key kept there would leave every database unreadable the next day. An item that already exists is
+replaced where it is, so changing the default does not leave two.
+
+### A locked item exists
+
+**A read answers *not there* only when the service was searched and the default collection is unlocked.** A match
+that is locked, a locked default collection, a service that does not answer and a prompt that was dismissed are
+all *unavailable*. The difference is not cosmetic. An account key that reads as absent is minted afresh and
+written, so one locked keyring reported as empty would replace the keys to every database Sift holds.
+
+### Locked, or missing, when Sift starts
+
+A login normally unlocks the keyring, but a login without a typed password — automatic, or by fingerprint — may
+not, and [D-119](../architecture/ui-shell.md) can start Sift before the person has done anything.
+
+- **Sift asks for nothing at a launch.** It reads the lock state, which needs no prompt. If the keyring is locked,
+  every account enters *storage unavailable*, and [D-144](../architecture/ui-shell.md)'s status line and one
+  notification say so. A password prompt that appears with no window and nobody asking is one people learn to
+  type into, so it is never raised that way.
+- **Pressing the notification opens the window, which says the keyring is locked and offers to unlock it.** That
+  action raises the keyring's own prompt. Sift never sees the password. Dismissing it changes nothing, and Sift
+  does not ask again until the person does.
+- **It recovers without polling.** The service announces a change of lock state, and the bus announces a service
+  that appears. Each announcement is worth one attempt, and so is the person's own retry. Nothing runs on a timer.
+- **With no Secret Service in the session, Sift says that instead**: this desktop provides no keyring, so accounts
+  cannot be opened or added. There is nothing to unlock and no fallback to offer. The supported desktop has one,
+  so this is a desktop [D-142](../product/platform-baseline.md) does not support, or a broken session.
+
+**Adding an account checks first.** If the store cannot be written, Sift says so before a browser opens or a
+password is typed, for the reason [D-36](#d-36--authorization-returns-through-a-uri-scheme-not-a-socket) checks
+its scheme first. If the keyring is locked, this is a gesture that may raise the prompt. If the person has no
+default collection at all, which automatic login can leave, it is also the one gesture that may ask the service to
+create one, again through the service's own prompt.
+
+### Erasure
+
+FR-4 is met by the same enumeration, with three differences the service forces:
+
+- **Every match is deleted, in every collection.** Unlike macOS, the service allows two items with the same
+  attributes.
+- **Removal then searches again for the account's identity, of any kind, and succeeds only if nothing is found,
+  locked or not.** That search is what a test asserts.
+- **A locked keyring refuses the removal.** A locked item cannot be deleted. Removing an account is a gesture, so
+  it may raise the prompt; if that is dismissed the account stays, still listed, and Sift says it was not removed.
+  It never reports an erasure it could not make.
+
+A backup of the keyring made before the removal still holds the item, as a backup of a macOS keychain does.
+
+### What it costs
+
+- **Sift's permission reaches every secret in the person's keyring, not only its own.** The service has no
+  narrower grant. Code running as Sift could read them all, where on macOS it could reach only Sift's. The
+  permission also belongs to the whole Flatpak, so what keeps the body view's process away from the bus is the
+  engine's own sandbox, which [D-140](../rendering/webview-isolation.md) says needs its own check inside Flatpak.
+- **Another program of the same user can read Sift's items while the keyring is unlocked**, which is a weaker
+  boundary than the one the [threat model](threat-model.md) describes on macOS.
+- **Uninstalling the Flatpak leaves the items behind.** Removing each account first erases its own. The
+  installation's own items stay until the person deletes them in their keyring application.
+- **The keyring's protection is the desktop's.** A person who gave their keyring an empty password has chosen a
+  store that is not encrypted, and Sift cannot tell.
+- **Flathub may object to the permission.**
+  [Its linter](https://github.com/flathub-infra/flatpak-builder-lint/blob/618d508dc3e7c1bd8dc0cbdb70138515125677b5/flatpak_builder_lint/checks/finish_args.py)
+  has no rule against it and names the correct spelling. Whether a reviewer does was not established.
+
+**Contestable because:** the portal needs no permission, cannot expose another application's secrets, and leaves
+its file inside the application's own data, where an uninstall can delete it. On isolation it is the better
+design. It loses because it makes Sift the keeper of the credentials, which is the one thing NFR-23 exists to
+prevent. If the portal gains storage of its own, or Flathub refuses the permission, this decision reopens, and
+relaxing NFR-23 would be the owner's to decide.
 
 ## NFR-23 — Storage boundary
 
