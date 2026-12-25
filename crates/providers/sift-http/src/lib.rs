@@ -29,6 +29,7 @@
 //! themselves: a mail server, built with [`Https::to_named_server`], and the image proxy
 //! ([`proxy`]). See [`resolve::Reach`] for why neither is a host a sender can choose.
 
+pub mod binding;
 pub mod proxy;
 pub mod resolve;
 pub mod wire;
