@@ -197,6 +197,9 @@ pub(crate) struct Dom {
     /// D-120 needs the same input to take the same path in every one. A fixed-key hash would
     /// repeat too, but the sender could then choose names that collide.
     gathered: RefCell<Vec<(Handle, BTreeSet<QualName>)>>,
+    /// How many names [`Dom::name_of`] has read.
+    #[cfg(test)]
+    names_read: Cell<usize>,
 }
 
 impl Default for Dom {
@@ -205,7 +208,22 @@ impl Default for Dom {
             document: Node::new(NodeData::Document),
             placeholder: QualName::new(None, ns!(), LocalName::from("")),
             gathered: RefCell::new(Vec::new()),
+            #[cfg(test)]
+            names_read: Cell::new(0),
         }
+    }
+}
+
+impl Dom {
+    /// An attribute's name, for `gathered` to hold or be asked about.
+    ///
+    /// Tests count the calls, which is how one holds repeated tags to linear work without
+    /// reading a clock. Every name `add_attrs_if_missing` reads has to come through here, or
+    /// the test cannot see it.
+    fn name_of(&self, attr: &Attribute) -> QualName {
+        #[cfg(test)]
+        self.names_read.set(self.names_read.get() + 1);
+        attr.name.clone()
     }
 }
 
@@ -366,12 +384,12 @@ impl TreeSink for Dom {
             .iter()
             .position(|(element, _)| Rc::ptr_eq(element, target));
         let index = known.unwrap_or_else(|| {
-            let names = existing.iter().map(|a| a.name.clone()).collect();
+            let names = existing.iter().map(|a| self.name_of(a)).collect();
             gathered.push((target.clone(), names));
             gathered.len() - 1
         });
         let names = &mut gathered[index].1;
-        existing.extend(attrs.into_iter().filter(|a| names.insert(a.name.clone())));
+        existing.extend(attrs.into_iter().filter(|a| names.insert(self.name_of(a))));
     }
 
     fn remove_from_parent(&self, target: &Handle) {
@@ -562,6 +580,27 @@ mod tests {
             r#"<html z="1" b="2" a="3" y="3"><head></head><body y="1" c="2" b="3" a="3" z="4">x</body></html>"#
         );
         assert!(dom.gathered.borrow().is_empty());
+    }
+
+    #[test]
+    fn a_repeated_root_tag_costs_its_own_attributes_not_every_one_before_it() {
+        // Each tag carries one new name, so rebuilding the names on every repeat reads about
+        // half a million of them. The count is exact, not a ceiling, so that a rebuild which
+        // does not report its reads fails too. The last case alternates the two elements,
+        // which remembering only the latest one would not survive.
+        let repeats = 1_000;
+        for elements in [&["body"][..], &["html"], &["html", "body"]] {
+            let html: String = (0..=repeats)
+                .flat_map(|i| elements.iter().map(move |e| format!("<{e} a{i}=1>")))
+                .collect();
+            let dom = parse(&html);
+            // The first repeat reads the first tag's one name, and every repeat its own.
+            assert_eq!(
+                dom.names_read.get(),
+                elements.len() * (1 + repeats),
+                "{elements:?}"
+            );
+        }
     }
 
     #[test]
