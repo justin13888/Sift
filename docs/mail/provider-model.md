@@ -273,14 +273,14 @@ control over throttling and retry behaviour.
 tracks its own revisions, making generation the cheaper path there. Writing the adapter changed the
 answer, on a ground surface area does not reach: **that schema declares 79 methods, two of which send
 mail.** Generating from it would put `messages.send` and `drafts.send` into the shipped binary —
-unreachable, but present — and [scope](../../product/scope.md) states the no-send constraint as
+unreachable, but present — and [scope](../product/scope.md) states the no-send constraint as
 "there MUST be no SMTP, JMAP submission, or provider `sendMail` code path **anywhere in any shipped
 binary**". That is a structural guarantee rather than a statement about which functions get called, and
 a generated client cannot honour it without a slicing step that is itself the hand-written subset.
 
 Sift uses ten of those 79 methods. The other sixty-nine are drafts, sending, settings, filters,
 forwarding addresses, delegation, push subscriptions and S/MIME — every one of them outside
-[scope](../../product/scope.md), and several of them things this product excludes by design.
+[scope](../product/scope.md), and several of them things this product excludes by design.
 
 Where clients are hand-written — which is now everywhere — CI MUST diff the hand-written types against
 the current published schema and fail on drift. The schema stays the source of truth for correctness even
@@ -290,7 +290,7 @@ The diff has two halves, and they run in different tiers because only one of the
 **committed endpoint list** — the hand-written side, pinned with the schema revision it was taken from —
 is checked against what the adapter actually constructs on every change, offline. The **published
 document** is fetched and compared against that list in the per-integration tier, per
-[D-63](../build/ci-and-release.md). An endpoint that no longer exists is drift; an endpoint that appears
+[D-63](../build/verification.md). An endpoint that no longer exists is drift; an endpoint that appears
 in the list and sends is a defect of a different kind, and is checked for by name.
 
 ## D-30 — Rust TLS, verifying against the operating system's trust store
