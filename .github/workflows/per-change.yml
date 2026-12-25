@@ -90,6 +90,15 @@ jobs:
       - uses: jdx/mise-action@v2
       - run: mise run fmt-check
 
+  # Offline: links between the repository's own files and headings, never a URL.
+  links:
+    name: documentation links
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: jdx/mise-action@v2
+      - run: mise run links
+
   # Both platforms are first-class, and D-46 makes the two macOS architectures produce
   # different numbers rather than the same number twice — so both are built rather than
   # one being inferred from the other.
