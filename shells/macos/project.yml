@@ -182,6 +182,7 @@ targets:
       - path: Sources/SiftShell/SidebarModel.swift
       - path: Sources/SiftShell/SettingsTopic.swift
       - path: Sources/SiftShell/StaleAnswer.swift
+      - path: Sources/SiftShell/UnsubscribeArrival.swift
       - path: Sources/SiftShell/UnsubscribeWords.swift
       - path: Sources/SiftShell/WindowHolders.swift
       - path: Sources/SiftShell/WindowTeardown.swift

@@ -206,15 +206,16 @@ extension ReaderViewController {
         guard let mayAlwaysAllow, let row = showing, let app = openApp, let opened,
             opened.message.same(as: row.id), opened.token == openToken
         else { return }
-        if permitsMore {
+        let arrival = UnsubscribeArrival(
+            opensAgain: permitsMore, known: opened.hasUnsubscribe, declared: declaresUnsubscribe,
+            raw: raw, sealed: opened.sealed != UInt32(SIFT_SEALED_NONE))
+        if arrival.step == .openAgain {
             render(row, app: app)
             return
         }
-        let hasUnsubscribe = opened.hasUnsubscribe || declaresUnsubscribe
-        self.opened = opened.allowing(mayAlwaysAllow, hasUnsubscribe: hasUnsubscribe)
-        // The raw and sealed views show no button; leaving them draws it from `opened`.
-        if !raw, opened.sealed == UInt32(SIFT_SEALED_NONE) {
-            showUnsubscribe(app: app, token: opened.token, declared: hasUnsubscribe)
+        self.opened = opened.allowing(mayAlwaysAllow, hasUnsubscribe: arrival.offers)
+        if arrival.step == .redraw {
+            showUnsubscribe(app: app, token: opened.token, declared: arrival.offers)
         }
         guard mayAlwaysAllow != opened.mayAlwaysAllow else { return }
         // The bar is drawn only over the rendered view; the plain, raw and sealed views hide it,
