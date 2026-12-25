@@ -4,8 +4,10 @@
 
 ## D-9 — macOS first, then Linux. Windows is out of scope.
 
-**Chosen:** macOS ships first; Linux second, behind an explicit go/no-go decision point.
-**Rejected:** simultaneous macOS + Windows + Linux.
+**Chosen:** macOS ships first; Linux second, behind an explicit go/no-go decision point, whose criteria are
+[below](#what-the-linux-gono-go-decides).
+**Rejected:** simultaneous macOS + Windows + Linux; a go decided on judgement alone, with no criteria
+written down first; one decision at the end, once the shell is written.
 
 **Why.** Narrowing to two platforms collapses the rendering problem to a *single engine family*: WKWebView
 and WebKitGTK are the Cocoa and GTK ports of WebKit, sharing WebCore, the CSS engine, and the HTML parser.
@@ -15,7 +17,106 @@ and it removes WebView2 from the toolbox entirely.
 
 **Contestable because:** it forgoes the largest desktop market, and it makes the Linux shell a second full
 UI implementation rather than a recompile. That second shell is native — GTK4 and libadwaita, settled in
-[UI shell](../architecture/ui-shell.md) — so the cost is real and accepted rather than open.
+[UI shell](../architecture/ui-shell.md) — so the cost is real and accepted rather than open. The criteria
+below have their own weakness: the person who decides is the person who wrote them.
+
+### What the Linux go/no-go decides
+
+**The Linux work is deferred, and nothing here starts it or promises a release.** This section says what
+would have to be true. The maintainer decides, by amending this section with the outcome and the figures it
+rests on. Criteria that are met permit a go; they do not make one.
+
+There are two decisions, because the expensive mistake is a second shell written around a design that does
+not hold on Linux:
+
+- **Go to build** is taken before any of the shell is written.
+- **Go to release** is taken before a build is offered to anyone but the maintainer. *Linux-ready* means the
+  criteria for this one are met.
+
+**A no-go stops the Linux build and nothing else.** macOS ships on its own gates either way
+([D-143](roadmap.md)). The Linux build is the one thing a Linux performance or resource figure can block,
+which is the exception [D-136](reference-environment.md) makes. NFR-26's macOS-versus-Linux diff is a separate
+check on rendering, and [NFR-26](reference-environment.md#nfr-26--rendering-correctness-gate) says what it
+blocks and when. It holds no macOS phase and not v1.
+
+#### Go to build
+
+Every row needs its answer, and a run that gives no verdict is not one. None of them needs the shell.
+
+| Question | Go | No-go, and what it reopens |
+|---|---|---|
+| Does the hardened body view hold on WebKitGTK (#104)? | The first answer of [D-139](../rendering/webview-isolation.md)'s spike passes | Any failure. [D-3](../rendering/webview-isolation.md) reopens on Linux |
+| Does the accessibility tree cross the body view (#116)? | The second answer passes | A failure. NFR-50 reopens on Linux |
+| Do sizing and find work without script (#111)? | The third answer passes | A failure. [D-116](../rendering/webview-isolation.md) reopens on Linux |
+| What does GTK4 keep after its window is gone (#100), and what does the core hold without it (after #382)? | One process can still meet NFR-8 | It cannot, by [the test D-2 states](../architecture/process-model.md#what-reopens-this-decision-on-linux). D-2 reopens |
+| Can credentials be stored (#388)? | A mechanism that satisfies NFR-23 as written | None does. The constraint is not relaxed to get a go |
+| Can a person quit, and sign in again, with no window open (#387)? | FR-22 and FR-25 have a mechanism on the [supported desktop](platform-baseline.md#d-142--linux-means-gnome-on-x86-64-from-the-flatpak) as it is installed, with no extension added | They have none |
+
+**The memory figure is a hypothesis, like every number here.** It is NFR-8's existing limit, not a new one
+for Linux, and nothing has been measured on Linux yet.
+
+If a provider's sign-in cannot return to Sift without a listening socket (#389), that provider is absent
+from the Linux build, as D-124 treats any provider with no client. It is not a no-go for the others.
+
+#### The first build is an alpha
+
+It is an alpha in [D-124](roadmap.md)'s sense: for the maintainer's own mailboxes, declaring no phase
+complete, and held to the Standing gates. It carries at least:
+
+- **everything P1 ships**, in the [coverage table](roadmap.md#coverage);
+- **FR-4**, because an account whose credentials go into somebody's keyring has to be removable from it;
+- **FR-15**, because it acts on real mail, and archiving without undo is not a fair test of anything.
+
+Anything further is whatever is built at that revision. #394 breaks the shell into issues and may take
+smaller steps on the way; a smaller step is not offered for installation.
+
+#### Go to release
+
+Linux is ready when all of these hold, on the packaged application and the
+[supported platform](platform-baseline.md#d-142--linux-means-gnome-on-x86-64-from-the-flatpak):
+
+- **It does what the macOS build of the same revision does.** Every FR that build ships, the Linux build
+  ships. The exceptions are the ones a document records with a reason, as
+  [D-141](../storage/cache-and-blobs.md) does for attachment marking. A gap nobody recorded is a no-go.
+- **It meets the two rows of the [coverage table](roadmap.md#coverage) that ship no requirement**, measured on
+  Linux. The Standing row applies in full, so NFR-20, NFR-21, NFR-23 and NFR-24 are among its gates. So does
+  P0's: NFR-8, NFR-9 and NFR-56 are derived there, under the ceiling [D-105](roadmap.md) sets, and NFR-12,
+  NFR-44 and NFR-45, the 72-hour soak, are met.
+- **It meets every NFR that gates the phases the shipped FRs belong to**, measured on Linux.
+- **D-139's run has been repeated on the packaged application**, as D-139 requires.
+- **The package builds with no network and the channel has accepted it** (#20).
+
+**Missing NFR-9 or NFR-56 is a no-go but does not reopen D-2.** Both are measured with a window open, and a
+second process gives nothing back while its window is on screen. The answer is to fix the excess, or to
+amend the limit in the open under D-105.
+
+#### When the deferral lifts, and in what order
+
+It lifts when the maintainer says so, and not before. Planning that writes no Linux code was never deferred
+and does not wait. After that, the order puts first whatever could stop the rest:
+
+1. **#100, in its smallest form**: a GTK window that opens and closes, with no mail client around it. It is
+   the cheapest run that can overturn a settled decision.
+2. **#412, then #104, #116 and #111**, the order D-139 fixes. #100's figures with a warm body view are taken
+   once #104's view exists.
+3. **#382, then the core's floor on Linux**: what the core holds at idle with the scale corpus open and no
+   toolkit in the process, read with the instrument #100 builds. [D-2's test](../architecture/process-model.md#what-reopens-this-decision-on-linux)
+   cannot say *it stands* without this figure, so a small residue from the first step is not yet a go. #382
+   is a defect in shared code and is not deferred: it may land long before the rest of this list.
+4. **Go to build.**
+5. **The shell**, in the order #394 gives, with #411 alongside its attachments. #108 can be done at any point
+   from here, because the fallback it replaces is a permitted one.
+6. **The Linux half of #410, then #95**: fonts before the first Linux baseline, and the diff's threshold once
+   Linux can render. The macOS half of each needs nothing on this list.
+7. **#20, then go to release.**
+
+Generic IMAP (#41) is deferred separately, on both platforms, and nothing here lifts it.
+
+**What it costs:** a rejected design is found early only if somebody builds a probe and a measuring program
+that never ship. Parity with macOS also means that each macOS feature moves the Linux release further away.
+
+**Contestable because:** a smaller Linux release could be useful sooner. It is refused because a person
+choosing Sift on Linux has no way to know which half of the documentation applies to them.
 
 ## D-15 — Distribute Linux builds via Flatpak
 
@@ -271,8 +372,9 @@ the divergence left open: it is named here rather than discovered in a snapshot.
 
 **This set is the rendering baseline, so it is chosen before the corpora are built.** Replacing a face
 later changes wrapping everywhere that face is used, which invalidates every NFR-26 snapshot at once.
-**So the faces are bundled on both platforms before the first render is kept as a baseline**, which means
-before NFR-26's threshold is calibrated (#95). NFR-47 does not wait: its metric is a ratio between two
+**So the faces are bundled on a platform before that platform's first render is kept as a baseline**, and on
+both before the threshold of NFR-26's cross-platform diff is calibrated (#95). macOS snapshots do not wait for
+the Linux bundle. NFR-47 does not wait: its metric is a ratio between two
 resolved colours, computed without drawing any text, so the figure [dark mode](../rendering/dark-mode.md)
 records stands whichever face is bundled. Collecting messages for the corpus (#92) does not wait, because a
 message carries no face, and neither does the WebKitGTK spike ([D-139](../rendering/webview-isolation.md)),

@@ -33,8 +33,9 @@ of which a hosted runner supplies. They are part of the project's standing cost 
 corpora are, and a phase gated on a measurement no machine can take is not gated. **Only the reference rig
 exists, and it is not dedicated**: it is the machine Sift is developed on
 ([D-136](../product/reference-environment.md)), so it takes measurements somebody runs on it rather than a
-fixed cadence. Intel and Linux figures are reported when a machine takes them and block nothing until
-then.
+fixed cadence. Intel and Linux performance and resource figures are reported when a machine takes them and
+block nothing until then; a Linux one, once taken, can block the Linux build and nothing else
+([D-9](../product/platforms-and-distribution.md#what-the-linux-gono-go-decides)).
 
 **Until the hosts are owned, the per-integration tier runs on hosted runners as a scaffold**, one
 Intel and one Apple-silicon, on the same cadence and blocking the same thing. It exists so the tier
@@ -229,9 +230,14 @@ threshold of visibility, so that every hinting difference — which is visible, 
 over the error map, for dilution.
 
 **What is still missing is the number**, and the run that produces it cannot happen yet: it needs render
-pairs from both platforms, and the Linux shell is deferred. Until that run is recorded here the gate still
+pairs from both platforms, and the Linux shell is deferred. Until that run is recorded here the diff still
 reports and blocks nothing. The remainder is #95; recording the number strikes
 Q-22.
+
+**The snapshot comparison does not wait for that run.** Its threshold is not recorded yet either, but its
+calibration set is one platform's own renders. So the macOS value can be derived with no Linux shell, and P4
+on macOS needs it recorded and blocking ([NFR-26](../product/reference-environment.md)). The diff does not
+hold that phase or v1 ([D-143](../product/roadmap.md)), and NFR-26 says what it blocks after that.
 
 **NFR-47's contrast threshold** was deferred by its owning document to the same corpus and registered
 here as an outstanding gate value, so that the set of gates with no pass condition was enumerable rather

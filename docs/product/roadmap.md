@@ -2,7 +2,7 @@
 
 Phasing, and what each phase is allowed to leave unproven.
 
-**Owns:** D-105, D-124.
+**Owns:** D-105, D-124, D-143.
 
 The ordering principle: **prove the risks that can kill the design before building on top of them.** A
 client that becomes fast later never does, so performance and resource targets are gates on every phase
@@ -25,13 +25,15 @@ Nothing else starts until these resolve. Each is capable of invalidating a settl
 ### Each spike passes on a stated answer, not on being attempted
 
 A spike with no pass criterion resolves whenever somebody says it has. Each of the seven above resolves a
-named decision, so each has an answer that decides it:
+named decision, so each has an answer that decides it. Where an answer names both platforms or both engines,
+each platform passes on its own evidence and only for itself
+([D-143](#d-143--linux-comes-after-v1-and-a-phase-is-complete-per-platform)):
 
 | Spike | Passes when |
 |---|---|
 | Hardened body webview against the hostile-HTML corpus | No sample achieves script execution, network egress, or storage shared with another view, on both engines. Any single failure fails the spike, because N-1 and NFR-20 are absolutes rather than rates. **Passed on WKWebView:** [webview isolation](../rendering/webview-isolation.md) records the verdict and what it corrected; the WebKitGTK half is deferred with the Linux shell, and is the first answer of [D-139](../rendering/webview-isolation.md)'s one spike, which needs no shell |
 | Memory soak harness with allocation attribution | The harness runs 72 hours unattended, produces a per-subsystem series, and D-24's attribution measures at or under NFR-44's 2% |
-| Toolkit residue, and a warm body view alongside it | Figures exist for macOS and Linux, separately, and NFR-8, NFR-9 and NFR-56 have been derived from them together — see D-105 below, which is what "passes" means for a spike whose output is a number. An Intel figure is reported when it exists and blocks nothing ([D-136](reference-environment.md)). **Passed on macOS:** the three limits are [derived on the reference rig](../runtime/memory-pressure.md#the-derivation), on Apple silicon. The Linux half is deferred with the Linux shell, and D-2 still waits on it |
+| Toolkit residue, and a warm body view alongside it | Figures exist for the platform, and NFR-8, NFR-9 and NFR-56 have been derived from them together — see D-105 below, which is what "passes" means for a spike whose output is a number. An Intel figure is reported when it exists and blocks nothing ([D-136](reference-environment.md)). **Passed on macOS:** the three limits are [derived on the reference rig](../runtime/memory-pressure.md#the-derivation), on Apple silicon. The Linux half is deferred with the Linux shell, and D-2 still waits on it |
 | Sandboxed login-item residency on macOS | A sandboxed build registered as a login item stays resident with no window, syncs, and posts a notification. **If it cannot, the App Store is not a channel** and [D-33](platforms-and-distribution.md) and [D-45](platform-baseline.md) both reopen — which is why this is the spike whose failure is most expensive. **Registration half passed:** the sandboxed, hardened, team-signed bundle registers *the application itself* as a per-user login item — no helper executable, no privilege — and the platform records it enabled, observed on macOS 26 on Apple silicon. Registration is the user's choice, from the always-on surface, never made on their behalf. **Open:** a login actually starting that build, and it syncing and notifying with no window from there — one login cycle, which no probe running inside a session can perform. Staying resident, syncing and notifying once the last window closes is already the shipped behaviour of every launch ([process model](../architecture/process-model.md)), so what remains is the launch path rather than the residency. That a launch the login item makes opens no window is the design ([D-119](../architecture/process-model.md)), not an observation, until that cycle is run. The App Store channel is deferred ([D-33](platforms-and-distribution.md)), so this no longer gates the first release's channel; it gates the store's return |
 | Google OAuth restricted-scope verification path | The requirements, the cost and the timeline are documented well enough for [R-1](../open-questions.md) to become a budget decision rather than an unknown. It does not pass by being granted; it passes by being answerable. **Passed:** [credentials](../security/credentials.md) records the requirements, both cost branches and a one-to-three-month timeline, and the decision taken on them |
 | Non-script content sizing and find-in-message | Both work in a view with script disabled engine-wide, on both engines, through a non-script platform interface. [D-50](../rendering/webview-isolation.md) depends on it and FR-24 requires the second. **Passed on WKWebView:** [D-116](../rendering/webview-isolation.md) records the answer — the body view scrolls itself, so no height is reported, and find is the engine's own — and the body-view probe demonstrates both with script off; the WebKitGTK half is deferred with the Linux shell, and is D-139's third answer |
@@ -64,10 +66,14 @@ numbers the phase exists to produce** — read as conformance, the gate is satis
 measured, which is to say by nothing. Read as "not applicable", the two hardest resource requirements in
 the set are gated by no phase at all, which this document calls a defect in its own coverage rules.
 
-The derivation gate is neither. It says what P0 owes: figures for both platforms, separately, arrived at
+The derivation gate is neither. It says what P0 owes on each platform before it is complete there: that
+platform's own figures, arrived at
 through the [measurement protocol](reference-environment.md), for all three of NFR-8, NFR-9 and the
 reading peak **together** — because the shed-tier targets are stated as subtractions
 from that family and replacing one alone leaves the tiers describing a budget that no longer exists.
+*Amended by [D-143](#d-143--linux-comes-after-v1-and-a-phase-is-complete-per-platform):* it used to owe
+figures for both platforms before P0 was complete on either. macOS figures now meet it for macOS, and Linux
+still owes its own.
 
 **A derived number is recorded by amendment, which is what makes it accepted.** There is no separate
 approval step, because this documentation set already has one: the number is written into
@@ -86,8 +92,11 @@ is the rule [docs/README](../README.md) already applies to adjusting a number to
 **Contestable because:** a derivation gate is weak by construction — it can be satisfied by a measurement
 that is honest and terrible, and nothing here says what NFR-8 must not exceed for the design to remain
 viable. On macOS the derivation answered that with a ceiling: no limit may be looser than the one it
-replaced. On Linux the threshold is still only that a bad figure reopens D-2, and stating it as a number
-now would be inventing the answer the spike is for.
+replaced. **Linux takes the same ceiling**: its three limits are derived by the same rule, from its own runs,
+and none may be looser than the limit macOS has. That invents no number, because NFR-8, NFR-9 and NFR-56 are
+already stated for the product rather than for one platform. It may prove unreachable there, and
+[D-2](../architecture/process-model.md#what-reopens-this-decision-on-linux) and
+[D-9](platforms-and-distribution.md#what-the-linux-gono-go-decides) say what follows if it does.
 
 ## P1 — Vertical slice
 
@@ -123,7 +132,9 @@ included. The first is 0.1.0.
 
 - **macOS only** — the universal, Developer ID signed and notarized build through the Cask
   channel ([D-33](platforms-and-distribution.md), [D-46](platform-baseline.md)). The Linux shell is
-  deferred, and so is every Linux half of a P0 spike below.
+  deferred, and so is every Linux half of a P0 spike below. If Linux is ever given a go, its first build
+  is an alpha under these same rules, and
+  [D-9](platforms-and-distribution.md#the-first-build-is-an-alpha) says what it carries.
 - **For the maintainer.** Its one tester is the person who maintains it, testing their own
   mailboxes against the release QA checklist kept with the packaging. It is not offered to
   anyone else, and it makes no claim a stranger could rely on.
@@ -140,8 +151,9 @@ The requirements an alpha happens to meet are not thereby met for any phase: a p
 complete only when its gates are measured against the [reference environment](reference-environment.md),
 and a maintainer's QA run on their own machine is an observation, not that measurement.
 
-**P0 items that remain open** at the first alpha. Each still gates every phase after P0, and an
-alpha shipping while it is open is the exception D-124 makes, not a waiver of it:
+**P0 items that remain open** at the first alpha. Each still gates every phase after P0 on the platform it
+is open on ([D-143](#d-143--linux-comes-after-v1-and-a-phase-is-complete-per-platform)), and an alpha
+shipping while it is open is the exception D-124 makes, not a waiver of it:
 
 | Spike | What remains open |
 |---|---|
@@ -156,8 +168,10 @@ The Google verification spike is the only one passed in full. Of P0's gates, the
 NFR-9 and NFR-56 is met on macOS and not on Linux; NFR-12, NFR-44 and NFR-45, as conformance, are not
 met.
 
-**Rejected:** declaring P0 complete on its macOS halves so that a release could follow it, which
-would make the derivation gate D-105 defines satisfiable by half a measurement; withholding every
+**Rejected:** declaring P0 complete, with no platform named, on its macOS halves so that a release could
+follow it, which would let a macOS figure stand for the Linux one D-105 still asks for. Declaring it complete
+*on macOS* is not that, and D-143 allows it once every P0 gate is met there, which the list above shows is
+not yet so. Also rejected: withholding every
 installable build until P1's gates are met, which leaves the only person able to test the hostile
 and real-mailbox paths on real mail without a signed, sandboxed build to test them on; and giving
 the alpha a phase of its own, which would put a row in the coverage table that ships nothing and
@@ -167,6 +181,44 @@ gates nothing.
 Standing row without a gate noticing, and the one check left — a QA run by its own maintainer — is
 the self-certification D-105 refuses for phases. What bounds it is the audience: one person, who
 knows what is unproven because this section lists it.
+
+## D-143 — Linux comes after v1, and a phase is complete per platform
+
+**Chosen:** v1 is a macOS release. Linux has no place in it and no date after it: it follows if and when
+[D-9](platforms-and-distribution.md#what-the-linux-gono-go-decides)'s two decisions are taken. **A phase is
+complete on a platform when its gates are met on that platform**, and a statement that a phase is complete
+MUST name the platform. A P0 spike whose answer covers both platforms passes on each one separately.
+**Rejected:** holding v1 for the Linux halves of P0; dropping Linux from P0; a separate set of phases for
+Linux.
+
+**Why.** Three of P0's spikes are open on Linux alone, and the memory limits are derived on macOS alone. The
+Linux halves are deferred with no date. Read across both platforms at once, no phase could be declared
+complete on macOS until that work was done, and D-124 allows only an alpha before then. So v1 would wait on
+exactly the work that has been put off. Judging each platform by its own measurements keeps every gate and
+removes that wait.
+
+**A gate that compares the two platforms is split, and only the comparison waits.** Whatever one platform can
+show alone gates its phase there in full. The comparison itself gates the phase on Linux, the platform that
+comes second, because until Linux renders there is nothing to compare. NFR-26 is the only such gate in the
+coverage table. P4 on macOS still needs rendering correct across the corpus and the macOS snapshot
+comparison, with its own threshold recorded and blocking. The macOS-versus-Linux diff does not hold P4 on
+macOS or v1, and Linux is not ready without it ([reference environment](reference-environment.md)).
+
+**What it does not do.** It waives nothing on macOS, where P0 is still open: the soak run, NFR-44's figure
+and the login cycle in the table above are macOS items. It does not make a macOS result evidence about
+Linux. And Linux inherits no phase: it starts at P0, with the same coverage table and the same gates.
+
+**Linux-shaped work that is not Linux work stays where it is.** A seam in shared code, a document or a check
+that needs no Linux shell may land at any time, before v1 or after. None of it blocks v1.
+
+**What it costs:** macOS goes on building on [D-2](../architecture/process-model.md) while the measurement
+most likely to overturn it has not been taken. The later that figure comes, the more there is to change if
+it is bad. That is the argument for taking #100 first when the deferral lifts.
+
+**Contestable because:** P0 exists to kill a bad design before anything is built on it, and this lets one
+platform go ahead while the other could still do that. It is accepted because the design is proven or
+disproven separately on each engine and each toolkit, and because the alternative is not that Linux gets
+measured sooner.
 
 ## Coverage
 
@@ -256,7 +308,8 @@ nowhere.
 
 ## Phase gates
 
-Every phase MUST satisfy every requirement the coverage table gates it on — performance, resource,
+Every phase MUST, on each platform it is declared complete on (D-143), satisfy every requirement the
+coverage table gates it on — performance, resource,
 reliability, security, network and quality alike — measured against the
 [reference environment](reference-environment.md). The gate was previously stated over performance and
 resource targets only, which left four of the seven requirement classes gated by nothing at all. A rule

@@ -142,7 +142,7 @@ two homes and one of them would go stale.
 
 | ID | Requirement | Owner |
 |---|---|---|
-| NFR-26 | Rendering correct across the fidelity corpus, with a cross-platform perceptual diff gate | [product/reference-environment](product/reference-environment.md) |
+| NFR-26 | Rendering correct across the fidelity corpus, with a snapshot gate on each platform and a cross-platform perceptual diff gate owed once Linux renders | [product/reference-environment](product/reference-environment.md) |
 | NFR-27 | Full screen-reader support across list, reader, and body content | [architecture/ui-shell](architecture/ui-shell.md) |
 | NFR-28 | Correct non-UTF-8 charsets, encoded words, parameter continuations, and bidi headers | [rendering/pipeline](rendering/pipeline.md) |
 | NFR-29 | Graceful, surfaced degradation on limited IMAP servers | [mail/providers/imap](mail/providers/imap.md) |

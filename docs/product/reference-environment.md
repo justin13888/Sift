@@ -38,8 +38,14 @@ move, not that it is slow.
   [documentation index](../README.md): it says what happens on this machine.
 - **Sift does not claim to have been tested on a weak machine.** A target met here says nothing about a
   slower processor or 8 GB of memory, and nothing in this set may say or imply that it does.
-- **It is one of D-46's two macOS architectures, and Intel and Linux figures block nothing.** They are
-  reported separately when they exist and never stand in for this machine's, nor it for them.
+- **It is one of D-46's two macOS architectures, and Intel and Linux figures block nothing on macOS.** They
+  are reported separately when they exist and never stand in for this machine's, nor it for them. **The
+  one exception is the Linux build itself**, which its own figures do block:
+  [D-9](platforms-and-distribution.md#what-the-linux-gono-go-decides) says which ones, and
+  [D-142](platform-baseline.md#d-142--linux-means-gnome-on-x86-64-from-the-flatpak) says where they count.
+- **A figure here is a performance or resource measurement**, taken on one machine and held against a target.
+  [NFR-26's macOS-versus-Linux diff](#nfr-26--rendering-correctness-gate) is not one. It compares two renders,
+  no rig's speed enters into it, and NFR-26 says what it blocks and when.
 - **Changing the rig is an amendment here**, which says so and re-measures every figure that rests on it.
 
 **What it costs:** the rig is a current, fast machine with a large memory. Memory pressure is rare on it,
@@ -151,9 +157,27 @@ snapshots alone would let the two platforms drift apart while each remains self-
 This gate is a CI job, not a manual spot check.
 
 The perceptual metric, the statistic gated per message, and the rule that derives the threshold from
-agreed corpus pairs are recorded under [D-64](../build/verification.md). The threshold's value is not yet
-recorded, because the pairs it is calibrated on need a Linux render, and until it is the gate reports a
-figure and blocks nothing.
+agreed corpus pairs are recorded under [D-64](../build/verification.md). Neither comparison has its
+threshold recorded yet, and until one has, it reports a figure and blocks nothing.
+
+**What each platform owes**, since a phase is complete per platform ([D-143](roadmap.md)):
+
+- **macOS owes everything it can show alone.** Rendering is correct across the whole fidelity corpus, and the
+  snapshot comparison runs in CI on the macOS renders, with its threshold recorded and blocking. That
+  threshold comes from one build rendering the same messages repeatedly, so none of this needs Linux. P4 is
+  not complete on macOS without it, and v1 keeps this gate.
+- **The macOS-versus-Linux diff waits for a Linux render** (#95). It holds neither P4 on macOS nor v1. It is
+  owed by P4 on Linux, and so by [Linux's release](platforms-and-distribution.md#go-to-release).
+
+**What the diff blocks, and when.** It blocks nothing until its threshold is recorded and v1 has shipped,
+whichever comes later. From then on it is a check on each change: one that fails it does not merge, whichever
+platform's code it touches, because a macOS change can move the two apart as easily as a Linux one. It never
+decides whether a phase is complete on macOS. If Linux is given a no-go there is no second render to compare,
+and the diff stops blocking. This is a separate check from the Linux figures
+[D-136](#d-136--the-reference-rig-is-the-development-machine) keeps from blocking anything on macOS.
+
+Until the diff blocks, nothing holds the two platforms together. With one platform shipping there is nothing for it to
+drift from.
 
 ## Measurement discipline
 
