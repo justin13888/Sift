@@ -146,7 +146,9 @@ when an account exists. If Sift is already running, it exits without asking the 
 **A refusal means closing the last window quits.** Where the user has turned off background running, the portal
 kills the process, with no warning to it, within seconds of its last window closing. Being resident is then not
 possible, and pretending otherwise is what FR-25 forbids. Once Sift has been told of a refusal, it MUST say that
-closing the last window will quit, and then quit in order rather than wait to be killed. With no portal at all
+closing the last window will quit, and then quit in order rather than wait to be killed. **While a sign-in is
+waiting for its browser, the same notice MUST also say that quitting ends the sign-in**, because the callback
+[cannot be redeemed](../security/credentials.md#when-the-callback-arrives) once Sift has closed. With no portal at all
 nothing enforces this, so Sift stays running, and the toggle says starting at login is not available.
 
 **Only the user closing the last window does that. [L3](../runtime/memory-pressure.md) does not.** Memory pressure
@@ -189,9 +191,11 @@ through that name, and only these can be asked for:
 
 - open the window, or open a given message or a given account's sign-in;
 - pause sync, or resume it;
-- quit.
+- quit;
+- take an address on Sift's own URI scheme, which is a sign-in's callback or the test of the route that precedes
+  one. [D-36](../security/credentials.md#d-36-on-linux-the-desktop-delivers-the-callback-and-sift-tests-that-first)
+  owns what becomes of it. An address on any other scheme is discarded.
 
-An authorization callback would arrive the same way; whether and how is #389's to settle.
 **Rejected:** a lock file, with or without a socket beside it; carrying on as an ordinary process when the name
 cannot be had; publishing the whole action register on the bus.
 
@@ -230,7 +234,7 @@ does not depend on D-119's choice and does not change it. Quitting stays quit un
 name and talk to the portals. Flathub
 [never accepts](https://docs.flathub.org/docs/for-app-authors/linter) a manifest asking for the whole session bus,
 or for a portal by name. Both pages were read on 2026-12-25. The package does need the desktop entry, with its
-two actions, and the service file.
+two actions and the [scheme it claims](../product/platform-baseline.md), and the service file.
 
 **What it costs:** Sift cannot run in a session without a bus, which a bare window manager may not have.
 

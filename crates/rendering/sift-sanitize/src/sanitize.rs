@@ -1,10 +1,9 @@
 //! The policy pass.
 
 use crate::allowlist;
-use crate::dom::{Dom, Handle, Node, NodeData, SerializableHandle};
-use html5ever::driver::ParseOpts;
-use html5ever::tendril::{StrTendril, TendrilSink};
-use html5ever::{parse_document, serialize};
+use crate::dom::{Handle, Node, NodeData, SerializableHandle};
+use html5ever::serialize;
+use html5ever::tendril::StrTendril;
 use sift_foundation::limits::{
     L6_DOM_DEPTH, L7_DOM_NODES, L8_ATTRS_PER_ELEMENT, L35_SANITIZE_PASSES,
 };
@@ -12,6 +11,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 mod style;
+mod tags;
 
 use style::{filter_style, filter_style_element};
 
@@ -26,7 +26,7 @@ pub enum SanitizeError {
     TooDeep,
     /// L-7 — "the cap NFR-41's 30 ms budget is actually a function of".
     TooManyNodes,
-    /// L-8.
+    /// L-8, on a tag as written or on an element of the tree.
     TooManyAttributes,
     /// L-35. I8 could not be established: after [`STABILITY_PASSES`] passes the output still
     /// reparsed into a different document. Refused rather than rendered, because the tree the
@@ -170,7 +170,8 @@ fn settle(mut later: Sanitized, earlier: Sanitized) -> Sanitized {
 fn pass(html: &str) -> Result<Sanitized, SanitizeError> {
     // I10: the tree builder consumes bytes under the HTML encoding rules and yields UTF-8
     // regardless of what the document declared, including where declarations contradict.
-    let dom = parse_document(Dom::default(), ParseOpts::default()).one(html);
+    // I7: a tag over L-8 is refused before it is tokenized, not once it is in the tree.
+    let dom = tags::parse(html, L8_ATTRS_PER_ELEMENT)?;
 
     let state = RefCell::new(State {
         positions: Vec::new(),

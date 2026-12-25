@@ -169,7 +169,7 @@ would be false, and reporting them nowhere is what the design did.
 | The body view | feature | **Degrade.** A message falls back to [FR-9](../rendering/pipeline.md)'s plain-text and raw views, which exist and are the same answer D-47 gives for a failed pipeline stage |
 | The pressure-signal source | resource | **Degrade, and say so.** Sift then runs with no governor while claiming NFR-8 and NFR-9, which it cannot honour; caches keep their own budgets, so the loss is the shed tiers rather than every bound |
 | The scheduler's timing wheel | resource | **Refuse.** Without it there is no coalesced work at all, and the fallback an implementer would reach for is the per-account sleep loop [scheduling](../runtime/scheduling.md) prohibits outright |
-| The URI-scheme registration | security | **Refuse to begin an authorization**, and say why. [D-36](../security/credentials.md) returns the callback through that scheme; starting a flow whose answer cannot arrive teaches the user their credentials failed |
+| The URI-scheme registration | security | **Refuse to begin an authorization**, and say why. [D-36](../security/credentials.md) returns the callback through that scheme; starting a flow whose answer cannot arrive teaches the user their credentials failed. On Linux a registration can be present and still lead to another application, so [the route itself is tested](../security/credentials.md#before-the-browser-opens) when a person asks to sign in |
 
 **Why security absences refuse and feature absences degrade.** A degraded feature is a smaller product;
 a degraded security guarantee is the same product making a claim that is no longer true. This set's

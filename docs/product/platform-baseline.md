@@ -168,6 +168,24 @@ sign in to anything. A client identifier is configuration rather than a secret: 
 authorization URL the flow generates, which is why PKCE exists. The team identifier is the one value here that is
 issued rather than chosen: the developer account fixed it, and the register records what it issued.
 
+**On Linux a build registers one scheme, Sift's own.** The scheme is claimed in the desktop entry the package
+installs, as a fixed line written in lower case like the register's value: the application id differs from it by a
+capital letter, and the desktop looks schemes up in lower case. The derived scheme has no place there, because
+[Google is not offered on Linux](../security/credentials.md#google-is-not-offered-on-linux), so nothing is generated.
+
+- **The build checks what it packaged.** It reads the desktop entry back out of the finished package, and fails
+  unless that entry claims the scheme of every client the build was configured with. A Google client configured by
+  mistake fails there, and [D-36's check](../security/credentials.md#before-the-browser-opens) would refuse it again
+  at sign-in.
+- **A derived scheme, if one is ever needed, is written before the package is assembled**, from the configured
+  client and by the core's one derivation. It cannot be added later: Flatpak exports the entry when it installs
+  the application.
+- **The Microsoft client is configuration on Linux too, and not a line in this repository.** Flathub builds from a
+  public manifest, so the identifier will be readable there. It is not a secret, for the reason above. #392 owns
+  how the manifest supplies it.
+
+This has not been built or tried.
+
 **The bundle identifier arrived by accident and was inspected rather than kept.** It was declared by a
 Tauri scaffold that [D-1](../architecture/ui-shell.md) rejects and that opened a local development server
 against NFR-24; that scaffold is now abandoned and removed, for the reasons D-1's own document gives. The
@@ -191,14 +209,14 @@ documents call each of them "the scheme".
 
 | Scheme | Value | Registered with |
 |---|---|---|
-| Authorization callback | `net.justinchung.sift` | the operating system, in the bundle's URL types |
+| Authorization callback | `net.justinchung.sift` | the operating system: in the bundle's URL types on macOS, in the desktop entry on Linux |
 | Body-view resources | `sift-resource` | the web engine, and nowhere else |
 
 The internal scheme's value is deliberately **not** derived from the bundle identifier. The two must be
 impossible to confuse at a glance in a debug view, a filter rule, or a policy callback, because the whole
 of the rule below is that one of them is reachable from outside the process and the other MUST NOT be.
 
-**The internal scheme MUST NOT appear in the bundle's registered URL types, on either platform.** It is
+**The internal scheme MUST NOT appear in the bundle's registered URL types, or in the desktop entry.** It is
 registered with the web engine and nowhere else. Registering it with the operating system would let any
 local process hand a [capability token](../rendering/webview-isolation.md) address to Sift, which is the
 one thing D-28's unguessability is for — and the [threat model](../security/threat-model.md) names the

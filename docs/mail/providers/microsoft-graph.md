@@ -144,6 +144,15 @@ Sift's own registered URI scheme under [D-36](../../security/credentials.md) —
 which NFR-24 forbids. The identity platform lets a mobile-and-desktop client name its own redirect, so
 unlike Gmail the scheme is not derived from the client identifier.
 
+**On Linux the redirect and the client registration are the same, and no sign-in has been tried.** The platform's
+documentation does not settle it. For a desktop application using the system browser it
+[names only a loopback address](https://learn.microsoft.com/en-us/entra/identity-platform/scenario-desktop-app-registration),
+and the same page gives custom schemes to macOS applications and to one framework that also runs on Linux
+(read on 2026-12-25). Nothing found there ties a registration to an operating system, or forbids a custom scheme on
+Linux. If the platform refuses it, Microsoft is left out of the Linux build as Google is, and never moved to a
+loopback. How the callback reaches Sift is in
+[credentials](../../security/credentials.md#d-36-on-linux-the-desktop-delivers-the-callback-and-sift-tests-that-first).
+
 **One authority serves both kinds of account.** The platform's *common* authority admits personal
 accounts and work or school accounts alike, and the platform decides which directory holds the one a
 person signs in with. Choosing an authority per account type would be the tenant branch D-12 forbids.

@@ -38,7 +38,12 @@ addressed.
 
 **The authorization callback of [D-36](../security/credentials.md) arrives by the same route**, which is
 why the two are one question. The registered scheme resolves to the bundle, and the platform delivers the
-URL to the instance already running.
+URL to the instance already running. On Linux the desktop delivers it to the bus name, and
+[D-36](../security/credentials.md#d-36-on-linux-the-desktop-delivers-the-callback-and-sift-tests-that-first) says
+what happens when no instance is running.
+
+**A provider that will only return to a socket is left out, and this requirement is not relaxed for it.** That is
+Google on Linux today, so the Linux build has no Gmail sign-in.
 
 **Neither is a listening socket, and the distinction is the requirement's own.** NFR-24 forbids Sift
 opening a listener. Connecting to a bus the session already provides, and being handed a message by the
