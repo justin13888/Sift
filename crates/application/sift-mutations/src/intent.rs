@@ -202,7 +202,8 @@ pub enum State {
     /// **Never executed and never discarded.** Held, shown in the queue under FR-34, and
     /// executable by a later build or a restored capability.
     Quarantined,
-    /// Retried past L-17 without success. Terminal until the user acts.
+    /// Retried past L-17 without success. Terminal until the user acts, by trying it again or
+    /// letting it go.
     Expired,
     /// Applied, compensated, or reconciled away. The row is removed.
     ///
@@ -261,6 +262,10 @@ impl State {
     }
 }
 
+/// What [`Queued::operation`] calls an intent this build cannot read. Never written to a journal,
+/// where the operation a later build wrote stays as it wrote it.
+pub const UNRECOGNISED: &str = "unrecognised";
+
 /// A queued intent.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Queued {
@@ -271,7 +276,13 @@ pub struct Queued {
     pub undo_group: Option<u128>,
     pub message: LocalId,
     pub intent: Intent,
+    /// Whether this build could read the row it was restored from — NFR-48. Where it could not,
+    /// `intent` is a placeholder that says nothing about what the person asked for, so it is
+    /// never issued and never named: ask [`operation`](Self::operation).
+    pub recognised: bool,
     pub state: State,
+    /// How many requests have carried it. At least one from the moment a person retries it
+    /// ([`Queue::retry`](crate::queue::Queue::retry)), because nothing may coalesce with it.
     pub attempts: u32,
     /// When it was enqueued, by the wall clock.
     pub created_millis: u64,
@@ -284,6 +295,25 @@ pub struct Queued {
 }
 
 impl Queued {
+    /// What the person asked for, by name — or [`UNRECOGNISED`] where this build cannot say.
+    #[must_use]
+    pub const fn operation(&self) -> &'static str {
+        if self.recognised {
+            self.intent.name()
+        } else {
+            UNRECOGNISED
+        }
+    }
+
+    /// Whether a person may ask for it to be tried again on an account declaring `caps`: it
+    /// has stopped, this build knows what it is, and the account can carry it now.
+    ///
+    /// Without the last, the next flush would only quarantine it again.
+    #[must_use]
+    pub fn retryable(&self, caps: &Capabilities) -> bool {
+        self.recognised && self.state.needs_attention() && self.intent.permitted_by(caps)
+    }
+
     /// Whether L-17 has run out.
     ///
     /// D-85 expires on **elapsed time rather than attempts**, because an intent that failed

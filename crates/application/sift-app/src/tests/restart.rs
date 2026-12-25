@@ -479,3 +479,119 @@ fn a_paused_accounts_queue_expires_l17_after_the_resume_across_a_restart() {
     let mut app = relaunch();
     assert_eq!(queued(&mut app), vec![(State::Expired, 0)]);
 }
+
+/// #406: what a launch restores of a stopped intent is what a person can act on. One whose
+/// operation or state a later build wrote is held and never named, tried again or silently
+/// settled, and its row stays as that build wrote it until the person lets it go.
+#[test]
+fn a_stopped_intent_is_retried_or_dismissed_as_the_next_launch_restored_it() {
+    let scratch = Scratch(
+        std::env::temp_dir().join(format!("sift-app-restart-stopped-{}", std::process::id())),
+    );
+    let root = &scratch.0;
+    let _ = std::fs::remove_dir_all(root);
+    let keys = std::sync::Arc::new(Keys::default());
+
+    let mut app = launch(root, &keys);
+    app.add_replayed_account("mail").expect("added");
+    for _ in 0..3 {
+        app.sync("mail", 10).expect("sync");
+    }
+    app.set_writes_enabled("mail", true).expect("authorized");
+    let messages: Vec<_> = crate::list_messages(app.account("mail").expect("open"))
+        .expect("list")
+        .into_iter()
+        .map(|(id, _)| id)
+        .collect();
+    // The recorded provider cannot permanently delete, so the flush quarantines the first.
+    let intents = [Intent::PermanentlyDelete, Intent::Flag, Intent::Flag];
+    for (message, intent) in messages.iter().zip(&intents) {
+        app.enqueue_intent("mail", *message, intent, 1, now())
+            .expect("enqueued");
+    }
+    let account = app.account("mail").expect("open");
+    let ids: Vec<u128> = account.queue.entries().iter().map(|q| q.id).collect();
+    let by = |message| {
+        let entries = account.queue.entries();
+        entries
+            .iter()
+            .find(|q| q.message == message)
+            .expect("it")
+            .id
+    };
+    let [deletion, snooze, parked] = [by(messages[0]), by(messages[1]), by(messages[2])];
+    assert_eq!(ids.len(), 3);
+    for (id, change) in [
+        (snooze, "operation = 'snooze'"),
+        (parked, "state = 'Parked'"),
+    ] {
+        account
+            .store
+            .journal
+            .execute(
+                &format!("UPDATE intent SET {change} WHERE id = ?1"),
+                [id.to_be_bytes().to_vec()],
+            )
+            .expect("written by a later build");
+        account.queue.set_state(id, State::Quarantined);
+    }
+    let flushed = app.flush("mail").expect("flushed");
+    assert_eq!(flushed.report.quarantined, 1, "{flushed:?}");
+    drop(app);
+
+    let mut app = launch(root, &keys);
+    let stopped = |app: &mut App| {
+        let account = app.account("mail").expect("open");
+        let mut out: Vec<_> = account
+            .queue
+            .entries()
+            .iter()
+            .map(|q| (q.id, q.operation(), q.state))
+            .collect();
+        out.sort_unstable_by_key(|(id, ..)| *id);
+        out
+    };
+    let mut expected = vec![
+        (deletion, "permanently-delete", State::Quarantined),
+        (snooze, "unrecognised", State::Quarantined),
+        (parked, "unrecognised", State::Quarantined),
+    ];
+    expected.sort_unstable_by_key(|(id, ..)| *id);
+    assert_eq!(stopped(&mut app), expected);
+    for id in [deletion, snooze, parked] {
+        app.retry_intent("mail", id, true)
+            .expect_err("not one that can be tried again");
+    }
+
+    // Its message gone, an unrecognised change is still NFR-48's to hold.
+    app.account("mail")
+        .expect("open")
+        .store
+        .store
+        .execute(
+            "DELETE FROM message WHERE id = ?1",
+            [messages[1].to_bytes().to_vec()],
+        )
+        .expect("deleted");
+    app.sync("mail", 10).expect("sync");
+    assert_eq!(stopped(&mut app), expected);
+
+    // Its capability back, the deletion is tried again, and only once asked about (FR-14).
+    app.account("mail")
+        .expect("open")
+        .capabilities
+        .permanent_delete = true;
+    app.retry_intent("mail", deletion, false)
+        .expect_err("it was not confirmed");
+    assert_eq!(stopped(&mut app), expected);
+    app.retry_intent("mail", deletion, true).expect("retried");
+    app.dismiss_intent("mail", snooze).expect("let go");
+    app.dismiss_intent("mail", parked).expect("let go");
+    drop(app);
+
+    let mut app = launch(root, &keys);
+    assert_eq!(
+        stopped(&mut app),
+        [(deletion, "permanently-delete", State::Pending)]
+    );
+}

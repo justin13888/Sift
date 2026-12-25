@@ -45,6 +45,8 @@ pub struct FlushReport {
     pub reconciling: usize,
     /// Held rather than executed: unrecognised, or its gating capability has gone away.
     pub quarantined: usize,
+    /// Which those were, so the caller can record each one's state in the journal.
+    pub withdrawn: Vec<u128>,
     /// Settled unsent, because the store no longer holds the message: the account's sync
     /// deleted it, so nothing is left to act on. The identifiers, so the caller can take each
     /// out of the journal.
@@ -245,6 +247,7 @@ pub fn issue(
         if !intent.permitted_by(capabilities) {
             queue.quarantine(id);
             report.quarantined += 1;
+            report.withdrawn.push(id);
             continue;
         }
         let remote = match resolve.message(message) {

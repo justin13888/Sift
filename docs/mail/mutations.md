@@ -430,8 +430,8 @@ transitions in a machine nobody had drawn.
 | **Pending** | durably enqueued, overlay applied, not yet issued | Issued, Coalesced, Quarantined, Expired; Settled where its message is gone |
 | **Issued** | a request carrying this intent has been sent | Settled on success; Pending on a retryable failure; Reconciling on an unknown outcome |
 | **Reconciling** | the outcome is unknown and the adapter is establishing server state | Settled, Pending or Expired |
-| **Quarantined** | unrecognised, or its gating capability is gone | Settled, when a later build or a restored capability executes it |
-| **Expired** | not succeeded within L-17 of being enqueued, or of its account's writes last being let go | terminal until the user acts |
+| **Quarantined** | unrecognised, or its gating capability is gone | Pending, when the user tries it again once the capability is back, or when a later build recognises it; Settled when the user dismisses it, or where it is recognised and its message is gone |
+| **Expired** | not succeeded within L-17 of being enqueued, or of its account's writes last being let go | terminal until the user acts: Pending when tried again, Settled when dismissed; Settled where its message is gone |
 | **Settled** | applied, compensated, or reconciled away | terminal; the row is removed |
 
 **A crash while Issued is the case that had no answer.** NFR-17 requires the adapter to *"reconcile
@@ -508,6 +508,35 @@ first batch that neither sends nor settles anything, fails, or has an intent sen
 throttle stops it too, and returns the throttled batch to Pending, because the server answered and
 applied none of it; the stated delay is a floor under the account's next batch that the first fire at or
 after it honours ([D-87](provider-model.md)).
+
+**The user ends what has stopped, by trying it again or dismissing it (#406).** FR-34's queue offers
+both on an *Expired* or *Quarantined* intent, and neither on one still in play, whose reversal is FR-15's
+compensation. Each is durable in the journal before the queue follows it, so a refusal leaves the intent
+stopped.
+
+- **Trying again** returns it to Pending with the whole of L-17, under the identifier it always had. The
+  account's next flush sends it, behind the same write authorisation as any other. It is offered only
+  where the account can carry the intent now, since otherwise the next flush would only quarantine it
+  again, and never for one this build does not recognise. A permanent delete is confirmed again: FR-14's
+  confirmation was given at least L-17 ago for an expired one, and sending it is no less final.
+- **Dismissing** settles it unsent. The message stays as the server has it. An unrecognised intent can be
+  dismissed too: NFR-48 forbids Sift dropping it, not the user.
+
+**A retry is a new gesture for the order rule.** It goes behind everything already queued against its
+message, and what the list shows follows the same order. Keeping its old place was rejected: an archive
+the user undid while it was stopped, then asked for again, would be sent before the undo and so do
+nothing. For the same reason as an intent a request has carried, it never coalesces: the server may have
+changed since it was made. **What it costs:** a retry overrides whatever was done to the message in the
+meantime, here or elsewhere, which is what asking for it again means.
+
+**A quarantine is journalled like every other transition**, so a capability that comes back does not
+release what it stopped: the user does, from the queue. Releasing it unasked was rejected, because it
+would act on a choice of unknown age.
+
+**A stopped intent whose message is gone settles silently**, as a pending one does above, once a sync has
+removed the message; otherwise it would hold its account in *attention* over a message nobody can look at.
+A store that cannot be read is not evidence of that. An intent this build does not recognise is the
+exception, and stays until a later build or the user decides it.
 
 **An undo-group identifier makes FR-17's promise expressible.** *"A bulk operation is one undoable
 unit"* is unimplementable if five hundred intents carry nothing linking them; the group identifier is
