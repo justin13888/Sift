@@ -14,3 +14,11 @@ workspace = true
 [dependencies]
 sift-foundation.workspace = true
 sift-provider.workspace = true
+
+# D-148's sign-in. The hash and the randomness are the ones PKCE uses. `subtle` compares the
+# server's signature in constant time, and `zeroize` wipes the password and what is made of it.
+base64 = "0.22"
+getrandom = "0.4"
+sha2 = "0.10"
+subtle = "2"
+zeroize = "1"
