@@ -132,7 +132,8 @@ desktop's autostart folder to find out, because that shows it every other applic
 **A request is a write, so Sift makes one only when the user acts:** adding the first account, changing the
 toggle, or trying again after a refusal. Every request to run in the background also sets autostart, and one
 that leaves autostart out removes the entry. So **each request MUST carry the user's recorded choice**, and Sift
-MUST NOT send one at launch as a check: that could restore an entry the user had removed somewhere else.
+MUST NOT send one at launch as a check: that could restore an entry the user had removed somewhere else. The one
+exception is a login launch under a recorded refusal, below, where the entry has just shown that it exists.
 
 **Consent is Sift's own question.** On the source read, the portal shows a dialog only if the stored permission
 says to ask. With nothing stored it grants the request and records it. So the answer to a request is not
@@ -145,18 +146,34 @@ when an account exists. If Sift is already running, it exits without asking the 
 **A refusal means closing the last window quits.** Where the user has turned off background running, the portal
 kills the process, with no warning to it, within seconds of its last window closing. Being resident is then not
 possible, and pretending otherwise is what FR-25 forbids. Once Sift has been told of a refusal, it MUST say that
-closing the last window will quit, and then quit in order rather than wait to be killed. The setting names the
-system's own switch, because asking again does not bring up a dialog. With no portal at all nothing enforces
-this, so Sift stays running, and the toggle says starting at login is not available. Under a refusal
-[L3](../runtime/memory-pressure.md) ends Sift too, because it closes every window.
+closing the last window will quit, and then quit in order rather than wait to be killed. With no portal at all
+nothing enforces this, so Sift stays running, and the toggle says starting at login is not available.
+
+**Only the user closing the last window does that. [L3](../runtime/memory-pressure.md) does not.** Memory pressure
+is nobody's gesture, so under a recorded refusal L3 keeps one window open, emptied of everything it showed. That
+window says its contents were closed to free memory, and that Sift stays open because the system does not let it
+run without a window. Its contents come back when the person returns to it. So L3 ends nothing here either.
 
 **A refusal does not remove an entry that already exists.** The portal declines the request before it touches
-the entry, so turning the toggle off can fail too. The setting then says that the entry may still be there. A
-login launch that finds a recorded refusal exits at once, rather than run for a few seconds and be killed.
+the entry, so turning the toggle off can fail too. The setting then says that the entry may still be there.
 
-**What it costs:** a toggle that can be wrong and says so. And a refusal made while Sift runs is not seen until
-the next request, so the first sign of it is Sift being killed after its window closes. NFR-16 is what makes that
-safe for the mail; nothing makes it polite.
+**A recorded refusal holds until a request is granted**, because Sift is not told when the user turns the system's
+switch back on. Turning it on is therefore only half of the remedy, and Sift MUST say so wherever it reports a
+refusal: the setting and the warning before the last window closes both name the switch, say to come back and try
+again once it is on, and offer that. Asking again while it is off brings up no dialog and changes nothing. A
+request that is granted ends the refusal at once, and closing the last window leaves Sift running again.
+
+**A login launch under a recorded refusal asks once more**, with the recorded choice. It cannot restore an entry
+somebody removed, because an entry is what started it. If the answer is still a refusal, or none comes, it exits
+quietly rather than run for a few seconds and be killed. If it is granted and the choice is on, it carries on as
+any login launch. If it is granted and the choice is off, the request has removed the leftover entry, and Sift
+exits. So someone who turned the switch back on and never came to try again is put right at the next login that
+has an entry to start from.
+
+**What it costs:** a toggle that can be wrong and says so; and, until a retry or a login finds out, a Sift that
+quits with its last window although the system would now let it stay. In the other direction, a refusal made while
+Sift runs is not seen until the next request, so the first sign of it is Sift being killed after its windows
+close, by the user or by L3. NFR-16 is what makes that safe for the mail; nothing makes it polite.
 
 ## D-145 — One name on the session bus, and a short list of what may be asked of it
 
@@ -180,8 +197,12 @@ way. **Two neighbouring mechanisms are forbidden**, because each does give Sift 
 server inside the process, and being started by a service manager that hands over an open listening socket.
 
 **What the rule does not buy is privacy from other programs of the same user.** Any of them can send those
-requests. The [threat model](../security/threat-model.md) already counts this name as reachable, and the short
-list is the defence. **Nothing on it can change, move, delete or reveal mail**, and an identifier Sift does not
+requests. The [threat model](../security/threat-model.md) counts this name as reachable and what arrives on it as
+untrusted, and the short list is the defence. **Nothing on it asks for a change to mail, and nothing on it answers
+the caller with any.** One change can follow from it: a message opened this way is an open like any other, so if it
+renders and stays in a focused window for the dwell, [D-52](../mail/mutations.md) marks it read. That is accepted
+rather than prevented. A notification uses the same request, and a message read from one should count as read; the
+message is on screen while it happens; and marking it unread puts it back. An identifier Sift does not
 recognise opens the window and nothing more. The toolkit publishes an application's actions, and those of its
 windows, on the bus unless told not to ([GTK's source](https://github.com/GNOME/gtk/blob/9fae511e7704325280fa6e5a3ad2d48a6bb5ed52/gtk/gtkapplication-dbus.c),
 read on 2026-12-25), so an archive or delete bound in the usual way would be callable by anyone. Those MUST NOT be

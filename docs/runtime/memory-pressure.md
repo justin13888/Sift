@@ -112,6 +112,10 @@ outright. With one process it is instead the deepest in-process shed: every wind
 goes, every cache drops to its floor, and the allocator is told to return what it can. What stays is the
 [application shell](../architecture/ui-shell.md) — a tier that removed the tray would leave the
 application unreachable in the state it is trying to survive, which is why this tier terminates nothing.
+On Linux there is one case where a window stays too: where the system has refused to let Sift run without
+one, closing them all would end the process, so L3 keeps a single window with nothing in it, under
+[D-119's Linux amendment](../architecture/process-model.md#d-119-on-linux-settings-holds-the-choice-and-sift-cannot-read-it-back).
+Its view hierarchy goes like the others', and the shed reaches its target plus that one empty window.
 What cannot be returned is **toolkit residue** — whatever AppKit or GTK4 keeps resident once
 initialized. That residue is the honest floor, and it is why L3's target is stated as a composition
 rather than a number.

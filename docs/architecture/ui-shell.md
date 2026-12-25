@@ -112,7 +112,8 @@ changes is that it is named, so that "the shell is destroyed" has one meaning. *
 [memory pressure](../runtime/memory-pressure.md) destroys every window shell and not the application
 shell** — which is what that tier already intended, since a tier that removed the tray would make the
 application unreachable in the state it is trying to survive, and its own text says L3 *"terminates
-nothing"*.
+nothing"*. On Linux, where the system has refused to let Sift run without a window, one emptied window
+stays as well, [for the same reason](process-model.md#d-119-on-linux-settings-holds-the-choice-and-sift-cannot-read-it-back).
 
 **The application shell is still shell code, and the toolkit boundary is unmoved.** The core does not
 link AppKit; the resident native code sits above the C ABI like the rest of the shell. That is the whole
@@ -165,10 +166,20 @@ on 2026-12-25, and not run:
   top, and Sift neither reads nor overrides them.
 - **One notification per account for new mail, one for signing in, and one for a change the provider refused**
   ([D-38](../mail/mutations.md)), each with a fixed identity. A later one replaces the earlier one of its kind.
-  The new-mail count covers what has arrived since that notification was last opened or a window was last open.
-  A fixed identity also means Sift can always withdraw it, even one posted by an earlier run: removing an
-  account under [FR-4](../mail/accounts.md) withdraws all three, and signing in withdraws its own. Quiet mode
-  does not hold back the sign-in notification, since it is not about new mail.
+  Sift itself has one more, for what D-144 says must reach a person and belongs to no account. A fixed identity
+  also means Sift can always withdraw it, even one posted by an earlier run: removing an account under
+  [FR-4](../mail/accounts.md) withdraws all three, and signing in withdraws its own. Quiet mode does not hold back
+  the sign-in notification or Sift's own, since neither is about new mail.
+- **The new-mail count is a running one, and the Linux shell keeps it.** The layer still delivers what one
+  scheduler tick brought in, on both platforms ([D-67](view-protocol.md)'s seventh entry). macOS posts that number
+  as it comes, because its notifications stack. On Linux a later one replaces the earlier one, so the tick's number
+  alone would erase mail the person was never shown. The resident application shell therefore adds each delivery to
+  one number per account, and starts it again when that notification is opened, while any window is open, and when
+  the account is removed. The number is held in memory only and is lost when Sift exits. The notification stays up,
+  and the next run's first delivery replaces it with a count that starts from that delivery. So the wording says how
+  many messages *arrived*, never how many are unread. Rejected: storing the count, a durable write per tick for a
+  number the message list makes exact as soon as it is opened; and keeping it in the layer, which would change what
+  macOS receives.
 - **A notification outlives the process.** Activating one after Sift has exited starts it, on that message or
   that account's sign-in. It carries identifiers and nothing else. If the message or account is gone, Sift opens
   its window and says so.
@@ -184,9 +195,9 @@ which needs a window or an extension:
 
 | Place | What it carries |
 |---|---|
-| **The desktop's background-apps list**, with one status line Sift supplies | open, quit, and what Sift is doing |
+| **The desktop's background-apps list**, with one status line Sift supplies | open, quit, and what Sift is doing or what is wrong |
 | **The application's own menu in the launcher**, from its desktop entry | pause sync, resume sync |
-| **A notification** | that an account needs its owner to sign in again |
+| **A notification** | what must reach the person rather than wait to be looked for: an account needs signing in again, the credential store cannot be read, or Sift was updated and needs restarting |
 
 Whatever is there, **starting Sift again opens its window**, and the window's own menu holds pause, resume and
 quit. That is the fallback on a desktop with no background-apps list.
@@ -225,12 +236,26 @@ needed. One that can be dismissed is gone after the first time it is.
 
 **The status line says one thing**, because the
 [background portal](https://github.com/flatpak/xdg-desktop-portal/blob/383383e02538af1487e14b9e2acda7a3684bc410/data/org.freedesktop.portal.Background.xml)
-allows a single line of at most 96 characters. The first of these that is true is shown:
+allows a single line of at most 96 characters. **It has no list of faults of its own.** It is a rendering of the
+two sets that already exist, [D-49](../runtime/failure-model.md)'s account conditions and
+[D-71](lifecycle.md)'s process conditions. Each member of either MUST have a line, checked when the shell is built
+as [D-66](view-protocol.md) requires, so a condition added later cannot be left out. The first of these that
+holds is shown:
 
-1. an account needs its owner to sign in again;
-2. an account's storage cannot be opened;
-3. sync is paused, for every account or for some of them, which D-95 requires it to tell apart;
-4. Sift is checking for mail.
+1. *needs authentication*, the one condition D-49 says MUST reach a person with no window open;
+2. a process condition whose answer is to refuse, such as a scheduler that never started, because then nothing
+   syncs whatever each account says;
+3. the worst remaining account condition, in D-49's own order. Being offline is no condition of an account, and
+   goes just above *recovering*, since a backfill with no network is not progress;
+4. a process condition whose answer is to degrade;
+5. Sift was updated and needs restarting, FR-26;
+6. Sift is checking for mail, or has no account to check.
+
+**So "checking for mail" is said only when every account is healthy, the network is up, and nothing is wrong with
+Sift itself.** An account that is unreachable, refused, degraded or waiting on the person can never read as working.
+A line about accounts says how many of them it covers, which is also how D-95's *some accounts are paused* is told
+from all of them. Where something else on the list holds as well, the line ends by saying there is more to see in
+Sift, so a paused account does not hide an unreachable one. Both have to fit in the 96 characters.
 
 It names no account, address, sender or subject, because the desktop publishes it to every program in the
 session. It is sent when it changes and never on a timer. A failure to send it changes nothing else.
@@ -245,6 +270,30 @@ session. It is sent when it changes and never on a timer. A failure to send it c
 | Sign in again | the notification; the status line says so too, and opening Sift shows the account's condition | the notification, or opening Sift |
 
 Signing in opens a window. FR-2 requires that the person is *reached* with none open, not that they finish there.
+
+**Everything [UI surface](ui-surface.md) gives the always-on presence has a place here, except undo:**
+
+| What | Where on Linux, with no window open |
+|---|---|
+| Account conditions, D-49 | the status line; opening Sift shows which account, why, and what to do. *Needs authentication* also has its notification |
+| Process conditions, D-71 | the status line; opening Sift explains it. A credential store that cannot be read also has a notification, because [failure model](../runtime/failure-model.md) requires it to be raised as a failed sign-in is |
+| The FR-26 restart prompt | a notification, and the status line; opening Sift shows the prompt |
+| Quarantined and expired intents | the status line, as D-49's *attention*; opening Sift shows the queue |
+| FR-16 conflict notices | the notification for a refused change, above |
+| Undo | **nowhere: it needs a window** |
+
+The credential store and the restart share **one notification that belongs to Sift rather than to an account**. If
+both hold it says the first. It is withdrawn when neither does, and a start withdraws one an earlier run left if it
+is no longer true. Pressing it opens the window.
+
+**Undo is a Linux exception.** A button on a notification would have to call Sift over the session bus, and
+[D-145](process-model.md) lets nothing there ask for a change to mail. What the person loses is undoing from outside
+a window. Closing the window does not end the countdown, since [D-86](../mail/mutations.md) keeps it in the layer,
+so opening Sift again in time still offers it. After that the message can still be put back by hand.
+
+**With no background-apps list there is no status line either.** There, what has a notification still reaches the
+person, and everything else waits until they open Sift. That is a loss on a desktop
+[D-142](../product/platform-baseline.md) does not support, and it is not hidden: nothing there says all is well.
 
 **What it costs:** pause is a right-click away on an icon, which is harder to find than a menu that is always on
 screen, and it cannot show whether sync is paused. The list's close button is an unlabelled cross, so FR-25's
