@@ -37,7 +37,9 @@ use html5ever::serialize::TraversalScope::{ChildrenOnly, IncludeNode};
 use html5ever::serialize::{Serialize, Serializer, TraversalScope};
 use html5ever::tendril::StrTendril;
 use html5ever::{Attribute, ExpandedName, LocalName, QualName, ns};
-use sift_foundation::limits::{L6_DOM_DEPTH, L7_DOM_NODES, L53_ATTRIBUTE_BYTES};
+use sift_foundation::limits::{
+    L6_DOM_DEPTH, L7_DOM_NODES, L8_ATTRS_PER_ELEMENT, L53_ATTRIBUTE_BYTES,
+};
 
 use crate::sanitize::SanitizeError;
 
@@ -228,7 +230,7 @@ impl Default for Dom {
 }
 
 impl Dom {
-    /// Whether the tree has stayed within L-6, L-7 and L-53 so far.
+    /// Whether the tree has stayed within L-6, L-7, L-8 and L-53 so far.
     ///
     /// The builder has no way to stop, so whoever feeds it asks this between one piece of the
     /// input and the next. One piece can add no more than a copy of each formatting element
@@ -539,6 +541,11 @@ impl TreeSink for Dom {
         let before = existing.len();
         existing.extend(attrs.into_iter().filter(|a| names.insert(self.name_of(a))));
         self.count_attributes(&existing[before..]);
+        // One tag is held to L-8 before it is tokenized. This is the only place an element
+        // gathers attributes from more than one.
+        if existing.len() as u64 > L8_ATTRS_PER_ELEMENT {
+            self.pass_bound(SanitizeError::TooManyAttributes);
+        }
     }
 
     fn remove_from_parent(&self, target: &Handle) {

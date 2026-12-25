@@ -88,8 +88,9 @@ So L-8 is also held over **each tag as written**, before the tokenizer reads it:
   message goes to the raw view.
 
 This bounds what a tag's attribute count can cost, and nothing else about the tag: one long attribute value
-can still be slow to serialize. Nor does it replace the cap on an element of the tree, which can hold
-attributes from more than one tag.
+can still be slow to serialize. It covers every element, including the ones the policy drops or unwraps.
+The root and the body are the two elements that gather attributes from more than one tag, one for each
+repeat of theirs, so **what they gather is held to L-8 as well**, and the parse stops where it is passed.
 
 **Depth and node count are held while the tree is built**, because the finished tree is too late for them
 too. The tree builder walks its open elements for most tags, so a deeply nested tree costs time in

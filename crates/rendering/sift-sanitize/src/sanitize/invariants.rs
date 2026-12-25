@@ -303,15 +303,32 @@ fn i7_a_tag_over_the_attribute_bound_is_rejected_before_its_cost_is_paid() {
 
 #[test]
 fn i7_the_attribute_bound_admits_exactly_its_own_number() {
-    let tag = |count: u64| -> String {
-        let many: String = (0..count).map(|i| format!(" a{i}")).collect();
-        format!("<div{many}>x</div>")
-    };
-    assert!(clean(&tag(L8_ATTRS_PER_ELEMENT)).html.contains('x'));
-    assert_eq!(
-        sanitize(&tag(L8_ATTRS_PER_ELEMENT + 1)),
-        Err(SanitizeError::TooManyAttributes)
-    );
+    // Whatever becomes of the element: kept, unwrapped as scaffolding, dropped, or unwrapped
+    // because the allowlist does not name it.
+    for tag in ["div", "html", "head", "body", "script", "blink"] {
+        let with = |count: u64| -> String {
+            let many: String = (0..count).map(|i| format!(" a{i}")).collect();
+            format!("<{tag}{many}></{tag}><p>x")
+        };
+        let at = clean(&with(L8_ATTRS_PER_ELEMENT));
+        assert!(at.html.contains('x'), "{tag}");
+        let over = sanitize(&with(L8_ATTRS_PER_ELEMENT + 1));
+        assert_eq!(over, Err(SanitizeError::TooManyAttributes), "{tag}");
+    }
+}
+
+#[test]
+fn i7_attributes_gathered_from_repeated_tags_count_together() {
+    for tag in ["html", "body"] {
+        // One new name to a tag, and one that repeats, which the element does not hold twice.
+        let gathered = |count: u64| -> String {
+            let tags: String = (1..count).map(|i| format!("<{tag} a0 a{i}>")).collect();
+            format!("{tags}<p>x")
+        };
+        assert!(clean(&gathered(L8_ATTRS_PER_ELEMENT)).html.contains('x'));
+        let over = sanitize(&gathered(L8_ATTRS_PER_ELEMENT + 1));
+        assert_eq!(over, Err(SanitizeError::TooManyAttributes), "{tag}");
+    }
 }
 
 #[test]

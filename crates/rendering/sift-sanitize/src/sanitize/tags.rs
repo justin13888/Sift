@@ -641,6 +641,16 @@ mod tests {
     }
 
     #[test]
+    fn attributes_gathered_past_the_bound_stop_the_parse() {
+        for tag in ["html", "body"] {
+            let html: String = (0..20_000).map(|i| format!("<{tag} a{i}>")).collect();
+            let (fed, refusal) = fed_before_refusal(&html);
+            assert_eq!(refusal, SanitizeError::TooManyAttributes, "{tag}");
+            assert!(fed < 3_000, "{fed} bytes of {tag}");
+        }
+    }
+
+    #[test]
     fn copied_formatting_stops_at_the_node_and_attribute_bounds() {
         // A few kilobytes each, building millions of nodes or gigabytes of attributes. At a
         // refusal the tree holds at most one more copy of the open formatting than it may.
