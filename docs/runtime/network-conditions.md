@@ -190,6 +190,8 @@ than a switch.
 **Chosen:** a captive portal is detected from the behaviour of connections to **the user's own
 providers** — a TLS handshake that fails in a way consistent with interception, or a response that is not
 the provider's protocol. Sift contacts **no** detection endpoint, its own or anyone else's.
+**Amended:** that behaviour is a sign of a portal and not proof of one, so on its own it does not enter
+the offline-portal tier. Only a portal the platform reports does.
 **Rejected:** probing a well-known connectivity-check URL; standing up a Sift-operated probe endpoint.
 
 **Why not a probe endpoint, which is the conventional answer.** The tier table above requires a probe
@@ -221,8 +223,12 @@ account's own next scheduled operation, on the wheel like everything else under
 **What it costs:** detection is per account rather than global, so a portal is discovered when the first
 account tries and not before, and a Sift with every account paused would not notice a portal at all —
 correctly, since it has nothing to do about it. It also cannot distinguish a portal from a
-misconfigured or hostile network presenting a bad certificate, and treats both as offline-portal, which
-is the safe direction.
+misconfigured or hostile network presenting a bad certificate, so it does not guess: only a portal the
+platform reports gets the offline-portal tier. While the platform says the path is online, a bad
+certificate is a transport failure of that account, which becomes *server unreachable* with the
+certificate as its cause under [D-49](failure-model.md) and backs off under [D-137](scheduling.md). That
+is still the safe direction, because nothing is sent either way. A portal the platform has missed is
+therefore shown as a server that cannot be reached, until the person signs in to it.
 
 **Contestable because:** conventional portal detection is a solved problem with well-known endpoints, and
 declining to use them means Sift's detection is weaker on networks that pass TLS through and interfere
