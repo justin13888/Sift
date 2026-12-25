@@ -118,6 +118,24 @@ jobs:
       - run: mise run clippy
       - run: mise run test
 
+  # The `linux` leg above builds sift-gtk without its `toolkit` feature, so nothing there
+  # compiles a line that uses GTK. This job does, against the development libraries of the
+  # runner's distribution. Those are not the Flatpak runtime D-15 pins: this shows the shell
+  # compiles, and nothing about the engine it will run on.
+  linux-shell:
+    name: the Linux shell builds with its toolkit
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install the GTK 4 and libadwaita development libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends libgtk-4-dev libadwaita-1-dev
+      - uses: jdx/mise-action@v2
+      - uses: Swatinem/rust-cache@v2
+      - run: mise run linux-clippy
+      - run: mise run linux
+
   # D-61 inverts the usual relationship on macOS: the platform toolchain owns the bundle and
   # links the Rust core as a static library. That is why "CI needs a macOS host for even a
   # smoke build" is listed as a cost of the decision rather than an inconvenience.
