@@ -29,6 +29,7 @@
 //! issues nothing.
 
 pub mod broker;
+pub mod policy;
 mod sniff;
 pub mod stream;
 pub mod token;

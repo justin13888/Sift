@@ -43,6 +43,8 @@ parts of the original sketch were wrong, and the design above is the corrected o
   script makes it load several — are not refused by that policy. They resolve in the engine's in-process
   blob registry, so they are not egress, and a document cannot mint one without script, which is off. A
   blob address the document itself names is refused like any other scheme.
+  The policy is written once, in the core, and handed to each shell with the scheme's name, so two
+  shells cannot enforce different versions of it.
 - **The navigation policy callback never sees a subresource.** It is where navigations are refused, and
   only there.
 - **For `data:` and `file:` subresources the content security policy below is the only engine layer that

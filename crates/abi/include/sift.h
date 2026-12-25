@@ -3758,6 +3758,29 @@ SiftStatus sift_resource_close(SiftResourceStream *stream);
 uint32_t sift_resource_concurrency(void);
 
 /**
+ * The one scheme a body view registers, and the only one it may load from (N-1).
+ *
+ * Never registered with the operating system, unlike the scheme [`sift_callback_scheme`]
+ * answers. The string is constant for the life of the process, and needs no running layer.
+ *
+ * # Safety
+ * `out` must be a valid writable pointer.
+ */
+SiftStatus sift_internal_scheme(SiftStr *out);
+
+/**
+ * The engine's per-load policy for a body view (N-1): deny every scheme but the internal one.
+ *
+ * In WebKit's content-blocker format, which its Cocoa and GTK ports both compile. **A shell
+ * installs exactly this list before the first document, and shows no body without it.** The
+ * string is constant for the life of the process, and needs no running layer.
+ *
+ * # Safety
+ * `out` must be a valid writable pointer.
+ */
+SiftStatus sift_body_content_rules(SiftStr *out);
+
+/**
  * Save the login for the image proxy now set, or — with both strings empty — remove it.
  *
  * **One way.** The layer keeps it in the credential store and nowhere else (NFR-23), for the
