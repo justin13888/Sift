@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>net.justinchung.Sift</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>AGPL-3.0-only AND GPL-3.0-only</project_license>
+  <name>Sift</name>
+  <summary>Read, search and triage mail across accounts</summary>
+  <developer id="net.justinchung">
+    <name>Justin Chung</name>
+  </developer>
+  <description>
+    <p>
+      Sift reads, searches and triages mail across several accounts. It is made to stay open all
+      day, so it keeps its idle memory, wakeups and network use low.
+    </p>
+    <p>
+      Messages are shown with no scripts and no network access of their own. Sift does not send
+      mail.
+    </p>
+  </description>
+  <launchable type="desktop-id">net.justinchung.Sift.desktop</launchable>
+  <url type="homepage">https://github.com/justin13888/Sift</url>
+  <url type="bugtracker">https://github.com/justin13888/Sift/issues</url>
+  <content_rating type="oars-1.1"/>
+</component>

@@ -7,14 +7,19 @@
 # the portal identity for autostart and permission grants, and the data root. **Renaming it
 # creates a new application with no upgrade path.**
 
+# **This does not build yet.** The build is offline and no crate is declared as a source, so
+# `cargo --offline` has nothing to compile from (#392).
+
 app-id: net.justinchung.Sift
 runtime: org.gnome.Platform
 # D-15 pins the runtime because *version skew is the dominant Linux rendering risk*. The
 # WebKitGTK floor is additionally declared and enforced at startup: running below it MUST
 # fail loudly rather than degrade silently, because a silently degraded renderer produces a
 # fidelity-corpus failure nobody can reproduce.
-runtime-version: '48'
-sdk: org.freedesktop.Sdk.Extension.rust-stable
+runtime-version: '51'
+sdk: org.gnome.Sdk
+sdk-extensions:
+  - org.freedesktop.Sdk.Extension.rust-stable
 command: sift
 
 finish-args:
@@ -22,23 +27,22 @@ finish-args:
   - --socket=wayland
   - --socket=fallback-x11
   - --device=dri
-  # Credential access runs through the secrets portal rather than the session bus directly.
+  # The Secret Service itself, not the secrets portal, which hands out one master secret and
+  # leaves the credentials to a file of Sift's own. Which of the two Sift uses is undecided
+  # (#388), and nothing uses this yet.
   - --talk-name=org.freedesktop.secrets
   # D-14 reads network state from NetworkManager over D-Bus. **R-10 is the standing risk**:
-  # Flathub may resist this permission, and the portal's network monitor supplies neither the
-  # metered flag nor the link class — which are the two facts every policy-tier decision
-  # actually turns on.
+  # Flathub may resist this permission. The portal's network monitor needs none and reports
+  # metered, but neither the link class nor a network identity. Undecided (#390).
   - --system-talk-name=org.freedesktop.NetworkManager
-  # NFR-50's accessibility bridge needs the bus reachable from inside the sandbox. R-14 says
-  # the bridge has never been shown to cross the body view's process and sandbox at all, and
-  # this is the Linux half of that question.
-  - --socket=session-bus
-  # Background residency is requested through the desktop portal's autostart, never a systemd
-  # user unit: a sandboxed application cannot install a host unit, and process-model.md
-  # forbids a system-wide service outright.
-  - --talk-name=org.freedesktop.portal.Background
-  # Q-13: whether a contacts portal with the needed read access exists is unverified. Where it
-  # does not, FR-40 is simply absent and the address is still shown.
+  # **No `--socket=session-bus`.** It turns off the sandbox's D-Bus filtering, which would let
+  # Sift talk to every service in the session. Whether NFR-50's accessibility bridge crosses
+  # this sandbox is R-14's open Linux half (#116); if it needs a permission, it is a narrower
+  # one than that.
+  #
+  # Portals need no permission. Background residency goes through one of them, never a systemd
+  # user unit: a sandboxed application cannot install a host unit, and process-model.md forbids
+  # a system-wide service outright. No contacts portal exists, so FR-40 is absent here.
 
 modules:
   - name: sift
@@ -58,6 +62,12 @@ modules:
       # every build carry the notices of what it bundles.
       - cargo --offline build --release --package sift-gtk --features toolkit,public-lists
       - install -Dm755 target/release/sift /app/bin/sift
+      - install -Dm644 packaging/flatpak/net.justinchung.Sift.desktop -t /app/share/applications
+      - install -Dm644 packaging/flatpak/net.justinchung.Sift.metainfo.xml -t /app/share/metainfo
+      - install -Dm644 shells/macos/Assets.xcassets/AppIcon.appiconset/icon_128x128.png /app/share/icons/hicolor/128x128/apps/net.justinchung.Sift.png
+      - install -Dm644 shells/macos/Assets.xcassets/AppIcon.appiconset/icon_256x256.png /app/share/icons/hicolor/256x256/apps/net.justinchung.Sift.png
+      - install -Dm644 shells/macos/Assets.xcassets/AppIcon.appiconset/icon_512x512.png /app/share/icons/hicolor/512x512/apps/net.justinchung.Sift.png
+      - install -Dm644 LICENSE -t /app/share/licenses/net.justinchung.Sift
       - install -Dm644 crates/rendering/sift-block/lists/EASYLIST-NOTICE /app/share/licenses/net.justinchung.Sift/EASYLIST-NOTICE
       - install -Dm644 crates/rendering/sift-block/lists/COPYING.GPL-3.0 /app/share/licenses/net.justinchung.Sift/COPYING.GPL-3.0
     sources:

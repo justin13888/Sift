@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Sift
+GenericName=Mail Reader
+Comment=Read, search and triage mail across accounts
+Exec=sift
+Icon=net.justinchung.Sift
+Terminal=false
+Categories=Network;Email;
+Keywords=mail;email;inbox;gmail;outlook;imap;jmap;
