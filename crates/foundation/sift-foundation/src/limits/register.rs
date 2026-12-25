@@ -361,6 +361,12 @@ pub const ALL: &[Limit] = &[
         consequence: Capacity,
     },
     Limit {
+        id: "L-52",
+        magnitude: Count(L52_CSS_GROUP_DEPTH),
+        bounds: "conditional groups nested inside one another in a stylesheet",
+        consequence: Refuse,
+    },
+    Limit {
         id: "L-42",
         magnitude: Bytes(L42_ACCOUNT_PAGE_CACHE),
         bounds: "bytes of page cache one account's databases hold in memory",
