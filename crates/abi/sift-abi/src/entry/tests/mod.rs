@@ -17,6 +17,7 @@ mod scale_corpus;
 mod search;
 mod set_aside;
 mod sign_in;
+mod stopped;
 mod surface;
 mod tags;
 mod timer;
