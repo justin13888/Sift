@@ -486,6 +486,8 @@ impl App {
             // what it removed.
             if let Some(account) = app.by_id(id) {
                 account.prune_corrected();
+                // Before the eviction below, which is not a deletion and must not read as one.
+                account.settle_stopped_gone();
             }
             // D-102, after the store step: the walk may have moved mail into Archive or Trash
             // or out of every folder, so the retired marks are recomputed and the body cache

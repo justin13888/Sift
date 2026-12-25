@@ -119,7 +119,7 @@ pub(super) fn queue(app: &mut App, args: &[&str]) -> Output {
                 "{name}  {}  seq={}  {}  {}{to}",
                 e.message,
                 e.sequence,
-                e.intent.name(),
+                e.operation(),
                 e.state.name()
             ));
         }

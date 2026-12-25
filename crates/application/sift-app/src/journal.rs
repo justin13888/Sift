@@ -1,6 +1,7 @@
 //! The journal's intent rows: read back at open, and brought into line with each settle.
 
 use sift_foundation::identity::LocalId;
+use sift_mutations::intent::{Intent, State};
 use sift_mutations::queue::Queue;
 
 /// Make what became of these intents durable: each the queue no longer holds — the provider
@@ -32,6 +33,49 @@ pub(crate) fn record_settled(
         .map_err(|e| e.to_string())?;
     }
     transaction.commit().map_err(|e| e.to_string())
+}
+
+/// Record a stopped intent a person asked to be tried again — D-85.
+///
+/// # Errors
+/// The journal refused, or does not hold the row.
+pub(crate) fn record_retried(
+    journal: &rusqlite::Connection,
+    again: &sift_mutations::intent::Queued,
+) -> Result<(), String> {
+    let changed = journal
+        .execute(
+            "UPDATE intent SET state = ?2, attempt_count = ?3, expires_millis = ?4,
+                               per_message_seq = ?5
+             WHERE id = ?1",
+            rusqlite::params![
+                again.id.to_be_bytes().to_vec(),
+                again.state.name(),
+                again.attempts,
+                i64::try_from(again.expires_millis).unwrap_or(i64::MAX),
+                i64::try_from(again.sequence).unwrap_or(i64::MAX),
+            ],
+        )
+        .map_err(|e| e.to_string())?;
+    if changed == 1 {
+        Ok(())
+    } else {
+        Err("the journal does not hold it".to_owned())
+    }
+}
+
+/// Take an intent's row out — before the queue lets go of it, so a refusal leaves both.
+///
+/// # Errors
+/// The journal refused.
+pub(crate) fn forget(journal: &rusqlite::Connection, id: u128) -> Result<(), String> {
+    journal
+        .execute(
+            "DELETE FROM intent WHERE id = ?1",
+            [id.to_be_bytes().to_vec()],
+        )
+        .map(drop)
+        .map_err(|e| e.to_string())
 }
 
 /// Read a journal's intents back, for [`Queue::restore`].
@@ -93,21 +137,21 @@ pub(crate) fn read_intents(
 
         // NFR-48: an operation this build does not recognise is **quarantined** — held, shown,
         // and executable by a later build. Dropping it would lose a gesture; guessing at it
-        // would perform one the user did not ask for.
-        let (intent, state) =
-            match sift_mutations::intent::Intent::from_parts(&operation, parameter.as_deref()) {
-                Some(intent) => (intent, sift_mutations::intent::State::from_name(&state)),
-                None => (
-                    sift_mutations::intent::Intent::Archive,
-                    sift_mutations::intent::State::Quarantined,
-                ),
-            };
+        // would perform one the user did not ask for. A state it does not know is the same:
+        // what happened to the intent is unread, so nothing may put it back in play.
+        let known = State::from_name(&state);
+        let (intent, recognised, state) = match Intent::from_parts(&operation, parameter.as_deref())
+        {
+            Some(intent) => (intent, known.name() == state, known),
+            None => (Intent::Archive, false, State::Quarantined),
+        };
 
         out.push(sift_mutations::queue::Restored {
             id: be_u128(&id),
             undo_group: undo_group.as_deref().map(be_u128),
             message: LocalId::from_bytes(bytes),
             intent,
+            recognised,
             state,
             attempts: u32::try_from(attempts).unwrap_or(u32::MAX),
             created_millis: u64::try_from(created).unwrap_or(0),

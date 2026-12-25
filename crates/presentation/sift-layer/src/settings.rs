@@ -28,11 +28,16 @@ pub enum NetworkOverride {
 /// One queued change, as FR-34's panel draws it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Queued {
+    /// What [`Layer::retry_intent`] and [`Layer::dismiss_intent`] name it by.
+    pub id: u128,
     pub message: LocalId,
+    /// FR-13's name for it, or `unrecognised` where a later build wrote it.
     pub intent: &'static str,
     pub state: &'static str,
     pub attempts: u32,
     pub sequence: u64,
+    /// Whether it has stopped and a person may ask for it to be tried again.
+    pub can_retry: bool,
 }
 
 /// D-49's one always-visible condition, over every account.
@@ -174,11 +179,13 @@ impl Layer {
             .entries()
             .iter()
             .map(|e| Queued {
+                id: e.id,
                 message: e.message,
-                intent: e.intent.name(),
+                intent: e.operation(),
                 state: e.state.name(),
                 attempts: e.attempts,
                 sequence: e.sequence,
+                can_retry: e.retryable(&account.capabilities),
             })
             .collect())
     }

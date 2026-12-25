@@ -240,6 +240,7 @@ fn an_intent_restored_with_an_attempt_never_coalesces_either() {
         undo_group: None,
         message: msg(1),
         intent: Intent::Flag,
+        recognised: true,
         state: State::Pending,
         attempts: 1,
         created_millis: 0,
@@ -424,4 +425,83 @@ fn a_gesture_that_replaces_a_pending_one_has_the_whole_period_of_its_own() {
     assert_eq!(q.len(), 1);
     assert!(q.expire(ms).is_empty(), "expired on the first move's clock");
     assert_eq!(q.expire(2 * ms - 1), vec![1]);
+}
+
+#[test]
+fn a_retried_intent_is_the_latest_gesture_against_its_message() {
+    // #406: archived, expired, moved elsewhere meanwhile, then the archive asked for again.
+    let ms = L17_INTENT_EXPIRY.as_millis() as u64;
+    let mut q = Queue::new();
+    q.enqueue(1, msg(1), Intent::Archive, 0);
+    assert_eq!(q.expire(ms), vec![1]);
+    q.enqueue(2, msg(1), Intent::MoveTo { folder: 4 }, ms);
+    assert!(q.retry(1, 2 * ms - 1));
+    assert_eq!(q.next_batch(10)[0].id, 2, "the retry overtook the move");
+    let overlay = q.overlay();
+    assert_eq!(
+        overlay.for_message(msg(1)),
+        &[Intent::MoveTo { folder: 4 }, Intent::Archive],
+        "the list shows another order than the server is sent"
+    );
+    // The whole of L-17 again: the move runs out and the retry does not.
+    assert_eq!(q.expire(3 * ms - 2), vec![2]);
+    assert_eq!(q.expire(3 * ms - 1), vec![1]);
+    // And what is enqueued next sorts after it.
+    q.enqueue(3, msg(1), Intent::Flag, 3 * ms);
+    let sequences: Vec<u64> = q.entries().iter().map(|e| e.sequence).collect();
+    assert_eq!(sequences, [1, 2, 3]);
+}
+
+#[test]
+fn a_retried_intent_no_request_carried_never_coalesces() {
+    // The message was flagged by something else while this flag was expired. Cancelling the
+    // retry against the unflag would send nothing, and leave it flagged.
+    let ms = L17_INTENT_EXPIRY.as_millis() as u64;
+    let mut q = Queue::new();
+    q.enqueue(1, msg(1), Intent::Flag, 0);
+    q.expire(ms);
+    assert!(q.retry(1, ms));
+    q.enqueue(2, msg(1), Intent::Unflag, ms);
+    assert_eq!(q.len(), 2, "the unflag was never sent");
+}
+
+#[test]
+fn only_a_stopped_intent_is_retried_or_dismissed() {
+    for (state, stopped) in [
+        (State::Pending, false),
+        (State::Issued, false),
+        (State::Reconciling, false),
+        (State::Quarantined, true),
+        (State::Expired, true),
+    ] {
+        let mut q = Queue::new();
+        q.enqueue(1, msg(1), Intent::Archive, 0);
+        q.set_state(1, state);
+        assert_eq!(q.retried(1, 5).is_some(), stopped, "{state:?}");
+        assert_eq!(q.retry(1, 5), stopped, "{state:?}");
+        q.set_state(1, state);
+        assert_eq!(q.dismiss(1), stopped, "{state:?}");
+        assert_eq!(q.is_empty(), stopped, "{state:?}");
+        assert!(!q.retry(9, 5) && !q.dismiss(9), "no such intent");
+    }
+}
+
+#[test]
+fn an_unrecognised_intent_is_dismissed_but_never_retried_or_named() {
+    let mut q = Queue::new();
+    q.restore([Restored {
+        id: 1,
+        undo_group: None,
+        message: msg(1),
+        intent: Intent::Archive,
+        recognised: false,
+        state: State::Quarantined,
+        attempts: 0,
+        created_millis: 0,
+        expires_millis: 1,
+        sequence: 0,
+    }]);
+    assert_eq!(q.entries()[0].operation(), crate::intent::UNRECOGNISED);
+    assert!(!q.retry(1, 0), "the placeholder archive was put in play");
+    assert!(q.dismiss(1));
 }
