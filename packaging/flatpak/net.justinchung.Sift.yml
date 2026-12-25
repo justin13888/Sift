@@ -22,7 +22,8 @@ finish-args:
   - --socket=wayland
   - --socket=fallback-x11
   - --device=dri
-  # Credential access runs through the secrets portal rather than the session bus directly.
+  # D-146: credentials are items in the Secret Service, reached directly. The Secret portal is
+  # not used: it hands over one key, and the credentials would then live in a file of Sift's.
   - --talk-name=org.freedesktop.secrets
   # D-14 reads network state from NetworkManager over D-Bus. **R-10 is the standing risk**:
   # Flathub may resist this permission, and the portal's network monitor supplies neither the

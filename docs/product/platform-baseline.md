@@ -223,6 +223,9 @@ The item is available after first unlock and no earlier, which is what a residen
 as a login item needs, and it is why [failure model](../runtime/failure-model.md) has to state what
 happens between login and first unlock.
 
+**This section is about macOS.** The Linux store has none of these attributes, and
+[D-146](../security/credentials.md#what-an-item-carries) says what stands in for each, and where nothing does.
+
 ## "Installation" means one user account on one machine
 
 The term keys [D-43](../storage/encryption.md)'s content addresses and appears in a dozen places
