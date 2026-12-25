@@ -1,6 +1,6 @@
 //! Every numeric bound Sift enforces at runtime, in one place.
 //!
-//! Owns L-1 through L-49. See `docs/limits.md`.
+//! Owns L-1 through L-52. See `docs/limits.md`.
 //!
 //! # Why this is a register rather than a scattered set of constants
 //!
@@ -280,6 +280,15 @@ pub const L50_UNSUBSCRIBE_HEADER_BYTES: u64 = 4 * 1024;
 ///
 /// What is past it is not considered. A message lists one or two.
 pub const L51_UNSUBSCRIBE_ENTRIES: u64 = 8;
+
+/// L-52 · Conditional groups, `@media` and `@supports` together, nested inside one another in
+/// a stylesheet.
+///
+/// L-6 does not see this nesting, because a stylesheet is one text node. **A `<style>` element
+/// past it is dropped whole**, and the message renders without it. The same depth D-27's
+/// cascade follows groups to, so the cascade never skips a rule the engine applies: the two
+/// move together.
+pub const L52_CSS_GROUP_DEPTH: u64 = 8;
 
 // ---------------------------------------------------------------------------
 // Time limits. Bounds on behaviour, not performance targets: a target belongs to its
