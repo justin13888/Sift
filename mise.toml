@@ -54,6 +54,11 @@ hk = { version = "1.57.0", os = ["linux", "macos/arm64"] }
 # installs (D-120), never on the stable toolchain above.
 "cargo:cargo-fuzz" = "0.13.2"
 
+# Resolves the links and heading anchors between the Markdown files (`mise run links`). Prebuilt
+# for both Linux and both macOS architectures. Pinned because a release that derives anchors
+# differently would change the verdict.
+"aqua:lycheeverse/lychee" = "0.24.2"
+
 # D-61 gives the macOS bundle to the platform's own toolchain, and `shells/macos/project.yml`
 # is the committed spec XcodeGen turns into that project. Pinned for the same reason as the
 # rest: a generator release that emits a different project is a change to what gets built, and
@@ -175,6 +180,12 @@ run = "cargo xtask trace"
 description = "#297 — no tracked source file over 800 lines, past a ratchet list that only shrinks"
 run = "cargo xtask lines"
 
+[tasks.links]
+description = "#414 — every link between tracked Markdown files resolves, headings included (offline)"
+# `--offline` skips every URL, so somebody else's website cannot fail this. The tracked files are
+# named rather than globbed, which keeps build output and vendored crates out of it.
+run = "git ls-files '*.md' | lychee --offline --include-fragments=anchor-only --no-progress --files-from -"
+
 [tasks.gates]
 description = "All six architecture gates in one process (short-circuits on the first)"
 # CI keeps them as six separate steps so a failure names the gate; this is the local
@@ -217,8 +228,8 @@ run = "cargo run -p sift-crypto --example bless-fixtures"
 # ── Aggregates ────────────────────────────────────────────────────────────────
 
 [tasks.check]
-description = "The fast local sweep: formatting, lints, tests, and the architecture gates"
-depends = ["fmt-check", "clippy", "test", "gates"]
+description = "The fast local sweep: formatting, lints, tests, the architecture gates, and doc links"
+depends = ["fmt-check", "clippy", "test", "gates", "links"]
 
 [tasks.ci]
 description = "Everything per-change.yml runs, locally, plus the body-view probe on a macOS host"
@@ -232,6 +243,7 @@ depends = [
   "header",
   "trace",
   "lines",
+  "links",
   "deny",
   "check-floor",
   "fuzz",
@@ -346,10 +358,10 @@ cargo run -q --release -p sift-soak --bin sift-bench-search -- --dir "$dir" "$@"
 
 # ── Fuzzing (NFR-40 method 4, D-120) ─────────────────────────────────────────
 #
-# `fuzz` is a script in mise-tasks/: the reproducible per-change leg CI runs, a fixed number of
-# executions from a fixed seed. `fuzz-continuous` is the same targets unbounded, for the
-# continuous tier. Both take target names (`sanitize`, `parse`); FUZZ_RUNS and FUZZ_SECONDS
-# set the bounds.
+# `fuzz` is a script in mise-tasks/: the reproducible per-change leg, a fixed number of
+# executions from a fixed seed. `mise run ci` includes it; no workflow calls it yet.
+# `fuzz-continuous` is the same targets unbounded, for the continuous tier. Both take
+# target names (`sanitize`, `parse`); FUZZ_RUNS and FUZZ_SECONDS set the bounds.
 
 [tasks.fuzz-continuous]
 description = "NFR-40 method 4 — fuzz until stopped (FUZZ_SECONDS bounds it), keeping the corpus. Args: [sanitize] [parse]"

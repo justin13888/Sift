@@ -52,8 +52,8 @@ account, which is what makes [FR-4](../product/scope.md)'s erasure provable. A s
 that directly: remove the third account and add another, and the new one is the third account again —
 sharing the file names and the credential keys of a predecessor whose erasure may not have finished.
 Ordinals are a separate, smaller thing: they are what local identity is generated from, they are 16 bits,
-and [D-78](#d-78--local-identity) never reuses one. So the watermark is what is recorded, not the highest
-in use.
+and [D-78](#d-78--local-identity-is-globally-comparable-and-time-ordered-without-coordination) never
+reuses one. So the watermark is what is recorded, not the highest in use.
 
 **Why the write authorisation is in the registry.** An account store is discardable by construction —
 [D-73](encryption.md) says a file that fails to authenticate is discarded and never repaired. A security

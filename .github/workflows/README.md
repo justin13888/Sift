@@ -64,8 +64,9 @@ Two toolchains are deliberately not that one:
 
 - **The floor.** `toolchain-floor` builds on Cargo.toml's `rust-version`, derived by
   `mise run check-floor`, so the minimum Sift promises is checked on every change.
-- **The fuzz nightly** stays dated (D-120): the per-change fuzz leg is a fixed-seed gate that
-  blocks a merge, and a moving compiler would move the inputs that seed reaches.
+- **The fuzz nightly** stays dated (D-120): the per-change fuzz leg is specified as a
+  fixed-seed gate that blocks a merge, and a moving compiler would move the inputs that seed
+  reaches. No workflow runs that leg yet; `mise run fuzz` and `mise run ci` do.
 
 R-13 applies to the compiler as well as the image: a stable release moves the toolchain under
 every gate with no Sift commit. `Swatinem/rust-cache` keys on the `rustc` version, so a new
