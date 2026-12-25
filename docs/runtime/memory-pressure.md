@@ -43,8 +43,8 @@ once into a system that was under pressure a moment ago.
 **This is what fixes the filter engine's permanent absence.** [Content
 blocking](../rendering/content-blocking.md) says the engine returns *"when pressure clears **and**
 the next window opens"*, which for a user who keeps one window open and passes through L1 once means
-it never returns for that window's life — in the tier this document itself calls *"the tier Sift
-will spend real time in"*. That was a consequence of having no hysteresis: without a settling rule,
+it never returns for that window's life. One brief passage through the mildest tier would be enough,
+however rare that tier is. That was a consequence of having no hysteresis: without a settling rule,
 reloading on clearance alone would be the shed undoing itself, which that document correctly
 refuses. With L-19 the two are distinguishable. **The engine returns when pressure has been clear
 for L-19 and a window is open** — not when a *new* window opens — and the no-reload-on- demand rule
