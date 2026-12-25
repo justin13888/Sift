@@ -29,13 +29,7 @@ final class RuntimePanel: NSWindowController {
     private let writesToggle = NSButton(
         checkboxWithTitle: "Sift may change this mailbox", target: nil, action: nil)
     private let sendButton = NSButton(title: "Send Queued Changes", target: nil, action: nil)
-    private let queueTable = QueueTable()
-    /// What the table shows: copied out of the layer's rows, which its next call replaces.
-    private var changes: [QueuedChange] = []
-    private let retryButton = NSButton(title: "Try Again", target: nil, action: nil)
-    private let dismissButton = NSButton(title: "Dismiss", target: nil, action: nil)
-    /// Why the selected change stopped, and what the two buttons would do about it.
-    private let remedy = NSTextField(wrappingLabelWithString: "")
+    private let queue = QueueList()
     private let memoryTable = NSTextView()
     private let summary = NSTextField(labelWithString: "")
     /// NFR-55's log against its budget, whether a D-114 report is waiting, and Q-20's answer
@@ -75,7 +69,7 @@ final class RuntimePanel: NSWindowController {
         sendButton.action = #selector(send)
         sendButton.toolTip = "Send this account's queued changes to its server now"
         writesToggle.toolTip = "Allow Sift to apply queued changes to this mailbox"
-        buildQueue()
+        connectQueue()
         memoryTable.setAccessibilityLabel("Live bytes, by subsystem")
 
         summary.font = .preferredFont(forTextStyle: .callout)
@@ -91,7 +85,7 @@ final class RuntimePanel: NSWindowController {
         posture.orientation = .horizontal
         posture.spacing = 14
 
-        let actions = NSStackView(views: [retryButton, dismissButton])
+        let actions = NSStackView(views: [queue.retryButton, queue.dismissButton])
         actions.orientation = .horizontal
         actions.spacing = 10
 
@@ -107,8 +101,8 @@ final class RuntimePanel: NSWindowController {
             summary,
             posture,
             heading("The mutation queue"),
-            bordered(queueTable),
-            remedy,
+            bordered(queue.table),
+            queue.remedy,
             actions,
             heading("Live bytes, by subsystem"),
             scrolling(memoryTable),
@@ -209,7 +203,7 @@ final class RuntimePanel: NSWindowController {
         diagnostics.stringValue = diagnosticsSentence()
         reloadAccounts()
         guard let chosen = selected() else {
-            show([])
+            queue.show([], of: nil)
             summary.stringValue = "There are no accounts yet."
             writesToggle.isEnabled = false
             sendButton.isEnabled = false
@@ -227,14 +221,14 @@ final class RuntimePanel: NSWindowController {
             sift_queue(UnsafeMutablePointer(app), ptr, len, &rows) == Ok
         }
         guard ok, let ptr = rows.ptr else {
-            show([])
+            queue.show([], of: nil)
             summary.stringValue = "No account named \"\(account)\"."
             return
         }
-        show((0..<rows.len).map { QueuedChange(ptr[$0]) })
+        queue.show((0..<rows.len).map { QueuedChange(ptr[$0]) }, of: account)
 
         // The sentence a person opens this window to read.
-        summary.stringValue = QueueWords.summary(changes.map(\.state))
+        summary.stringValue = QueueWords.summary(queue.changes.map(\.state))
     }
 
     /// Authorize, or withdraw authorization for, writes to the chosen account.
@@ -361,206 +355,35 @@ final class RuntimePanel: NSWindowController {
     }
 }
 
-/// One row of the queue, copied out of the layer's.
-private struct QueuedChange {
-    let id: SiftId
-    let message: String
-    let intent: String
-    let state: String
-    let sequence: UInt64
-    let attempts: UInt32
-    let canRetry: Bool
-
+extension QueuedChange {
     init(_ row: SiftQueued) {
-        id = row.id
-        message = row.message.key
-        intent = SiftText.string(row.intent)
-        state = SiftText.string(row.state)
-        sequence = row.sequence
-        attempts = row.attempts
-        canRetry = row.can_retry != 0
+        self.init(
+            key: row.id.key, message: row.message.key, intent: SiftText.string(row.intent),
+            state: SiftText.string(row.state), sequence: row.sequence, attempts: row.attempts,
+            canRetry: row.can_retry != 0)
     }
 }
 
-/// The queue's list. Return tries the selection again and Delete dismisses it, so neither needs
-/// the pointer, nor the system setting that lets Tab reach a button (FR-24).
-private final class QueueTable: NSTableView {
-    var onRetry: () -> Void = {}
-    var onDismiss: () -> Void = {}
-
-    override func keyDown(with event: NSEvent) {
-        switch event.specialKey {
-        case .carriageReturn, .enter, .newline: onRetry()
-        case .delete, .deleteForward, .backspace: onDismiss()
-        default: super.keyDown(with: event)
-        }
-    }
-}
-
-// #406 — what a person can do about a change that has stopped.
-extension RuntimePanel: NSTableViewDataSource, NSTableViewDelegate, NSMenuItemValidation {
-    private static let columns: [(id: String, title: String, width: CGFloat)] = [
-        ("change", "Change", 150), ("state", "State", 90), ("sequence", "Order", 50),
-        ("attempts", "Tries", 50), ("message", "Message", 270),
-    ]
-
-    private func buildQueue() {
-        for (id, title, width) in Self.columns {
-            let column = NSTableColumn(identifier: NSUserInterfaceItemIdentifier(id))
-            column.title = title
-            column.width = width
-            queueTable.addTableColumn(column)
-        }
-        queueTable.rowHeight =
-            NSFont.preferredFont(forTextStyle: .subheadline).boundingRectForFont.height + 6
-        queueTable.allowsMultipleSelection = true
-        queueTable.dataSource = self
-        queueTable.delegate = self
-        queueTable.onRetry = { [weak self] in self?.retrySelected() }
-        queueTable.onDismiss = { [weak self] in self?.dismissSelected() }
-        queueTable.setAccessibilityLabel("The mutation queue")
-        queueTable.setAccessibilityHelp(
-            "Select a change that has stopped. Return tries it again, and Delete dismisses it.")
-
-        let menu = NSMenu()
-        menu.addItem(
-            withTitle: "Try Again", action: #selector(retrySelected), keyEquivalent: "")
-        menu.addItem(
-            withTitle: "Dismiss", action: #selector(dismissSelected), keyEquivalent: "")
-        for item in menu.items { item.target = self }
-        queueTable.menu = menu
-
-        retryButton.bezelStyle = .rounded
-        retryButton.target = self
-        retryButton.action = #selector(retrySelected)
-        retryButton.toolTip = "Queue the selected changes again"
-        dismissButton.bezelStyle = .rounded
-        dismissButton.target = self
-        dismissButton.action = #selector(dismissSelected)
-        dismissButton.toolTip = "Discard the selected changes without sending them"
-        remedy.font = .preferredFont(forTextStyle: .callout)
-        remedy.preferredMaxLayoutWidth = 660
-    }
-
-    /// Fill the list, keeping selected whatever of the selection is still in it.
-    private func show(_ now: [QueuedChange]) {
-        let kept = Set(selectedChanges().map(\.id.key))
-        changes = now
-        queueTable.reloadData()
-        queueTable.selectRowIndexes(
-            IndexSet(changes.indices.filter { kept.contains(changes[$0].id.key) }),
-            byExtendingSelection: false)
-        offer()
-    }
-
-    private func selectedChanges() -> [QueuedChange] {
-        queueTable.selectedRowIndexes.filter { $0 < changes.count }.map { changes[$0] }
-    }
-
-    private var retryable: [QueuedChange] { selectedChanges().filter(\.canRetry) }
-    private var dismissable: [QueuedChange] {
-        selectedChanges().filter { QueueWords.stopped($0.state) }
-    }
-
-    /// Bring the buttons and the sentence above them in line with the selection.
-    private func offer() {
-        retryButton.isEnabled = !retryable.isEmpty
-        dismissButton.isEnabled = !dismissable.isEmpty
-        let chosen = selectedChanges()
-        remedy.stringValue =
-            chosen.count == 1
-            ? QueueWords.remedy(
-                intent: chosen[0].intent, state: chosen[0].state, canRetry: chosen[0].canRetry)
-            : ""
-    }
-
-    func validateMenuItem(_ item: NSMenuItem) -> Bool {
-        item.action == #selector(retrySelected) ? !retryable.isEmpty : !dismissable.isEmpty
-    }
-
-    /// Queue the selection's stopped changes again. A permanent delete among them is asked
-    /// about first, as it was when it was made (FR-14).
-    @objc private func retrySelected() {
-        let again = retryable
-        guard let account = selected()?.name, !again.isEmpty else { return NSSound.beep() }
-        let destroying = again.filter { $0.intent == "permanently-delete" }.count
-        guard destroying > 0, let window else { return retry(again, in: account) }
-        let alert = NSAlert()
-        alert.messageText =
-            destroying == 1 ? "Delete 1 message permanently?"
-            : "Delete \(destroying) messages permanently?"
-        alert.informativeText = "This cannot be undone once it is sent."
-        alert.addButton(withTitle: "Delete Permanently")
-        alert.addButton(withTitle: "Cancel")
-        alert.alertStyle = .critical
-        alert.beginSheetModal(for: window) { [weak self] response in
-            if response == .alertFirstButtonReturn { self?.retry(again, in: account) }
-        }
-    }
-
-    private func retry(_ again: [QueuedChange], in account: String) {
-        act(on: again, in: account, done: "queued again") { app, ptr, len, change in
-            let confirmed: UInt8 = change.intent == "permanently-delete" ? 1 : 0
-            return sift_retry_intent(app, ptr, len, change.id, confirmed)
-        }
-    }
-
-    @objc private func dismissSelected() {
-        let going = dismissable
-        guard let account = selected()?.name, !going.isEmpty else { return NSSound.beep() }
-        act(on: going, in: account, done: "dismissed") { app, ptr, len, change in
-            sift_dismiss_intent(app, ptr, len, change.id)
-        }
-    }
-
-    /// Ask the layer for each change, read the queue again, and say what came of it.
-    private func act(
-        on chosen: [QueuedChange], in account: String, done: String,
-        _ ask: (UnsafeMutablePointer<SiftApp>, UnsafePointer<UInt8>?, Int, QueuedChange) -> SiftStatus
-    ) {
-        let taken = chosen.filter { change in
-            SiftText.withBytes(account) { ptr, len in
-                ask(UnsafeMutablePointer(app), ptr, len, change) == Ok
+// #406 — what a person decided about a stopped change, put to the layer.
+extension RuntimePanel {
+    private func connectQueue() {
+        queue.retry = { [app] account, change, confirmed in
+            guard let id = SiftId(key: change.key) else { return false }
+            return SiftText.withBytes(account) { ptr, len in
+                sift_retry_intent(UnsafeMutablePointer(app), ptr, len, id, confirmed ? 1 : 0) == Ok
             }
-        }.count
-        refresh()
-        var said = "\(taken) change(s) \(done)."
-        if taken < chosen.count {
-            said += " \(chosen.count - taken) could not be, and stay as they were."
         }
-        summary.stringValue = said + " " + summary.stringValue
-        announce(said, from: queueTable)
-    }
-
-    func numberOfRows(in tableView: NSTableView) -> Int { changes.count }
-
-    func tableViewSelectionDidChange(_ notification: Notification) { offer() }
-
-    func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int)
-        -> NSView?
-    {
-        guard let tableColumn, row < changes.count else { return nil }
-        let change = changes[row]
-        let text: String
-        switch tableColumn.identifier.rawValue {
-        case "change": text = QueueWords.change(change.intent)
-        case "state": text = change.state
-        case "sequence": text = "\(change.sequence)"
-        case "attempts": text = "\(change.attempts)"
-        default: text = change.message
+        queue.dismiss = { [app] account, change in
+            guard let id = SiftId(key: change.key) else { return false }
+            return SiftText.withBytes(account) { ptr, len in
+                sift_dismiss_intent(UnsafeMutablePointer(app), ptr, len, id) == Ok
+            }
         }
-        let label = NSTextField(labelWithString: text)
-        label.font = .monospaced(.subheadline)
-        label.lineBreakMode = .byTruncatingTail
-        let cell = NSTableCellView()
-        cell.textField = label
-        cell.addSubview(label)
-        label.translatesAutoresizingMaskIntoConstraints = false
-        NSLayoutConstraint.activate([
-            label.leadingAnchor.constraint(equalTo: cell.leadingAnchor, constant: 4),
-            label.trailingAnchor.constraint(equalTo: cell.trailingAnchor, constant: -4),
-            label.centerYAnchor.constraint(equalTo: cell.centerYAnchor),
-        ])
-        return cell
+        queue.acted = { [weak self] said in
+            guard let self else { return }
+            refresh()
+            summary.stringValue = said + " " + summary.stringValue
+            announce(said, from: queue.table)
+        }
     }
 }
