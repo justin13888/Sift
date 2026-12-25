@@ -1,4 +1,5 @@
 use super::*;
+use std::cell::Cell;
 
 /// A flat tree the matcher can walk.
 struct Node {
@@ -276,38 +277,124 @@ fn hostile_css_never_panics() {
     }
 }
 
+/// A [`Node`] that counts how often the matcher reads it.
+struct Watched<'a> {
+    node: &'a Node,
+    reads: &'a Cell<usize>,
+}
+
+impl Watched<'_> {
+    fn read(&self) -> &Node {
+        self.reads.set(self.reads.get() + 1);
+        self.node
+    }
+}
+
+impl Element for Watched<'_> {
+    fn tag(&self) -> &str {
+        self.read().tag()
+    }
+    fn id(&self) -> Option<&str> {
+        self.read().id()
+    }
+    fn classes(&self) -> &[String] {
+        self.read().classes()
+    }
+    fn attribute(&self, name: &str) -> Option<&str> {
+        self.read().attribute(name)
+    }
+    fn parent(&self) -> Option<usize> {
+        self.read().parent()
+    }
+}
+
 #[test]
-fn the_cascade_fits_inside_its_share_of_thirty_milliseconds() {
-    // R-9 doubts this fits: "a style system in miniature sharing a 30 ms budget with the
-    // sanitizer and the blocker", and D-27 says this is where the pressure lands first if
-    // NFR-41 is missed.
-    //
-    // This is **not** a conformance gate — it runs on whatever machine runs the tests, so a
-    // figure from this machine describes this machine. What it is worth is a tripwire: an order of
-    // magnitude regression shows up here rather than in a phase gate months later.
-    let css = (0..400)
+fn the_cascade_does_no_more_work_than_its_input_calls_for() {
+    // R-9 doubts the cascade fits its share of NFR-41's 30 ms. This is not that measurement:
+    // it is a tripwire for an order-of-magnitude regression, and it counts work rather than
+    // reading a clock so that a busy machine cannot fail it.
+    const RULES: usize = 400;
+    const CLASSES: usize = 40;
+    const GROUPS: usize = 200;
+
+    // Ten rules name each class, so each span has candidates to order, and every third rule is
+    // `!important` so that they do not arrive already in order.
+    let css = (0..RULES)
         .map(|i| {
             format!(
-                ".c{i} p > span {{ color: #11223{}; background: #fff }}",
-                i % 10
+                ".c{} p > span {{ color: #11223{}{}; background: #fff }}",
+                i % CLASSES,
+                i / CLASSES,
+                if i % 3 == 0 { " !important" } else { "" },
             )
         })
         .collect::<Vec<_>>()
         .join("\n");
-    let nodes: Vec<Node> = (0..600usize)
-        .map(|i| with_class("span", &format!("c{}", i % 400), i.checked_sub(1)))
+    let mut nodes = vec![node("body", None)];
+    let mut inline = vec![Some("font-family: Arial; color: #333".to_owned())];
+    for group in 0..GROUPS {
+        let at = nodes.len();
+        nodes.push(with_class("div", &format!("c{}", group % CLASSES), Some(0)));
+        nodes.push(node("p", Some(at)));
+        nodes.push(node("span", Some(at + 1)));
+        inline.extend([None, Some("text-align: left".to_owned()), None]);
+    }
+    let reads = Cell::new(0);
+    let watched: Vec<Watched<'_>> = nodes
+        .iter()
+        .map(|node| Watched {
+            node,
+            reads: &reads,
+        })
         .collect();
-    let inline: Vec<Option<String>> = vec![None; nodes.len()];
 
-    let start = std::time::Instant::now();
-    let sheet = Stylesheet::parse(&css, Viewport::default()).expect("bounded");
-    let computed = resolve(&sheet, &inline, &nodes, Viewport::default());
-    let elapsed = start.elapsed();
+    let mut work = Vec::new();
+    let sheet = Stylesheet::parse_tallied(&css, Viewport::default(), |w| work.push(w))
+        .expect("within bounds");
+    let computed = resolve_tallied(&sheet, &inline, &watched, Viewport::default(), |w| {
+        work.push(w);
+    });
 
-    assert_eq!(computed.len(), nodes.len());
-    assert!(
-        elapsed < std::time::Duration::from_millis(300),
-        "the cascade took {elapsed:?} on a document far smaller than L-7 permits — \
-             R-9's doubt deserves a measurement on the reference rig rather than this one"
-    );
+    // The rules matched, so the counts below are not of nothing. For the second group's span the
+    // last `!important` rule is 321, although 361 comes after it.
+    let span = &computed[6];
+    let value = |property: &str| span.get(property).map(String::as_str);
+    assert_eq!(value("color"), Some("#112238"));
+    assert_eq!(value("background-color"), Some("#fff"));
+    assert_eq!(value("font-family"), Some("Arial"));
+    assert_eq!(value("text-align"), Some("left"));
+
+    // What the input calls for. A span is matched by ten rules of two declarations; its colour
+    // sets one property and its background two. The style attributes hold two declarations on
+    // the body and one on each paragraph.
+    let styled = 2 + GROUPS;
+    let candidates = GROUPS * 20 + styled;
+    let called_for = [
+        // No token is shorter than a byte.
+        (Work::Token, css.len()),
+        (Work::Candidate, candidates),
+        // A comparison sort of the 20 candidates a span has: 20 log2 20, rounded up.
+        (Work::Order, candidates * 5),
+        (Work::Set, GROUPS * 30 + styled),
+        // Two properties reach the div and the paragraph, and three reach the span.
+        (Work::Inherit, GROUPS * 7),
+    ];
+    let mut counted = vec![(
+        "Element reads".to_owned(),
+        reads.get(),
+        // Each rule reads each element once for its subject, then up to seven more times to
+        // walk from a span to the body.
+        RULES * (nodes.len() + GROUPS * 7),
+    )];
+    for (kind, expected) in called_for {
+        let done = work.iter().filter(|w| **w == kind).count();
+        counted.push((format!("{kind:?}"), done, expected));
+    }
+    for (kind, done, expected) in counted {
+        // Twice what is called for leaves room to change the code, and none for ten times.
+        assert!(
+            (1..=2 * expected).contains(&done),
+            "the cascade did {done} units of {kind} where its input calls for about {expected}"
+        );
+    }
 }

@@ -2,7 +2,7 @@
 //!
 //! Per input, one of two outcomes is acceptable and nothing else is:
 //!
-//! - **A size bound refuses it.** [`sanitize`] returns L-6, L-7 or L-8's error, and the
+//! - **A size bound refuses it.** [`sanitize`] returns the error of L-6, L-7, L-8 or L-53, and the
 //!   message falls back to FR-9's raw view.
 //! - **It is accepted, and the output is clean.** [`audit`] of the output finds nothing an
 //!   invariant forbids in the tree **as the engine will build it**.

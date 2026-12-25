@@ -17,7 +17,7 @@ Notation: *S* is the sanitizer, *P* the parser, *W* the serializer.
 | **I4** | **No document control.** No base element, no equivalent-header meta, no link element, no title element |
 | **I5** | **Containment.** Structural, because the body renders in its own document; additionally, fixed positioning and viewport-unit escapes are rejected |
 | **I6** | **Idempotence.** *S(S(x))* is equivalent to *S(x)* |
-| **I7** | **Bounded.** *S* terminates within a time bound and produces bounded output for all inputs. Nesting depth, node count, and attribute count are capped — the caps are L-6 through L-8 in [limits](../limits.md), and exceeding one rejects the message to the raw view rather than truncating it |
+| **I7** | **Bounded.** *S* terminates within a time bound and produces bounded output for all inputs. Nesting depth, node count, and attribute count are capped — the caps are L-6 through L-8 and L-53 in [limits](../limits.md), held over the tree as it is built, and exceeding one rejects the message to the raw view rather than truncating it |
 | **I8** | **Parse stability.** *P(W(S(x)))* is DOM-isomorphic to *S(x)* |
 | **I9** | **No content invention.** *S* introduces no visible text that was not present in *x*. Removal is permitted; addition is not |
 | **I10** | **Encoding determinism.** Output is well-formed UTF-8 for any input bytes and any declared charset, including malformed and mutually contradictory declarations |
@@ -69,7 +69,7 @@ because the per-sender allowlist and the network policy tier both change without
 [capability token](webview-isolation.md) of D-28 is applied at the pipeline's bind stage, once a view
 exists. I2 is satisfied at *S*, before any token is minted.
 
-## I7 is a bound on time, so one check runs before the parse
+## I7 is a bound on time, so no check waits for the finished tree
 
 The tokenizer compares each attribute of a tag with every one before it, so a single tag costs time in
 proportion to the square of its attribute count, and a tag reaches the tree only once that has been paid.
@@ -88,14 +88,32 @@ So L-8 is also held over **each tag as written**, before the tokenizer reads it:
   message goes to the raw view.
 
 This bounds what a tag's attribute count can cost, and nothing else about the tag: one long attribute value
-can still be slow to serialize. Nor does it replace the cap on an element of the tree, which can hold
-attributes from more than one tag.
+can still be slow to serialize. It covers every element, including the ones the policy drops or unwraps.
+The root and the body are the two elements that gather attributes from more than one tag, one for each
+repeat of theirs, so **what they gather is held to L-8 as well**, and the parse stops where it is passed.
 
-**Depth and node count are still checked on the finished tree, and that is too late for them too.** Building
-a deeply nested tree can cost time in proportion to the square of its depth, and formatting elements left
-open are built again in each later paragraph, so a short document can build far more nodes than L-7 allows
-before it is refused. L-6 and L-7 bound what the policy walks and what reaches the reader. They do not yet
-bound the time or memory the parse takes, and until they do I7 does not hold for those inputs.
+**Depth and node count are held while the tree is built**, because the finished tree is too late for them
+too. The tree builder walks its open elements for most tags, so a deeply nested tree costs time in
+proportion to the square of its depth. It also builds formatting elements left open again in each later
+paragraph, so a few kilobytes can build millions of nodes. The parse therefore stops at the first piece of
+input that takes the tree past L-6 or L-7, and what follows is never read.
+
+- **Every node counts, whether or not the policy would keep it**: comments, template contents, what is
+  inside an element that is dropped with its contents, and a body that a later frame set replaces. They cost
+  the parse the same. A message that hides more than L-7 nodes, or nests past L-6, inside one of those is
+  refused, although what would have reached the reader is small.
+- **Depth is the most the tree reached**, not what it settled at. Closing misnested formatting can bring a
+  block nearer the root, and a message past L-6 before that is refused.
+
+**Attributes are also bounded over the whole tree, by L-53.** Each copy of an unclosed formatting element
+carries all of its attributes. L-8 allows 256 on each and L-7 allows 250,000 copies, which together is
+gigabytes, and one long value is written into the output once per copy. So the attributes of every element
+are added up as the tree is built, each copy counted as though it shared nothing.
+
+**What the limits still admit.** Most tags cost up to L-6 steps, and a message inside every limit can be made
+of tags that each cost that much. A 6 KB message of about 310 unclosed formatting elements and short
+paragraphs builds 235,000 nodes and takes seconds. L-7 is a hypothesis, and this is the evidence that
+[NFR-41](../requirements.md)'s 30 ms does not hold at it.
 
 ## I9 says what its name says
 
