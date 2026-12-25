@@ -26,9 +26,9 @@ the blob store and the installation secret on each upgrade. User data goes only 
 | Published name | Value | Where it comes from |
 |---|---|---|
 | Data root, sandboxed build (D-45) | `~/Library/Containers/net.justinchung.sift` — the account databases, the shared blob index, the installation policy store, and the blob store under D-77's two-level, one-byte fan-out all live inside it | The bundle identifier; the platform places a sandboxed app's Application Support there |
-| Data root, unsandboxed build | `~/Library/Application Support/net.justinchung.sift` | Where the same code resolves Application Support outside the sandbox — every build before the team identifier exists |
+| Data root, unsandboxed build | `~/Library/Application Support/net.justinchung.sift` | Where the same code resolves Application Support outside the sandbox — a build made with signing off, or a development tool such as the harness, and never a release |
 | Keychain service | `net.justinchung.sift`, one generic-password item per account and credential kind | `KEYCHAIN_SERVICE` in `sift-foundation` |
-| Keychain access group | `<team>.net.justinchung.sift` | `keychain_access_group` in `sift-foundation`; the team identifier is still outstanding |
+| Keychain access group | `854G577S2Y.net.justinchung.sift` | `keychain_access_group` in `sift-foundation`: the team identifier in [the register](../docs/product/platform-baseline.md#the-reserved-identifier-register), prefixed to the bundle identifier |
 
 The zap removes the trees whole rather than naming anything inside them, so the fan-out depth
 is permanent because every installed copy's store is laid out by it, not because the stanza
@@ -82,3 +82,22 @@ For each release candidate, in order:
    notes: `--notes-file` with a file holding that section.
 4. Run `QA_CHECKLIST.md` against the published artefact, adding a new run column, and file every
    `fail` against the identifier it traces to.
+
+## The published signature, checked
+
+`release-rc` checks the image it makes. This is the same question asked of the file a user downloads:
+`Sift-0.1.3.dmg` from the v0.1.3 pre-release, checked on 2026-12-25 under macOS 26.6.1. It answers
+D-33, D-45 and D-63 for the Cask channel; App Store signing is deferred with that channel.
+
+| Check | Result |
+|---|---|
+| `shasum -a 256` against the published `.sha256` and the Cask's `sha256` | All three are `8a16c3506dec173037dd93c14424532d2ecc65ace850d8aac5ba3d64bfac0de5` |
+| `xcrun stapler validate`, on the image and on the app inside | Validated, both |
+| `spctl`, on the image (`-t open`) and on the app (`-t exec`) | Accepted, both, with `source=Notarized Developer ID` |
+| `codesign --verify --strict`, with `--deep` on the app | Valid, both; `TeamIdentifier=854G577S2Y`; secure timestamps of 2026-12-13 |
+| Hardened runtime | Flags `0x10000(runtime)` on both the arm64 and the x86_64 slice |
+| Sandbox | `com.apple.security.app-sandbox` is true on both slices |
+| Debugger attachment | No `com.apple.security.get-task-allow`, and no `com.apple.security.cs.*` exception to the hardened runtime |
+| The other entitlements | Outgoing network, user-selected files, the address book, and the Keychain group `854G577S2Y.net.justinchung.sift`, with the application and team identifiers signing adds |
+| Executables in the bundle | One, `Contents/MacOS/Sift` |
+| Version, build and revision | 0.1.3, 162, `f2f23c1985fb4e6481fd180a508ff489c57f02c3`, which is the commit `v0.1.3` tags |

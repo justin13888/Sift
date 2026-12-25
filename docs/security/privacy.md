@@ -112,7 +112,7 @@ crash regardless of Sift's opt-in, so one left running means the guarantee holds
 controls. Every collector that can be disabled from inside the process is disabled; one that cannot is
 stated to the user as a limitation of the guarantee, never implied to be inside it.
 
-**What the platform allows, which answers [Q-20](../open-questions.md) in part.** The collectors are two
+**What the platform allows, which answers [Q-20](../open-questions.md).** The collectors are two
 things, and only one of them can be switched off from inside the process. The operating system's core
 dump is governed by a per-process resource limit, and lowering that limit is not an operation the macOS
 sandbox mediates: Sift lowers it to zero, hard limit included, before anything else at launch, reads the
@@ -124,8 +124,14 @@ each thread's register state, whose values can be anything the process held at t
 application-specific text copied out of the process, such as a runtime's last error message. Nothing
 establishes that it carries no heap-derived data, so this decision does not claim it; the runtime panel
 states it as the limitation it is.
-That readback is how the answer is confirmed against the sandboxed Developer ID build: the release
-candidate's panel shows it.
+
+**The readback on the build that ships.** Sift 0.1.3, as published — Developer ID signed, notarized,
+hardened and sandboxed — was made to crash on macOS 26.6.1 on Apple silicon, started with the core-dump
+limit unlimited, soft and hard. It read both back as zero, natively and translated for Intel, and no core
+file was left. So the sandbox does not prevent Sift from turning the core dump off. The same crashes each
+left a report by the platform's own crash reporter, with the crashed thread's register state in it, which
+is the limitation above observed rather than reasoned about. The runtime panel and every report still
+state the readback for the build and system they come from, because one macOS version was measured.
 
 **What Sift's own report holds.** On a fatal signal — which is also how a panic that escapes
 [D-47](../architecture/overview.md)'s catch boundaries ends, because an escaping unwind aborts — the report

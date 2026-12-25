@@ -52,8 +52,8 @@ cask "sift" do
   # Changing any of them breaks this stanza for every existing user.
   #
   # The Keychain. Service `net.justinchung.sift` (`KEYCHAIN_SERVICE`), one generic-password item
-  # per account and credential kind; access group `<team>.net.justinchung.sift` once the team
-  # identifier exists (`keychain_access_group`). Individual items are not permanent — they come
+  # per account and credential kind; access group `854G577S2Y.net.justinchung.sift`
+  # (`keychain_access_group`). Individual items are not permanent — they come
   # and go with accounts — but the naming scheme is, and this is the enumeration it permits:
   # delete by service until none is left. Bounded, so an item the tool cannot remove cannot
   # spin it, and best-effort, because a Keychain the user has locked is theirs to refuse.
@@ -76,8 +76,8 @@ cask "sift" do
       # installation policy store, and the blob store in D-77's two-level, one-byte fan-out —
       # inside its container, along with its preferences, caches and saved state. The trees are
       # removed whole, so the fan-out depth is fixed by every installed copy's store rather than
-      # spelled out here. Application Support is where the same code lands outside the sandbox,
-      # which is every build before the team identifier exists.
+      # spelled out here. Application Support is where the same code lands outside the sandbox:
+      # a build made with signing off, never a release.
       trash:  [
         "~/Library/Application Scripts/net.justinchung.sift",
         "~/Library/Application Support/net.justinchung.sift",

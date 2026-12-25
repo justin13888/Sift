@@ -64,6 +64,11 @@ hk = { version = "1.57.0", os = ["linux", "macos/arm64"] }
 # but every Linux job failing before it runs anything.
 "aqua:yonaskolb/XcodeGen" = { version = "2.46.0", os = ["macos"] }
 
+# Runs the pinned `dmgbuild` that lays out the DMG window (`mise run dmg`, `mise run dmg-check`).
+# dmgbuild's own pin, and its dependencies', are in packaging/dmg/settings.py beside the layout.
+# Only the macOS artefact needs it.
+uv = { version = "0.14.0", os = ["macos"] }
+
 [settings]
 # Required for the [hooks] block below; mise gates hooks behind this flag.
 experimental = true
@@ -239,6 +244,7 @@ if [ "$(uname -s)" = "Darwin" ]; then
     mise run macos
     mise run body-view-probe
     mise run account-status-probe
+    mise run dmg-check
 else
     echo "ci: skipping the macOS shell leg (D-61 — it needs a macOS host)"
 fi
@@ -252,7 +258,8 @@ fi
 # `release-rc` lives there as well: `mise run release-rc -- <version>` makes the Cask channel's
 # universal, notarized and stapled DMG on the release machine and writes the Cask's checksum.
 # It publishes nothing, and — holding D-63's signing credentials — is never part of `check`,
-# `ci`, a hook or a workflow.
+# `ci`, a hook or a workflow. The DMG's window is laid out by `dmg`, which needs no credential,
+# and `dmg-check` is the gate on that layout: it builds an image from a stub app and mounts it.
 
 [tasks.linux]
 description = "Build the Linux shell with the toolkit (D-61 — Cargo owns this binary)"

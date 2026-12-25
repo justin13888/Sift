@@ -1,0 +1,123 @@
+#!/usr/bin/env bash
+#MISE description="Mount a DMG and assert its window layout and contents (#132); with no arguments, one built from a stub app"
+#USAGE flag "--image <dmg>" help="Check this image instead of building one; needs --app"
+#USAGE flag "--app <app>" help="The app the image was built from, which its copy must match"
+#
+# With no arguments: makes an ad-hoc signed stub Sift.app and runs `mise-tasks/dmg` on it, which
+# ends by calling this script again with `--image`. That is the per-change gate — no signing
+# credential, no network but the package index, no window.
+#
+# With `--image`: mounts it read-only out of Finder's sight and asserts, from the `.DS_Store` that
+# Finder reads, the values #132 decided. They are written out here rather than taken from
+# `packaging/dmg/settings.py`, so the two have to agree. How the window looks is for a person
+# (INS-3).
+set -euo pipefail
+
+root="${MISE_PROJECT_ROOT:-$(cd "$(dirname "$0")/.." && pwd)}"
+
+fail() {
+    echo "dmg-check: $1" >&2
+    exit 1
+}
+
+[[ "$(uname -s)" == "Darwin" ]] || fail "a DMG is mounted on macOS only."
+
+image=""
+app=""
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        --image) image="${2:?--image needs a path}"; shift 2 ;;
+        --app) app="${2:?--app needs a path}"; shift 2 ;;
+        *) fail "unknown argument '$1'." ;;
+    esac
+done
+[[ -n "$image" && -n "$app" || -z "$image$app" ]] || fail "--image and --app go together."
+
+# In the system's temporary directory, not the checkout: macOS refuses a mount point on some
+# external volumes.
+work="$(mktemp -d)"
+mounted=""
+cleanup() {
+    if [[ -n "$mounted" ]]; then
+        hdiutil detach -quiet "$mounted" || hdiutil detach -quiet -force "$mounted" || true
+    fi
+    rm -rf "$work"
+}
+trap cleanup EXIT
+
+if [[ -z "$image" ]]; then
+    stub="$work/Sift.app"
+    mkdir -p "$stub/Contents/MacOS"
+    cp /usr/bin/true "$stub/Contents/MacOS/Sift"
+    plutil -create xml1 "$stub/Contents/Info.plist"
+    plutil -insert CFBundleExecutable -string Sift "$stub/Contents/Info.plist"
+    plutil -insert CFBundleIdentifier -string net.justinchung.sift.dmg-check "$stub/Contents/Info.plist"
+    plutil -insert CFBundlePackageType -string APPL "$stub/Contents/Info.plist"
+    codesign --force --sign - "$stub" 2>/dev/null || fail "could not sign the stub app ad hoc."
+    "$root/mise-tasks/dmg" "$stub" "$work/Sift.dmg"
+    exit 0
+fi
+
+mkdir "$work/mnt"
+hdiutil attach -quiet -readonly -nobrowse -noautoopen -mountpoint "$work/mnt" "$image" \
+    || fail "$image does not mount."
+mounted="$work/mnt"
+
+name="$(diskutil info -plist "$mounted" | plutil -extract VolumeName raw -o - -)"
+[[ "$name" == "Sift" ]] || fail "the volume is named '$name', not 'Sift'."
+visible="$(ls "$mounted")"
+[[ "$visible" == $'Applications\nSift.app' ]] \
+    || fail "the window would show something other than Sift.app and Applications: $visible"
+[[ "$(readlink "$mounted/Applications")" == "/Applications" ]] \
+    || fail "Applications is not a link to /Applications."
+diff -r "$app" "$mounted/Sift.app" >&2 || fail "the app in the image differs from $app."
+codesign --verify --deep --strict "$mounted/Sift.app" \
+    || fail "the app in the image does not verify against its own signature."
+
+uv run --quiet --no-project --isolated --python '>=3.10' \
+    --with-requirements "$root/packaging/dmg/settings.py" \
+    python - "$mounted/.DS_Store" <<'PY' || fail "$image does not have the layout #132 decided."
+import re
+import sys
+
+from ds_store import DSStore
+
+wrong = []
+
+
+def expect(what, found, wanted):
+    if found != wanted:
+        wrong.append(f"{what} is {found!r}, not {wanted!r}")
+
+
+with DSStore.open(sys.argv[1], "r") as store:
+
+    def record(name, code, absent):
+        try:
+            return store[name][code]
+        except KeyError:
+            return absent
+
+    window = record(".", "bwsp", {})
+    icons = record(".", "icvp", {})
+    view = record(".", "icvl", None)
+    app = record("Sift.app", "Iloc", ())
+    applications = record("Applications", "Iloc", ())
+
+size = re.search(r"\{(\d+), (\d+)\}\}$", window.get("WindowBounds", ""))
+expect("the window's size", size and tuple(map(int, size.groups())), (540, 380))
+expect("the view", view, (b"type", b"icnv"))
+for bar in ("ShowToolbar", "ShowSidebar", "ShowStatusBar", "ShowTabView", "ShowPathbar"):
+    expect(bar, window.get(bar), False)
+expect("the icon size", icons.get("iconSize"), 128.0)
+expect("the icon arrangement", icons.get("arrangeBy"), "none")
+expect("the background type", icons.get("backgroundType"), 0)
+expect("Sift.app's position", app[:2], (140, 160))
+expect("Applications' position", applications[:2], (400, 160))
+
+for line in wrong:
+    print(f"dmg-check: {line}", file=sys.stderr)
+sys.exit(bool(wrong))
+PY
+
+echo "dmg-check: $image — 540x380 icon view, 128 pt icons, Sift.app left of Applications"

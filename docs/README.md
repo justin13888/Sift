@@ -124,7 +124,7 @@ contestable. A decision without its counter-argument is an assertion.
 **Open questions are not resolved by deletion.** Answering one means writing the answer into its owning
 document and striking the entry in [open questions](open-questions.md) with a pointer.
 
-**The design is settled *pending* four open questions and one unmeasured figure. That is a weaker claim
+**The design is settled *pending* three open questions and one unmeasured figure. That is a weaker claim
 than settled, and the distinction between them is the useful part.**
 
 What can still move the design is the figure. Nobody has measured Sift's memory on Linux, and
@@ -141,10 +141,10 @@ D-27's resolved cascade depended on viewport width while the transform built fro
 answer — a body view pinned to the width the cascade resolves at — keeps D-27 whole rather than
 narrowing it.
 
-The four are bounded. Q-10 now asks only for the relevance corpus, because its other half is answered:
+The three are bounded. Q-10 now asks only for the relevance corpus, because its other half is answered:
 the [reference rig](product/reference-environment.md) is recorded. Q-9, which needed a number per provider, was answered by splitting the
 batch row in two and giving each provider a value and source for both. Q-13 asks whether one feature
-works on one platform. Q-20 asks whether one guarantee survives one sandbox, and Q-22 now asks only for
+works on one platform, and Q-22 now asks only for
 the threshold [D-64](build/verification.md) requires of every gate — its metric and derivation rule are
 recorded.
 
@@ -187,6 +187,11 @@ that rule's second endpoint, and is now [D-114](security/privacy.md#d-114--a-cra
 a crash report is a local file the user reads and sends themselves, so there is no endpoint, no operator,
 and no address to freeze. What it leaves behind is a project that learns about widespread crashes only
 when a user chooses to tell it.
+
+Q-20 — whether a sandboxed build can turn off the platform's crash collectors — is now answered in
+[D-35](security/privacy.md#d-35--crash-reports-carry-no-heap), measured on the published build: the core
+dump can be turned off and is, and the platform's own crash reporter cannot be. What it leaves behind is a
+report outside Sift's control, which the interface says exists.
 
 Q-14 — where hostile image bytes are decoded — was load-bearing because one of its answers was a separate
 process, which is D-2 again, arrived at from the rendering side. It is now answered inside
