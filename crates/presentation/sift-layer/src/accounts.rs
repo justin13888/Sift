@@ -482,7 +482,7 @@ pub(crate) fn open_now(layer: &Layer) -> Result<(), Failed> {
 }
 
 /// Hand every finished piece of account work to whoever asked — on the shell's loop, every
-/// lock let go of first, for the reason [`deliver`] gives.
+/// lock let go of first, for the reason [`deliver`](crate::announce::deliver) gives.
 pub(crate) fn deliver_accounts(layer: &Layer) {
     let done = match layer.accounts.lock() {
         Ok(mut accounts) => core::mem::take(&mut accounts.done),

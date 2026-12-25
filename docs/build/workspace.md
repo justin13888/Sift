@@ -33,7 +33,7 @@ project will ever be to draw those lines.
 
 | Layer | Holds | May not reach |
 |---|---|---|
-| **ABI** | the C entry points of [D-17](../architecture/shell-boundary.md), each a conversion around one call into the running layer, and nothing else | — it is a leaf; no core crate depends on it |
+| **ABI** | the C entry points of [D-17](../architecture/shell-boundary.md), each a conversion around what the running layer offers, with the exceptions D-17 names, and nothing else | — it is a leaf; no core crate depends on it |
 | **Presentation** | [D-18](../architecture/presentation-layer.md)'s windowing, selection, formatting, merge and diff, and the running layer both shells hold | provider adapters, the engine, any widget toolkit |
 | **Application** | sync, the mutation queue, scheduling, the pressure governor, the credential broker | the ABI, any shell |
 | **Providers** | the capability abstraction, and one crate per adapter | each other, the presentation layer, the store's internals |

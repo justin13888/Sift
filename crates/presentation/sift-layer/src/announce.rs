@@ -226,6 +226,9 @@ pub(crate) fn announce_returned(layer: &Layer) {
 }
 
 /// Compute what changed and hand each batch to the observation that asked for it.
+///
+/// **Every lock is released before a callback.** What a shell does with one can reach the layer
+/// again before it returns, and that call would wait for a lock its own caller holds.
 pub(crate) fn deliver(layer: &Layer) {
     announce_conditions(layer);
     announce_new_mail(layer);

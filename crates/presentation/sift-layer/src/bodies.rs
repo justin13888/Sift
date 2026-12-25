@@ -218,7 +218,8 @@ struct Ready {
 /// An answer to a ticket that is no longer its reader's newest is **stale**: the selection
 /// moved on while it was fetched. Its document is revoked here rather than handed over, so no
 /// token outlives a reader that never saw it, and the reader is answered with a failure it
-/// discards. Every lock is let go of before a callback, for the reason [`deliver`] gives.
+/// discards. Every lock is let go of before a callback, for the reason
+/// [`deliver`](crate::announce::deliver) gives.
 pub(crate) fn deliver_bodies(layer: &Layer) {
     let replies: Vec<Ready> = {
         let Ok(mut session) = layer.session.lock() else {

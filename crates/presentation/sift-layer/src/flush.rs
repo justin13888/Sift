@@ -161,7 +161,7 @@ pub(crate) fn flush_now(layer: &Layer, name: &str) {
 }
 
 /// Hand every finished flush to the panel that asked — on the shell's loop, every lock let go
-/// of first, for the reason [`deliver`] gives.
+/// of first, for the reason [`deliver`](crate::announce::deliver) gives.
 pub(crate) fn deliver_flushes(layer: &Layer) {
     let done = match layer.flushes.lock() {
         Ok(mut flushes) => core::mem::take(&mut flushes.done),

@@ -301,7 +301,8 @@ pub(crate) fn sign_in_now(layer: &Layer) {
 }
 
 /// Hand a sign-in's answer to the shell that asked, if it is still the current one. Taken
-/// whole and the lock released before the callback, for the reason [`deliver`] gives.
+/// whole and the lock released before the callback, for the reason
+/// [`deliver`](crate::announce::deliver) gives.
 pub(crate) fn deliver_sign_in(layer: &Layer) {
     let (answer, sink) = {
         let Ok(mut pending) = layer.sign_in.lock() else {

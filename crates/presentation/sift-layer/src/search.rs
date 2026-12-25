@@ -218,9 +218,9 @@ pub(crate) fn search_now(layer: &Layer) {
 
 /// Hand the server half's answer to the shell that asked, if it is still the current search.
 ///
-/// Taken whole and every lock released before the callback, for the reason [`deliver`] gives:
-/// a shell may call back into the layer on the next turn of its loop, and a search callback
-/// that redraws the list can reach [`Layer::search`] synchronously.
+/// Taken whole and every lock released before the callback, for the reason
+/// [`deliver`](crate::announce::deliver) gives: a shell may call back into the layer on the
+/// next turn of its loop, and a search callback that redraws the list can reach [`Layer::search`] synchronously.
 pub(crate) fn deliver_search(layer: &Layer) {
     let (generation, report, sink) = {
         let Ok(mut pending) = layer.server_search.lock() else {

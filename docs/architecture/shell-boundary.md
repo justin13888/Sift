@@ -81,9 +81,19 @@ consumer, running in the opposite direction.
 **Where the runtime lives.** Between a call and its answer there is a worker, a ticket, a hop onto the
 shell's main loop and one coalesced timer, and none of it is about C. It belongs to the running layer, so
 there is one implementation of it and both shells hold the same one. **An entry point of the C ABI MUST be
-a conversion around one call into that layer**: what the ABI adds is representation — pointers, fixed-layout
+a conversion around what that layer offers**: what the ABI adds is representation — pointers, fixed-layout
 records, and the memory a borrowed row lives in — and nothing a shell could observe as behaviour. The GTK
 shell reaches the layer without unsafe code.
+
+That is one call into the layer, with three exceptions, each named because a fourth needs its own reason:
+
+- **The images a proxy did not deliver** take two calls: one for the images, and one for the open document
+  whose memory the rows are lent from. The second decides nothing.
+- **Closing a resource stream** takes none. It releases a value the layer handed out, which a Rust shell
+  does by dropping it.
+- **The counters a crash report copies** do not come through the layer. A fatal-signal handler reads them
+  from the global allocator, because it may interrupt the layer at any point and can neither take its locks
+  nor allocate. The GTK shell links that allocator itself, so it can read the same counters.
 
 **Both halves of the rule are checked by the build, because neither is visible in review.** The crate graph
 fails if the GTK shell depends on anything of the core but the running layer and the global allocator its
