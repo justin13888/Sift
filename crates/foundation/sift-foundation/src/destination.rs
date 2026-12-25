@@ -72,19 +72,75 @@ fn without_port(authority: &str) -> Option<&str> {
         .then_some(host)
 }
 
-/// The domain of a `mailto:`'s one recipient. More than one — in the address, or in a field that
-/// adds them — is a message to somebody the host shown does not name.
+/// How many times a `mailto:`'s fields are decoded to see what they could be read as. Escaping
+/// something once is ordinary and twice is a mistake; past this it is hiding something.
+const DECODES: usize = 3;
+
+/// The domain of a `mailto:`'s one recipient. More than one, in the address or in a field that
+/// adds them, is a message to somebody the host shown does not name.
+///
+/// **The mailbox is held to the characters a mailbox needs**, not checked for the ones that
+/// split it: a separator, an angle bracket, a second `@` and an escape that could decode to any
+/// of them all fall outside the set, whatever the digits' case and however often it is escaped.
+/// So does a fragment, which a mail application may read as part of the address.
 fn only_recipient(rest: &str) -> Option<&str> {
-    let rest = rest.split('#').next()?;
+    if rest.contains('#') {
+        return None;
+    }
     let (recipient, fields) = rest.split_once('?').unwrap_or((rest, ""));
     let (mailbox, host) = recipient.split_once('@')?;
-    let listed = mailbox.contains(',') || mailbox.to_ascii_lowercase().contains("%2c");
-    let adds = fields.split('&').any(|field| {
-        let name = field.split('=').next().unwrap_or("").to_ascii_lowercase();
-        // A name with an escape in it is a name written so as not to be recognised.
-        matches!(name.as_str(), "to" | "cc" | "bcc") || name.contains('%')
-    });
-    (!mailbox.is_empty() && !listed && !adds).then_some(host)
+    let plain =
+        |b: u8| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'=' | b'-' | b'_' | b'.' | b'~');
+    (!mailbox.is_empty() && mailbox.bytes().all(plain) && add_nobody(fields)).then_some(host)
+}
+
+/// Whether a `mailto:`'s fields only fill in the message: a subject and a body, by those names,
+/// however many times a mail application decodes them before it splits them.
+fn add_nobody(fields: &str) -> bool {
+    let mut read = fields.as_bytes().to_vec();
+    for _ in 0..=DECODES {
+        if !read.split(|&b| b == b'&').all(only_fills_in) {
+            return false;
+        }
+        let decoded = unescaped(&read);
+        if decoded == read {
+            return true;
+        }
+        read = decoded;
+    }
+    false
+}
+
+/// Whether one field is a subject, a body or nothing. A line break in a subject ends that header
+/// and starts another, which could name a recipient; in a body it is only a line break.
+fn only_fills_in(field: &[u8]) -> bool {
+    let at = field.iter().position(|&b| b == b'=');
+    let (name, value) = field.split_at(at.unwrap_or(field.len()));
+    name.eq_ignore_ascii_case(b"body")
+        || (name.eq_ignore_ascii_case(b"subject") && !value.iter().any(u8::is_ascii_control))
+        || field.is_empty()
+}
+
+/// `text` with each percent escape replaced by its byte, once. An escape that is not one stays.
+fn unescaped(text: &[u8]) -> Vec<u8> {
+    let digit = |at: usize| {
+        let value = char::from(*text.get(at)?).to_digit(16)?;
+        u8::try_from(value).ok()
+    };
+    let mut out = Vec::with_capacity(text.len());
+    let mut at = 0;
+    while let Some(&byte) = text.get(at) {
+        if byte == b'%'
+            && let (Some(high), Some(low)) = (digit(at + 1), digit(at + 2))
+        {
+            out.push(high << 4 | low);
+            at += 3;
+        } else {
+            out.push(byte);
+            at += 1;
+        }
+    }
+    out
 }
 
 #[cfg(test)]
@@ -153,6 +209,64 @@ mod tests {
             "mailto:leave@list.test?cc=victim@bank.test",
             "mailto:leave@list.test?subject=x&BCC=victim@bank.test",
             "mailto:leave@list.test?%74o=victim@bank.test",
+        ] {
+            assert_eq!(reach(refused), None, "{refused:?}");
+        }
+    }
+
+    #[test]
+    fn a_mail_address_a_list_really_uses_is_offered() {
+        for address in [
+            "mailto:leave+9f2c=ann_b-c.d~e@list.test",
+            "mailto:leave@list.test?subject=unsubscribe%20me%3A9f%3D",
+            "mailto:leave@list.test?Subject=stop&body=Please%0D%0Aremove%20me",
+            "mailto:leave@list.test?subject=100%25",
+            "mailto:leave@list.test?subject=100%",
+            "mailto:leave@list.test?",
+        ] {
+            assert_eq!(
+                reach(address).map(|r| r.host).as_deref(),
+                Some("list.test"),
+                "{address}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_mail_address_that_decodes_to_another_recipient_goes_nowhere() {
+        for refused in [
+            // The mailbox: another `@`, brackets, separators, a line break.
+            "mailto:x%3Cvictim%40bank.test%3E@list.test",
+            "mailto:x%3cvictim%40bank.test%3e@list.test",
+            "mailto:victim%40bank.test%3Bleave@list.test",
+            "mailto:victim%40bank.test%3bleave@list.test",
+            "mailto:victim%40bank.test@list.test",
+            "mailto:victim%2540bank.test%252Cleave@list.test",
+            "mailto:victim%40bank.test%0D%0Aleave@list.test",
+            "mailto:x<victim@bank.test>@list.test",
+            "mailto:leave;victim@list.test",
+            "mailto:bank.test!victim@list.test",
+            "mailto://leave@list.test",
+            // The host.
+            "mailto:leave@list.test%2cvictim@bank.test",
+            "mailto:leave@list.test%252Cvictim%2540bank.test",
+            "mailto:leave@list.test%3Bvictim%40bank.test",
+            "mailto:leave@list.test;victim@bank.test",
+            // The fields: a name spelled out, escaped, or freed by decoding.
+            "mailto:leave@list.test?to=victim@bank.test",
+            "mailto:leave@list.test?%63c=victim@bank.test",
+            "mailto:leave@list.test?%2563c=victim@bank.test",
+            "mailto:leave@list.test?resent-to=victim@bank.test",
+            "mailto:leave@list.test?subject=x&amp;cc=victim@bank.test",
+            "mailto:leave@list.test?subject=x%26cc=victim@bank.test",
+            "mailto:leave@list.test?subject=x%2526bcc%253Dvictim@bank.test",
+            "mailto:leave@list.test?subject=x%0D%0ABcc:victim@bank.test",
+            "mailto:leave@list.test?subject=x%0d%0abcc:victim@bank.test",
+            "mailto:leave@list.test?subject=x%250ABcc:victim@bank.test",
+            "mailto:leave@list.test?subject=x%2525252526cc=victim@bank.test",
+            // A fragment, which would hide what follows it.
+            "mailto:leave@list.test#,victim@bank.test",
+            "mailto:leave@list.test?subject=x#&cc=victim@bank.test",
         ] {
             assert_eq!(reach(refused), None, "{refused:?}");
         }

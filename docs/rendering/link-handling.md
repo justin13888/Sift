@@ -96,8 +96,10 @@ then unwrapped and stripped under FR-30 as any other link is, so what is shown i
 **What is refused.** Only secure web, plain web and mail addresses are offered, from the header or from the
 body. An address whose host can be read two ways (a user name before it, an escape inside it, a reversed
 slash, characters outside the standard's own set) is dropped rather than repaired, because the browser may
-repair it differently from the way it was shown. A mail address naming several recipients is dropped too.
-The header is the sender's text, so [L-50 and L-51](../limits.md) bound its length and its entries.
+repair it differently from the way it was shown. A mail address is dropped too where it names more than one
+recipient, or could once an escape in it is decoded: its mailbox may hold only the plain characters a mailbox
+needs, with no escapes, and beside the recipient it may fill in only a subject and a body. The header is the
+sender's text, so [L-50 and L-51](../limits.md) bound its length and its entries.
 
 **What the confirmation says, beyond the address FR-30 shows:**
 
