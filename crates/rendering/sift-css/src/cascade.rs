@@ -86,6 +86,24 @@ pub enum CssError {
     TooManyDeclarations,
 }
 
+/// One unit of the cascade's work, as a test counts it.
+///
+/// Selector matching is not here: it reads the tree through [`Element`], so a test counts it
+/// from outside. Production reports these to a no-op.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Work {
+    /// A token the stylesheet parser read.
+    Token,
+    /// A declaration that applies to an element, from a rule or its style attribute.
+    Candidate,
+    /// Two candidates compared to decide which wins.
+    Order,
+    /// A property written to a computed style, longhands included.
+    Set,
+    /// A property of the parent's style considered for inheritance.
+    Inherit,
+}
+
 /// A parsed stylesheet.
 #[derive(Debug, Clone, Default)]
 pub struct Stylesheet {
@@ -98,12 +116,22 @@ impl Stylesheet {
     /// # Errors
     /// [`CssError::TooManyDeclarations`] past L-9.
     pub fn parse(css: &str, viewport: Viewport) -> Result<Self, CssError> {
+        Self::parse_tallied(css, viewport, |_| {})
+    }
+
+    /// [`Self::parse`], reporting each unit of work so a test can bound it without a clock.
+    fn parse_tallied(
+        css: &str,
+        viewport: Viewport,
+        tally: impl FnMut(Work),
+    ) -> Result<Self, CssError> {
         let mut input = ParserInput::new(css);
         let mut parser = Parser::new(&mut input);
         let mut state = State {
             viewport,
             rules: Vec::new(),
             declarations_seen: 0,
+            tally,
         };
         parse_rules(&mut parser, &mut state, 0);
         if state.declarations_seen > L9_CSS_DECLARATIONS as usize {
@@ -115,13 +143,14 @@ impl Stylesheet {
     }
 }
 
-struct State {
+struct State<T> {
     viewport: Viewport,
     rules: Vec<Rule>,
     /// Counted rather than returned as an error, because the nested-block API fixes the
     /// error type and threading a custom one through it would obscure the parse. The bound
     /// is checked once, at the end, and rejects the whole stylesheet.
     declarations_seen: usize,
+    tally: T,
 }
 
 /// Walk the token stream, collecting rules.
@@ -130,7 +159,7 @@ struct State {
 /// wanted here is small and the error behaviour is specific: **a malformed rule is skipped
 /// and the stylesheet continues**. That is what an engine does, and a stylesheet that
 /// stopped at the first bad rule would render differently from the document beside it.
-fn parse_rules(parser: &mut Parser<'_, '_>, state: &mut State, depth: u32) {
+fn parse_rules<T: FnMut(Work)>(parser: &mut Parser<'_, '_>, state: &mut State<T>, depth: u32) {
     // Media queries nest; nothing legitimate nests deeply, and a bound here costs nothing.
     if depth > 8 || state.declarations_seen > L9_CSS_DECLARATIONS as usize {
         return;
@@ -138,6 +167,7 @@ fn parse_rules(parser: &mut Parser<'_, '_>, state: &mut State, depth: u32) {
     let mut prelude = String::new();
 
     while let Ok(token) = parser.next_including_whitespace().cloned() {
+        (state.tally)(Work::Token);
         match token {
             Token::CurlyBracketBlock => {
                 let selector_text = prelude.trim().to_owned();
@@ -171,7 +201,7 @@ fn parse_rules(parser: &mut Parser<'_, '_>, state: &mut State, depth: u32) {
                 let mut seen = state.declarations_seen;
                 let _ =
                     parser.parse_nested_block(|p| -> Result<(), cssparser::ParseError<'_, ()>> {
-                        declarations = parse_declarations(p, &mut seen);
+                        declarations = parse_declarations(p, &mut seen, &mut state.tally);
                         Ok(())
                     });
                 state.declarations_seen = seen;
@@ -194,6 +224,7 @@ fn parse_rules(parser: &mut Parser<'_, '_>, state: &mut State, depth: u32) {
                 let _ =
                     parser.parse_nested_block(|p| -> Result<(), cssparser::ParseError<'_, ()>> {
                         while let Ok(t) = p.next_including_whitespace().cloned() {
+                            (state.tally)(Work::Token);
                             append(&mut inner, &t);
                         }
                         Ok(())
@@ -206,13 +237,18 @@ fn parse_rules(parser: &mut Parser<'_, '_>, state: &mut State, depth: u32) {
     }
 }
 
-fn parse_declarations(parser: &mut Parser<'_, '_>, seen: &mut usize) -> Vec<Declaration> {
+fn parse_declarations(
+    parser: &mut Parser<'_, '_>,
+    seen: &mut usize,
+    tally: &mut impl FnMut(Work),
+) -> Vec<Declaration> {
     let mut out = Vec::new();
     let mut property = String::new();
     let mut value = String::new();
     let mut in_value = false;
 
     while let Ok(token) = parser.next_including_whitespace().cloned() {
+        tally(Work::Token);
         match token {
             Token::Colon if !in_value => in_value = true,
             Token::Semicolon => {
@@ -401,6 +437,17 @@ pub fn resolve<E: Element>(
     elements: &[E],
     viewport: Viewport,
 ) -> Vec<Computed> {
+    resolve_tallied(sheet, inline, elements, viewport, |_| {})
+}
+
+/// [`resolve`], reporting each unit of work so a test can bound it without a clock.
+fn resolve_tallied<E: Element>(
+    sheet: &Stylesheet,
+    inline: &[Option<String>],
+    elements: &[E],
+    viewport: Viewport,
+    mut tally: impl FnMut(Work),
+) -> Vec<Computed> {
     let mut computed: Vec<Computed> = Vec::with_capacity(elements.len());
 
     for (index, element) in elements.iter().enumerate() {
@@ -412,6 +459,7 @@ pub fn resolve<E: Element>(
                 continue;
             };
             for d in &rule.declarations {
+                tally(Work::Candidate);
                 candidates.push((d.important, specificity, rule.order, d));
             }
         }
@@ -424,6 +472,7 @@ pub fn resolve<E: Element>(
             .map(|s| parse_inline(s))
             .unwrap_or_default();
         for d in &inline_declarations {
+            tally(Work::Candidate);
             candidates.push((
                 d.important,
                 Specificity {
@@ -436,11 +485,15 @@ pub fn resolve<E: Element>(
             ));
         }
 
-        candidates.sort_by(|a, b| cascade_order((a.0, a.1, a.2), (b.0, b.1, b.2)));
+        candidates.sort_by(|a, b| {
+            tally(Work::Order);
+            cascade_order((a.0, a.1, a.2), (b.0, b.1, b.2))
+        });
 
         let mut style = Computed::new();
         for (_, _, _, d) in candidates {
             for (property, value) in expand_shorthand(&d.property, &d.value) {
+                tally(Work::Set);
                 style.insert(property, value);
             }
         }
@@ -451,6 +504,7 @@ pub fn resolve<E: Element>(
             && let Some(parent_style) = computed.get(parent)
         {
             for (property, value) in parent_style {
+                tally(Work::Inherit);
                 if inherits(property) && !style.contains_key(property) {
                     style.insert(property.clone(), value.clone());
                 }
