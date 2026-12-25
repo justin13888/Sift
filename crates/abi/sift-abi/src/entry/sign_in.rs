@@ -1,5 +1,8 @@
 use super::*;
 
+use sift_layer::model::ServerCheck;
+use sift_layer::{Provider, SignedIn};
+
 /// The URI scheme this client's authorization callback comes back on — D-36 and D-109.
 ///
 /// # Why a shell asks rather than derives
@@ -31,23 +34,9 @@ pub unsafe extern "C" fn sift_callback_scheme(
 ) -> SiftStatus {
     unsafe {
         guard_out(out, || {
-            let kind = borrowed(kind, kind_len)?;
-            let layer = layer(app).ok_or(())?;
-            let client_id = {
-                let session = layer.session.lock().map_err(|_| ())?;
-                session
-                    .app()
-                    .oauth_client(kind)
-                    .map(str::to_owned)
-                    .unwrap_or_default()
-            };
-            let mut flows = layer.flows.lock().map_err(|_| ())?;
-            flows.scheme = if client_id.is_empty() {
-                String::new()
-            } else {
-                sift_foundation::identifiers::callback_scheme_for(&client_id)
-            };
-            Ok(SiftStr::new(extend(&flows.scheme)))
+            let handle = handle(app)?;
+            let scheme = handle.layer.callback_scheme(borrowed(kind, kind_len)?)?;
+            handle.scheme.lend(scheme)
         })
     }
 }
@@ -93,31 +82,10 @@ pub unsafe extern "C" fn sift_providers(
 ) -> SiftStatus {
     unsafe {
         guard_out(out, || {
-            let layer = layer(app).ok_or(())?;
-            let rows: Vec<SiftProvider<'static>> = {
-                let session = layer.session.lock().map_err(|_| ())?;
-                let app = session.app();
-                sift_app::authorize::offered(|kind| app.oauth_client(kind).is_some())
-                    .map(|d| SiftProvider {
-                        kind: SiftStr::new(d.kind.as_str()),
-                        display_key: SiftStr::new(d.display_key),
-                        scheme_registered: u8::from(
-                            app.oauth_client(d.kind.as_str())
-                                .is_some_and(|client| app.scheme_is_registered(client)),
-                        ),
-                        takes_password: 0,
-                    })
-                    .chain(sift_app::authorize::password_kinds().map(|d| SiftProvider {
-                        kind: SiftStr::new(d.kind.as_str()),
-                        display_key: SiftStr::new(d.display_key),
-                        scheme_registered: 0,
-                        takes_password: 1,
-                    }))
-                    .collect()
-            };
-            let mut table = layer.provider_rows.lock().map_err(|_| ())?;
-            *table = rows;
-            Ok(SiftRows::new(extend_rows(&table)))
+            let handle = handle(app)?;
+            handle
+                .providers
+                .lend(handle.layer.providers()?, SiftProvider::of)
         })
     }
 }
@@ -148,29 +116,11 @@ pub unsafe extern "C" fn sift_begin_authorization(
 ) -> SiftStatus {
     unsafe {
         guard_out(out, || {
-            let kind = borrowed(kind, kind_len)?;
-            let kind = sift_app::authorize::kind(kind).ok_or(())?;
-            let layer = layer(app).ok_or(())?;
-            let (client_id, url) = {
-                let mut session = layer.session.lock().map_err(|_| ())?;
-                let app = session.app_mut();
-                let client_id = app.oauth_client(kind.as_str()).ok_or(())?.to_owned();
-                let registered = app.scheme_is_registered(&client_id);
-                let url = sift_app::authorize::begin(
-                    &mut app.broker,
-                    kind,
-                    &client_id,
-                    registered,
-                    now_millis(),
-                )
-                .map_err(|_| ())?;
-                (client_id, url)
-            };
-            let mut flows = layer.flows.lock().map_err(|_| ())?;
-            flows.kind = Some(kind);
-            flows.client_id = client_id;
-            flows.url = url;
-            Ok(SiftStr::new(extend(&flows.url)))
+            let handle = handle(app)?;
+            let url = handle
+                .layer
+                .begin_authorization(borrowed(kind, kind_len)?)?;
+            handle.authorization_url.lend(url)
         })
     }
 }
@@ -207,64 +157,9 @@ pub unsafe extern "C" fn sift_request_authorization(
         guard_out(ticket, || {
             let url = borrowed(callback_url, callback_url_len)?.to_owned();
             let display_name = borrowed(display_name, display_name_len)?.to_owned();
-            let layer = layer(app).ok_or(())?;
-            // The kind and client the flow was **begun** with. The broker matches the callback
-            // to its flow by state; these say which provider's token endpoint that flow's code
-            // is redeemed at, and which kind the account is recorded as.
-            let (kind, client_id) = {
-                let flows = layer.flows.lock().map_err(|_| ())?;
-                let kind = flows.kind.ok_or(())?;
-                if flows.client_id.is_empty() {
-                    return Err(());
-                }
-                (kind, flows.client_id.clone())
-            };
-            ask_worker(
-                layer,
-                crate::layer::AccountRequest::Authorize {
-                    callback: url,
-                    display_name,
-                    kind,
-                    client_id,
-                },
-                callback,
-                context,
-            )
+            layer(app)?.request_authorization(url, display_name, answered(callback, context))
         })
     }
-}
-
-/// A browser sign-in's completion, on the worker.
-pub(super) fn authorize_now(
-    layer: &Layer,
-    callback: &str,
-    display_name: &str,
-    kind: sift_app::authorize::ProviderKind,
-    client_id: &str,
-) -> Result<u128, ()> {
-    // One call, so the token pair is stored under the identity the account is recorded under.
-    // Held for its two store steps, and let go of across the exchange (#271).
-    let id = sift_app::App::complete_authorization_held(
-        &mut crate::layer::Held::new(layer),
-        display_name,
-        kind,
-        client_id,
-        callback,
-        now_millis(),
-    )
-    .map_err(|_| ())?;
-    // The flow is spent. A verifier that outlived its exchange would be one a second callback
-    // could be replayed against.
-    if let Ok(mut flows) = layer.flows.lock() {
-        flows.kind = None;
-        flows.client_id.clear();
-        flows.url.clear();
-    }
-    // A real account is the one that most needs polling, and it is added here rather than
-    // through the replayed path — so without this the first account a person ever connects
-    // would be the one the wheel never learned about.
-    layer.while_live(|| rearm_accounts(layer));
-    Ok(id.as_u128())
 }
 
 /// FR-1 — add an account of a kind reached at a server the person names, as a user name with a
@@ -311,42 +206,16 @@ pub unsafe extern "C" fn sift_add_password_account(
     context: *mut c_void,
 ) -> SiftStatus {
     guard(|| {
-        // SAFETY: the caller's obligation, for every string here.
-        let (kind, server, username, password, display_name) = unsafe {
-            (
-                sift_app::authorize::kind(borrowed(kind, kind_len)?).ok_or(())?,
+        // SAFETY: the caller's obligation, for the layer and for every string here.
+        unsafe {
+            layer(app)?.add_password_account(
+                borrowed(kind, kind_len)?,
                 borrowed(server, server_len)?,
                 borrowed(username, username_len)?,
                 borrowed(password, password_len)?,
                 borrowed(display_name, display_name_len)?,
+                signed_in(callback, context),
             )
-        };
-        // SAFETY: as above.
-        let layer = (unsafe { layer(app) }).ok_or(())?;
-        // Read and refused under the session, which is store work and no round trip.
-        let sign_in = {
-            let session = layer.session.lock().map_err(|_| ())?;
-            session
-                .app()
-                .prepare_password_account(display_name, kind, server, username, password)
-                .map_err(|_| ())?
-        };
-        {
-            let mut pending = layer.sign_in.lock().map_err(|_| ())?;
-            pending.generation += 1;
-            let generation = pending.generation;
-            pending.request = Some((generation, sign_in));
-            pending.sink = Some(crate::layer::SignInSink {
-                generation,
-                callback,
-                context: context as usize,
-            });
-            pending.done = None;
-        }
-        if layer.dispatch(crate::layer::Job::SignIn) {
-            Ok(())
-        } else {
-            Err(())
         }
     })
 }
@@ -362,16 +231,8 @@ pub unsafe extern "C" fn sift_add_password_account(
 /// `app` must be valid.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn sift_cancel_sign_in(app: *mut SiftApp) -> SiftStatus {
-    guard(|| {
-        // SAFETY: the caller's obligation.
-        let layer = (unsafe { layer(app) }).ok_or(())?;
-        let mut pending = layer.sign_in.lock().map_err(|_| ())?;
-        pending.generation += 1;
-        pending.request = None;
-        pending.sink = None;
-        pending.done = None;
-        Ok(())
-    })
+    // SAFETY: the caller's obligation.
+    guard(|| unsafe { layer(app) }?.cancel_sign_in())
 }
 
 /// The answer to [`sift_add_password_account`], delivered on the shell's main loop.
@@ -404,8 +265,7 @@ pub const SIFT_SIGN_IN_NOT_STORED: u32 = 7;
 pub const SIFT_SIGN_IN_FAILED: u32 = 8;
 
 /// The wire value of a failed check.
-const fn sign_in_outcome(check: sift_app::signin::ServerCheck) -> u32 {
-    use sift_app::signin::ServerCheck;
+const fn sign_in_outcome(check: ServerCheck) -> u32 {
     match check {
         ServerCheck::NameUnresolved => SIFT_SIGN_IN_NAME_UNRESOLVED,
         ServerCheck::Unreachable => SIFT_SIGN_IN_UNREACHABLE,
@@ -444,14 +304,10 @@ pub unsafe extern "C" fn sift_request_set_password(
 ) -> SiftStatus {
     unsafe {
         guard_out(ticket, || {
-            let label = borrowed(label, label_len)?.to_owned();
-            let password = borrowed(password, password_len)?.to_owned();
-            let layer = layer(app).ok_or(())?;
-            ask_worker(
-                layer,
-                crate::layer::AccountRequest::SetPassword { label, password },
-                callback,
-                context,
+            layer(app)?.request_set_password(
+                borrowed(label, label_len)?.to_owned(),
+                borrowed(password, password_len)?.to_owned(),
+                answered(callback, context),
             )
         })
     }
@@ -479,116 +335,43 @@ pub unsafe extern "C" fn sift_same_mailbox(
 ) -> SiftStatus {
     unsafe {
         guard_out(out, || {
-            let name = borrowed(label, label_len)?;
-            let layer = layer(app).ok_or(())?;
-            let other = {
-                let session = layer.session.lock().map_err(|_| ())?;
-                let app = session.app();
-                if !app.accounts().any(|(n, _)| n == name) {
-                    return Err(());
-                }
-                app.same_mailbox(name)
-                    .into_iter()
-                    .next()
-                    .unwrap_or_default()
-            };
-            let mut held = layer.same_mailbox.lock().map_err(|_| ())?;
-            *held = other;
-            Ok(SiftStr::new(extend(&held)))
+            let handle = handle(app)?;
+            let other = handle.layer.same_mailbox(borrowed(label, label_len)?)?;
+            handle.same_mailbox.lend(other)
         })
     }
 }
 
-/// FR-1's sign-in, on the worker: ask the server, add the account it accepted, and hop the
-/// answer to the shell's loop (#248).
-///
-/// **The round trip is made with the application released** — D-122 — so a gesture on the
-/// shell's loop meanwhile waits for nothing. The add that follows is store work, taken under
-/// the session and under the sign-in's own lock, so a cancellation either comes first and
-/// nothing is added, or comes after and finds the account already there.
-pub(super) fn sign_in_now(layer: &Layer) {
-    let Some((generation, sign_in)) = layer
-        .sign_in
-        .lock()
-        .ok()
-        .and_then(|mut pending| pending.request.take())
-    else {
-        return;
-    };
-    let answer = match sign_in.check() {
-        Err(check) => crate::layer::SignInAnswer {
-            outcome: sign_in_outcome(check),
-            ..crate::layer::SignInAnswer::default()
-        },
-        Ok(checked) => {
-            let address = checked.address().unwrap_or_default().to_owned();
-            let added = {
-                let Ok(pending) = layer.sign_in.lock() else {
-                    return;
-                };
-                // Superseded or cancelled while the server was asked: the person has moved
-                // on, so nothing is added and nothing is stored.
-                if pending.generation != generation {
-                    return;
-                }
-                layer.session.lock().ok().and_then(|mut session| {
-                    session.app_mut().add_checked_password_account(checked).ok()
-                })
-            };
-            match added {
-                Some(id) => {
-                    // A real account is the one that most needs polling (see the sign-in by
-                    // browser). The wheel is armed through the shell, so only while it is here.
-                    layer.while_live(|| rearm_accounts(layer));
-                    crate::layer::SignInAnswer {
-                        outcome: SIFT_SIGN_IN_ADDED,
-                        account: id.as_u128(),
-                        address,
-                    }
-                }
-                None => crate::layer::SignInAnswer {
-                    outcome: SIFT_SIGN_IN_NOT_STORED,
-                    ..crate::layer::SignInAnswer::default()
-                },
-            }
+impl SiftProvider<'static> {
+    fn of(p: &'static Provider) -> Self {
+        Self {
+            kind: SiftStr::new(p.kind),
+            display_key: SiftStr::new(p.display_key),
+            scheme_registered: u8::from(p.scheme_registered),
+            takes_password: u8::from(p.takes_password),
         }
-    };
-    if let Ok(mut pending) = layer.sign_in.lock() {
-        if pending.generation != generation {
-            return;
-        }
-        pending.done = Some((generation, answer));
     }
-    layer.while_live(|| {
-        crate::layer::post(
-            layer,
-            Task::SignedIn {
-                layer: core::ptr::from_ref(layer) as usize,
-            },
-        );
-    });
 }
 
-/// Hand a sign-in's answer to the shell that asked, if it is still the current one. Taken
-/// whole and the lock released before the callback, for the reason [`deliver`] gives.
-pub(super) fn deliver_sign_in(layer: &Layer) {
-    let (answer, sink) = {
-        let Ok(mut pending) = layer.sign_in.lock() else {
-            return;
+/// The shell's callback, as the layer answers it.
+fn signed_in(
+    callback: SiftSignInCallback,
+    context: *mut c_void,
+) -> impl FnOnce(SignedIn) + Send + 'static {
+    let context = context as usize;
+    move |answer| {
+        let (outcome, account, address) = match &answer {
+            SignedIn::Added { account, address } => {
+                (SIFT_SIGN_IN_ADDED, account.as_u128(), address.as_str())
+            }
+            SignedIn::Refused(check) => (sign_in_outcome(*check), 0, ""),
+            SignedIn::NotStored => (SIFT_SIGN_IN_NOT_STORED, 0, ""),
         };
-        let Some((generation, answer)) = pending.done.take() else {
-            return;
-        };
-        let Some(sink) = pending.sink.filter(|s| s.generation == generation) else {
-            return;
-        };
-        pending.sink = None;
-        (answer, sink)
-    };
-    (sink.callback)(
-        sink.context as *mut c_void,
-        answer.outcome,
-        SiftId::from_u128(answer.account),
-        SiftStr::new(&answer.address),
-    );
+        callback(
+            context as *mut c_void,
+            outcome,
+            SiftId::from_u128(account),
+            SiftStr::new(address),
+        );
+    }
 }

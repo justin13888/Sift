@@ -33,8 +33,8 @@ project will ever be to draw those lines.
 
 | Layer | Holds | May not reach |
 |---|---|---|
-| **ABI** | the C entry points of [D-17](../architecture/shell-boundary.md), and nothing else | — it is a leaf; no core crate depends on it |
-| **Presentation** | [D-18](../architecture/presentation-layer.md)'s windowing, selection, formatting, merge and diff | provider adapters, the engine, any widget toolkit |
+| **ABI** | the C entry points of [D-17](../architecture/shell-boundary.md), each a conversion around what the running layer offers, with the exceptions D-17 names, and nothing else | — it is a leaf; no core crate depends on it |
+| **Presentation** | [D-18](../architecture/presentation-layer.md)'s windowing, selection, formatting, merge and diff, and the running layer both shells hold | provider adapters, the engine, any widget toolkit |
 | **Application** | sync, the mutation queue, scheduling, the pressure governor, the credential broker | the ABI, any shell |
 | **Providers** | the capability abstraction, and one crate per adapter | each other, the presentation layer, the store's internals |
 | **Rendering** | MIME parse, sanitizer, blocker, dark transform, resource broker | the store, the network, the adapters |
@@ -57,7 +57,9 @@ in a hostile-input path gets to open a socket or read a file, and the crate grap
 *"anything a shell is permitted to use MUST be expressible across the C ABI"* — and the failure it names
 is quiet: the GTK shell links Rust directly, reaches presentation API the ABI never exposed, and the two
 shells drift. Making the ABI a leaf does not by itself stop that; what it does is make the ABI's surface
-readable in one place, which is the tripwire D-17 asks for and could not evaluate.
+readable in one place, which is the tripwire D-17 asks for and could not evaluate. **So the GTK shell's own
+edges are named too: of the core it MAY depend on the running layer and the global allocator, and on nothing
+else.**
 
 **What it costs:** more crates than a reader would choose for a project this size, a workspace whose
 build graph must be kept acyclic deliberately, and the friction of moving a type across a boundary when
@@ -94,6 +96,7 @@ build. A target measured under one flag set and shipped under another has not be
 | Flag | Default | Effect |
 |---|---|---|
 | Allocation stack capture | off in release | [D-24](../runtime/observability.md)'s per-allocation backtraces. On, it exceeds NFR-44's 2% and is a debugging tool rather than a shipping one |
+| Test support | off, and never on in a build a shell ships from | Opens the running layer's inside to the C ABI's own tests: the session, a held step, the worker. The session is a path to the store, which [D-17](../architecture/shell-boundary.md) gives no shell, so only the ABI crate's test build may ask for it, and the crate-graph gate fails any other request |
 | Fault injection | off, and absent from release | The kill points and write-interception [verification](verification.md) requires for NFR-16. It MUST NOT be compilable into a shipped binary |
 | Public filter lists | off; on in the release set of the Homebrew Cask and the Flatpak, and nowhere else | Compiles EasyList and EasyPrivacy into the binary and has the filter engine parse them beside the email list ([FR-27](../rendering/content-blocking.md#fr-27--filter-lists)). [D-112](../product/platforms-and-distribution.md#d-112--bundle-only-what-each-channels-licence-can-carry) lets only those two channels carry them, so a build for any other channel MUST leave it off. On, it costs the lists' size in the binary, a longer engine load on window open, and the larger share of NFR-42's budget; the test build reads the lists whatever the flag, so what it enables is exercised either way |
 

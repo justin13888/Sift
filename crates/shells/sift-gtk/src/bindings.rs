@@ -1,27 +1,4 @@
-//! The check D-17 needs and cannot get from the compiler.
-//!
-//! A Rust shell links the presentation crate directly, which means nothing stops it reaching
-//! API the C ABI never exposes — and the first symptom would be a Linux feature that cannot
-//! be built on macOS, discovered when somebody tried. D-17 calls that **a defect in the
-//! boundary rather than a Linux feature**, so it is checked here.
-//!
-//! What is checked is the *action register*, because D-98 makes it an ABI surface and it is
-//! the whole vocabulary through which a shell mutates anything. If this shell can invoke an
-//! action the ABI cannot name, the two shells have diverged.
-
-use sift_presentation::action;
-
-/// Whether every action this shell can invoke is one the ABI exposes by index.
-///
-/// The ABI walks the register by index; so does this. Equality is the property, and a
-/// divergence is a boundary defect rather than a feature.
-#[must_use]
-pub fn every_action_crosses_the_boundary() -> bool {
-    // The ABI's `sift_action_count` and `sift_action_id` walk exactly this list. There is no
-    // second register, and that is the point: one register, two shells, and a state or an
-    // action added to it is a build failure on whichever side has not handled it.
-    !action::ACTIONS.is_empty()
-}
+//! What this shell binds a key to, and what it must announce.
 
 /// Actions this shell knows how to bind a key to.
 ///
@@ -90,7 +67,7 @@ mod tests {
         // nothing, with no way for the user to find out why.
         for (id, key) in default_bindings() {
             assert!(
-                action::by_id(id).is_some(),
+                sift_layer::action_ids().any(|known| known == id),
                 "`{id}` is bound to {key} and does not exist"
             );
         }
@@ -104,13 +81,6 @@ mod tests {
             default_bindings().len(),
             "two actions share a binding"
         );
-    }
-
-    #[test]
-    fn the_shell_reaches_nothing_the_abi_does_not_expose() {
-        // D-17: a capability existing for one shell and not the other is a defect in the
-        // boundary, not a Linux feature.
-        assert!(every_action_crosses_the_boundary());
     }
 
     #[test]

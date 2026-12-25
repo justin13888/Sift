@@ -92,7 +92,7 @@ fn a_refusal_the_panels_flush_met_reaches_the_shell_as_a_notice() {
         sift_app::rows::message_rows(open, 100)
             .expect("rows")
             .iter()
-            .map(super::super::worker::row_of)
+            .map(row_of)
             .filter(|row| row.corrected != 0)
             .map(|row| row.id.to_u128())
             .collect()
@@ -180,19 +180,13 @@ fn notices_held_across_flushes_are_merged_and_announced_once() {
     let app = start_hearing(heard);
     let layer = unsafe { layer(app) }.expect("a live layer");
     let account = AccountId::from_u128(7);
-    super::super::worker::hold_notices(
-        layer,
-        vec![
-            State::reconciliation_notice(account, "archive", 1),
-            State::reconciliation_notice(account, "flag", 1),
-        ],
-    );
-    super::super::worker::hold_notices(
-        layer,
-        vec![State::reconciliation_notice(account, "archive", 2)],
-    );
-    super::super::worker::deliver(layer);
-    super::super::worker::deliver(layer);
+    layer.hold_notices(vec![
+        State::reconciliation_notice(account, "archive", 1),
+        State::reconciliation_notice(account, "flag", 1),
+    ]);
+    layer.hold_notices(vec![State::reconciliation_notice(account, "archive", 2)]);
+    layer.deliver();
+    layer.deliver();
     assert_eq!(
         *heard.lock().expect("heard"),
         vec![(7, "archive".to_owned(), 3), (7, "flag".to_owned(), 1),]

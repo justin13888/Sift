@@ -29,14 +29,10 @@ pub unsafe extern "C" fn sift_request_image_proxy_login(
 ) -> SiftStatus {
     unsafe {
         guard_out(ticket, || {
-            let user = borrowed(user, user_len)?.to_owned();
-            let password = borrowed(password, password_len)?.to_owned();
-            let layer = layer(app).ok_or(())?;
-            ask_worker(
-                layer,
-                crate::layer::AccountRequest::SetImageProxyLogin { user, password },
-                callback,
-                context,
+            layer(app)?.request_image_proxy_login(
+                borrowed(user, user_len)?.to_owned(),
+                borrowed(password, password_len)?.to_owned(),
+                answered(callback, context),
             )
         })
     }
@@ -62,43 +58,12 @@ pub unsafe extern "C" fn sift_document_undelivered(
 ) -> SiftStatus {
     unsafe {
         guard_out(out, || {
-            let layer = layer(app).ok_or(())?;
-            let name = borrowed(token, token_len)?;
-            let faults = {
-                let session = layer.session.lock().map_err(|_| ())?;
-                session.app().undelivered_images(name)
-            };
-            let mut open = layer.documents.lock().map_err(|_| ())?;
-            let held = open.get_mut(name).ok_or(())?;
-            Ok(SiftRows::new(extend_rows(undelivered(held, faults))))
+            let handle = handle(app)?;
+            let token = borrowed(token, token_len)?;
+            let missing = handle.layer.undelivered_images(token)?;
+            handle.lend_document(handle.layer.document(token)?, |held| {
+                held.undelivered(missing)
+            })
         })
     }
-}
-
-/// The rows for `faults`, held by the document they describe.
-///
-/// Added to what it holds rather than put in its place, because a shell may still be reading an
-/// earlier answer. The same faults are the same rows, so asking again keeps nothing more.
-pub(super) fn undelivered<'a>(
-    held: &'a mut OpenDocument,
-    faults: Vec<(usize, &'static str)>,
-) -> &'a [SiftWithheld<'static>] {
-    if held.undelivered.last().is_none_or(|(of, _)| *of != faults) {
-        let allowed = &held.document.allowed;
-        let rows = faults
-            .iter()
-            .filter_map(|(position, why)| {
-                let (_, image) = allowed.iter().find(|(at, _)| at == position)?;
-                // SAFETY: the text is the open document's, which nothing changes and only
-                // `sift_close_document` frees; the reason is static.
-                let row = unsafe { SiftWithheld::of(image) };
-                Some(SiftWithheld {
-                    rule: SiftStr::new(why),
-                    ..row
-                })
-            })
-            .collect();
-        held.undelivered.push((faults, rows));
-    }
-    held.undelivered.last().map_or(&[], |(_, rows)| rows)
 }

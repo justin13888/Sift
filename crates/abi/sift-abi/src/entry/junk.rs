@@ -1,6 +1,6 @@
 use super::*;
 
-use sift_provider::capability::JunkReporting;
+use sift_layer::model::JunkReporting;
 
 /// D-40's junk-reporting capability, as a shell words the junk affordance from it (#313).
 ///
@@ -47,9 +47,9 @@ pub unsafe extern "C" fn sift_selection_junk_reporting(
 ) -> SiftStatus {
     unsafe {
         guard_out(out, || {
-            let layer = layer(app).ok_or(())?;
-            let session = layer.session.lock().map_err(|_| ())?;
-            Ok(SiftJunkReporting::of(session.selection_junk_reporting()))
+            Ok(SiftJunkReporting::of(
+                layer(app)?.selection_junk_reporting()?,
+            ))
         })
     }
 }

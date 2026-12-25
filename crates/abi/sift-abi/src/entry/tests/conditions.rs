@@ -136,7 +136,7 @@ fn an_unreachable_server_reaches_the_row_and_the_shell_with_its_reason() {
     let (condition, unreachable, _, _) = row(app);
     assert_eq!(condition, SiftCondition::SERVER_UNREACHABLE);
     assert_eq!(unreachable, SIFT_UNREACHABLE_NAME_UNRESOLVED);
-    announce_conditions(layer);
+    layer.announce_conditions();
     assert_eq!(
         CONDITION.load(Ordering::Relaxed),
         SiftCondition::SERVER_UNREACHABLE.0,
@@ -159,7 +159,7 @@ fn an_unreachable_server_reaches_the_row_and_the_shell_with_its_reason() {
         rows[0].refused
     };
     assert_eq!(refused(app), SIFT_REFUSED_SERVICE_DISABLED);
-    announce_conditions(layer);
+    layer.announce_conditions();
     assert_eq!(
         CONDITION.load(Ordering::Relaxed),
         SiftCondition::ACCESS_REFUSED.0,
@@ -258,28 +258,22 @@ fn new_mail_is_held_merged_per_account_and_announced_once() {
 
     // Two fires before one hop, the newer arrival reported first: one announcement, the
     // counts summed, and the newest row whichever order they came in.
-    hold_new_mail(
-        layer,
-        vec![sift_app::NewMail {
-            account,
-            delivered: 2,
-            newest: Some(newer.clone()),
-        }],
-    );
-    hold_new_mail(
-        layer,
-        vec![sift_app::NewMail {
-            account,
-            delivered: 1,
-            newest: Some(older),
-        }],
-    );
+    layer.hold_new_mail(vec![sift_app::NewMail {
+        account,
+        delivered: 2,
+        newest: Some(newer.clone()),
+    }]);
+    layer.hold_new_mail(vec![sift_app::NewMail {
+        account,
+        delivered: 1,
+        newest: Some(older),
+    }]);
     assert_eq!(
         layer.new_mail.lock().expect("held").len(),
         1,
         "two fires for one account were held as two announcements"
     );
-    deliver(layer);
+    layer.deliver();
     let announced = core::mem::take(&mut *seen.lock().expect("seen"));
     assert_eq!(
         announced,
@@ -291,7 +285,7 @@ fn new_mail_is_held_merged_per_account_and_announced_once() {
     );
 
     // Announced is forgotten: the next hop has nothing to say.
-    deliver(layer);
+    layer.deliver();
     assert!(
         seen.lock().expect("seen").is_empty(),
         "the same new mail was announced twice"
@@ -395,6 +389,29 @@ fn a_thread_crosses_as_rows_and_its_gestures_follow_the_selection() {
 #[test]
 fn an_exchange_lost_with_no_answer_says_where_on_the_row() {
     use sift_app::{OutOfReach, Stage};
+    let app = start(run_inline, ignored_root());
+    let name = "mail";
+    let mut id = SiftId::from_u128(0);
+    assert_eq!(
+        unsafe { sift_add_replayed_account(app, name.as_ptr(), name.len(), &raw mut id) },
+        SiftStatus::Ok
+    );
+    let layer = unsafe { layer(app) }.expect("a live layer");
+    let unreachable = |why| {
+        layer
+            .session
+            .lock()
+            .expect("session")
+            .app_mut()
+            .account(name)
+            .expect("open")
+            .server_unreachable = Some(why);
+        let mut out = SiftRows::new(&[]);
+        assert_eq!(unsafe { sift_accounts(app, &raw mut out) }, SiftStatus::Ok);
+        // SAFETY: the rows are held by the layer until the next call.
+        let rows = unsafe { out.as_slice() };
+        rows[0].unreachable
+    };
     for (stage, wire) in [
         (Stage::Tls, SIFT_UNREACHABLE_SECURE_CONNECTION_FAILED),
         (Stage::Reset, SIFT_UNREACHABLE_CLOSED_WITHOUT_ANSWER),
@@ -402,11 +419,7 @@ fn an_exchange_lost_with_no_answer_says_where_on_the_row() {
         (Stage::Write, SIFT_UNREACHABLE_NO_ANSWER),
         (Stage::Answer, SIFT_UNREACHABLE_NO_ANSWER),
     ] {
-        assert_eq!(
-            unreachable_wire(Some(OutOfReach::NoAnswer(stage))),
-            wire,
-            "{stage:?}"
-        );
+        assert_eq!(unreachable(OutOfReach::NoAnswer(stage)), wire, "{stage:?}");
     }
     assert_eq!(
         [
@@ -418,4 +431,5 @@ fn an_exchange_lost_with_no_answer_says_where_on_the_row() {
         [0, 1, 2, 3],
         "a value an earlier shell words was renumbered"
     );
+    assert_eq!(unsafe { sift_shutdown(app) }, SiftStatus::Ok);
 }

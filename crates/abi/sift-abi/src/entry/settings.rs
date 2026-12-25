@@ -1,5 +1,10 @@
 use super::*;
 
+use sift_layer::model::{
+    AccountCondition, Conditions, LinkClass, Metered, Reachability, Scope, Setting, Tier, Value,
+};
+use sift_layer::{NetworkOverride, Queued};
+
 /// D-14's report: what the platform's path monitor observed, as the shell read it.
 ///
 /// **Facts, not a tier.** The shell reports what its monitor says and the layer resolves the
@@ -56,11 +61,10 @@ impl SiftNetworkConditions<'_> {
     ///
     /// # Safety
     /// The identity must point to its length in UTF-8.
-    unsafe fn conditions(&self) -> Option<sift_net::condition::Conditions> {
-        use sift_net::condition::{LinkClass, Metered, Reachability};
+    unsafe fn conditions(&self) -> Option<Conditions> {
         // SAFETY: the caller's obligation.
         let identity = unsafe { self.network_identity.as_str() };
-        Some(sift_net::condition::Conditions {
+        Some(Conditions {
             reachability: match self.reachability {
                 SIFT_REACH_ONLINE => Reachability::Online,
                 SIFT_REACH_PORTAL => Reachability::CaptivePortal,
@@ -89,8 +93,7 @@ impl SiftNetworkConditions<'_> {
     }
 }
 
-const fn network_tier_ordinal(tier: sift_net::tier::Tier) -> u32 {
-    use sift_net::tier::Tier;
+const fn network_tier_ordinal(tier: Tier) -> u32 {
     match tier {
         Tier::Unrestricted => SIFT_TIER_UNRESTRICTED,
         Tier::Conservative => SIFT_TIER_CONSERVATIVE,
@@ -129,12 +132,9 @@ pub unsafe extern "C" fn sift_set_network_conditions(
 ) -> SiftStatus {
     guard(|| {
         // SAFETY: the caller's obligation.
-        let observed = (unsafe { conditions.conditions() }).ok_or(())?;
-        // SAFETY: the caller's obligation.
-        let layer = (unsafe { layer(app) }).ok_or(())?;
-        let mut session = layer.session.lock().map_err(|_| ())?;
-        session.app_mut().observe_network(observed);
-        Ok(())
+        let observed = unsafe { conditions.conditions() }.ok_or(Failed)?;
+        // SAFETY: as above.
+        unsafe { layer(app) }?.set_network_conditions(observed)
     })
 }
 
@@ -161,19 +161,16 @@ pub const SIFT_OVERRIDE_UNAVAILABLE: u32 = 101;
 /// `app` must be valid.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn sift_set_network_override(app: *mut SiftApp, tier: u32) -> SiftStatus {
-    use sift_net::tier::Tier;
     guard(|| {
         let tier = match tier {
             SIFT_TIER_UNRESTRICTED => Some(Tier::Unrestricted),
             SIFT_TIER_CONSERVATIVE => Some(Tier::Conservative),
             SIFT_TIER_MINIMAL => Some(Tier::Minimal),
             SIFT_OVERRIDE_NONE => None,
-            _ => return Err(()),
+            _ => return Err(Failed),
         };
         // SAFETY: the caller's obligation.
-        let layer = (unsafe { layer(app) }).ok_or(())?;
-        let mut session = layer.session.lock().map_err(|_| ())?;
-        session.app_mut().set_network_override(tier).map_err(|_| ())
+        unsafe { layer(app) }?.set_network_override(tier)
     })
 }
 
@@ -187,14 +184,10 @@ pub unsafe extern "C" fn sift_set_network_override(app: *mut SiftApp, tier: u32)
 pub unsafe extern "C" fn sift_network_override(app: *mut SiftApp, out: *mut u32) -> SiftStatus {
     unsafe {
         guard_out(out, || {
-            let layer = layer(app).ok_or(())?;
-            let session = layer.session.lock().map_err(|_| ())?;
-            let app = session.app();
-            Ok(if !app.network_identified() {
-                SIFT_OVERRIDE_UNAVAILABLE
-            } else {
-                app.network_override()
-                    .map_or(SIFT_OVERRIDE_NONE, network_tier_ordinal)
+            Ok(match layer(app)?.network_override()? {
+                NetworkOverride::Unavailable => SIFT_OVERRIDE_UNAVAILABLE,
+                NetworkOverride::None => SIFT_OVERRIDE_NONE,
+                NetworkOverride::Tier(tier) => network_tier_ordinal(tier),
             })
         })
     }
@@ -208,9 +201,7 @@ pub unsafe extern "C" fn sift_network_override(app: *mut SiftApp, out: *mut u32)
 pub unsafe extern "C" fn sift_network_tier(app: *mut SiftApp, out: *mut u32) -> SiftStatus {
     unsafe {
         guard_out(out, || {
-            let layer = layer(app).ok_or(())?;
-            let session = layer.session.lock().map_err(|_| ())?;
-            Ok(network_tier_ordinal(session.app().network_tier()))
+            Ok(network_tier_ordinal(layer(app)?.network_tier()?))
         })
     }
 }
@@ -231,46 +222,14 @@ pub unsafe extern "C" fn sift_settings(
 ) -> SiftStatus {
     unsafe {
         guard_out(out, || {
-            let layer = layer(app).ok_or(())?;
-            let session = layer.session.lock().map_err(|_| ())?;
-            let held: Vec<(&'static sift_app::settings::Setting, String)> =
-                sift_app::settings::SETTINGS
-                    .iter()
-                    .map(|s| {
-                        let value = session
-                            .app()
-                            .setting(s.key)
-                            .unwrap_or_else(|_| s.default.clone());
-                        (s, value.as_text())
-                    })
-                    .collect();
-            drop(session);
-
-            let mut table = layer.setting_rows.lock().map_err(|_| ())?;
-            let mut values = layer.setting_values.lock().map_err(|_| ())?;
-            *values = held.iter().map(|(_, v)| v.clone()).collect();
-            *table = held
-                .iter()
-                .zip(values.iter())
-                .map(|((s, _), value)| SiftSetting {
-                    key: SiftStr::new(s.key),
-                    owner: SiftStr::new(s.owner),
-                    default: SiftStr::new(match &s.default {
-                        sift_app::settings::Value::Flag(true) => "true",
-                        sift_app::settings::Value::Flag(false) => "false",
-                        _ => "",
-                    }),
-                    value: SiftStr::new(extend(value)),
-                    kind: match s.default {
-                        sift_app::settings::Value::Flag(_) => SIFT_SETTING_FLAG,
-                        sift_app::settings::Value::Number(_) => SIFT_SETTING_NUMBER,
-                        sift_app::settings::Value::Text(_) => SIFT_SETTING_TEXT,
-                    },
-                    account_scoped: u8::from(s.scope == sift_app::settings::Scope::Account),
-                    security_state: u8::from(s.is_security_state),
-                })
+            let handle = handle(app)?;
+            let settings = handle
+                .layer
+                .settings()?
+                .into_iter()
+                .map(|(setting, value)| (setting, value.as_text()))
                 .collect();
-            Ok(SiftRows::new(extend_rows(&table)))
+            handle.settings.lend(settings, SiftSetting::of)
         })
     }
 }
@@ -287,13 +246,9 @@ pub unsafe extern "C" fn sift_set_setting(
     value: *const u8,
     value_len: usize,
 ) -> SiftStatus {
-    guard(|| {
-        // SAFETY: the caller's obligation.
-        let (key, value) = unsafe { (borrowed(key, key_len)?, borrowed(value, value_len)?) };
-        // SAFETY: as above.
-        let layer = (unsafe { layer(app) }).ok_or(())?;
-        let mut session = layer.session.lock().map_err(|_| ())?;
-        session.app_mut().set_setting(key, value).map_err(|_| ())
+    // SAFETY: the caller's obligation.
+    guard(|| unsafe {
+        layer(app)?.set_setting(borrowed(key, key_len)?, borrowed(value, value_len)?)
     })
 }
 
@@ -320,22 +275,13 @@ pub unsafe extern "C" fn sift_set_account_setting(
     value: *const u8,
     value_len: usize,
 ) -> SiftStatus {
-    guard(|| {
-        // SAFETY: the caller's obligation.
-        let (name, key, value) = unsafe {
-            (
-                borrowed(label, label_len)?,
-                borrowed(key, key_len)?,
-                borrowed(value, value_len)?,
-            )
-        };
-        // SAFETY: as above.
-        let layer = (unsafe { layer(app) }).ok_or(())?;
-        let mut session = layer.session.lock().map_err(|_| ())?;
-        session
-            .app_mut()
-            .set_account_setting(name, key, value)
-            .map_err(|_| ())
+    // SAFETY: the caller's obligation.
+    guard(|| unsafe {
+        layer(app)?.set_account_setting(
+            borrowed(label, label_len)?,
+            borrowed(key, key_len)?,
+            borrowed(value, value_len)?,
+        )
     })
 }
 
@@ -357,15 +303,11 @@ pub unsafe extern "C" fn sift_account_setting(
 ) -> SiftStatus {
     unsafe {
         guard_out(out, || {
-            let (name, key) = (borrowed(label, label_len)?, borrowed(key, key_len)?);
-            let layer = layer(app).ok_or(())?;
-            let text = {
-                let session = layer.session.lock().map_err(|_| ())?;
-                session.app().account_setting(name, key).map_err(|_| ())?
-            };
-            let mut held = layer.account_setting_value.lock().map_err(|_| ())?;
-            *held = text.as_text();
-            Ok(SiftStr::new(extend(&held)))
+            let handle = handle(app)?;
+            let value = handle
+                .layer
+                .account_setting(borrowed(label, label_len)?, borrowed(key, key_len)?)?;
+            handle.account_setting.lend(value.as_text())
         })
     }
 }
@@ -419,40 +361,9 @@ pub unsafe extern "C" fn sift_queue(
 ) -> SiftStatus {
     unsafe {
         guard_out(out, || {
-            let name = borrowed(account, account_len)?;
-            let layer = layer(app).ok_or(())?;
-            let held: Vec<(SiftId, &'static str, &'static str, u32, u64)> = {
-                let mut session = layer.session.lock().map_err(|_| ())?;
-                let account = session.app_mut().account(name).map_err(|_| ())?;
-                account
-                    .queue
-                    .entries()
-                    .iter()
-                    .map(|e| {
-                        (
-                            SiftId::from_u128(e.message.as_u128()),
-                            e.intent.name(),
-                            e.state.name(),
-                            e.attempts,
-                            e.sequence,
-                        )
-                    })
-                    .collect()
-            };
-            let mut table = layer.queue_rows.lock().map_err(|_| ())?;
-            *table = held
-                .into_iter()
-                .map(|(message, intent, state, attempts, sequence)| SiftQueued {
-                    message,
-                    // Both are `'static` names from the register rather than borrowed text,
-                    // so unlike every other row here these outlive the table they sit in.
-                    intent: SiftStr::new(intent),
-                    state: SiftStr::new(state),
-                    attempts,
-                    sequence,
-                })
-                .collect();
-            Ok(SiftRows::new(extend_rows(&table)))
+            let handle = handle(app)?;
+            let queued = handle.layer.queue(borrowed(account, account_len)?)?;
+            handle.queue.lend(queued, SiftQueued::of)
         })
     }
 }
@@ -488,24 +399,9 @@ pub unsafe extern "C" fn sift_memory(
 ) -> SiftStatus {
     unsafe {
         guard_out(out, || {
-            let layer = layer(app).ok_or(())?;
-            let mut table = layer.memory_rows.lock().map_err(|_| ())?;
-            *table = sift_subsystem::Subsystem::ALL
-                .iter()
-                .map(|s| SiftSubsystemBytes {
-                    name: SiftStr::new(s.name()),
-                    // Signed on the way across, because it is signed underneath: a subsystem
-                    // that frees in one task what another allocated reads negative, and
-                    // clamping it to zero would hide the one number that says the tagging is
-                    // wrong.
-                    live_bytes: sift_alloc::live_bytes(*s),
-                })
-                .collect();
-            table.push(SiftSubsystemBytes {
-                name: SiftStr::new("attributed"),
-                live_bytes: sift_alloc::total_attributed(),
-            });
-            Ok(SiftRows::new(extend_rows(&table)))
+            handle(app)?
+                .memory
+                .lend(sift_layer::memory(), SiftSubsystemBytes::of)
         })
     }
 }
@@ -561,18 +457,11 @@ pub unsafe extern "C" fn sift_document_stages(
 ) -> SiftStatus {
     unsafe {
         guard_out(out, || {
-            let name = borrowed(token, token_len)?;
-            let layer = layer(app).ok_or(())?;
-            let open = layer.documents.lock().map_err(|_| ())?;
-            let held = open.get(name).ok_or(())?;
-            let mut table = layer.stage_rows.lock().map_err(|_| ())?;
-            *table = held
-                .document
+            let handle = handle(app)?;
+            let open = handle.layer.document(borrowed(token, token_len)?)?;
+            handle
                 .stages
-                .iter()
-                .map(|s| SiftStr::new(extend(s)))
-                .collect();
-            Ok(SiftRows::new(extend_rows(&table)))
+                .lend(open.document.stages.clone(), |s| SiftStr::new(s))
         })
     }
 }
@@ -597,15 +486,13 @@ pub unsafe extern "C" fn sift_annunciator(
 ) -> SiftStatus {
     unsafe {
         guard_out(out, || {
-            let layer = layer(app).ok_or(())?;
-            let mut session = layer.session.lock().map_err(|_| ())?;
-            let (condition, accounts) = session.app_mut().annunciator();
+            let shown = layer(app)?.annunciator()?;
             Ok(SiftAnnunciator {
-                condition: SiftCondition::of(condition),
-                accounts: u32::try_from(accounts).unwrap_or(u32::MAX),
-                asks_something_of_the_user: u8::from(condition.asks_something_of_the_user()),
+                condition: SiftCondition::of(shown.condition),
+                accounts: shown.accounts,
+                asks_something_of_the_user: u8::from(shown.condition.asks_something_of_the_user()),
                 reaches_the_user_without_a_window: u8::from(
-                    condition.reaches_the_user_without_a_window(),
+                    shown.condition.reaches_the_user_without_a_window(),
                 ),
             })
         })
@@ -646,8 +533,8 @@ impl SiftCondition {
     /// Draws nothing.
     pub const HEALTHY: Self = Self(9);
 
-    pub(super) const fn of(condition: sift_foundation::condition::AccountCondition) -> Self {
-        use sift_foundation::condition::AccountCondition as C;
+    pub(crate) const fn of(condition: AccountCondition) -> Self {
+        use AccountCondition as C;
         match condition {
             C::NeedsAuthentication => Self::NEEDS_AUTHENTICATION,
             C::StorageUnavailable => Self::STORAGE_UNAVAILABLE,
@@ -673,4 +560,47 @@ pub struct SiftAnnunciator {
     /// Whether the user has something to do. `RECOVERING` is the interesting zero.
     pub asks_something_of_the_user: u8,
     pub reaches_the_user_without_a_window: u8,
+}
+
+impl SiftSetting<'static> {
+    fn of((s, value): &'static (&'static Setting, String)) -> Self {
+        Self {
+            key: SiftStr::new(s.key),
+            owner: SiftStr::new(s.owner),
+            default: SiftStr::new(match &s.default {
+                Value::Flag(true) => "true",
+                Value::Flag(false) => "false",
+                _ => "",
+            }),
+            value: SiftStr::new(value),
+            kind: match s.default {
+                Value::Flag(_) => SIFT_SETTING_FLAG,
+                Value::Number(_) => SIFT_SETTING_NUMBER,
+                Value::Text(_) => SIFT_SETTING_TEXT,
+            },
+            account_scoped: u8::from(s.scope == Scope::Account),
+            security_state: u8::from(s.is_security_state),
+        }
+    }
+}
+
+impl SiftQueued<'static> {
+    const fn of(q: &'static Queued) -> Self {
+        Self {
+            message: SiftId::from_u128(q.message.as_u128()),
+            intent: SiftStr::new(q.intent),
+            state: SiftStr::new(q.state),
+            attempts: q.attempts,
+            sequence: q.sequence,
+        }
+    }
+}
+
+impl SiftSubsystemBytes<'static> {
+    const fn of((name, live_bytes): &'static (&'static str, i64)) -> Self {
+        Self {
+            name: SiftStr::new(name),
+            live_bytes: *live_bytes,
+        }
+    }
 }

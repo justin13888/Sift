@@ -1,5 +1,7 @@
 use super::*;
 
+use sift_layer::FlushAnswer;
+
 /// Authorize, or withdraw authorization for, writes to one account.
 ///
 /// **An account is added watching and nothing else**, and this is the only thing that changes
@@ -20,17 +22,8 @@ pub unsafe extern "C" fn sift_set_writes_enabled(
     label_len: usize,
     enabled: u8,
 ) -> SiftStatus {
-    guard(|| {
-        // SAFETY: the caller's obligation.
-        let name = unsafe { borrowed(label, label_len)? };
-        // SAFETY: as above.
-        let layer = (unsafe { layer(app) }).ok_or(())?;
-        let mut session = layer.session.lock().map_err(|_| ())?;
-        session
-            .app_mut()
-            .set_writes_enabled(name, enabled != 0)
-            .map_err(|_| ())
-    })
+    // SAFETY: the caller's obligation.
+    guard(|| unsafe { layer(app)?.set_writes_enabled(borrowed(label, label_len)?, enabled != 0) })
 }
 
 /// What one turn of the flush did.
@@ -100,138 +93,23 @@ pub unsafe extern "C" fn sift_request_flush(
 ) -> SiftStatus {
     unsafe {
         guard_out(ticket, || {
-            let name = borrowed(label, label_len)?.to_owned();
-            let layer = layer(app).ok_or(())?;
-            let issued = {
-                let mut flushes = layer.flushes.lock().map_err(|_| ())?;
-                flushes.next += 1;
-                let issued = flushes.next;
-                flushes.waiting.insert(
-                    issued,
-                    (
-                        name.clone(),
-                        crate::layer::FlushSink {
-                            callback,
-                            context: context as usize,
-                        },
-                    ),
-                );
-                issued
-            };
-            if layer.dispatch(crate::layer::Job::Flush(name)) {
-                Ok(issued)
-            } else {
-                // Nothing will run it, which happens only once the layer is shutting down.
-                if let Ok(mut flushes) = layer.flushes.lock() {
-                    flushes.waiting.remove(&issued);
+            let context = context as usize;
+            layer(app)?.request_flush(borrowed(label, label_len)?, move |ticket, answer| {
+                let context = context as *mut c_void;
+                match answer {
+                    FlushAnswer::Flushed(flushed) => {
+                        let flush = SiftFlush::of(&flushed);
+                        callback(context, ticket, SiftStatus::Ok, &raw const flush);
+                    }
+                    FlushAnswer::Busy => {
+                        callback(context, ticket, SiftStatus::Busy, core::ptr::null());
+                    }
+                    FlushAnswer::Failed => {
+                        callback(context, ticket, SiftStatus::Failed, core::ptr::null());
+                    }
                 }
-                Err(())
-            }
-        })
-    }
-}
-
-/// FR-34's flush, on the worker: send, answer the tickets that were waiting, and hop.
-///
-/// **Through the refusing hold**: another job with the account's adapter out — which a pool
-/// of one cannot produce today, and a wider one could — ends this one as busy rather than
-/// queueing a second conversation behind the first (D-122), and the shell is told when the
-/// account is back. Otherwise the session is held only across the queue work; a body request
-/// waiting for the account is served between the round trip and the settle, as a sync serves
-/// one.
-pub(super) fn flush_now(layer: &Layer, name: &str) {
-    let answering: Vec<(u64, crate::layer::FlushSink)> = {
-        let Ok(mut flushes) = layer.flushes.lock() else {
-            return;
-        };
-        let tickets: Vec<u64> = flushes
-            .waiting
-            .iter()
-            .filter(|(_, (n, _))| n == name)
-            .map(|(t, _)| *t)
-            .collect();
-        tickets
-            .into_iter()
-            .filter_map(|t| flushes.waiting.remove(&t).map(|(_, sink)| (t, sink)))
-            .collect()
-    };
-    // Every ticket for this account was answered by a flush already run: nothing asked for
-    // this one, and it sends nothing.
-    if answering.is_empty() {
-        return;
-    }
-    let mut held = crate::layer::Held::refusing_lent(layer, name);
-    let flushed = sift_app::App::flush_held(&mut held, name);
-    let answer = match flushed {
-        Ok(mut flushed) => {
-            // D-38 — announced on the hop like the wheel's, so a refusal the panel's flush met
-            // reaches the shell the same way whichever flush sent it.
-            super::worker::hold_notices(layer, core::mem::take(&mut flushed.notices));
-            let report = &flushed.report;
-            let count = |n: usize| u32::try_from(n).unwrap_or(u32::MAX);
-            crate::layer::FlushAnswer::Flushed(SiftFlush {
-                authorized: u8::from(flushed.authorized),
-                held: count(flushed.held),
-                issued: count(report.issued),
-                applied: count(report.applied),
-                refused: count(report.refused),
-                deferred: count(report.deferred),
-                reconciling: count(report.reconciling),
-                quarantined: count(report.quarantined),
-                queued: count(flushed.queued),
-                failed: u8::from(flushed.error.is_some()),
             })
-        }
-        Err(_) if held.busy => crate::layer::FlushAnswer::Busy,
-        Err(_) => crate::layer::FlushAnswer::Failed,
-    };
-    if let Ok(mut flushes) = layer.flushes.lock() {
-        for (ticket, sink) in answering {
-            flushes.done.push((ticket, sink, answer));
-        }
-    }
-    // A ticket asked for while this flush was out is answered by another, which sends what was
-    // queued after this one began.
-    let again = layer
-        .flushes
-        .lock()
-        .is_ok_and(|f| f.waiting.values().any(|(n, _)| n == name));
-    if again {
-        let _ = layer.dispatch(crate::layer::Job::Flush(name.to_owned()));
-    }
-    // The list is an observation, and a settled intent removes the overlay row that was
-    // hiding a message — so the hop delivers before it answers.
-    serve_waiting(layer);
-    layer.while_live(|| {
-        crate::layer::post(
-            layer,
-            Task::Flushed {
-                layer: core::ptr::from_ref(layer) as usize,
-            },
-        );
-    });
-}
-
-/// Hand every finished flush to the panel that asked — on the shell's loop, every lock let go
-/// of first, for the reason [`deliver`] gives.
-pub(super) fn deliver_flushes(layer: &Layer) {
-    let done = match layer.flushes.lock() {
-        Ok(mut flushes) => core::mem::take(&mut flushes.done),
-        Err(_) => return,
-    };
-    for (ticket, sink, answer) in done {
-        let context = sink.context as *mut c_void;
-        match answer {
-            crate::layer::FlushAnswer::Flushed(flush) => {
-                (sink.callback)(context, ticket, SiftStatus::Ok, &raw const flush);
-            }
-            crate::layer::FlushAnswer::Busy => {
-                (sink.callback)(context, ticket, SiftStatus::Busy, core::ptr::null());
-            }
-            crate::layer::FlushAnswer::Failed => {
-                (sink.callback)(context, ticket, SiftStatus::Failed, core::ptr::null());
-            }
-        }
+        })
     }
 }
 
@@ -247,25 +125,22 @@ pub(super) fn deliver_flushes(layer: &Layer) {
 /// `app` and `out` must be valid.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn sift_undo_last(app: *mut SiftApp, out: *mut SiftGesture) -> SiftStatus {
-    unsafe {
-        guard_out(out, || {
-            let layer = layer(app).ok_or(())?;
-            let gesture = {
-                let mut session = layer.session.lock().map_err(|_| ())?;
-                session.undo_last(now_millis()).map_err(|_| ())?
-            };
-            crate::layer::post(
-                layer,
-                Task::Deliver {
-                    layer: app as usize,
-                },
-            );
-            Ok(SiftGesture {
-                mutated: u8::from(gesture.mutates),
-                enqueued: u32::try_from(gesture.enqueued.len()).unwrap_or(u32::MAX),
-                skipped: u32::try_from(gesture.skipped.len()).unwrap_or(u32::MAX),
-                optimistic: u8::from(gesture.optimistic),
-            })
-        })
+    unsafe { guard_out(out, || Ok(SiftGesture::of(layer(app)?.undo_last()?))) }
+}
+
+impl SiftFlush {
+    fn of(f: &sift_layer::Flushed) -> Self {
+        Self {
+            authorized: u8::from(f.authorized),
+            held: f.held,
+            issued: f.issued,
+            applied: f.applied,
+            refused: f.refused,
+            deferred: f.deferred,
+            reconciling: f.reconciling,
+            quarantined: f.quarantined,
+            queued: f.queued,
+            failed: u8::from(f.failed),
+        }
     }
 }

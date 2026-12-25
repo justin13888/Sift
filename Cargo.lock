@@ -1744,11 +1744,10 @@ dependencies = [
  "sift-corpus",
  "sift-credentials",
  "sift-foundation",
- "sift-governor",
+ "sift-layer",
  "sift-net",
  "sift-presentation",
  "sift-provider",
- "sift-runtime",
  "sift-session",
  "sift-subsystem",
 ]
@@ -1902,9 +1901,7 @@ dependencies = [
  "gtk4",
  "libadwaita",
  "sift-alloc",
- "sift-block",
- "sift-foundation",
- "sift-presentation",
+ "sift-layer",
 ]
 
 [[package]]
@@ -1967,6 +1964,27 @@ dependencies = [
  "serde_json",
  "sift-foundation",
  "sift-provider",
+]
+
+[[package]]
+name = "sift-layer"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+ "sift-alloc",
+ "sift-app",
+ "sift-block",
+ "sift-broker",
+ "sift-corpus",
+ "sift-foundation",
+ "sift-governor",
+ "sift-net",
+ "sift-observe",
+ "sift-presentation",
+ "sift-provider",
+ "sift-runtime",
+ "sift-session",
+ "sift-subsystem",
 ]
 
 [[package]]

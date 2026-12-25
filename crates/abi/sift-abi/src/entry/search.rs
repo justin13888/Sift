@@ -1,5 +1,7 @@
 use super::*;
 
+use sift_layer::model::{Cursor, Operator, Position, Reading, Report, Source, TokenCheck, Values};
+
 /// FR-19, FR-20 and FR-21 — search, with the interpretation the user is shown.
 ///
 /// `account` narrows it to one account, and zero is every account — the same anchor
@@ -38,17 +40,14 @@ pub unsafe extern "C" fn sift_search(
 ) -> SiftStatus {
     unsafe {
         guard_out(out, || {
-            let query = borrowed(query, query_len)?;
-            let layer = layer(app).ok_or(())?;
-            let report = local_search(layer, query, account, folder, None, limit)?;
-
-            // A fresher local half supersedes any server half still in flight: its answer was
-            // to an older query, and delivering it would replace these rows with that one's.
-            layer
-                .search_generation
-                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-
-            hold(layer, report)
+            let handle = handle(app)?;
+            let report = handle.layer.search(
+                borrowed(query, query_len)?,
+                account.anchor(),
+                folder_of(folder),
+                limit,
+            )?;
+            hold(handle, report)
         })
     }
 }
@@ -80,10 +79,15 @@ pub unsafe extern "C" fn sift_search_more(
 ) -> SiftStatus {
     unsafe {
         guard_out(out, || {
-            let query = borrowed(query, query_len)?;
-            let layer = layer(app).ok_or(())?;
-            let report = local_search(layer, query, account, folder, Some(after.cursor()), limit)?;
-            hold(layer, report)
+            let handle = handle(app)?;
+            let report = handle.layer.search_more(
+                borrowed(query, query_len)?,
+                account.anchor(),
+                folder_of(folder),
+                after.cursor(),
+                limit,
+            )?;
+            hold(handle, report)
         })
     }
 }
@@ -118,74 +122,14 @@ pub unsafe extern "C" fn sift_select_every_hit(
 ) -> SiftStatus {
     unsafe {
         guard_out(out_count, || {
-            let query = borrowed(query, query_len)?;
-            if shown.is_null() && shown_count > 0 {
-                return Err(());
-            }
-            let shown: Vec<sift_foundation::identity::LocalId> = if shown_count == 0 {
-                Vec::new()
-            } else {
-                core::slice::from_raw_parts(shown, shown_count)
-                    .iter()
-                    .map(|id| sift_foundation::identity::LocalId::from_u128(id.to_u128()))
-                    .collect()
-            };
-            let folder = folder_scope(account, folder)?;
-            let layer = layer(app).ok_or(())?;
-            let mut session = layer.session.lock().map_err(|_| ())?;
-            let named = if account == SiftId::from_u128(0) {
-                None
-            } else {
-                // Unlike a search's, an account that is not held is refused: selecting every
-                // account's hits for a scope that named one would act on mail nobody asked for.
-                Some(
-                    session
-                        .app()
-                        .accounts()
-                        .find(|(_, a)| a.id.as_u128() == account.to_u128())
-                        .map(|(name, _)| name.clone())
-                        .ok_or(())?,
-                )
-            };
-            let count = session
-                .app_mut()
-                .select_every_hit(query, named.as_deref(), folder, &shown)
-                .map_err(|_| ())?;
-            Ok(u32::try_from(count).unwrap_or(u32::MAX))
+            layer(app)?.select_every_hit(
+                borrowed(query, query_len)?,
+                account.anchor(),
+                folder_of(folder),
+                &messages(shown, shown_count)?,
+            )
         })
     }
-}
-
-/// The local half, from the top or after a cursor, with the session held for its store reads.
-fn local_search(
-    layer: &crate::layer::Layer,
-    query: &str,
-    account: SiftId,
-    folder: i64,
-    after: Option<sift_app::search::Cursor>,
-    limit: u32,
-) -> Result<sift_app::search::Report, ()> {
-    let folder = folder_scope(account, folder)?;
-    let mut session = layer.session.lock().map_err(|_| ())?;
-    // The same anchor a message-list observation takes, and zero means the same thing: D-4's
-    // unified stream rather than an account nobody has. FR-20's narrowing is a scope rather
-    // than a query term — an operator would have to be parsed, spelled and translated, and the
-    // account is a fact the shell already holds.
-    let named = if account == SiftId::from_u128(0) {
-        None
-    } else {
-        session
-            .app()
-            .accounts()
-            .find(|(_, a)| a.id.as_u128() == account.to_u128())
-            .map(|(name, _)| name.clone())
-    };
-    let app = session.app_mut();
-    match after {
-        None => app.search_in(query, named.as_deref(), folder, limit),
-        Some(after) => app.search_after(query, named.as_deref(), folder, after, limit),
-    }
-    .map_err(|_| ())
 }
 
 /// Keep `report` in the layer and hand out a view of it.
@@ -193,11 +137,8 @@ fn local_search(
 /// # Safety
 /// The view borrows from the layer's held search, which the layer replaces only on the next
 /// search — the call that also tells the shell to stop reading the previous one.
-unsafe fn hold(
-    layer: &crate::layer::Layer,
-    report: sift_app::search::Report,
-) -> Result<SiftSearch<'static>, ()> {
-    let mut held = layer.search.lock().map_err(|_| ())?;
+unsafe fn hold(handle: &Handle, report: Report) -> Result<SiftSearch<'static>, Failed> {
+    let mut held = handle.search.lock()?;
     held.fill(report);
     // SAFETY: the caller's obligation.
     Ok(unsafe { extend_search(held.view()) })
@@ -248,33 +189,26 @@ pub unsafe extern "C" fn sift_search_server(
 ) -> SiftStatus {
     unsafe {
         guard_out(out_generation, || {
-            let query = borrowed(query, query_len)?;
-            folder_scope(account, folder)?;
-            let layer = layer(app).ok_or(())?;
-            let generation = layer
-                .search_generation
-                .fetch_add(1, std::sync::atomic::Ordering::SeqCst)
-                + 1;
-            {
-                let mut pending = layer.server_search.lock().map_err(|_| ())?;
-                pending.request = Some(crate::layer::SearchRequest {
-                    generation,
-                    query: query.to_owned(),
-                    account: account.to_u128(),
-                    folder,
-                    limit,
-                });
-                pending.sink = Some(crate::layer::SearchSink {
-                    generation,
-                    callback,
-                    context: context as usize,
-                });
-            }
-            if layer.dispatch(crate::layer::Job::Search) {
-                Ok(generation)
-            } else {
-                Err(())
-            }
+            let context = context as usize;
+            layer(app)?.search_server(
+                borrowed(query, query_len)?,
+                account.anchor(),
+                folder_of(folder),
+                limit,
+                move |generation, answer| {
+                    // Owned here and lent for the callback only — D-66. Nothing of it is held
+                    // after.
+                    let mut held = SearchResult::default();
+                    let status = match answer {
+                        Ok(report) => {
+                            held.fill(report);
+                            SiftStatus::Ok
+                        }
+                        Err(Failed) => SiftStatus::Failed,
+                    };
+                    callback(context as *mut c_void, generation, status, held.view());
+                },
+            )
         })
     }
 }
@@ -290,18 +224,8 @@ pub unsafe extern "C" fn sift_search_server(
 /// `app` must be valid.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn sift_cancel_search(app: *mut SiftApp) -> SiftStatus {
-    guard(|| {
-        // SAFETY: the caller's obligation.
-        let layer = (unsafe { layer(app) }).ok_or(())?;
-        layer
-            .search_generation
-            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        let mut pending = layer.server_search.lock().map_err(|_| ())?;
-        pending.request = None;
-        pending.sink = None;
-        pending.done = None;
-        Ok(())
-    })
+    // SAFETY: the caller's obligation.
+    guard(|| unsafe { layer(app) }?.cancel_search())
 }
 
 /// The server half's answer, delivered on the shell's main loop.
@@ -324,10 +248,10 @@ pub const SIFT_SOURCE_LOCAL: u32 = 0;
 /// because a merge that does not distinguish the two is the mistake FR-21 is about.
 pub const SIFT_SOURCE_SERVER: u32 = 1;
 
-impl crate::layer::SearchResult {
+impl SearchResult {
     /// Take one report, replacing whatever was held — both halves of a search are held in this
     /// one shape, so a shell draws either with one code path.
-    fn fill(&mut self, report: sift_app::search::Report) {
+    fn fill(&mut self, report: Report) {
         self.interpretation = report.interpretation.join("; ");
         self.caveats = report.caveats.join("\n");
         self.delegable = u32::try_from(report.delegable_accounts).unwrap_or(u32::MAX);
@@ -337,8 +261,8 @@ impl crate::layer::SearchResult {
             .hits
             .iter()
             .map(|h| match h.source {
-                sift_app::search::Source::Local => SIFT_SOURCE_LOCAL,
-                sift_app::search::Source::Server => SIFT_SOURCE_SERVER,
+                Source::Local => SIFT_SOURCE_LOCAL,
+                Source::Server => SIFT_SOURCE_SERVER,
             })
             .collect();
         // The records point into the rows, so the old records go before the rows they borrow.
@@ -389,7 +313,7 @@ pub struct SiftSearchCursor {
 
 impl SiftSearchCursor {
     /// The cursor a report carries; all zero where it carries none.
-    pub(crate) fn of(next: Option<sift_app::search::Cursor>) -> Self {
+    pub(crate) fn of(next: Option<Cursor>) -> Self {
         match next.and_then(|n| n.after) {
             Some(place) => Self {
                 placed: 1,
@@ -407,12 +331,12 @@ impl SiftSearchCursor {
     }
 
     /// What the application continues from.
-    fn cursor(self) -> sift_app::search::Cursor {
-        sift_app::search::Cursor {
-            after: (self.placed != 0).then(|| sift_app::search::Position {
+    fn cursor(self) -> Cursor {
+        Cursor {
+            after: (self.placed != 0).then(|| Position {
                 weight: self.weight,
                 received_millis: self.received_millis,
-                message: sift_foundation::identity::LocalId::from_u128(self.message.to_u128()),
+                message: self.message.message(),
             }),
         }
     }
@@ -533,38 +457,21 @@ pub unsafe extern "C" fn sift_query_operators(
     app: *mut SiftApp,
     out: *mut SiftRows<'static, SiftQueryOperator<'static>>,
 ) -> SiftStatus {
-    use sift_app::search::{OPERATORS, Values};
     unsafe {
         guard_out(out, || {
-            let layer = layer(app).ok_or(())?;
-            let mut held = layer.query_operators.lock().map_err(|_| ())?;
-            let (rows, choices) = &mut *held;
-            rows.clear();
-            *choices = OPERATORS
+            let operators = sift_layer::query_operators()
                 .iter()
-                .map(|o| match o.field.values() {
-                    Values::OneOf(words) => words.join("\n"),
-                    _ => String::new(),
+                .map(|o| {
+                    let words = match o.field.values() {
+                        Values::OneOf(words) => words.join("\n"),
+                        _ => String::new(),
+                    };
+                    (o, words)
                 })
                 .collect();
-            *rows = OPERATORS
-                .iter()
-                .zip(choices.iter())
-                .map(|(o, words)| SiftQueryOperator {
-                    name: SiftStr::new(o.name),
-                    values: match o.field.values() {
-                        Values::Text => SIFT_QUERY_VALUES_TEXT,
-                        Values::OneOf(_) => SIFT_QUERY_VALUES_ONE_OF,
-                        Values::Date => SIFT_QUERY_VALUES_DATE,
-                        Values::Folder => SIFT_QUERY_VALUES_FOLDER,
-                    },
-                    // SAFETY: the text lives in `choices`, beside these records, and both are
-                    // replaced only by the next call.
-                    choices: SiftStr::new(extend(words)),
-                    canonical: u8::from(o.canonical),
-                })
-                .collect();
-            Ok(SiftRows::new(extend_rows(rows)))
+            handle(app)?
+                .query_operators
+                .lend(operators, SiftQueryOperator::of)
         })
     }
 }
@@ -589,125 +496,45 @@ pub unsafe extern "C" fn sift_check_query(
     query_len: usize,
     out: *mut SiftRows<'static, SiftQueryToken<'static>>,
 ) -> SiftStatus {
-    use sift_app::search::Reading;
     unsafe {
         guard_out(out, || {
-            let query = borrowed(query, query_len)?;
-            let layer = layer(app).ok_or(())?;
-            let mut held = layer.query_check.lock().map_err(|_| ())?;
-            *held = sift_app::search::check(query)
-                .into_iter()
-                .map(|t| SiftQueryToken {
-                    start: t.start,
-                    len: t.len,
-                    reading: match t.reading {
-                        Reading::Text => SIFT_TOKEN_TEXT,
-                        Reading::Phrase => SIFT_TOKEN_PHRASE,
-                        Reading::Operator => SIFT_TOKEN_OPERATOR,
-                        Reading::NeedsValue => SIFT_TOKEN_NEEDS_VALUE,
-                        Reading::UnknownOperator => SIFT_TOKEN_UNKNOWN_OPERATOR,
-                        Reading::UnacceptedValue => SIFT_TOKEN_UNACCEPTED_VALUE,
-                        Reading::UnclosedQuote => SIFT_TOKEN_UNCLOSED_QUOTE,
-                    },
-                    suggestion: t.suggestion.map_or_else(SiftStr::null, SiftStr::new),
-                })
-                .collect();
-            Ok(SiftRows::new(extend_rows(&held)))
+            let tokens = sift_layer::check_query(borrowed(query, query_len)?);
+            handle(app)?.query_check.lend(tokens, SiftQueryToken::of)
         })
     }
 }
 
-/// FR-21's server half, on the worker: ask, then hop the answer to the shell's loop.
-///
-/// **Held a step at a time** — D-122. [`sift_app::App::search_with_server_held`] lends each
-/// account's adapter for its conversation and takes the session only for the plan, the store
-/// reads, the ingest and the merge, so a gesture on the shell's loop made during a server
-/// search waits for a store step rather than for the provider. An account whose adapter is
-/// already out — a flush the shell's loop started — is refused as busy, as D-122 refuses a
-/// second job, and the report says its half was skipped.
-///
-/// A request superseded before this reached it is not sent: nothing leaves the process for a
-/// query nobody is looking at any more.
-pub(super) fn search_now(layer: &Layer) {
-    use std::sync::atomic::Ordering;
-    let Some(request) = layer
-        .server_search
-        .lock()
-        .ok()
-        .and_then(|mut pending| pending.request.take())
-    else {
-        return;
-    };
-    if layer.search_generation.load(Ordering::SeqCst) != request.generation {
-        return;
-    }
-    let mut held = crate::layer::Held::new(layer);
-    let named = if request.account == 0 {
-        Some(None)
-    } else {
-        sift_app::Locked::with(&mut held, |app| {
-            app.accounts()
-                .find(|(_, a)| a.id.as_u128() == request.account)
-                .map(|(name, _)| Some(name.clone()))
-        })
-        .flatten()
-    };
-    // `Held` notifies a waiter after every step, which is where an adapter comes back.
-    let report = named.and_then(|named| {
-        sift_app::App::search_with_server_held(
-            &mut held,
-            &request.query,
-            named.as_deref(),
-            (request.folder != 0).then_some(request.folder),
-            request.limit,
-        )
-        .ok()
-    });
-    if let Ok(mut pending) = layer.server_search.lock() {
-        pending.done = Some((request.generation, report));
-    }
-    serve_waiting(layer);
-    layer.while_live(|| {
-        crate::layer::post(
-            layer,
-            Task::Searched {
-                layer: core::ptr::from_ref(layer) as usize,
+impl SiftQueryOperator<'static> {
+    fn of((o, words): &'static (&'static Operator, String)) -> Self {
+        Self {
+            name: SiftStr::new(o.name),
+            values: match o.field.values() {
+                Values::Text => SIFT_QUERY_VALUES_TEXT,
+                Values::OneOf(_) => SIFT_QUERY_VALUES_ONE_OF,
+                Values::Date => SIFT_QUERY_VALUES_DATE,
+                Values::Folder => SIFT_QUERY_VALUES_FOLDER,
             },
-        );
-    });
+            choices: SiftStr::new(words),
+            canonical: u8::from(o.canonical),
+        }
+    }
 }
 
-/// Hand the server half's answer to the shell that asked, if it is still the current search.
-///
-/// Taken whole and every lock released before the callback, for the reason [`deliver`] gives:
-/// a shell may call back into the layer on the next turn of its loop, and a search callback
-/// that redraws the list can reach [`sift_search`] synchronously.
-pub(super) fn deliver_search(layer: &Layer) {
-    use std::sync::atomic::Ordering;
-    let (generation, report, sink) = {
-        let Ok(mut pending) = layer.server_search.lock() else {
-            return;
-        };
-        let Some((generation, report)) = pending.done.take() else {
-            return;
-        };
-        let Some(sink) = pending.sink.filter(|s| s.generation == generation) else {
-            return;
-        };
-        (generation, report, sink)
-    };
-    // Superseded between the worker's answer and this turn of the loop.
-    if layer.search_generation.load(Ordering::SeqCst) != generation {
-        return;
-    }
-    // Owned here and lent for the callback only — D-66. The layer holds nothing of it after.
-    let mut held = crate::layer::SearchResult::default();
-    let status = match report {
-        Some(report) => {
-            held.fill(report);
-            SiftStatus::Ok
+impl SiftQueryToken<'static> {
+    fn of(t: &'static TokenCheck) -> Self {
+        Self {
+            start: t.start,
+            len: t.len,
+            reading: match t.reading {
+                Reading::Text => SIFT_TOKEN_TEXT,
+                Reading::Phrase => SIFT_TOKEN_PHRASE,
+                Reading::Operator => SIFT_TOKEN_OPERATOR,
+                Reading::NeedsValue => SIFT_TOKEN_NEEDS_VALUE,
+                Reading::UnknownOperator => SIFT_TOKEN_UNKNOWN_OPERATOR,
+                Reading::UnacceptedValue => SIFT_TOKEN_UNACCEPTED_VALUE,
+                Reading::UnclosedQuote => SIFT_TOKEN_UNCLOSED_QUOTE,
+            },
+            suggestion: t.suggestion.map_or_else(SiftStr::null, SiftStr::new),
         }
-        None => SiftStatus::Failed,
-    };
-    (sink.callback)(sink.context as *mut c_void, generation, status, held.view());
+    }
 }

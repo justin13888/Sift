@@ -1,5 +1,7 @@
 use super::*;
 
+use sift_layer::model::{Tag, TagNode};
+
 /// One tag a shell offers to choose from (#312).
 #[derive(Debug)]
 #[repr(C)]
@@ -32,12 +34,10 @@ pub unsafe extern "C" fn sift_selection_tags(
 ) -> SiftStatus {
     unsafe {
         guard_out(out, || {
-            let layer = layer(app).ok_or(())?;
-            let tags = {
-                let session = layer.session.lock().map_err(|_| ())?;
-                session.selection_tags().map_err(|_| ())?
-            };
-            lend(layer, tags)
+            let handle = handle(app)?;
+            handle
+                .tags
+                .lend(handle.layer.selection_tags()?, SiftTag::of)
         })
     }
 }
@@ -58,18 +58,10 @@ pub unsafe extern "C" fn sift_account_tags(
 ) -> SiftStatus {
     unsafe {
         guard_out(out, || {
-            let layer = layer(app).ok_or(())?;
-            let tags = {
-                let session = layer.session.lock().map_err(|_| ())?;
-                let name = session
-                    .app()
-                    .accounts()
-                    .find(|(_, a)| a.id.as_u128() == account.to_u128())
-                    .map(|(name, _)| name.clone())
-                    .ok_or(())?;
-                session.account_tags(&name).map_err(|_| ())?
-            };
-            lend(layer, tags)
+            let handle = handle(app)?;
+            handle
+                .tags
+                .lend(handle.layer.account_tags(account.account())?, SiftTag::of)
         })
     }
 }
@@ -112,31 +104,9 @@ pub unsafe extern "C" fn sift_account_tag_tree(
 ) -> SiftStatus {
     unsafe {
         guard_out(out, || {
-            let layer = layer(app).ok_or(())?;
-            let nodes = {
-                let session = layer.session.lock().map_err(|_| ())?;
-                let name = session
-                    .app()
-                    .accounts()
-                    .find(|(_, a)| a.id.as_u128() == account.to_u128())
-                    .map(|(name, _)| name.clone())
-                    .ok_or(())?;
-                session.account_tag_tree(&name).map_err(|_| ())?
-            };
-            let mut stored = layer.tag_tree.lock().map_err(|_| ())?;
-            *stored = nodes;
-            let mut table = layer.tag_tree_rows.lock().map_err(|_| ())?;
-            // SAFETY: both live in the layer until the next call replaces them.
-            *table = stored
-                .iter()
-                .map(|n| SiftTagNode {
-                    name: SiftStr::new(extend(&n.name)),
-                    value: SiftStr::new(extend(&n.value)),
-                    depth: n.depth,
-                    carried: u8::from(n.carried),
-                })
-                .collect();
-            Ok(SiftRows::new(extend_rows(&table)))
+            let handle = handle(app)?;
+            let nodes = handle.layer.account_tag_tree(account.account())?;
+            handle.tag_tree.lend(nodes, SiftTagNode::of)
         })
     }
 }
@@ -168,58 +138,33 @@ pub unsafe extern "C" fn sift_observe_tag(
 ) -> SiftStatus {
     unsafe {
         guard_out(out, || {
-            let tag = borrowed(tag, tag_len)?;
-            let layer = layer(app).ok_or(())?;
-            if account == SiftId::from_u128(0) || tag.is_empty() {
-                return Err(());
-            }
-            let id = layer
-                .session
-                .lock()
-                .map_err(|_| ())?
-                .observe(Watching::Tagged {
-                    account: sift_foundation::identity::AccountId::from_u128(account.to_u128()),
-                    tag: tag.to_owned(),
-                    limit: count,
-                });
-            layer.sinks.lock().map_err(|_| ())?.insert(
-                id.0,
-                Sink {
-                    callback,
-                    context: context as usize,
-                },
-            );
-            // The first delivery fills a list the shell has never drawn.
-            crate::layer::post(
-                layer,
-                Task::Deliver {
-                    layer: app as usize,
-                },
-            );
+            let id = layer(app)?.observe_tag(
+                account.anchor().ok_or(Failed)?,
+                borrowed(tag, tag_len)?,
+                count,
+                rows_to(callback, context),
+            )?;
             Ok(SiftObservation(id.0))
         })
     }
 }
 
-/// Keep `tags` in the layer and hand back rows that borrow them, replacing the last call's.
-///
-/// # Safety
-/// The rows borrow layer-owned storage that the next call to either tag entry point frees, as
-/// both entry points document to the shell.
-unsafe fn lend(
-    layer: &Layer,
-    tags: Vec<sift_session::Tag>,
-) -> Result<SiftRows<'static, SiftTag<'static>>, ()> {
-    let mut stored = layer.tag_names.lock().map_err(|_| ())?;
-    *stored = tags;
-    let mut table = layer.tag_rows.lock().map_err(|_| ())?;
-    // SAFETY: both live in the layer until the next call replaces them.
-    *table = stored
-        .iter()
-        .map(|t| SiftTag {
-            name: SiftStr::new(unsafe { extend(&t.name) }),
-            value: SiftStr::new(unsafe { extend(&t.value) }),
-        })
-        .collect();
-    Ok(SiftRows::new(unsafe { extend_rows(&table) }))
+impl SiftTag<'static> {
+    fn of(t: &'static Tag) -> Self {
+        Self {
+            name: SiftStr::new(&t.name),
+            value: SiftStr::new(&t.value),
+        }
+    }
+}
+
+impl SiftTagNode<'static> {
+    fn of(n: &'static TagNode) -> Self {
+        Self {
+            name: SiftStr::new(&n.name),
+            value: SiftStr::new(&n.value),
+            depth: n.depth,
+            carried: u8::from(n.carried),
+        }
+    }
 }

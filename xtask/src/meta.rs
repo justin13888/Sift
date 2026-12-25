@@ -13,7 +13,19 @@ pub(crate) struct Member {
     pub(crate) root: PathBuf,
     /// Declares `unsafe_code = "allow"` rather than taking the workspace lint set.
     pub(crate) allows_unsafe: bool,
-    deps: Vec<String>,
+    pub(crate) deps: Vec<Dep>,
+    /// What this member's own features turn on, as the manifest spells it.
+    pub(crate) enables: Vec<String>,
+}
+
+/// One dependency as a manifest declares it. The same crate may be declared more than once, as
+/// an ordinary dependency and as a test's.
+#[derive(Debug, Clone)]
+pub(crate) struct Dep {
+    pub(crate) name: String,
+    /// Under `[dev-dependencies]`: only this crate's own tests see it.
+    pub(crate) dev: bool,
+    pub(crate) features: Vec<String>,
 }
 
 #[derive(Debug)]
@@ -27,7 +39,7 @@ impl Workspace {
     pub(crate) fn internal_deps(&self, m: &Member) -> Vec<&Member> {
         m.deps
             .iter()
-            .filter_map(|d| self.by_name.get(d))
+            .filter_map(|d| self.by_name.get(&d.name))
             .map(|i| &self.members[*i])
             .collect()
     }
@@ -50,7 +62,15 @@ impl Member {
             layer: layer.map(str::to_owned),
             root: PathBuf::from("/synthetic"),
             allows_unsafe: false,
-            deps: deps.iter().map(|d| (*d).to_owned()).collect(),
+            deps: deps
+                .iter()
+                .map(|d| Dep {
+                    name: (*d).to_owned(),
+                    dev: false,
+                    features: Vec::new(),
+                })
+                .collect(),
+            enables: Vec::new(),
         }
     }
 
@@ -96,8 +116,19 @@ pub(crate) fn workspace() -> Result<Workspace, String> {
             .as_array()
             .into_iter()
             .flatten()
-            .filter_map(|d| d["name"].as_str())
-            .map(str::to_owned)
+            .filter_map(|d| {
+                Some(Dep {
+                    name: d["name"].as_str()?.to_owned(),
+                    dev: d["kind"].as_str() == Some("dev"),
+                    features: strings(&d["features"]),
+                })
+            })
+            .collect();
+        let enables = pkg["features"]
+            .as_object()
+            .into_iter()
+            .flat_map(|features| features.values())
+            .flat_map(strings)
             .collect();
         let allows_unsafe = std::fs::read_to_string(&manifest)
             .map(|s| declares_unsafe_allow(&s))
@@ -108,6 +139,7 @@ pub(crate) fn workspace() -> Result<Workspace, String> {
             root,
             allows_unsafe,
             deps,
+            enables,
         });
     }
     members.sort_by(|a, b| a.name.cmp(&b.name));
@@ -117,6 +149,15 @@ pub(crate) fn workspace() -> Result<Workspace, String> {
         .map(|(i, m)| (m.name.clone(), i))
         .collect();
     Ok(Workspace { members, by_name })
+}
+
+/// The strings of a JSON array, and none where it is not one.
+fn strings(v: &serde_json::Value) -> Vec<String> {
+    v.as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|s| s.as_str().map(str::to_owned))
+        .collect()
 }
 
 /// A crate's layer is the directory that holds it: `crates/<layer>/<name>`.

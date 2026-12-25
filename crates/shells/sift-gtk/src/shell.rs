@@ -117,19 +117,14 @@ pub fn explain_why_this_is_not_the_binary_you_want() {
     );
 
     eprintln!("\nBindings this shell would install:");
-    for (id, key) in crate::abi_surface::default_bindings() {
+    for (id, key) in crate::bindings::default_bindings() {
         eprintln!("  {key:<20} {id}");
     }
     eprintln!(
         "\n{} of {} actions bound; the rest are reachable through the command palette,\n\
          which D-98 makes a filtered view of the same register rather than a list of its own.",
-        crate::abi_surface::default_bindings().len(),
-        sift_presentation::action::ACTIONS.len()
-    );
-    assert!(
-        crate::abi_surface::every_action_crosses_the_boundary(),
-        "this shell can reach an action the ABI cannot name, which D-17 calls a defect in \
-         the boundary rather than a Linux feature"
+        crate::bindings::default_bindings().len(),
+        sift_layer::action_ids().len()
     );
 }
 

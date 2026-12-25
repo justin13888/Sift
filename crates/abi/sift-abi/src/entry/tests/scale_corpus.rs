@@ -5,15 +5,6 @@ use super::*;
 /// Set in the child process alone: whether its launch should be `opened` or `refused`.
 const EXPECTED: &str = "SIFT_ABI_TEST_EXPECTED_LAUNCH";
 
-#[test]
-fn a_directory_holding_no_corpus_does_not_attach() {
-    let empty = scratch();
-    assert_eq!(
-        attach_scale_corpus(&mut sift_app::App::new(), &empty),
-        Err(())
-    );
-}
-
 /// The launch itself, run only in the child process
 /// [`a_named_scale_corpus_is_opened_or_the_launch_is_refused`] starts. In any other run it has
 /// nothing to do: naming the corpus here would name it to every test in this process.

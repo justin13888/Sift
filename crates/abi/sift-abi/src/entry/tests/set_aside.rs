@@ -29,16 +29,7 @@ fn ask(app: *mut SiftApp, answers: &'static AccountAnswers) -> (SiftStatus, u64)
 /// follows reaches no credential store.
 fn refused_at(app: *mut SiftApp, root: &std::path::Path, reason: OpenRefusal, can: bool) {
     let layer = unsafe { layer(app) }.expect("a live layer");
-    layer
-        .launch
-        .lock()
-        .expect("launch")
-        .as_mut()
-        .expect("not yet opened")
-        .root = root.to_str().expect("text").to_owned();
-    let mut accounts = layer.accounts.lock().expect("accounts");
-    accounts.open_asked = true;
-    accounts.refused = Some((reason, can));
+    layer.refuse_open(root.to_str().expect("text"), reason, can);
 }
 
 #[test]

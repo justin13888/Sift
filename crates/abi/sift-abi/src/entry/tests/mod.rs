@@ -1,4 +1,5 @@
 mod accounts;
+mod body_view;
 mod conditions;
 mod discard;
 mod documents;
@@ -16,7 +17,7 @@ mod scale_corpus;
 mod search;
 mod set_aside;
 mod sign_in;
-mod streams;
+mod surface;
 mod tags;
 mod timer;
 
@@ -28,6 +29,16 @@ use reader::*;
 use search::*;
 use sign_in::*;
 use timer::*;
+
+/// The layer behind a handle, as these tests look at it: past its surface, at what a call left
+/// underneath. Named as the entry points' own accessor is, which it shadows here.
+///
+/// # Safety
+/// As the entry points' own.
+unsafe fn layer<'a>(app: *mut SiftApp) -> Option<sift_layer::testing::Testing<'a>> {
+    // SAFETY: the caller's obligation.
+    unsafe { super::layer(app) }.ok().map(Layer::testing)
+}
 
 extern "C" fn noop(_: *mut c_void) {}
 extern "C" fn noop_account(_: *mut c_void, _: SiftId) {}
@@ -82,14 +93,10 @@ extern "C" fn run_inline(_: *mut c_void, run: crate::layer::SiftRun, ticket: u64
 /// Bounded, so a worker that never finishes fails the test instead of hanging it.
 fn settle(app: *mut SiftApp) {
     let layer = unsafe { layer(app) }.expect("a live layer");
-    // The account lane first: a removal it finishes hands a revocation to the other.
-    for worker in [&layer.account_worker, &layer.worker, &layer.account_worker] {
-        let worker = worker.get().expect("a worker");
-        assert!(
-            worker.wait_idle(std::time::Duration::from_secs(30)),
-            "the worker did not finish its work"
-        );
-    }
+    assert!(
+        layer.settle(std::time::Duration::from_secs(30)),
+        "the worker did not finish its work"
+    );
 }
 
 /// What one piece of account work was answered with (#271).

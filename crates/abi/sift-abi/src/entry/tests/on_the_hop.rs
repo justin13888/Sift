@@ -527,16 +527,11 @@ fn account_work_on_the_shells_loop_fails_a_debug_build() {
         caught.downcast_ref::<String>().cloned().unwrap_or_default()
     };
     let why = on_the_loop(&|| {
-        sift_app::App::set_password_held(
-            &mut crate::layer::Held::new(layer),
-            "home",
-            "another-password",
-        )
+        sift_app::App::set_password_held(&mut layer.held(), "home", "another-password")
     });
     assert!(why.contains("shell's loop"), "{why}");
-    let why = on_the_loop(&|| {
-        sift_app::App::forget_account_held(&mut crate::layer::Held::new(layer), "home").map(|_| ())
-    });
+    let why =
+        on_the_loop(&|| sift_app::App::forget_account_held(&mut layer.held(), "home").map(|_| ()));
     assert!(why.contains("shell's loop"), "{why}");
 
     // The account the failed removal had already closed is gone from the application; the

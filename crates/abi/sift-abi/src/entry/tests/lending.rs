@@ -123,10 +123,8 @@ fn no_call_on_the_shells_loop_waits_for_an_account_that_is_lent() {
     // Between two of the job's held steps, the job serves them through its own adapter —
     // on the job's thread, as a job does.
     let (served, adapter) = as_a_job(move || {
-        let served = sift_app::App::serve_bodies_held(
-            &mut crate::layer::Held::new(layer),
-            Some((identity, adapter.as_ref())),
-        );
+        let served =
+            sift_app::App::serve_bodies_held(&mut layer.held(), Some((identity, adapter.as_ref())));
         (served, adapter)
     });
     assert_eq!(served, 4);
@@ -180,21 +178,21 @@ fn no_call_on_the_shells_loop_waits_for_an_account_that_is_lent() {
     );
 
     // A hop while the job still has the account says nothing.
-    deliver(layer);
+    layer.deliver();
     assert!(
         returned.lock().expect("returned").is_empty(),
         "the shell was told to ask again while the account was still lent"
     );
 
     // The job's last held step gives the adapter back, and the hop after it says so, once.
-    sift_app::Locked::with(&mut crate::layer::Held::new(layer), |app| {
+    sift_app::Locked::with(&mut layer.held(), |app| {
         let open = app.account(name).expect("open");
         open.adapter = Some(adapter);
         open.lent = false;
     })
     .expect("the session");
-    deliver(layer);
-    deliver(layer);
+    layer.deliver();
+    layer.deliver();
     assert_eq!(
         *returned.lock().expect("returned"),
         vec![account],
@@ -272,7 +270,7 @@ fn an_answer_the_reader_has_moved_on_from_is_dropped_and_its_document_revoked() 
     assert_eq!(stale.status, SiftStatus::Failed);
     assert!(stale.document.is_none(), "a stale document was handed over");
     assert!(
-        layer.documents.lock().expect("documents").is_empty(),
+        layer.open_documents() == 0,
         "a stale document was kept for a reader that never saw it"
     );
     {
@@ -287,15 +285,12 @@ fn an_answer_the_reader_has_moved_on_from_is_dropped_and_its_document_revoked() 
 
     // The newer one is answered with its own document.
     as_a_job(move || {
-        sift_app::App::serve_bodies_held(
-            &mut crate::layer::Held::new(layer),
-            Some((identity, adapter.as_ref())),
-        );
+        sift_app::App::serve_bodies_held(&mut layer.held(), Some((identity, adapter.as_ref())));
     });
     let fresh = heard.take(newer).expect("the newer request was answered");
     assert_eq!(fresh.status, SiftStatus::Ok);
     assert!(fresh.document.is_some());
-    assert_eq!(layer.documents.lock().expect("documents").len(), 1);
+    assert_eq!(layer.open_documents(), 1);
 
     // And a request still waiting when a newer one supersedes it is answered at once.
     let waiting = ask_source(app, message, heard);
@@ -429,7 +424,7 @@ fn initialization_opens_the_log_and_a_condition_change_is_written_to_it() {
         unsafe { sift_add_replayed_account(app, name.as_ptr(), name.len(), &raw mut account) },
         SiftStatus::Ok
     );
-    deliver(layer);
+    layer.deliver();
     let text = {
         let session = layer.session.lock().expect("session");
         let log = session.app().diagnostic_log().expect("the log is open");
@@ -627,7 +622,7 @@ impl Gated {
     /// Put a gate in front of `account`'s adapter: the receiver hears each gated round trip
     /// begin, and the sender lets one finish.
     pub(super) fn install(
-        layer: &Layer,
+        layer: sift_layer::testing::Testing<'_>,
         account: &str,
         gates: &'static [&'static str],
     ) -> (
@@ -651,7 +646,7 @@ impl Gated {
 
     /// Make `account`'s provider refuse every write it is sent, and answer everything else as
     /// its own adapter does.
-    pub(super) fn refuse_writes(layer: &Layer, account: &str) {
+    pub(super) fn refuse_writes(layer: sift_layer::testing::Testing<'_>, account: &str) {
         let (entered, _) = std::sync::mpsc::channel();
         let (_, releasing) = std::sync::mpsc::channel();
         let mut session = layer.session.lock().expect("session");

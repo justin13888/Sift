@@ -1,5 +1,7 @@
 use super::*;
 
+use sift_layer::model::{Pressure, PressureTier};
+
 /// FR-29's disclosure: every refused position in an open document, and the rule behind it.
 ///
 /// The rows borrow from the document and are valid until [`sift_close_document`]. That is one
@@ -17,11 +19,9 @@ pub unsafe extern "C" fn sift_document_withheld(
 ) -> SiftStatus {
     unsafe {
         guard_out(out, || {
-            let layer = layer(app).ok_or(())?;
-            let name = borrowed(token, token_len)?;
-            let open = layer.documents.lock().map_err(|_| ())?;
-            let held = open.get(name).ok_or(())?;
-            Ok(SiftRows::new(extend_rows(&held.withheld)))
+            let handle = handle(app)?;
+            let open = handle.layer.document(borrowed(token, token_len)?)?;
+            handle.lend_document(open, |held| &held.withheld)
         })
     }
 }
@@ -55,32 +55,8 @@ pub unsafe extern "C" fn sift_allow_remote_content(
     token_len: usize,
     durable: u8,
 ) -> SiftStatus {
-    unsafe {
-        guard(|| {
-            let layer = layer(app).ok_or(())?;
-            let name = borrowed(token, token_len)?;
-            // Which message the token names, resolved before the session is locked, because
-            // the consent is a decision about the message and not about this render of it.
-            let message = {
-                let open = layer.documents.lock().map_err(|_| ())?;
-                open.get(name).ok_or(())?.message
-            };
-            let mut session = layer.session.lock().map_err(|_| ())?;
-            let app = session.app_mut();
-            if durable == 0 {
-                // Both: the record that survives the re-render, and the live document, so
-                // that a shell which does not re-render still sees the effect.
-                app.allow_remote_content_once(message);
-                return app.resources.allow_once(name).then_some(()).ok_or(());
-            }
-            // **Refusing is refusing.** `allow_once` used to run either way, so a call the
-            // boundary answered `Failed` still left the open document fetch-permitted — a
-            // refusal that granted the thing it refused. The allowance is written to the
-            // account's store before it is granted, so one that cannot outlive the process
-            // is refused rather than granted for this run only (#219).
-            app.allow_sender_durably(message, name).map_err(|_| ())
-        })
-    }
+    // SAFETY: the caller's obligation.
+    guard(|| unsafe { layer(app)?.allow_remote_content(borrowed(token, token_len)?, durable != 0) })
 }
 
 /// D-93 — the operating system says memory is under pressure.
@@ -107,61 +83,26 @@ pub unsafe extern "C" fn sift_memory_pressure(
 ) -> SiftStatus {
     unsafe {
         guard_out(out, || {
-            let layer = layer(app).ok_or(())?;
             let level = match pressure {
-                0 => sift_governor::Pressure::Normal,
-                1 => sift_governor::Pressure::Warning,
+                0 => Pressure::Normal,
+                1 => Pressure::Warning,
                 // Including every value the enumeration does not name. A platform that grows a
                 // level Sift does not know is telling it about *more* pressure, not less.
-                _ => sift_governor::Pressure::Critical,
+                _ => Pressure::Critical,
             };
-            let (transition, tier, engine) = {
-                let mut session = layer.session.lock().map_err(|_| ())?;
-                let app = session.app_mut();
-                let transition = app.memory_pressure(level);
-                // **Arm the wheel here, or a held tier has no clock.** The governor's
-                // hysteresis is advanced by wheel fires, and on an installation with no
-                // accounts nothing else ever arms one — so pressure would raise the tier and
-                // it would stay raised for the life of the process, every window destroyed
-                // and nothing to bring it back. This is the only path that can put the
-                // application into a tier, so it is the path that has to give it a clock.
-                app.arm_periodic();
-                (transition, app.tier(), app.start_filter_build())
-            };
-            if engine {
-                super::worker::ask_filter_build(layer);
-            }
-            crate::layer::ensure_timer(layer);
-
-            // Outside the session lock, because it calls into the shell and a shell destroying
-            // its windows will call back — which is the self-deadlock the sink lock had.
-            if let Some(transition) = transition {
-                use sift_subsystem::Subsystem;
-                if transition.sheds.contains(&Subsystem::Shell) {
-                    // L3 destroys every window and every window shell's view hierarchy, and
-                    // leaves the application shell that owns the always-on surface. Removing
-                    // that too would make a resident process the user can only kill.
-                    (layer.host.destroy_every_window)(layer.host.context);
-                } else if transition.sheds.contains(&Subsystem::Bodyview) {
-                    // L2 keeps the windows and destroys the body views in them (#359). Keyed on
-                    // the governor's own list, so only a climb issues it: a step down sheds
-                    // nothing, and a climb into L3 takes the body views with their windows.
-                    (layer.host.destroy_every_body_view)(layer.host.context);
-                }
-            }
-            Ok(tier_ordinal(tier))
+            Ok(tier_ordinal(layer(app)?.memory_pressure(level)?))
         })
     }
 }
 
 /// The tier as a number the boundary can carry. Ordinal rather than a bitfield: the tiers are
 /// ordered, and the ordering is what the hysteresis releases one step at a time.
-const fn tier_ordinal(tier: sift_governor::Tier) -> u32 {
+const fn tier_ordinal(tier: PressureTier) -> u32 {
     match tier {
-        sift_governor::Tier::L0 => 0,
-        sift_governor::Tier::L1 => 1,
-        sift_governor::Tier::L2 => 2,
-        sift_governor::Tier::L3 => 3,
+        PressureTier::L0 => 0,
+        PressureTier::L1 => 1,
+        PressureTier::L2 => 2,
+        PressureTier::L3 => 3,
     }
 }
 
@@ -178,11 +119,9 @@ pub unsafe extern "C" fn sift_document_links(
 ) -> SiftStatus {
     unsafe {
         guard_out(out, || {
-            let layer = layer(app).ok_or(())?;
-            let name = borrowed(token, token_len)?;
-            let open = layer.documents.lock().map_err(|_| ())?;
-            let held = open.get(name).ok_or(())?;
-            Ok(SiftRows::new(extend_rows(&held.links)))
+            let handle = handle(app)?;
+            let open = handle.layer.document(borrowed(token, token_len)?)?;
+            handle.lend_document(open, |held| &held.links)
         })
     }
 }
@@ -209,11 +148,9 @@ pub unsafe extern "C" fn sift_document_unsubscribe(
 ) -> SiftStatus {
     unsafe {
         guard_out(out, || {
-            let layer = layer(app).ok_or(())?;
-            let name = borrowed(token, token_len)?;
-            let open = layer.documents.lock().map_err(|_| ())?;
-            let held = open.get(name).ok_or(())?;
-            let link = held.document.unsubscribe.as_ref().ok_or(())?;
+            let open = layer(app)?.document(borrowed(token, token_len)?)?;
+            let link = open.document.unsubscribe.as_ref().ok_or(Failed)?;
+            // SAFETY: the layer holds the document until `sift_close_document`.
             Ok(SiftLink::of(link))
         })
     }
@@ -236,13 +173,9 @@ pub unsafe extern "C" fn sift_document_invitation(
 ) -> SiftStatus {
     unsafe {
         guard_out(out, || {
-            let layer = layer(app).ok_or(())?;
-            let name = borrowed(token, token_len)?;
-            let open = layer.documents.lock().map_err(|_| ())?;
-            let held = open.get(name).ok_or(())?;
-            let invitation = held.document.invitation.as_ref().ok_or(())?;
-            // SAFETY: the strings live in `held.document`, which only `sift_close_document`
-            // removes.
+            let open = layer(app)?.document(borrowed(token, token_len)?)?;
+            let invitation = open.document.invitation.as_ref().ok_or(Failed)?;
+            // SAFETY: the layer holds the document until `sift_close_document`.
             Ok(SiftInvitation::of(invitation))
         })
     }
@@ -271,13 +204,10 @@ pub unsafe extern "C" fn sift_document_text(
 ) -> SiftStatus {
     unsafe {
         guard_out(out, || {
-            let layer = layer(app).ok_or(())?;
-            let name = borrowed(token, token_len)?;
-            let open = layer.documents.lock().map_err(|_| ())?;
-            let held = open.get(name).ok_or(())?;
-            // SAFETY: the text lives in `held.document`, which only `sift_close_document`
-            // removes — the call that also tells the shell to stop reading it.
-            Ok(SiftStr::new(extend(&held.document.text)))
+            let open = layer(app)?.document(borrowed(token, token_len)?)?;
+            // SAFETY: the layer holds the document until `sift_close_document` — the call that
+            // also tells the shell to stop reading it.
+            Ok(SiftStr::new(extend(&open.document.text)))
         })
     }
 }
@@ -327,38 +257,20 @@ pub unsafe extern "C" fn sift_plan_attachment_save(
 ) -> SiftStatus {
     unsafe {
         guard_out(out, || {
-            let layer = layer(app).ok_or(())?;
-            let part = borrowed(part, part_len)?;
-            let directory = borrowed(directory, directory_len)?;
-            let plan = {
-                let session = layer.session.lock().map_err(|_| ())?;
-                session
-                    .app()
-                    .plan_opened_attachment_save(
-                        sift_foundation::identity::LocalId::from_u128(message.to_u128()),
-                        part,
-                        std::path::Path::new(directory),
-                    )
-                    .map_err(|_| ())?
-            };
-            let handle = {
-                let mut next = layer.next_plan.lock().map_err(|_| ())?;
-                let handle = *next;
-                *next += 1;
-                handle
-            };
-            let renamed = u8::from(plan.renamed);
-            let declared_size = plan.declared_size;
-            let mut plans = layer.plans.lock().map_err(|_| ())?;
-            let held = plans.entry(handle).or_insert(plan);
-            // The path is not valid UTF-8 on every platform; a path that cannot be shown is a
-            // path that cannot be written under a requirement to show it first.
-            let shown = held.final_path.to_str().ok_or(())?;
+            let handle = handle(app)?;
+            let plan = handle.layer.plan_attachment_save(
+                message.message(),
+                borrowed(part, part_len)?,
+                std::path::Path::new(borrowed(directory, directory_len)?),
+            )?;
+            let mut paths = handle.plan_paths.lock()?;
+            let shown = paths.entry(plan.plan).or_insert(plan.final_path);
             Ok(SiftSavePlan {
-                plan: handle,
+                plan: plan.plan,
+                // SAFETY: the text lives in `plan_paths` until the plan is spent.
                 final_path: SiftStr::new(extend(shown)),
-                renamed,
-                declared_size,
+                renamed: u8::from(plan.renamed),
+                declared_size: plan.declared_size,
             })
         })
     }
@@ -419,19 +331,23 @@ pub unsafe extern "C" fn sift_request_attachment_save(
 ) -> SiftStatus {
     unsafe {
         guard_out(ticket, || {
-            let layer = layer(app).ok_or(())?;
-            let plan = layer
-                .plans
-                .lock()
-                .map_err(|_| ())?
-                .remove(&plan)
-                .ok_or(())?;
-            request(
-                layer,
-                crate::layer::Reply::Save(callback),
-                context,
-                |app, ticket| app.request_save(ticket, plan),
-            )
+            let handle = handle(app)?;
+            handle.plan_paths.lock()?.remove(&plan);
+            let reader = context as usize;
+            handle
+                .layer
+                .request_attachment_save(reader, plan, move |ticket, answer| {
+                    let context = reader as *mut c_void;
+                    let (status, retry_after) = answer_status(&answer);
+                    let saved = ready(answer).map(|saved| SiftSaveOutcome {
+                        written: saved.written,
+                        warning: warning_bits(saved.warning),
+                    });
+                    let outcome = saved
+                        .as_ref()
+                        .map_or(core::ptr::null(), core::ptr::from_ref);
+                    callback(context, ticket, status, retry_after, outcome);
+                })
         })
     }
 }
@@ -451,34 +367,11 @@ pub unsafe extern "C" fn sift_close_document(
     token_len: usize,
 ) -> SiftStatus {
     guard(|| {
-        if token.is_null() {
-            return Err(());
-        }
         // SAFETY: the caller's obligation.
-        let bytes = unsafe { core::slice::from_raw_parts(token, token_len) };
-        let name = core::str::from_utf8(bytes).map_err(|_| ())?;
-        // SAFETY: the caller's obligation.
-        let Some(layer) = (unsafe { layer(app) }) else {
-            return Err(());
-        };
-        let remaining = {
-            let mut documents = layer.documents.lock().map_err(|_| ())?;
-            documents.remove(name);
-            documents.len()
-        };
-        // **Only when the last one goes.** A reader that closed its message and left the menu
-        // offering to reply to it would be offering a gesture over nothing — but the reader
-        // opens the next document *before* revoking the previous token, under D-90, so
-        // clearing on every close would clear the message that had just been opened.
-        if remaining == 0 {
-            layer.session.lock().map_err(|_| ())?.app_mut().open_message = None;
-        }
-        let revoked = layer
-            .session
-            .lock()
-            .map_err(|_| ())?
-            .app_mut()
-            .close_document(name);
-        if revoked { Ok(()) } else { Err(()) }
+        let (handle, name) = unsafe { (handle(app)?, borrowed(token, token_len)?) };
+        let closed = handle.layer.close_document(name);
+        // The rows point into the document, so they go with it.
+        handle.documents.lock()?.remove(name);
+        closed
     })
 }
