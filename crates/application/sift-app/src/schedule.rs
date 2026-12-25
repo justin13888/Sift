@@ -1,7 +1,8 @@
 //! D-25's one wheel: arming every account's periodic work on it, and the cheap half of a fire.
 
-use crate::{App, NewMail};
+use crate::{App, NewMail, OpenAccount};
 use sift_foundation::identity::AccountId;
+use sift_scheduler::clock::Monotonic;
 use std::collections::BTreeMap;
 
 impl App {
@@ -18,6 +19,9 @@ impl App {
     /// from sleep past an aligned instant, or a path that came back waits a minute rather than
     /// a quarter of an hour.
     ///
+    /// **An account whose polls go unanswered is polled later** (D-136): never sooner than the
+    /// tier's own poll, and on an instant the flush already fires at.
+    ///
     /// Idempotent by construction — it clears what it armed before re-arming, so a caller
     /// that runs it after every account change cannot accumulate duplicate timers, which
     /// would be a per-account sleep loop wearing the wheel's clothes.
@@ -33,25 +37,15 @@ impl App {
             sift_foundation::limits::L30_SYNC_POLL,
         );
         let next_poll = self.next_minimal_poll(deadline);
-        let interval = sift_foundation::limits::L46_MINIMAL_POLL.as_millis();
-        let this_interval = u128::from(self.clock.wall_millis()) / interval;
-        let accounts: Vec<(AccountId, bool)> = self
-            .accounts
-            .values()
-            .map(|a| {
-                let polled = a
-                    .polled
-                    .is_some_and(|at| u128::from(at) / interval == this_interval);
-                (a.id, polled)
-            })
-            .collect();
-        for (account, polled) in accounts {
-            let poll = if polled { next_poll } else { deadline };
-            self.armed
-                .push(self.wheel.arm(poll, Some(account), Work::Sync));
+        let wall = self.clock.wall_millis();
+        for account in self.accounts.values_mut() {
+            let poll = poll_deadline(account, deadline, next_poll, wall);
+            let timer = self.wheel.arm(poll, Some(account.id), Work::Sync);
+            account.poll_timer = Some(timer);
+            self.armed.push(timer);
             self.armed.push(
                 self.wheel
-                    .arm(deadline, Some(account), Work::FlushMutations),
+                    .arm(deadline, Some(account.id), Work::FlushMutations),
             );
         }
 
@@ -64,6 +58,64 @@ impl App {
         if self.governor.tier() > sift_governor::Tier::L0 {
             self.armed
                 .push(self.wheel.arm(deadline, None, Work::Maintenance));
+        }
+    }
+
+    /// Move `id`'s poll to where its wait now puts it, leaving everything else on the wheel
+    /// where it is — another account's work may be due already, and is not put off for this.
+    ///
+    /// Nothing where the wheel holds no periodic work: a sync outside it schedules nothing.
+    fn rearm_poll(&mut self, id: AccountId) {
+        use sift_scheduler::wheel::Work;
+        if self.armed.is_empty() {
+            return;
+        }
+        let deadline = sift_scheduler::clock::next_aligned(
+            self.clock.as_ref(),
+            sift_foundation::limits::L30_SYNC_POLL,
+        );
+        let next_poll = self.next_minimal_poll(deadline);
+        let wall = self.clock.wall_millis();
+        let Some(account) = self.accounts.values_mut().find(|a| a.id == id) else {
+            return;
+        };
+        if let Some(timer) = account.poll_timer.take() {
+            self.wheel.cancel(timer);
+        }
+        let poll = poll_deadline(account, deadline, next_poll, wall);
+        let timer = self.wheel.arm(poll, Some(id), Work::Sync);
+        account.poll_timer = Some(timer);
+        self.armed.push(timer);
+    }
+
+    /// The wheel's poll of `id` was not answered: put the next one off, by L-24's curve (D-136).
+    pub(crate) fn poll_unanswered(&mut self, id: AccountId) {
+        let wall = self.clock.wall_millis();
+        let Some(account) = self.by_id(id) else {
+            return;
+        };
+        account.poll_wait.failed(wall, jitter());
+        if account.poll_wait.holds() {
+            self.rearm_poll(id);
+        }
+    }
+
+    /// `id`'s server answered, or the path to it changed: its next poll is the ordinary one.
+    pub(crate) fn end_poll_wait(&mut self, id: AccountId) {
+        let held = self
+            .by_id(id)
+            .is_some_and(|a| std::mem::take(&mut a.poll_wait).holds());
+        if held {
+            self.rearm_poll(id);
+        }
+    }
+
+    /// The network path changed, so how the servers behaved over the last one says nothing
+    /// about this one: every account is polled at the next fire its tier allows.
+    pub(crate) fn end_poll_waits(&mut self) {
+        let accounts: Vec<AccountId> = self.accounts.values().map(|a| a.id).collect();
+        for id in accounts {
+            self.end_poll_wait(id);
         }
     }
 
@@ -182,10 +234,9 @@ impl App {
                 match entry.kind {
                     Work::Sync => Some(Due::Sync(account)),
                     Work::FlushMutations => Some(Due::Flush(account)),
-                    // The remaining kinds are armed by the paths that own them — a retry by
-                    // the backoff curve, a watch renewal by the provider that holds the
-                    // watch. Firing them from here would be this function deciding policy it
-                    // does not own.
+                    // The remaining kinds are armed by the paths that own them — a watch
+                    // renewal by the provider that holds the watch. Firing them from here
+                    // would be this function deciding policy it does not own.
                     _ => None,
                 }
             })
@@ -252,6 +303,35 @@ impl App {
         let account = self.by_id(id)?;
         Some(sift_store::text::rebuild_step(&account.store.store).map_err(|e| e.to_string()))
     }
+}
+
+/// When `account` is polled next: at `deadline`, the wheel's next aligned instant; at
+/// `next_poll`, where it has been polled in this L-46 interval already; and in either case not
+/// before its wait is over (D-136).
+///
+/// The wait is added to `deadline` in whole L-30 steps, so the poll lands on an instant the
+/// flush fires at.
+fn poll_deadline(
+    account: &OpenAccount,
+    deadline: Monotonic,
+    next_poll: Monotonic,
+    wall_millis: u64,
+) -> Monotonic {
+    let interval = sift_foundation::limits::L46_MINIMAL_POLL.as_millis();
+    let polled = account
+        .polled
+        .is_some_and(|at| u128::from(at) / interval == u128::from(wall_millis) / interval);
+    let poll = if polled { next_poll } else { deadline };
+    let past = u32::try_from(account.poll_wait.past_next(wall_millis)).unwrap_or(u32::MAX);
+    poll.max(deadline.after(sift_foundation::limits::L30_SYNC_POLL.saturating_mul(past)))
+}
+
+/// Where in L-24's spread one wait falls. Where the platform has no randomness to give, the
+/// middle of it: the wait is what matters, and the spread only parts accounts that failed
+/// together.
+fn jitter() -> u64 {
+    let mut bytes = [0u8; 8];
+    getrandom::fill(&mut bytes).map_or(1000, |()| u64::from_ne_bytes(bytes))
 }
 
 /// One account's work that a wheel fire found due — [`App::begin_fire`]'s output.

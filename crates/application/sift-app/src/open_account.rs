@@ -213,6 +213,55 @@ impl AccessRefusal {
     }
 }
 
+/// The wait before an account's next poll, after polls in a row that no server answered — D-136,
+/// L-24.
+///
+/// Kept apart from [`OpenAccount::transport_failures`], which is L-37's: that one counts only
+/// while the path is up, counts a person's syncs, and outlives a path change, because it is
+/// what the condition is decided from. This one decides only when to try again.
+///
+/// **Counted on the wall clock, in L-30 instants**, as [`OpenAccount::polled`] is: the monotonic
+/// clock stops while the machine sleeps, and a wait that slept through its end is over.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct PollWait {
+    /// Polls in a row that were not answered.
+    failures: u32,
+    /// The L-30 instant the last of them failed in, counted from the wall clock's epoch.
+    from: u64,
+    /// How many instants after `from` the next poll is made.
+    instants: u64,
+}
+
+impl PollWait {
+    /// The L-30 instant at or before `wall_millis`.
+    fn instant(wall_millis: u64) -> u64 {
+        let period = sift_foundation::limits::L30_SYNC_POLL.as_millis().max(1);
+        u64::try_from(u128::from(wall_millis) / period).unwrap_or(u64::MAX)
+    }
+
+    /// A poll went unanswered at `wall_millis`.
+    pub(crate) fn failed(&mut self, wall_millis: u64, jitter_source: u64) {
+        self.failures = self.failures.saturating_add(1);
+        self.from = Self::instant(wall_millis);
+        self.instants = sift_scheduler::wheel::poll_wait(self.failures, jitter_source);
+    }
+
+    /// Whether the next poll is held back past the ordinary one.
+    pub(crate) const fn holds(&self) -> bool {
+        self.instants > 1
+    }
+
+    /// How many L-30 instants past the next one the poll waits: none once the wait is over, or
+    /// where the wall clock was set back to before it began.
+    pub(crate) fn past_next(&self, wall_millis: u64) -> u64 {
+        let now = Self::instant(wall_millis);
+        if now < self.from {
+            return 0;
+        }
+        (self.from.saturating_add(self.instants)).saturating_sub(now.saturating_add(1))
+    }
+}
+
 /// One account, as the harness holds it.
 pub struct OpenAccount {
     pub id: AccountId,
@@ -308,6 +357,12 @@ pub struct OpenAccount {
     /// could be polled over. What L-46's interval is counted from: not persisted, so a launch
     /// polls at the wheel's next fire whatever the tier.
     pub(crate) polled: Option<u64>,
+    /// How long the wheel's poll waits after consecutive failures (D-136). Not persisted: a
+    /// launch polls at the wheel's next fire.
+    pub(crate) poll_wait: PollWait,
+    /// The poll the wheel holds for this account, so that a wait beginning or ending moves
+    /// this account's poll and nothing else on the wheel.
+    pub(crate) poll_timer: Option<sift_scheduler::wheel::TimerId>,
     /// The address the provider said this mailbox answers to when it was signed in to — D-89.
     ///
     /// **Corroboration, never identity** (D-44): it raises the "appears to be already

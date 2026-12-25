@@ -38,6 +38,23 @@ struct SyncLoan {
     inbox_only: bool,
 }
 
+/// Whether a failed exchange ended with no answer from the server, which is what puts an
+/// account's next poll off (D-136).
+///
+/// Wider than [`OutOfReach`]: a certificate the platform does not trust and a transport that
+/// could not be set up are not L-37's *server unreachable*, and nothing answered there either.
+const fn unanswered(reason: sift_provider::adapter::Reason) -> bool {
+    use sift_provider::adapter::Reason;
+    OutOfReach::of(reason).is_some()
+        || matches!(
+            reason,
+            Reason::CertificateUntrusted
+                | Reason::TransportRefused
+                | Reason::AddressRefused
+                | Reason::Retryable
+        )
+}
+
 /// Who a sync is for, which is what the network tier may narrow.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Asked {
@@ -284,7 +301,20 @@ impl App {
                 Some(None) => {
                     reconnected = true;
                     if let Err(unreached) = Self::reconnect_held(lock, name)? {
-                        lock.with(|app| app.diagnose_not_begun(name, unreached.skip));
+                        lock.with(|app| {
+                            app.diagnose_not_begun(name, unreached.skip);
+                            // The token endpoint neither granted nor denied: the account's
+                            // provider was no more reached than by a poll nothing answered.
+                            if asked == Asked::ByTheWheel
+                                && unreached.skip
+                                    == diagnostics::Skip::Refresh(
+                                        sift_observe::log::Outcome::Transient,
+                                    )
+                                && let Ok(id) = app.account(name).map(|account| account.id)
+                            {
+                                app.poll_unanswered(id);
+                            }
+                        });
                         return Err(unreached.why);
                     }
                 }
@@ -395,7 +425,21 @@ impl App {
             // A store refusal or a panic says nothing about the server.
             Ok(Err(_)) | Err(_) => Reached::Unknown,
         };
+        // D-136: whether anything answered at all, which is wider than what L-37 counts.
+        let answered = match &outcome {
+            Ok(Ok(_)) => Some(true),
+            Ok(Err(sift_sync::run::RunError::Provider { reason, .. })) => {
+                Some(!unanswered(*reason))
+            }
+            Ok(Err(_)) | Err(_) => None,
+        };
         hold.lock.with(|app| {
+            match answered {
+                Some(true) => app.end_poll_wait(id),
+                // A person asking again and again must not put the wheel's own poll off.
+                Some(false) if asked == Asked::ByTheWheel => app.poll_unanswered(id),
+                Some(false) | None => {}
+            }
             if refused {
                 app.password_refused(id);
             }
