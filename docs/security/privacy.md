@@ -222,8 +222,10 @@ Recent queries within a session are a convenience and are not durable.
 ## The debug views are not telemetry
 
 **Captive-portal detection adds no row, and that is a decision rather than an omission.**
-[D-96](../runtime/network-conditions.md) detects a portal from the behaviour of connections Sift was
-already making to the user's own providers, so there is no detection endpoint and no beacon. A
+[D-96](../runtime/network-conditions.md) forbids contacting a detection endpoint, so there is no beacon. Sift
+knows of a portal only where the platform reports one, which macOS does not; otherwise a portal is a failed
+connection to the user's own provider, one Sift was already making. Where it suggests opening a web page to
+sign in to the network, the person opens it and Sift does not. A
 conventional 60-second connectivity check would have been a recurring third-party disclosure of when this
 machine is awake and roughly where — the disclosure that removed the list-update rows from this table,
 an order of magnitude more often — and permanent, for the reason
