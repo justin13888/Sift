@@ -355,6 +355,10 @@ mod tests {
                 "@media print{p{color:red} stray }a{color:blue}",
                 "@media print{p{color:red}}a{color:blue}",
             ),
+            // A `}` outside every group stays in the prelude it precedes, so an engine still
+            // drops the rule it would have dropped as sent.
+            ("}p{color:red}", "}p{color:red}"),
+            ("@media print{a{b:c}}}p{color:red}", "}p{color:red}"),
         ] {
             let (out, _) = filter_stylesheet(css).expect("within L-52");
             assert_eq!(out, rebuilt, "{css}");
