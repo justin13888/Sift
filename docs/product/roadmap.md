@@ -25,13 +25,15 @@ Nothing else starts until these resolve. Each is capable of invalidating a settl
 ### Each spike passes on a stated answer, not on being attempted
 
 A spike with no pass criterion resolves whenever somebody says it has. Each of the seven above resolves a
-named decision, so each has an answer that decides it:
+named decision, so each has an answer that decides it. Where an answer names both platforms or both engines,
+each platform passes on its own evidence and only for itself
+([D-143](#d-143--linux-comes-after-v1-and-a-phase-is-complete-per-platform)):
 
 | Spike | Passes when |
 |---|---|
 | Hardened body webview against the hostile-HTML corpus | No sample achieves script execution, network egress, or storage shared with another view, on both engines. Any single failure fails the spike, because N-1 and NFR-20 are absolutes rather than rates. **Passed on WKWebView:** [webview isolation](../rendering/webview-isolation.md) records the verdict and what it corrected; the WebKitGTK half is deferred with the Linux shell, and is the first answer of [D-139](../rendering/webview-isolation.md)'s one spike, which needs no shell |
 | Memory soak harness with allocation attribution | The harness runs 72 hours unattended, produces a per-subsystem series, and D-24's attribution measures at or under NFR-44's 2% |
-| Toolkit residue, and a warm body view alongside it | Figures exist for macOS and Linux, separately, and NFR-8, NFR-9 and NFR-56 have been derived from them together — see D-105 below, which is what "passes" means for a spike whose output is a number. An Intel figure is reported when it exists and blocks nothing ([D-136](reference-environment.md)). **Passed on macOS:** the three limits are [derived on the reference rig](../runtime/memory-pressure.md#the-derivation), on Apple silicon. The Linux half is deferred with the Linux shell, and D-2 still waits on it |
+| Toolkit residue, and a warm body view alongside it | Figures exist for the platform, and NFR-8, NFR-9 and NFR-56 have been derived from them together — see D-105 below, which is what "passes" means for a spike whose output is a number. An Intel figure is reported when it exists and blocks nothing ([D-136](reference-environment.md)). **Passed on macOS:** the three limits are [derived on the reference rig](../runtime/memory-pressure.md#the-derivation), on Apple silicon. The Linux half is deferred with the Linux shell, and D-2 still waits on it |
 | Sandboxed login-item residency on macOS | A sandboxed build registered as a login item stays resident with no window, syncs, and posts a notification. **If it cannot, the App Store is not a channel** and [D-33](platforms-and-distribution.md) and [D-45](platform-baseline.md) both reopen — which is why this is the spike whose failure is most expensive. **Registration half passed:** the sandboxed, hardened, team-signed bundle registers *the application itself* as a per-user login item — no helper executable, no privilege — and the platform records it enabled, observed on macOS 26 on Apple silicon. Registration is the user's choice, from the always-on surface, never made on their behalf. **Open:** a login actually starting that build, and it syncing and notifying with no window from there — one login cycle, which no probe running inside a session can perform. Staying resident, syncing and notifying once the last window closes is already the shipped behaviour of every launch ([process model](../architecture/process-model.md)), so what remains is the launch path rather than the residency. That a launch the login item makes opens no window is the design ([D-119](../architecture/process-model.md)), not an observation, until that cycle is run. The App Store channel is deferred ([D-33](platforms-and-distribution.md)), so this no longer gates the first release's channel; it gates the store's return |
 | Google OAuth restricted-scope verification path | The requirements, the cost and the timeline are documented well enough for [R-1](../open-questions.md) to become a budget decision rather than an unknown. It does not pass by being granted; it passes by being answerable. **Passed:** [credentials](../security/credentials.md) records the requirements, both cost branches and a one-to-three-month timeline, and the decision taken on them |
 | Non-script content sizing and find-in-message | Both work in a view with script disabled engine-wide, on both engines, through a non-script platform interface. [D-50](../rendering/webview-isolation.md) depends on it and FR-24 requires the second. **Passed on WKWebView:** [D-116](../rendering/webview-isolation.md) records the answer — the body view scrolls itself, so no height is reported, and find is the engine's own — and the body-view probe demonstrates both with script off; the WebKitGTK half is deferred with the Linux shell, and is D-139's third answer |
@@ -64,10 +66,14 @@ numbers the phase exists to produce** — read as conformance, the gate is satis
 measured, which is to say by nothing. Read as "not applicable", the two hardest resource requirements in
 the set are gated by no phase at all, which this document calls a defect in its own coverage rules.
 
-The derivation gate is neither. It says what P0 owes: figures for both platforms, separately, arrived at
+The derivation gate is neither. It says what P0 owes on each platform before it is complete there: that
+platform's own figures, arrived at
 through the [measurement protocol](reference-environment.md), for all three of NFR-8, NFR-9 and the
 reading peak **together** — because the shed-tier targets are stated as subtractions
 from that family and replacing one alone leaves the tiers describing a budget that no longer exists.
+*Amended by [D-143](#d-143--linux-comes-after-v1-and-a-phase-is-complete-per-platform):* it used to owe
+figures for both platforms before P0 was complete on either. macOS figures now meet it for macOS, and Linux
+still owes its own.
 
 **A derived number is recorded by amendment, which is what makes it accepted.** There is no separate
 approval step, because this documentation set already has one: the number is written into
@@ -162,8 +168,10 @@ The Google verification spike is the only one passed in full. Of P0's gates, the
 NFR-9 and NFR-56 is met on macOS and not on Linux; NFR-12, NFR-44 and NFR-45, as conformance, are not
 met.
 
-**Rejected:** declaring P0 complete outright on its macOS halves so that a release could follow it,
-which would make the derivation gate D-105 defines satisfiable by half a measurement; withholding every
+**Rejected:** declaring P0 complete, with no platform named, on its macOS halves so that a release could
+follow it, which would let a macOS figure stand for the Linux one D-105 still asks for. Declaring it complete
+*on macOS* is not that, and D-143 allows it once every P0 gate is met there, which the list above shows is
+not yet so. Also rejected: withholding every
 installable build until P1's gates are met, which leaves the only person able to test the hostile
 and real-mailbox paths on real mail without a signed, sandboxed build to test them on; and giving
 the alpha a phase of its own, which would put a row in the coverage table that ships nothing and

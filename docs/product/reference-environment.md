@@ -39,9 +39,9 @@ move, not that it is slow.
 - **Sift does not claim to have been tested on a weak machine.** A target met here says nothing about a
   slower processor or 8 GB of memory, and nothing in this set may say or imply that it does.
 - **It is one of D-46's two macOS architectures, and Intel and Linux figures block nothing on macOS.** They
-  are reported separately when they exist and never stand in for this machine's, nor it for them. An Intel
-  figure blocks nothing at all. **The one exception is the Linux build itself**, which its own figures do
-  block: [D-9](platforms-and-distribution.md#what-the-linux-gono-go-decides) says which ones, and
+  are reported separately when they exist and never stand in for this machine's, nor it for them. **The
+  one exception is the Linux build itself**, which its own figures do block:
+  [D-9](platforms-and-distribution.md#what-the-linux-gono-go-decides) says which ones, and
   [D-142](platform-baseline.md#d-142--linux-means-gnome-on-x86-64-from-the-flatpak) says where they count.
 - **Changing the rig is an amendment here**, which says so and re-measures every figure that rests on it.
 
