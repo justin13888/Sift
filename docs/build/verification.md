@@ -33,8 +33,9 @@ of which a hosted runner supplies. They are part of the project's standing cost 
 corpora are, and a phase gated on a measurement no machine can take is not gated. **Only the reference rig
 exists, and it is not dedicated**: it is the machine Sift is developed on
 ([D-136](../product/reference-environment.md)), so it takes measurements somebody runs on it rather than a
-fixed cadence. Intel and Linux figures are reported when a machine takes them and block nothing until
-then.
+fixed cadence. Intel and Linux figures are reported when a machine takes them and block nothing, except
+that Linux figures block the Linux build itself
+([D-9](../product/platforms-and-distribution.md#what-the-linux-gono-go-decides)).
 
 **Until the hosts are owned, the per-integration tier runs on hosted runners as a scaffold**, one
 Intel and one Apple-silicon, on the same cadence and blocking the same thing. It exists so the tier

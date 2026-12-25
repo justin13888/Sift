@@ -34,8 +34,8 @@ not hold on Linux:
   criteria for this one are met.
 
 **A no-go stops the Linux build and nothing else.** macOS ships on its own gates either way
-([D-143](roadmap.md)), and [D-136](reference-environment.md)'s rule that a Linux figure blocks nothing holds
-for everything except the Linux build itself.
+([D-143](roadmap.md)). The Linux build is the one thing a Linux figure can block, which is the exception
+[D-136](reference-environment.md) makes.
 
 #### Go to build
 
