@@ -223,16 +223,10 @@ fn a_round_trip_on_the_shells_loop_fails_a_debug_build() {
     let layer = unsafe { layer(app) }.expect("a live layer");
 
     // The synchronous open the harness drives reaches the provider in the calling thread.
-    let on_the_loop = {
-        let previous = std::panic::take_hook();
-        std::panic::set_hook(Box::new(|_| {}));
-        let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            let mut session = layer.session.lock().expect("session");
-            session.app_mut().open_document(id, false, false)
-        }));
-        std::panic::set_hook(previous);
-        caught
-    };
+    let on_the_loop = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let mut session = layer.session.lock().expect("session");
+        session.app_mut().open_document(id, false, false)
+    }));
     assert!(
         on_the_loop.is_err(),
         "a provider round trip on the shell's loop went unnoticed"

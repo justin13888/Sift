@@ -80,16 +80,6 @@ where
 mod tests {
     use super::*;
 
-    /// Panicking on purpose prints a backtrace to stderr and makes a passing test look
-    /// like a failing one. This silences the hook for the duration.
-    fn quietly<R>(f: impl FnOnce() -> R) -> R {
-        let previous = std::panic::take_hook();
-        std::panic::set_hook(Box::new(|_| {}));
-        let r = f();
-        std::panic::set_hook(previous);
-        r
-    }
-
     #[test]
     fn success_is_ok() {
         assert_eq!(guard(|| Ok(())), SiftStatus::Ok);
@@ -103,7 +93,7 @@ mod tests {
     #[test]
     fn a_panic_becomes_a_status_rather_than_crossing() {
         // The whole of D-47's boundary obligation: this must not unwind out of `guard`.
-        let status = quietly(|| guard(|| panic!("hostile input")));
+        let status = guard(|| panic!("hostile input"));
         assert_eq!(status, SiftStatus::Panicked);
     }
 
@@ -112,7 +102,7 @@ mod tests {
         // D-47 forbids absorbing a caught panic as an ordinary parse failure. If these two
         // were the same value the shell could not tell a message Sift handled correctly
         // from a defect somebody has to see.
-        let panicked = quietly(|| guard(|| panic!()));
+        let panicked = guard(|| panic!());
         assert_ne!(panicked, guard(|| Err(Failed)));
     }
 
@@ -129,8 +119,7 @@ mod tests {
         // A partially written result under a Panicked status is a shell reading half an
         // answer, so the write happens last or not at all.
         let mut out: u32 = 0xDEAD;
-        let status =
-            quietly(|| unsafe { guard_out(&raw mut out, || -> Result<u32, Failed> { panic!() }) });
+        let status = unsafe { guard_out(&raw mut out, || -> Result<u32, Failed> { panic!() }) };
         assert_eq!(status, SiftStatus::Panicked);
         assert_eq!(
             out, 0xDEAD,
@@ -156,9 +145,9 @@ mod tests {
     fn a_panic_carrying_a_payload_still_does_not_cross() {
         // A panic payload that is not a string, and one that allocates, both have to be
         // absorbed rather than propagated.
-        let s = quietly(|| guard(|| std::panic::panic_any(String::from("allocated"))));
+        let s = guard(|| std::panic::panic_any(String::from("allocated")));
         assert_eq!(s, SiftStatus::Panicked);
-        let s = quietly(|| guard(|| std::panic::panic_any(7u64)));
+        let s = guard(|| std::panic::panic_any(7u64));
         assert_eq!(s, SiftStatus::Panicked);
     }
 }

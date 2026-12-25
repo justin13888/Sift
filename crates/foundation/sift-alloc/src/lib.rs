@@ -444,10 +444,7 @@ mod tests {
         // D-47 catches panics at exactly the stage boundaries this is called from. A tag
         // left set would silently misattribute everything that ran next on this thread.
         let outer = current();
-        let hook = std::panic::take_hook();
-        std::panic::set_hook(Box::new(|_| {}));
         let r = std::panic::catch_unwind(|| tagged(Subsystem::Sanitize, || panic!("stage failed")));
-        std::panic::set_hook(hook);
         assert!(r.is_err());
         assert_eq!(current(), outer, "the tag survived a caught panic");
     }
