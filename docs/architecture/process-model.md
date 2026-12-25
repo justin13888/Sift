@@ -154,6 +154,12 @@ is nobody's gesture, so under a recorded refusal L3 keeps one window open, empti
 window says its contents were closed to free memory, and that Sift stays open because the system does not let it
 run without a window. Its contents come back when the person returns to it. So L3 ends nothing here either.
 
+**For Sift's own rules, that emptied window counts as no window** until its contents come back, because it shows
+nobody anything. The new-mail count in [FR-23](ui-shell.md) keeps running, and the
+[filter engine](../runtime/memory-pressure.md) does not come back for it when pressure clears. Two things do count
+it. Closing it is closing the last window, so that quits. And the desktop sees a window, so its background-apps
+list leaves Sift out while it stays; the window is then where to open or quit Sift.
+
 **A refusal does not remove an entry that already exists.** The portal declines the request before it touches
 the entry, so turning the toggle off can fail too. The setting then says that the entry may still be there.
 

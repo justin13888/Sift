@@ -175,11 +175,13 @@ on 2026-12-25, and not run:
   as it comes, because its notifications stack. On Linux a later one replaces the earlier one, so the tick's number
   alone would erase mail the person was never shown. The resident application shell therefore adds each delivery to
   one number per account, and starts it again when that notification is opened, while any window is open, and when
-  the account is removed. The number is held in memory only and is lost when Sift exits. The notification stays up,
-  and the next run's first delivery replaces it with a count that starts from that delivery. So the wording says how
-  many messages *arrived*, never how many are unread. Rejected: storing the count, a durable write per tick for a
-  number the message list makes exact as soon as it is opened; and keeping it in the layer, which would change what
-  macOS receives.
+  the account is removed. The [emptied
+  window](process-model.md#d-119-on-linux-settings-holds-the-choice-and-sift-cannot-read-it-back) L3 can leave
+  does not count as open here: it shows no mail, so the count runs on until its contents come back. The number is
+  held in memory only and is lost when Sift exits. The notification stays up, and the next run's first delivery
+  replaces it with a count that starts from that delivery. So the wording says how many messages *arrived*, never
+  how many are unread. Rejected: storing the count, a durable write per tick for a number the message list makes
+  exact as soon as it is opened; and keeping it in the layer, which would change what macOS receives.
 - **A notification outlives the process.** Activating one after Sift has exited starts it, on that message or
   that account's sign-in. It carries identifiers and nothing else. If the message or account is gone, Sift opens
   its window and says so.
