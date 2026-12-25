@@ -12,6 +12,7 @@ mod push;
 mod refresh;
 mod refused_open;
 mod reindex;
+mod removal;
 mod restart;
 
 use super::*;

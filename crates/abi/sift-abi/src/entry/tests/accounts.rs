@@ -322,7 +322,7 @@ fn an_account_that_was_never_added_is_not_listed() {
 }
 
 /// Every account the layer lists, copied out of the borrowed rows.
-fn listed(app: *mut SiftApp) -> Vec<(String, u128, u32, u32)> {
+pub(super) fn listed(app: *mut SiftApp) -> Vec<(String, u128, u32, u32)> {
     let mut rows = SiftRows::<SiftAccount<'static>>::empty();
     assert_eq!(unsafe { sift_accounts(app, &raw mut rows) }, SiftStatus::Ok);
     unsafe { rows.as_slice() }

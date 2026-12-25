@@ -1,6 +1,6 @@
 # Credentials
 
-**Owns:** D-36, D-88, D-146, FR-2, NFR-23.
+**Owns:** D-36, D-88, D-146, D-147, FR-2, NFR-23.
 
 ## FR-2 — Authentication
 
@@ -397,8 +397,8 @@ FR-4 is met by the same enumeration, with three differences the service forces:
 - **Removal then searches again for the account's identity, of any kind, and succeeds only if nothing is found,
   locked or not.** That search is what a test asserts.
 - **A locked keyring refuses the removal.** A locked item cannot be deleted. Removing an account is a gesture, so
-  it may raise the prompt; if that is dismissed the account stays, still listed, and Sift says it was not removed.
-  It never reports an erasure it could not make.
+  it may raise the prompt; if that is dismissed,
+  [D-147](#d-147--a-refused-removal-leaves-the-account-listed-and-the-keys-go-last) says what the person sees.
 
 A backup of the keyring made before the removal still holds the item, as a backup of a macOS keychain does.
 
@@ -423,6 +423,37 @@ its file inside the application's own data, where an uninstall can delete it. On
 design. It loses because it makes Sift the keeper of the credentials, which is the one thing NFR-23 exists to
 prevent. If the portal gains storage of its own, or Flathub refuses the permission, this decision reopens, and
 relaxing NFR-23 would be the owner's to decide.
+
+## D-147 — A refused removal leaves the account listed, and the keys go last
+
+**Chosen:** an account's sign-in is erased first and its database keys last. Between the two, the registry
+records that the account is being removed. If the credential store or the registry refuses at any point, the
+account goes back in the list and Sift says the removal did not finish. It never reports an erasure it could
+not make, on any platform.
+
+**What a refusal leaves depends on which side of that record it falls.** Before it, the keys and the mail are
+untouched: the account may have to sign in again, it is otherwise as it was, and nothing more happens to it
+unless the person asks. After it, a key may already be gone, so the next launch finishes the removal before it
+opens the account. If the store refuses there too, Sift erases the account's files, keeps the account listed
+with nothing in it, and tries again at the launch after that.
+
+**Why the record exists.** An account whose key is gone and whose files are not cannot be opened, and a launch
+refuses an installation holding a file it cannot open. Without the record, a refusal or a crash part-way
+through removing one account would cost the person every account they have.
+
+**While it is being removed, an account is out of the list but its name is not free**, and work already out for
+it still has somewhere to return to. A request that comes back gives up the account, and an answer to a sent
+change is still recorded, so an account that goes back in the list is neither busy for ever nor unsure what it
+sent.
+
+**What it costs.** A person who changes their mind after the record is made cannot keep the account. Revocation
+reads the grant before the sign-in is erased, so a removal that finishes on a later attempt may have no grant
+left to revoke.
+
+**Rejected:** deleting the keys first, which makes the mail unreadable soonest but turns a refusal into the
+loss above; keeping the account in the list throughout, which lets a person triage mail that is being erased;
+and finishing every refused removal at the next launch, which would erase an account nothing had yet touched
+after telling the person it was not removed.
 
 ## NFR-23 — Storage boundary
 

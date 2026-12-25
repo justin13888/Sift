@@ -2525,11 +2525,15 @@ SiftStatus sift_request_open(SiftApp *app,
  *
  * A job already running for this account is not waited for: a sync or a flush holds the
  * session only across its store steps (D-122), so its next one finds no account with this
- * identity, writes nothing, and drops the adapter it was lent. The first held step closes the
- * account, re-arms the wheel without it, cancels the observations anchored on it and forgets
- * what this boundary remembered about it — the last condition told, new mail not yet
- * announced — so no callback names it again. Then, with the session let go of, its
- * credentials and files are erased; then its registry rows go, in one transaction.
+ * identity and writes nothing but the answer to what it had already sent. The first held step
+ * takes the account out of the list, re-arms the wheel without it and forgets what this
+ * boundary remembered about it — the last condition told, new mail not yet announced. Then,
+ * with the session let go of, its credentials and files are erased; then its registry rows
+ * go, in one transaction, and the observations anchored on it are cancelled.
+ *
+ * **A refusal is answered [`SiftStatus::Failed`] with the account listed again** (D-147): part of
+ * it may already be erased, its observations are still live, and it may be asked for again.
+ * Where its keys had begun to go, the next launch finishes the removal.
  *
  * **This is the confirmed call.** It removes; asking is the shell's, through D-98's
  * `app.remove-account`, and the confirmation states what is lost from [`SiftAccount`]'s

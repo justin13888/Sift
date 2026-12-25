@@ -344,25 +344,15 @@ impl Layer {
     }
 }
 
-/// FR-4's removal, on the worker: three steps, and the session let go of for the middle one.
+/// FR-4's removal, on the worker: the account taken out of the list, erased with the session
+/// let go of, and put back in the list where the erasure was refused (D-147).
 fn forget_now(layer: &Layer, account: AccountId) -> Result<AccountId, Failed> {
     let wanted = account.as_u128();
-    let (forgetting, cancelled) = {
+    let forgetting = {
         let mut session = layer.session.lock()?;
-        let name = session
-            .app()
-            .accounts()
-            .find(|(_, a)| a.id.as_u128() == wanted)
-            .map(|(name, _)| name.clone())
-            .ok_or(Failed)?;
-        session.begin_forget(&name)?
+        let name = label_of(session.app(), account).ok_or(Failed)?;
+        session.app_mut().begin_forget(&name)?
     };
-    {
-        let mut sinks = layer.sinks.lock()?;
-        for observation in &cancelled {
-            sinks.remove(&observation.0);
-        }
-    }
     // Forgotten rather than left to go stale. A condition remembered for an identity that
     // no longer exists is harmless until a comparison reads it; new mail held for one is an
     // announcement that would open nothing.
@@ -371,13 +361,24 @@ fn forget_now(layer: &Layer, account: AccountId) -> Result<AccountId, Failed> {
     // The wheel is armed through the shell, so only while it is here.
     layer.while_live(|| rearm_accounts(layer));
 
-    // With the session let go of: the credential store and the disk.
-    let revocation = forgetting.erase()?;
-
-    let forgotten = {
-        let mut session = layer.session.lock()?;
-        session.app_mut().finish_forget(forgetting, revocation)?
+    let forgotten = match sift_app::App::complete_forget_held(&mut Held::new(layer), forgetting) {
+        Ok(forgotten) => forgotten,
+        Err(why) => {
+            // Its deadlines are the wheel's again, and its lists fill again.
+            layer.while_live(|| {
+                rearm_accounts(layer);
+                post(layer, Task::Deliver);
+            });
+            return Err(why.into());
+        }
     };
+    let cancelled = layer.session.lock()?.cancel_anchored(account);
+    {
+        let mut sinks = layer.sinks.lock()?;
+        for observation in &cancelled {
+            sinks.remove(&observation.0);
+        }
+    }
     if let Some(revocation) = forgotten.revocation {
         // `false` is a layer shutting down, and a revocation nobody sends is a grant the
         // person can still revoke from the provider's own console.

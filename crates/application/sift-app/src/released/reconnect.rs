@@ -378,7 +378,8 @@ impl App {
                 account.needs_authentication = true;
             }
         }
-        let Some(account) = self.by_id(id) else {
+        // One still being removed too: a refusal puts it back (D-147).
+        let Some(account) = self.by_id_or_leaving(id) else {
             // Removed while the credential store or the token endpoint was asked: FR-4 has
             // erased its credentials, and the adapter is dropped with nothing to return to.
             return Err(Unreached {

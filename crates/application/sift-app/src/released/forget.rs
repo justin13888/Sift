@@ -1,11 +1,15 @@
-//! An account, erased.
+//! An account, erased — or, where the erasure was refused, put back (D-147).
 
 use super::*;
 
-/// An account already closed and taken out of the application, whose credentials and files
-/// are still to be erased — the first held step's answer.
+/// An account taken out of the list, whose credentials and files are still to be erased — the
+/// first held step's answer.
+///
+/// The account itself stays with the application until [`App::complete_forget_held`] answers.
 #[derive(Debug)]
 pub struct Forgetting {
+    /// The label it was listed under, which nothing else can take meanwhile.
+    name: String,
     id: AccountId,
     discarded: usize,
     /// The kind and client a revocation would be sent as, where revoking is possible and safe.
@@ -20,25 +24,9 @@ pub struct Forgetting {
 }
 
 impl Forgetting {
-    /// The identity being erased.
-    #[must_use]
-    pub const fn id(&self) -> AccountId {
-        self.id
-    }
-
-    /// The released step: read the grant out where it is to be revoked, erase every credential
-    /// item, and remove the account's files.
-    ///
-    /// Credentials first, as the container has always erased them: destroying the key is what
-    /// makes the files unreadable, so a failure part-way leaves ciphertext nobody can open
-    /// rather than plaintext nobody has removed.
-    ///
-    /// # Errors
-    /// The credential store refused.
-    ///
-    /// # Panics
-    /// In a debug build, on the shell's loop (#262).
-    pub fn erase(&self) -> Result<Option<Revocation>, String> {
+    /// The first released step: read the grant out where it is to be revoked, and erase the
+    /// sign-in. The account's keys and files are untouched.
+    fn erase_sign_in(&self) -> Result<Option<Revocation>, String> {
         assert_off("erasing an account");
         let revocation = self.revoke_as.as_ref().and_then(|(kind, client_id)| {
             let token = sift_credentials::oauth::usable(&self.tokens, self.id)
@@ -51,27 +39,33 @@ impl Forgetting {
             })
         });
         if let Some(store) = &self.store {
-            for item in sift_credentials::store::Item::ALL {
-                match store.delete(self.id, *item) {
-                    Ok(()) | Err(sift_credentials::store::StoreError::NotFound) => {}
-                    Err(e) => return Err(e.to_string()),
-                }
-            }
+            container::erase_sign_in(store, self.id)?;
+        }
+        Ok(revocation)
+    }
+
+    /// The second: destroy the keys, then remove the files. A failure between the two leaves
+    /// ciphertext nobody can open rather than plaintext nobody has removed.
+    fn destroy(&self) -> Result<(), String> {
+        assert_off("erasing an account");
+        if let Some(store) = &self.store {
+            container::destroy_keys(store, self.id)?;
         }
         if let Some(root) = &self.root {
             container::remove_account_files(root, self.id);
         }
-        Ok(revocation)
+        Ok(())
     }
 }
 
 impl App {
-    /// The first held step of FR-4's removal: decide the revocation, close the account, and
-    /// make sure nothing in this process still names it.
+    /// The first held step of FR-4's removal: decide the revocation, take the account out of
+    /// the list, and make sure nothing in this process still names it.
+    /// [`Self::complete_forget_held`] is the rest, and MUST follow.
     ///
     /// Work already running for the account is not waited for. A sync or a flush holds the
     /// application only across its store work (D-122), so its next held step finds no account
-    /// with this identity, writes nothing, and drops the adapter it was lent.
+    /// with this identity and writes nothing but the answer to what it had already sent.
     ///
     /// # Errors
     /// There is no such account.
@@ -85,19 +79,15 @@ impl App {
         let discarded = account.queue.len();
         let revoke_as = self.revocation_plan(id, &kind);
 
-        self.accounts.remove(name);
+        if let Some((name, account)) = self.accounts.remove_entry(name) {
+            self.leaving.insert(name, account);
+        }
         let root = self
             .container
             .as_ref()
             .map(|c| c.root().to_path_buf())
             .or_else(|| self.root.clone());
-        self.arm_periodic();
-        // The erased store took its allowances with it; the live list follows now rather than
-        // at the next launch. Where another account's store cannot be read, the list is
-        // emptied rather than left holding the erased account's: blocked is the safe state.
-        if self.restore_sender_allowances().is_err() {
-            self.resources.replace_allowances(std::iter::empty());
-        }
+        self.follow_the_list();
         let held =
             |app: &Self, m: sift_foundation::identity::LocalId| app.owner_of_stored(m).is_some();
         let selection = std::mem::take(&mut self.selection);
@@ -109,6 +99,7 @@ impl App {
             self.allowed_once_message = None;
         }
         Ok(Forgetting {
+            name: name.to_owned(),
             id,
             discarded,
             revoke_as,
@@ -118,27 +109,79 @@ impl App {
         })
     }
 
-    /// The last held step: the registry's rows, in one transaction.
+    /// The wheel and the broker's allowances, brought back to the accounts now listed.
     ///
-    /// # Errors
-    /// The registry refused.
-    pub fn finish_forget(
+    /// Where another account's store cannot be read, the allowances are emptied rather than
+    /// left holding a removed account's: blocked is the safe state.
+    fn follow_the_list(&mut self) {
+        self.arm_periodic();
+        if self.restore_sender_allowances().is_err() {
+            self.resources.replace_allowances(std::iter::empty());
+        }
+    }
+
+    /// Whether a new account cannot be labelled `name`: one is listed under it, or one being
+    /// removed may yet go back under it (D-147).
+    pub(crate) fn label_taken(&self, name: &str) -> bool {
+        self.accounts.contains_key(name) || self.leaving.contains_key(name)
+    }
+
+    /// The last held step: the registry's rows, in one transaction, and the account let go of.
+    fn finish_forget(
         &mut self,
-        forgetting: Forgetting,
+        forgetting: &Forgetting,
         revocation: Option<Revocation>,
     ) -> Result<Forgotten, String> {
         if let Some(container) = self.container.as_mut() {
             container.forget_row(forgetting.id)?;
         }
+        self.leaving.remove(&forgetting.name);
         Ok(Forgotten {
             id: forgetting.id,
             discarded: forgetting.discarded,
             revocation,
         })
     }
-}
 
-impl App {
+    /// The last held step of a removal that was refused: the account listed again as it is now
+    /// — with its adapter where a job returned it meanwhile, and still lent where one has not.
+    fn put_back(&mut self, name: &str) {
+        if let Some((name, account)) = self.leaving.remove_entry(name) {
+            self.accounts.insert(name, account);
+            self.follow_the_list();
+        }
+    }
+
+    /// The rest of a removal [`Self::begin_forget`] began, let go of across the credential
+    /// store and the disk. **Refused, or panicked, it puts the account back** (D-147).
+    ///
+    /// # Errors
+    /// The credential store refused, or the registry refused.
+    ///
+    /// # Panics
+    /// In a debug build, on the shell's loop (#262).
+    pub fn complete_forget_held<L: Locked + ?Sized>(
+        lock: &mut L,
+        forgetting: Forgetting,
+    ) -> Result<Forgotten, String> {
+        let erased = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let revocation = forgetting.erase_sign_in()?;
+            // Before the first key goes: from here the next launch finishes the removal.
+            lock.with(|app| match app.container.as_mut() {
+                Some(container) => container.record_removal(forgetting.id),
+                None => Ok(()),
+            })
+            .ok_or(UNREACHABLE)??;
+            forgetting.destroy()?;
+            lock.with(|app| app.finish_forget(&forgetting, revocation))
+                .ok_or(UNREACHABLE)?
+        }));
+        if !matches!(erased, Ok(Ok(_))) {
+            lock.with(|app| app.put_back(&forgetting.name));
+        }
+        erased.unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+    }
+
     /// FR-4's removal through a [`Locked`], let go of across the credential store and the disk
     /// (#271).
     ///
@@ -151,8 +194,6 @@ impl App {
         let forgetting = lock
             .with(|app| app.begin_forget(name))
             .ok_or(UNREACHABLE)??;
-        let revocation = forgetting.erase()?;
-        lock.with(|app| app.finish_forget(forgetting, revocation))
-            .ok_or(UNREACHABLE)?
+        Self::complete_forget_held(lock, forgetting)
     }
 }

@@ -93,5 +93,8 @@ are a specific hazard, because the blob store is content-addressed and refcounte
 [cache and blobs](../storage/cache-and-blobs.md). Removal MUST decrement refcounts and collect what falls
 to zero, rather than leaving another account's identical attachment to imply retention of this one's.
 
+If the credential store or the registry refuses part-way, the account MUST stay listed and Sift MUST say the
+removal did not finish. [D-147](../security/credentials.md) says what is kept and when the removal ends.
+
 Per-account database isolation is what makes this cheap; it is one of the reasons for
 [D-6](../storage/data-model.md).

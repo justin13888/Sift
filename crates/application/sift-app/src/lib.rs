@@ -160,6 +160,10 @@ impl sift_credentials::store::CredentialStore for Credentials {
 
 pub struct App {
     accounts: BTreeMap<String, OpenAccount>,
+    /// The accounts being removed, by label, until the erasure answers — D-147. Out of
+    /// `accounts`, so nothing lists, syncs or triages one, and still here, so a refused removal
+    /// puts it back and a job that had its adapter has somewhere to return it.
+    leaving: BTreeMap<String, OpenAccount>,
     /// NFR-23's single place, which the shell holds and never reaches into.
     ///
     /// The shell asks it to begin a flow and to complete one; it never reads a token, and
@@ -441,6 +445,7 @@ impl App {
     pub fn with_clock(clock: Box<dyn sift_scheduler::clock::Clock>) -> Self {
         Self {
             accounts: BTreeMap::new(),
+            leaving: BTreeMap::new(),
             // On a platform with no backend this refuses every write, which is D-71 doing
             // its job: a security absence refuses, and the only fallback available here is a
             // file — exactly what the constraint forbids by name.

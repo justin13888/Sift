@@ -528,8 +528,13 @@ fn account_work_on_the_shells_loop_fails_a_debug_build() {
         on_the_loop(&|| sift_app::App::forget_account_held(&mut layer.held(), "home").map(|_| ()));
     assert!(why.contains("shell's loop"), "{why}");
 
-    // The account the failed removal had already closed is gone from the application; the
-    // request path erases what is left of a second one without tripping anything.
+    // The account the failed removal had taken out of the list is back in it (D-147), and the
+    // request path removes a second one without tripping anything.
+    assert!(
+        super::accounts::listed(app)
+            .iter()
+            .any(|(name, ..)| name == "home")
+    );
     let (outcome, second, _) = add_password_account(
         app,
         kind,

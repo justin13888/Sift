@@ -177,12 +177,6 @@ impl Session {
 
     /// FR-4 — remove an account, and every observation anchored on it with it.
     ///
-    /// **Cancelled rather than left to deliver an empty window.** A registration anchored on
-    /// an identity that no longer exists can never show anything again, and one left live is
-    /// a projection recomputed on every signal for the life of the process on behalf of a list
-    /// that has nothing to draw. The unified inbox is not anchored on it and keeps running; it
-    /// simply stops containing the account's rows.
-    ///
     /// Returns what was cancelled, so the boundary can drop the sinks behind them in the same
     /// step — a sink with no registration is a callback nothing will ever call.
     ///
@@ -192,25 +186,22 @@ impl Session {
         &mut self,
         name: &str,
     ) -> Result<(sift_app::Forgotten, Vec<ObservationId>), String> {
-        let (forgetting, anchored) = self.begin_forget(name)?;
-        let revocation = forgetting.erase()?;
-        let forgotten = self.app.finish_forget(forgetting, revocation)?;
+        let forgotten = self.app.forget_account(name)?;
+        let anchored = self.cancel_anchored(forgotten.id);
         Ok((forgotten, anchored))
     }
 
-    /// FR-4's first held step (#271): the account closed and out of the application, and every
-    /// observation anchored on it cancelled — so nothing names it while its credentials and
-    /// files are erased with the session let go of. [`sift_app::Forgetting::erase`] and
-    /// [`App::finish_forget`] are the rest.
+    /// Cancel every observation anchored on an account that has been removed, and return them.
     ///
-    /// # Errors
-    /// There is no such account. Nothing is cancelled where the removal was refused.
-    pub fn begin_forget(
-        &mut self,
-        name: &str,
-    ) -> Result<(sift_app::Forgetting, Vec<ObservationId>), String> {
-        let forgetting = self.app.begin_forget(name)?;
-        let gone = forgetting.id();
+    /// **Cancelled rather than left to deliver an empty window.** A registration anchored on
+    /// an identity that no longer exists can never show anything again, and one left live is
+    /// a projection recomputed on every signal for the life of the process on behalf of a list
+    /// that has nothing to draw. The unified inbox is not anchored on it and keeps running; it
+    /// simply stops containing the account's rows.
+    ///
+    /// **Only once it is gone** (#430): an account whose removal was refused is listed again,
+    /// and its lists fill again through the observations they already have.
+    pub fn cancel_anchored(&mut self, gone: AccountId) -> Vec<ObservationId> {
         let anchored: Vec<ObservationId> = self
             .observations
             .iter()
@@ -223,7 +214,7 @@ impl Session {
         for id in &anchored {
             self.cancel(*id);
         }
-        Ok((forgetting, anchored))
+        anchored
     }
 
     #[must_use]
@@ -506,8 +497,40 @@ mod tests {
             s.poll().expect("poll").is_empty(),
             "nothing carries the tag"
         );
-        let (_, cancelled) = s.begin_forget("a").expect("forget");
+        let (_, cancelled) = s.forget_account("a").expect("forget");
         assert_eq!(cancelled, [tagged]);
         assert_eq!(s.live(), 0);
+    }
+
+    /// #430: the list comes back with the account. The refusal here is #262's guard, which is
+    /// the one a removal with no container can meet.
+    #[test]
+    #[cfg(debug_assertions)]
+    fn a_refused_removal_leaves_the_accounts_lists_watching() {
+        let mut s = session();
+        s.app_mut().add_account("a", "rich").expect("account");
+        let account = s.app_mut().account("a").expect("open");
+        let id = account.id;
+        let message = sift_foundation::identity::LocalId::from_u128(1);
+        sift_app::insert_message(account, message, "kept", 100).expect("insert");
+        let observed = s.observe(Watching::Messages {
+            account: Some(id),
+            folder: None,
+            limit: 50,
+        });
+        assert_eq!(s.poll().expect("poll").len(), 1);
+
+        let forgetting = s.app_mut().begin_forget("a").expect("begun");
+        assert!(s.poll().expect("poll")[0].window.is_empty());
+        let refused = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            sift_foundation::shell_loop::enter();
+            App::complete_forget_held(s.app_mut(), forgetting)
+        }));
+        sift_foundation::shell_loop::leave();
+        assert!(refused.is_err(), "nothing refused the removal");
+
+        let back = s.poll().expect("poll");
+        assert_eq!(back[0].observation, observed);
+        assert_eq!(back[0].window[0].id, message);
     }
 }

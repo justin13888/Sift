@@ -116,7 +116,7 @@ impl App {
         let registration = authorize::registration(kind, client_id)?;
         // Before anything is spent or stored, so a refusal that was always going to happen
         // spends nothing.
-        if self.accounts.contains_key(name) {
+        if self.label_taken(name) {
             return Err(format!("an account named `{name}` already exists"));
         }
         let identity = self.draw_identity();

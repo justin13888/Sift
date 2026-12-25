@@ -42,7 +42,7 @@ impl App {
     pub fn open_container(&mut self, root: &std::path::Path) -> Result<usize, OpenRefused> {
         sift_foundation::shell_loop::assert_off("opening the container");
         let store = &self.credentials;
-        let container = container::Container::open_classified(root, store)?;
+        let mut container = container::Container::open_classified(root, store)?;
         let registry = OpenRefused::at(OpenRefusal::Registry);
         let registered = container.accounts().map_err(&registry)?;
         // FR-35's answers, read with the accounts so an unreadable table refuses the open
@@ -51,8 +51,13 @@ impl App {
 
         for row in &registered {
             // Before the files open: D-22's retirement counts what is on disk.
-            let keys = container::account_keys(store, root, row.id)
-                .map_err(OpenRefused::at(OpenRefusal::AccountKey))?;
+            let Some(keys) = container
+                .keys_at_launch(row, store)
+                .map_err(OpenRefused::at(OpenRefusal::AccountKey))?
+            else {
+                // D-147: a removal the last run could not finish, finished.
+                continue;
+            };
             let paths = AccountPaths::under(root, row.id);
             let account = Account::open_sealed_rotating(
                 &paths,
@@ -142,7 +147,7 @@ impl App {
         // would hand every allowed sender's images back to blocked without saying so.
         self.restore_sender_allowances()
             .map_err(OpenRefused::at(OpenRefusal::AccountStore))?;
-        Ok(registered.len())
+        Ok(self.accounts.len())
     }
 
     /// Set the broker's durable allowances to every open account's `sender_allowlist` — FR-8.
@@ -273,7 +278,7 @@ impl App {
         if password.is_empty() {
             return Err("a password is needed".to_owned());
         }
-        if self.accounts.contains_key(name) {
+        if self.label_taken(name) {
             return Err(format!("an account named `{name}` already exists"));
         }
         let address = descriptor.server_address(server)?;
@@ -487,7 +492,7 @@ impl App {
         // registry, dropping a sealed store handle and a queue rebuilt from a journal, with
         // nothing said and nothing to say it to. D-89 warns rather than refuses about the same
         // *mailbox* being added twice; this is about the name, which is a different thing.
-        if self.accounts.contains_key(name) {
+        if self.label_taken(name) {
             return Err(format!("an account named `{name}` already exists"));
         }
         let capabilities = adapter.capabilities().clone();
@@ -589,7 +594,7 @@ impl App {
         shape: &str,
         identity: Option<AccountId>,
     ) -> Result<AccountId, String> {
-        if self.accounts.contains_key(name) {
+        if self.label_taken(name) {
             return Err(format!("account `{name}` already exists"));
         }
         // D-89: the identity is Sift's own, assigned when the account is added, and

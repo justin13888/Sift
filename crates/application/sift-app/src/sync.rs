@@ -632,6 +632,16 @@ impl App {
         self.accounts.values_mut().find(|a| a.id == id)
     }
 
+    /// The same, or an account being removed (D-147) — for a job handing back what it had out,
+    /// and for nothing else: a refused removal puts the account back, and one still marked
+    /// lent then would be busy for the life of the process.
+    pub(crate) fn by_id_or_leaving(&mut self, id: AccountId) -> Option<&mut OpenAccount> {
+        self.accounts
+            .values_mut()
+            .chain(self.leaving.values_mut())
+            .find(|a| a.id == id)
+    }
+
     /// Lend this account's adapter to the caller for one conversation with its provider —
     /// D-122.
     ///
@@ -676,8 +686,6 @@ impl App {
         Ok((account.id, adapter))
     }
 
-    /// Return a lent adapter. An account removed while it was out has nothing to return it to,
-    /// and the adapter is dropped.
     /// D-49's *server unreachable*, from what one sync came to — L-37.
     ///
     /// **Counted only while the network path is up.** With no path every account fails at
@@ -732,8 +740,10 @@ impl App {
             .is_some_and(|c| c.reachability == sift_net::condition::Reachability::Offline)
     }
 
+    /// Return a lent adapter. An account removed while it was out has nothing to return it to,
+    /// and the adapter is dropped.
     pub(crate) fn give_back(&mut self, id: AccountId, adapter: Live) {
-        if let Some(account) = self.by_id(id) {
+        if let Some(account) = self.by_id_or_leaving(id) {
             if let Some(password) = account.fresh_password.take() {
                 adapter.present_credential(&password);
             }
