@@ -109,10 +109,11 @@ machines does not fix that one.
 **Chosen:** [NFR-40](../rendering/sanitizer-invariants.md)'s method 4 is coverage-guided fuzzing with
 libFuzzer, one target for the sanitizer and one for the MIME parser, each seeded from the fidelity corpus
 on every run. It runs in two tiers. **Per change**, each target runs a fixed number of executions from a
-fixed random seed and the seed corpus alone, so the same commit explores the same inputs on every host
-and the leg blocks a merge. **Continuously**, on a dedicated host, each target draws a fresh seed, keeps
-the corpus it discovers between runs, and runs until stopped; a finding there is minimized, fixed, and
-admitted to the corpus as a fixed vector. The targets build on a dated nightly compiler, in workspaces of
+fixed random seed and the seed corpus alone, with nothing that steers it drawn from the clock or from
+where memory happens to be laid out, so the same commit built by the same toolchain for the same target
+explores the same inputs, and the leg blocks a merge. **Continuously**, on a dedicated host, each target
+draws a fresh seed, keeps the corpus it discovers between runs, and runs until stopped; a finding there is
+minimized, fixed, and admitted to the corpus as a fixed vector. The targets build on a dated nightly compiler, in workspaces of
 their own beside the crates they exercise, while everything else builds on the latest stable toolchain.
 **Rejected:** a per-change run bounded by wall-clock time; fuzzing as a continuous-tier gate only;
 fuzz targets as members of the main workspace.
@@ -121,8 +122,11 @@ fuzz targets as members of the main workspace.
 has existed for months then surfaces on whichever change happened to land on a quicker runner, blocking
 work that did not cause it, and the obvious response to that is to make the leg advisory — which is how a
 fuzzing gate stops being one. A fixed seed and a fixed execution count make the per-change leg a
-regression gate: it fails because of the change under review, and it fails the same way when rerun.
-Finding what has always been there is the continuous tier's job, which has the time the per-change tier
+regression gate: it fails because of the change under review, and it fails the same way when rerun. That
+holds for one toolchain and one target. A different target is a different instrumented binary, so a finding
+on one platform is reproduced from the input it saved rather than by rerunning the leg on another.
+*Not yet met by the sanitizer's target*, whose hashing is randomly keyed on every run (#421); until it
+is, a finding there may belong to an earlier change, and the saved input is what reproduces it. Finding what has always been there is the continuous tier's job, which has the time the per-change tier
 lacks.
 
 **Why a workspace of their own.** Coverage instrumentation and the address sanitizer need a nightly
@@ -134,8 +138,8 @@ reproducible as the build beside it.
 **What it costs:** a second toolchain to keep, pinned by date because the per-change leg is a fixed-seed
 gate that blocks a merge — a compiler that moves under the harness changes which inputs the seed reaches
 and makes a new finding indistinguishable from a new compiler — and a per-change leg that proves only the
-inputs its seed reaches. The stable toolchain everything else builds on floats; the dated nightly is the
-one exception.
+inputs its seed reaches, without the comparison guidance the continuous tier keeps. The stable toolchain
+everything else builds on floats; the dated nightly is the one exception.
 
 **Contestable because:** a fixed seed explores the same neighbourhood on every change, so the per-change
 leg finds regressions near the seed corpus and little else; everything it misses waits for the continuous
