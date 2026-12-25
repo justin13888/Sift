@@ -26,9 +26,9 @@ the blob store and the installation secret on each upgrade. User data goes only 
 | Published name | Value | Where it comes from |
 |---|---|---|
 | Data root, sandboxed build (D-45) | `~/Library/Containers/net.justinchung.sift` — the account databases, the shared blob index, the installation policy store, and the blob store under D-77's two-level, one-byte fan-out all live inside it | The bundle identifier; the platform places a sandboxed app's Application Support there |
-| Data root, unsandboxed build | `~/Library/Application Support/net.justinchung.sift` | Where the same code resolves Application Support outside the sandbox — every build before the team identifier exists |
+| Data root, unsandboxed build | `~/Library/Application Support/net.justinchung.sift` | Where the same code resolves Application Support outside the sandbox — a build made with signing off, or a development tool such as the harness, and never a release |
 | Keychain service | `net.justinchung.sift`, one generic-password item per account and credential kind | `KEYCHAIN_SERVICE` in `sift-foundation` |
-| Keychain access group | `<team>.net.justinchung.sift` | `keychain_access_group` in `sift-foundation`; the team identifier is still outstanding |
+| Keychain access group | `854G577S2Y.net.justinchung.sift` | `keychain_access_group` in `sift-foundation`: the team identifier in [the register](../docs/product/platform-baseline.md#the-reserved-identifier-register), prefixed to the bundle identifier |
 
 The zap removes the trees whole rather than naming anything inside them, so the fan-out depth
 is permanent because every installed copy's store is laid out by it, not because the stanza
