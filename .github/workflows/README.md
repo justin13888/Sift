@@ -33,8 +33,9 @@ hosted runner is not it.
 Until the dedicated hosts exist, [`per-integration.yml`](per-integration.yml) runs the tier on
 hosted runners — one Intel, one Apple silicon — on a weekly schedule and on demand. Each leg
 refuses to run unless it is on the architecture it names and not translated, then runs the
-tests, the fault-injection tests, and the macOS shell build natively. A separate job runs the
-schema-diff gate against the live discovery document.
+tests, the fault-injection tests, and the macOS shell build natively. A separate job runs D-13's
+schema-diff gate, one leg per provider: Gmail against its live discovery document and Microsoft
+Graph against its live published metadata. A failure in one leg does not stop the other.
 
 **What it cannot stand in for**, stated so that its green is not read as more than it is:
 

@@ -374,7 +374,8 @@ run = "{{config_root}}/mise-tasks/fuzz --continuous"
 # ── Live probes ───────────────────────────────────────────────────────────────
 #
 # These reach the real network. D-63 puts network-needing gates in the per-integration tier,
-# so none of them runs in CI — they are examples rather than tests for exactly that reason.
+# so none of them runs per change — they are examples rather than tests for exactly that reason.
+# The two schema checks run weekly, in per-integration.yml; the rest run only by hand.
 
 [tasks.gmail-reach]
 description = "Reach the live Gmail API (honours SIFT_ACCESS_TOKEN; expects rejection without one)"
@@ -382,11 +383,11 @@ run = "cargo run -p sift-gmail --example reach"
 
 [tasks.gmail-schema]
 description = "D-13 — check the committed endpoint list against the live discovery document"
-run = "cargo run -p sift-gmail --example schema-check"
+run = "cargo run -p sift-gmail --example gmail-schema-check"
 
 [tasks.graph-schema]
 description = "D-13 — check the committed Graph endpoint list against the live published metadata"
-run = "cargo run -p sift-graph --example schema-check"
+run = "cargo run -p sift-graph --example graph-schema-check"
 
 [tasks.relevance-eval]
 description = "#24 — score D-79's ranking against a recorded relevance corpus. Args: --root DIR CORPUS"

@@ -8,9 +8,9 @@
 # D-13 requires that where a client is hand-written, CI diff the hand-written types against
 # the current published schema and fail on drift. This file is the hand-written side of that
 # diff. `sift-gmail`'s own tests check that every target the adapter can construct matches a
-# template here, and `cargo run -p sift-gmail --example schema-check` checks the other half
-# against the live document — which needs the network, so it belongs to the per-integration
-# tier of D-63 rather than the per-change one.
+# template here, and `cargo run -p sift-gmail --example gmail-schema-check` checks the other
+# half against the live document — which needs the network, so it belongs to the
+# per-integration tier of D-63 rather than the per-change one.
 #
 # Format: METHOD<space>PATH-TEMPLATE<space>#<space>method-id
 #

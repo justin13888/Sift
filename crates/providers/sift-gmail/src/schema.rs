@@ -7,7 +7,7 @@
 //!
 //! The other half — comparing the committed list against the provider's live published
 //! document — needs the network, so it is
-//! `cargo run -p sift-gmail --example schema-check` and belongs to D-63's per-integration
+//! `cargo run -p sift-gmail --example gmail-schema-check` and belongs to D-63's per-integration
 //! tier rather than to per-change.
 
 /// The endpoint list, as committed.
