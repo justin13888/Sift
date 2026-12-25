@@ -319,7 +319,9 @@ description = "NFR-5 — keystroke search latency over the scale corpus; fails o
 # from the seed — no credential store, no network, no container of anybody's — then typed
 # queries are replayed against `App::search` a keystroke at a time. Release, because NFR-5 is a
 # property of release. `--divide 100` is the per-change smoke CI runs; the full size is the
-# continuous tier's. The figure is the machine's it ran on, which the run prints first.
+# continuous tier's. The figure is the machine's it ran on, which the run prints first. On a
+# checkout macOS does not cache, such as a USB volume, name an empty directory on the internal
+# disk with a `--dir` of your own, which outranks this one: `-- --dir "$(mktemp -d)"`.
 run = '''
 dir="${CARGO_TARGET_DIR:-target}/bench-search"
 rm -rf "$dir"
