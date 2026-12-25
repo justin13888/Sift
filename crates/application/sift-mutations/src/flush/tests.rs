@@ -9,9 +9,14 @@ use std::cell::RefCell;
 struct Map;
 
 impl Resolve for Map {
-    fn message(&self, local: LocalId) -> Option<RemoteMessageId> {
-        // One message is deliberately unknown, so the not-yet-synced path is exercised.
-        (local.as_u128() != 999).then(|| RemoteMessageId(format!("r{}", local.as_u128())))
+    fn message(&self, local: LocalId) -> Located {
+        // One message is deliberately unknown, so the not-yet-synced path is exercised, and
+        // one has been deleted.
+        match local.as_u128() {
+            999 => Located::Unidentified,
+            998 => Located::Gone,
+            n => Located::Known(RemoteMessageId(format!("r{n}"))),
+        }
     }
     fn folder(&self, local: i64) -> Option<RemoteFolderId> {
         Some(RemoteFolderId(format!("f{local}")))
@@ -459,4 +464,34 @@ fn marking_read_and_marking_unread_are_opposite_operations() {
         operation_for(&Intent::MarkUnread, &Map).unwrap(),
         Operation::SetRead(false)
     );
+}
+
+#[test]
+fn an_intent_whose_message_is_gone_is_settled_and_the_rest_of_the_batch_is_sent() {
+    // FR-16: deleted elsewhere is unambiguous, so it is resolved with no refusal to announce.
+    let adapter = Fake::applying(1);
+    let mut queue = queue_with(&[
+        (1, message(998), Intent::Archive),
+        (2, message(998), Intent::Flag),
+        (3, message(1), Intent::Archive),
+    ]);
+    let mut mark = |_: &[u128]| Ok(());
+    let report = flush_once(&adapter, &mut queue, &Map, &mut mark).unwrap();
+    assert_eq!(report.gone, vec![1]);
+    assert_eq!((report.issued, report.applied), (1, 1));
+    assert_eq!((report.deferred, report.refused), (0, 0));
+    assert!(report.refusals.is_empty());
+    let left: Vec<u128> = queue.entries().iter().map(|q| q.id).collect();
+    assert_eq!(left, vec![2], "the next batch settles the message's second");
+}
+
+#[test]
+fn an_intent_whose_message_has_no_identifier_yet_is_still_queued() {
+    let adapter = Fake::applying(0);
+    let mut queue = queue_with(&[(1, message(999), Intent::Archive)]);
+    let mut mark = |_: &[u128]| Ok(());
+    let report = flush_once(&adapter, &mut queue, &Map, &mut mark).unwrap();
+    assert_eq!(report.deferred, 1);
+    assert!(report.gone.is_empty());
+    assert_eq!(queue.entries()[0].state, State::Pending);
 }

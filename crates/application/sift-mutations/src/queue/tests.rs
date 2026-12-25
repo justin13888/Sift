@@ -243,6 +243,7 @@ fn an_intent_restored_with_an_attempt_never_coalesces_either() {
         state: State::Pending,
         attempts: 1,
         created_millis: 0,
+        expires_millis: 1,
         sequence: 0,
     }]);
     q.enqueue(2, msg(1), Intent::Unflag, 0);
@@ -385,4 +386,42 @@ fn an_applied_intent_stands_before_what_was_enqueued_after_it() {
         &[Intent::MarkRead, Intent::MarkUnread]
     );
     assert_eq!(overlay.unsettled(msg(1)), &[Intent::MarkUnread]);
+}
+
+#[test]
+fn an_intent_whose_request_is_out_does_not_expire() {
+    // Its answer is on the way, and settles it or puts it back to be expired then.
+    let ms = L17_INTENT_EXPIRY.as_millis() as u64;
+    let mut q = Queue::new();
+    q.enqueue(1, msg(1), Intent::Archive, 0);
+    q.enqueue(2, msg(2), Intent::Archive, 0);
+    q.mark_issued(1);
+    q.set_state(2, State::Reconciling);
+    assert_eq!(q.expire(ms), vec![2]);
+    q.set_state(1, State::Pending);
+    assert_eq!(q.expire(ms), vec![1]);
+}
+
+#[test]
+fn restarting_expiry_gives_what_is_in_play_the_whole_period_and_revives_nothing() {
+    let ms = L17_INTENT_EXPIRY.as_millis() as u64;
+    let mut q = Queue::new();
+    q.enqueue(1, msg(1), Intent::Archive, 0);
+    assert_eq!(q.expire(ms), vec![1]);
+    q.enqueue(2, msg(2), Intent::Archive, 0);
+    q.restart_expiry(3 * ms);
+    assert!(q.expire(4 * ms - 1).is_empty());
+    assert_eq!(q.expire(4 * ms), vec![2]);
+    assert!(q.entries().iter().all(|e| e.state == State::Expired));
+}
+
+#[test]
+fn a_gesture_that_replaces_a_pending_one_has_the_whole_period_of_its_own() {
+    let ms = L17_INTENT_EXPIRY.as_millis() as u64;
+    let mut q = Queue::new();
+    q.enqueue(1, msg(1), Intent::MoveTo { folder: 1 }, 0);
+    q.enqueue(2, msg(1), Intent::MoveTo { folder: 2 }, ms - 1);
+    assert_eq!(q.len(), 1);
+    assert!(q.expire(ms).is_empty(), "expired on the first move's clock");
+    assert_eq!(q.expire(2 * ms - 1), vec![1]);
 }

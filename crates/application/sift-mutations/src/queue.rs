@@ -1,6 +1,6 @@
 //! The durable queue: ordering, coalescing, batching, and D-51's overlay.
 
-use crate::intent::{Intent, Queued, State};
+use crate::intent::{Intent, Queued, State, expiry_from};
 use sift_foundation::identity::LocalId;
 use std::collections::BTreeMap;
 
@@ -177,7 +177,7 @@ impl Overlay {
 
 /// One intent as the journal holds it, on the way back into the queue.
 ///
-/// A struct rather than a tuple because six of its eight fields are integers and a caller
+/// A struct rather than a tuple because seven of its nine fields are integers and a caller
 /// swapping two of them would compile.
 #[derive(Debug, Clone)]
 pub struct Restored {
@@ -188,6 +188,7 @@ pub struct Restored {
     pub state: State,
     pub attempts: u32,
     pub created_millis: u64,
+    pub expires_millis: u64,
     pub sequence: u64,
 }
 
@@ -254,6 +255,7 @@ impl Queue {
                 state: row.state,
                 attempts: row.attempts,
                 created_millis: row.created_millis,
+                expires_millis: row.expires_millis,
                 sequence,
             });
         }
@@ -297,6 +299,9 @@ impl Queue {
             Enqueued::Replaced { .. } => {
                 if let Some(at) = at {
                     self.entries[at].intent = intent;
+                    // The entry is the earlier one's; the gesture it now carries is this one,
+                    // and gets the whole of L-17.
+                    self.entries[at].expires_millis = expiry_from(now_millis);
                 }
             }
             Enqueued::Kept { id, sequence } => {
@@ -309,6 +314,7 @@ impl Queue {
                     state: State::Pending,
                     attempts: 0,
                     created_millis: now_millis,
+                    expires_millis: expiry_from(now_millis),
                     sequence,
                 });
             }
@@ -430,26 +436,36 @@ impl Queue {
     /// which intent stopped. **Neither dropped nor retried forever**: the row stays in the
     /// queue and stays visible under FR-34.
     ///
-    /// # Not to be called for an account whose writes are not authorized
+    /// **Not one that is `Issued`.** Its request is out and the answer will settle it or put it
+    /// back; expiring it first would say it failed while the provider may be applying it.
     ///
-    /// Nothing in the product calls this yet — the periodic sweep that will belongs on D-25's
-    /// wheel. When it is wired, it MUST skip an account whose writes are unauthorized, and
-    /// the reason is specific rather than general: an intent held by that posture has not
-    /// failed and is not being retried, it is waiting for a person. A user triaging for a
+    /// # Not to be called for an account whose writes are held
+    ///
+    /// An intent held because writes are not authorized, or because the account is paused, has
+    /// not failed and is not being retried: it is waiting for a person. A user triaging for a
     /// week before authorizing writes would otherwise watch every gesture they made silently
     /// expire — which is the one failure the durable queue exists to prevent, arriving
-    /// through the door that was meant to bound it.
-    ///
-    /// The expiry clock for such an intent starts when writes are authorized.
+    /// through the door that was meant to bound it. The caller skips such an account, and
+    /// calls [`restart_expiry`](Self::restart_expiry) when it may write again.
     pub fn expire(&mut self, now_millis: u64) -> Vec<u128> {
         let mut expired = Vec::new();
         for q in &mut self.entries {
-            if q.state.contributes_overlay() && q.is_expired(now_millis) {
+            if matches!(q.state, State::Pending | State::Reconciling) && q.is_expired(now_millis) {
                 q.state = State::Expired;
                 expired.push(q.id);
             }
         }
         expired
+    }
+
+    /// Start L-17 again for every intent still in play: the account that held them may write
+    /// from now. One already expired stays so.
+    pub fn restart_expiry(&mut self, now_millis: u64) {
+        for q in &mut self.entries {
+            if q.state.contributes_overlay() {
+                q.expires_millis = expiry_from(now_millis);
+            }
+        }
     }
 
     /// Quarantine an intent whose gating capability has gone away.

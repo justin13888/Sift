@@ -13,6 +13,12 @@ use sift_provider::adapter::{
 use sift_provider::capability::Capabilities;
 use std::sync::{Arc, Mutex};
 
+/// When a gesture made now is enqueued: a flush expires one enqueued L-17 ago (#374).
+fn now() -> u64 {
+    use sift_scheduler::clock::Clock;
+    sift_scheduler::clock::SystemClock.wall_millis()
+}
+
 /// A server that answers, or refuses every exchange as the test says.
 #[derive(Clone)]
 struct Server {
@@ -198,7 +204,7 @@ fn a_write_the_wheels_flush_had_refused_raises_the_reconciliation_notice() {
     app.account("mail")
         .expect("open")
         .queue
-        .enqueue(1, message, Intent::Archive, 0);
+        .enqueue(1, message, Intent::Archive, now());
     let before = condition(&mut app);
 
     let mut report = sift_app::TickReport::default();
@@ -233,7 +239,7 @@ fn a_write_the_wheels_flush_had_refused_raises_the_reconciliation_notice() {
     app.account("mail")
         .expect("open")
         .queue
-        .enqueue(2, message, Intent::Archive, 0);
+        .enqueue(2, message, Intent::Archive, now());
     app.perform(&sift_app::Due::Flush(id), &mut report);
     assert_eq!(
         marked(&mut app),
@@ -296,7 +302,7 @@ fn a_flush_carries_a_notice_only_for_what_was_refused() {
     let listed = sift_app::list_messages(app.account("mail").expect("open")).expect("list");
     let queue = &mut app.account("mail").expect("open").queue;
     for (n, (message, _)) in listed.iter().take(2).enumerate() {
-        queue.enqueue(n as u128 + 1, *message, Intent::Archive, 0);
+        queue.enqueue(n as u128 + 1, *message, Intent::Archive, now());
     }
     let flushed = app.flush("mail").expect("flushed");
     assert_eq!(flushed.report.refused, 2, "{flushed:?}");

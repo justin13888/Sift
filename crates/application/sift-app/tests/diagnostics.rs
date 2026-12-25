@@ -12,6 +12,12 @@ use sift_observe::log::{CURRENT, DIRECTORY, line_is_permitted};
 use sift_scheduler::clock::{Clock, Monotonic};
 use std::sync::{Arc, Mutex};
 
+/// When a gesture made now is enqueued: a flush expires one enqueued L-17 ago (#374).
+fn now() -> u64 {
+    use sift_scheduler::clock::Clock;
+    sift_scheduler::clock::SystemClock.wall_millis()
+}
+
 /// A clock the test advances itself: monotonic nanoseconds and wall milliseconds.
 #[derive(Debug, Default)]
 struct Hand(Mutex<(u64, u64)>);
@@ -89,7 +95,7 @@ fn a_sync_and_a_flush_are_recorded_by_class_and_name_no_mailbox() {
     app.account(name)
         .expect("open")
         .queue
-        .enqueue(1, message, Intent::Archive, 0);
+        .enqueue(1, message, Intent::Archive, now());
     let flushed = app.flush(name).expect("flushed");
     assert_eq!(flushed.report.issued, 1, "{flushed:?}");
 
@@ -135,7 +141,7 @@ fn a_flush_that_cannot_begin_is_recorded_by_class() {
         1,
         message,
         Intent::MoveTo { folder: i64::MAX },
-        0,
+        now(),
     );
     let before = log_text(&app);
     let flushed = app.flush(name).expect("the account is handed back");

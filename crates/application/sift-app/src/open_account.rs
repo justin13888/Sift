@@ -111,16 +111,17 @@ impl std::fmt::Debug for Remote<'_> {
 }
 
 impl sift_mutations::flush::Resolve for Remote<'_> {
-    fn message(&self, local: LocalId) -> Option<sift_provider::adapter::RemoteMessageId> {
-        self.0
-            .query_row(
-                "SELECT remote_id FROM message WHERE id = ?1",
-                rusqlite::params![local.to_bytes().to_vec()],
-                |r| r.get::<_, Option<String>>(0),
-            )
-            .ok()
-            .flatten()
-            .map(sift_provider::adapter::RemoteMessageId)
+    fn message(&self, local: LocalId) -> sift_mutations::flush::Located {
+        use sift_mutations::flush::Located;
+        match self.0.query_row(
+            "SELECT remote_id FROM message WHERE id = ?1",
+            rusqlite::params![local.to_bytes().to_vec()],
+            |r| r.get::<_, Option<String>>(0),
+        ) {
+            Ok(Some(remote)) => Located::Known(sift_provider::adapter::RemoteMessageId(remote)),
+            Err(rusqlite::Error::QueryReturnedNoRows) => Located::Gone,
+            Ok(None) | Err(_) => Located::Unidentified,
+        }
     }
 
     fn folder(&self, local: i64) -> Option<sift_provider::adapter::RemoteFolderId> {
@@ -471,6 +472,46 @@ impl OpenAccount {
             }
             _ => false,
         })
+    }
+
+    /// Stop retrying every queued intent past L-17, and record it in the journal (D-85).
+    ///
+    /// The account's writes must not be held: see
+    /// [`Queue::expire`](sift_mutations::queue::Queue::expire).
+    ///
+    /// # Errors
+    /// The journal refused. The queue in memory is already right, and the next launch's first
+    /// flush expires what the journal still holds as waiting.
+    pub(crate) fn expire_queued(&mut self, now_millis: u64) -> Result<(), String> {
+        let expired = self.queue.expire(now_millis);
+        if expired.is_empty() {
+            return Ok(());
+        }
+        crate::journal::record_settled(&self.store.journal, &expired, &self.queue)
+            .map_err(|why| format!("the journal refused the expired intents: {why}"))
+    }
+
+    /// Start L-17 again for what is queued: this account's writes were held for the person, and
+    /// are about to be let go (#374).
+    ///
+    /// Called before the hold is lifted, so a refusal here leaves the intents held rather than
+    /// expiring a week's triage at the next fire.
+    ///
+    /// # Errors
+    /// The journal refused, and nothing changed.
+    pub(crate) fn restart_expiry(&mut self, now_millis: u64) -> Result<(), String> {
+        let expires =
+            i64::try_from(sift_mutations::intent::expiry_from(now_millis)).unwrap_or(i64::MAX);
+        self.store
+            .journal
+            .execute(
+                "UPDATE intent SET expires_millis = ?1
+                 WHERE state IN ('Pending', 'Issued', 'Reconciling')",
+                [expires],
+            )
+            .map_err(|e| format!("the journal refused to restart the queue's expiry: {e}"))?;
+        self.queue.restart_expiry(now_millis);
+        Ok(())
     }
 
     /// Refuse a conversation with the provider while this account's password stands refused.

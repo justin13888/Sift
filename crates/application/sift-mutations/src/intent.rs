@@ -273,7 +273,11 @@ pub struct Queued {
     pub intent: Intent,
     pub state: State,
     pub attempts: u32,
+    /// When it was enqueued, by the wall clock.
     pub created_millis: u64,
+    /// When L-17 runs out. [`expiry_from`] the moment it was enqueued, or the later one its
+    /// account was last let write again ([`Queue::restart_expiry`](crate::queue::Queue::restart_expiry)).
+    pub expires_millis: u64,
     /// Intents against **one** message apply in the order they were issued. Always,
     /// including through batching and retry.
     pub sequence: u64,
@@ -287,9 +291,14 @@ impl Queued {
     /// the same situation. Attempt count drives backoff and terminates nothing.
     #[must_use]
     pub fn is_expired(&self, now_millis: u64) -> bool {
-        let age = now_millis.saturating_sub(self.created_millis);
-        age >= sift_foundation::limits::L17_INTENT_EXPIRY.as_millis() as u64
+        now_millis >= self.expires_millis
     }
+}
+
+/// When an intent whose clock starts at `now_millis` stops being retried — L-17.
+#[must_use]
+pub const fn expiry_from(now_millis: u64) -> u64 {
+    now_millis.saturating_add(sift_foundation::limits::L17_INTENT_EXPIRY.as_millis() as u64)
 }
 
 #[cfg(test)]

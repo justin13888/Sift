@@ -27,13 +27,19 @@ impl App {
     /// because a request that has left cannot be unsent and pretending otherwise would be
     /// the one lie a mutation queue must not tell.
     ///
+    /// Authorizing starts L-17 for what was held: it was waiting for this, not failing.
+    ///
     /// # Errors
-    /// No such account.
+    /// No such account, or the choice could not be recorded.
     pub fn set_writes_enabled(&mut self, name: &str, enabled: bool) -> Result<(), String> {
+        let now = self.clock.wall_millis();
         let account = self
             .accounts
             .get_mut(name)
             .ok_or_else(|| format!("no account named `{name}`"))?;
+        if enabled && !account.writes_enabled {
+            account.restart_expiry(now)?;
+        }
         account.writes_enabled = enabled;
         let id = account.id;
         // Durable, and in the registry rather than in the account's own store. An
@@ -108,7 +114,7 @@ impl App {
     /// one it can hold, it is security state, or there is no container to record it in.
     ///
     /// Pausing an account (D-95) hangs up its held change stream, under NFR-33's teardown
-    /// (#327).
+    /// (#327). Resuming one starts L-17 again for what the pause held.
     pub fn set_account_setting(
         &mut self,
         name: &str,
@@ -124,6 +130,13 @@ impl App {
         // rather than stored and quietly read back as the default.
         if key == settings::FOLDER_RULES {
             settings::FolderRule::parse(value)?;
+        }
+        let resumes = key == "sync.paused"
+            && settings::Value::Flag(true).parse_like(value) == Some(settings::Value::Flag(false))
+            && self.is_paused(name);
+        if resumes {
+            let now = self.clock.wall_millis();
+            self.account(name)?.restart_expiry(now)?;
         }
         let container = self
             .container
@@ -349,6 +362,12 @@ impl App {
                 notices: Vec::new(),
             }));
         }
+        // L-17, before anything that can end this flush early: a provider that is throttling or
+        // cannot be reached is what an intent runs out of time against. Only here, past both
+        // gates above, because an intent either one holds is waiting for a person. The flush is
+        // the wheel's (D-25), so the sweep takes no timer of its own.
+        let wall = self.clock.wall_millis();
+        self.account(name)?.expire_queued(wall)?;
         // D-87: a delay the provider stated is a floor under the next batch, honoured by the
         // first fire at or after it rather than by a wait. Reported with what is left of it.
         let now = self.clock.monotonic();
@@ -406,6 +425,17 @@ impl App {
             &resolve,
             &mut mark_issued,
         );
+        // Out of the journal in the step that settled them. A refusal is reported where nothing
+        // is on its way out; either way the row is found gone again by the next launch.
+        let gone = match &issued {
+            Ok(issued) => &issued.report().gone,
+            Err(failure) => &failure.report.gone,
+        };
+        let recorded = if gone.is_empty() {
+            Ok(())
+        } else {
+            journal::record_settled(journal, gone, &account.queue)
+        };
         let mut ended = None;
         let (report, error) = match issued {
             Ok(issued) if !issued.is_empty() => {
@@ -421,6 +451,11 @@ impl App {
                 (*failure.report, Some(failure.error.to_string()))
             }
         };
+        let error = error.or_else(|| {
+            recorded
+                .err()
+                .map(|why| format!("the journal refused the settled intents: {why}"))
+        });
         // Nothing to send, or the marker could not be written: returned at once, because a
         // failed flush must not leave an account unreachable, for the same reason a failed
         // sync must not.
