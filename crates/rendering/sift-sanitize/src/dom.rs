@@ -7,7 +7,7 @@
 //! reference-counted nodes, weak parent pointers, children in order — owned here, so the
 //! tree builder can be taken at the version that carries its fixes.
 //!
-//! Three departures from that crate, each on purpose:
+//! Four departures from that crate, each on purpose:
 //!
 //! - **No panics on a broken promise.** The tree-sink interface allows an implementation to
 //!   panic where the builder calls it on the wrong kind of node. This one degrades instead —
@@ -18,6 +18,10 @@
 //! - **Release does not empty survivors.** Dropping a node is iterative so a deep tree does
 //!   not exhaust the stack, but it descends only into nodes it is the last owner of. A node
 //!   still referenced elsewhere keeps its children.
+//! - **The bounds are kept while the tree is built** (I7). The builder walks its open elements
+//!   for most tags and copies unclosed formatting into every later paragraph, so a tree
+//!   measured once it is finished has already cost what the bounds are there to prevent. The
+//!   sink measures as it goes and says when to stop; [`Dom::within_bounds`] is the answer.
 //!
 //! `selectedcontent` cloning is left at the interface's no-op default, which is what the
 //! previous tree did in practice: its search for the element never matched.
@@ -33,6 +37,11 @@ use html5ever::serialize::TraversalScope::{ChildrenOnly, IncludeNode};
 use html5ever::serialize::{Serialize, Serializer, TraversalScope};
 use html5ever::tendril::StrTendril;
 use html5ever::{Attribute, ExpandedName, LocalName, QualName, ns};
+use sift_foundation::limits::{
+    L6_DOM_DEPTH, L7_DOM_NODES, L8_ATTRS_PER_ELEMENT, L53_ATTRIBUTE_BYTES,
+};
+
+use crate::sanitize::SanitizeError;
 
 /// What a node is.
 #[derive(Debug)]
@@ -81,6 +90,8 @@ pub(crate) struct Node {
     pub(crate) parent: Cell<Option<Weak<Node>>>,
     /// The children, in order.
     pub(crate) children: RefCell<Vec<Handle>>,
+    /// How far below the root this is, or more: see [`Dom::place`].
+    depth: Cell<u64>,
     /// What the node is.
     pub(crate) data: NodeData,
 }
@@ -95,6 +106,7 @@ impl Node {
         Rc::new(Self {
             parent: Cell::new(None),
             children: RefCell::new(Vec::new()),
+            depth: Cell::new(0),
             data,
         })
     }
@@ -146,25 +158,6 @@ impl core::fmt::Debug for Node {
     }
 }
 
-/// The parent of `target` and its index there, where it has one.
-fn parent_and_index(target: &Handle) -> Option<(Handle, usize)> {
-    let parent = target.parent_node()?;
-    let index = parent
-        .children
-        .borrow()
-        .iter()
-        .position(|child| Rc::ptr_eq(child, target))?;
-    Some((parent, index))
-}
-
-/// Detach `target` from its parent, where it has one.
-fn detach(target: &Handle) {
-    if let Some((parent, index)) = parent_and_index(target) {
-        parent.children.borrow_mut().remove(index);
-    }
-    target.parent.set(None);
-}
-
 /// Extend `node` with `text` if it is a text node.
 fn extend_text(node: &Handle, text: &str) -> bool {
     if let NodeData::Text { contents } = &node.data {
@@ -175,10 +168,17 @@ fn extend_text(node: &Handle, text: &str) -> bool {
     }
 }
 
-fn text_node(text: StrTendril) -> Handle {
-    Node::new(NodeData::Text {
-        contents: RefCell::new(text),
-    })
+/// Measure the depth of `node` by walking up to the root, and correct it and every node on
+/// the way. Returns it.
+fn measure_depth(node: &Handle) -> u64 {
+    let mut path = vec![node.clone()];
+    while let Some(parent) = path.last().and_then(|n| n.parent_node()) {
+        path.push(parent);
+    }
+    for (depth, node) in path.iter().rev().enumerate() {
+        node.depth.set(depth as u64);
+    }
+    node.depth.get()
 }
 
 /// The tree being built; the result of a parse.
@@ -197,9 +197,19 @@ pub(crate) struct Dom {
     /// D-120 needs the same input to take the same path in every one. A fixed-key hash would
     /// repeat too, but the sender could then choose names that collide.
     gathered: RefCell<Vec<(Handle, BTreeSet<QualName>)>>,
+    /// How many nodes have been made, the document among them. The builder unlinks a node for
+    /// good only where a `frameset` replaces the body, so this is the size of the tree too.
+    nodes: Cell<u64>,
+    /// The bytes every element's attributes come to, as L-53 counts them.
+    attribute_bytes: Cell<u64>,
+    /// The first bound the tree passed. Nothing is measured after it.
+    passed: Cell<Option<SanitizeError>>,
     /// How many names [`Dom::name_of`] has read.
     #[cfg(test)]
     names_read: Cell<usize>,
+    /// The most children [`Dom::index_in`] has compared to find one.
+    #[cfg(test)]
+    farthest: Cell<usize>,
 }
 
 impl Default for Dom {
@@ -208,13 +218,147 @@ impl Default for Dom {
             document: Node::new(NodeData::Document),
             placeholder: QualName::new(None, ns!(), LocalName::from("")),
             gathered: RefCell::new(Vec::new()),
+            nodes: Cell::new(1),
+            attribute_bytes: Cell::new(0),
+            passed: Cell::new(None),
             #[cfg(test)]
             names_read: Cell::new(0),
+            #[cfg(test)]
+            farthest: Cell::new(0),
         }
     }
 }
 
 impl Dom {
+    /// Whether the tree has stayed within L-6, L-7, L-8 and L-53 so far.
+    ///
+    /// The builder has no way to stop, so whoever feeds it asks this between one piece of the
+    /// input and the next. One piece can add no more than a copy of each formatting element
+    /// still open, which L-6 bounds.
+    pub(crate) fn within_bounds(&self) -> Result<(), SanitizeError> {
+        self.passed.get().map_or(Ok(()), Err)
+    }
+
+    fn pass_bound(&self, bound: SanitizeError) {
+        if self.passed.get().is_none() {
+            self.passed.set(Some(bound));
+        }
+    }
+
+    /// Make a node, and count it towards L-7.
+    fn node(&self, data: NodeData) -> Handle {
+        self.nodes.set(self.nodes.get() + 1);
+        if self.nodes.get() > L7_DOM_NODES {
+            self.pass_bound(SanitizeError::TooManyNodes);
+        }
+        Node::new(data)
+    }
+
+    fn text_node(&self, text: StrTendril) -> Handle {
+        self.node(NodeData::Text {
+            contents: RefCell::new(text),
+        })
+    }
+
+    /// Count attributes an element is about to hold towards L-53.
+    fn count_attributes(&self, attrs: &[Attribute]) {
+        let bytes: usize = attrs
+            .iter()
+            .map(|a| size_of::<Attribute>() + a.value.len())
+            .sum();
+        self.attribute_bytes
+            .set(self.attribute_bytes.get() + bytes as u64);
+        if self.attribute_bytes.get() > L53_ATTRIBUTE_BYTES {
+            self.pass_bound(SanitizeError::TooManyAttributes);
+        }
+    }
+
+    /// Record that `parent` now holds `child`, and hold what that makes of the depth to L-6.
+    ///
+    /// A node's recorded depth is always at least one more than its parent's, so it is never
+    /// less than the real one and no tree past L-6 is missed. It can be more: moving a block
+    /// out of misnested formatting brings everything in it nearer the root, and correcting all
+    /// of that on every move would let a sender choose how often it is walked. So the real
+    /// depth is measured only where the recorded one says L-6 is passed, and nothing is
+    /// refused on the recorded one alone.
+    fn place(&self, parent: &Handle, child: &Handle) {
+        child.parent.set(Some(Rc::downgrade(parent)));
+        if self.passed.get().is_some() {
+            return;
+        }
+        child.depth.set(self.depth_below(parent));
+
+        // The builder also assembles a chain of copied formatting around a block before it
+        // attaches the chain, so what is under `child` may have been placed under a node with
+        // no depth yet. Only what is now too shallow is visited.
+        let mut raised = Vec::new();
+        let mut next = Some(child.clone());
+        while let Some(node) = next {
+            let children = node.children.borrow();
+            let contents = match &node.data {
+                NodeData::Element {
+                    template_contents, ..
+                } => template_contents.borrow().clone(),
+                _ => None,
+            };
+            let recorded = node.depth.get();
+            for below in children.iter().chain(&contents) {
+                if below.depth.get() <= recorded {
+                    below.depth.set(self.depth_below(&node));
+                    raised.push(below.clone());
+                }
+            }
+            next = raised.pop();
+        }
+    }
+
+    /// The depth of a child of `parent`, which passes L-6 if it really is past it.
+    fn depth_below(&self, parent: &Handle) -> u64 {
+        let depth = parent.depth.get() + 1;
+        if depth <= L6_DOM_DEPTH {
+            return depth;
+        }
+        let depth = measure_depth(parent) + 1;
+        if depth > L6_DOM_DEPTH {
+            self.pass_bound(SanitizeError::TooDeep);
+        }
+        depth
+    }
+
+    /// The index of `target` among the children of `parent`.
+    ///
+    /// Searched from the end, because the builder's own rules make every node it asks about
+    /// the last child, so the search does not grow with the number of children (NFR-41):
+    ///
+    /// - **A table, for what is moved in front of it.** It is open, and nothing is added
+    ///   behind an open table: what is written inside it goes into it or before it, and an
+    ///   end tag cannot reach an element opened outside it.
+    /// - **A block, for what misnested formatting moves.** It is open, and so is the element
+    ///   around it, which takes nothing more until the block closes.
+    /// - **The body, where a `frameset` replaces it.** Comments can follow it, but this
+    ///   happens once in a document.
+    fn index_in(&self, parent: &Handle, target: &Handle) -> Option<usize> {
+        let children = parent.children.borrow();
+        let index = children.iter().rposition(|child| Rc::ptr_eq(child, target));
+        #[cfg(test)]
+        self.farthest.set(
+            self.farthest
+                .get()
+                .max(children.len() - index.unwrap_or_default()),
+        );
+        index
+    }
+
+    /// Detach `target` from its parent, where it has one.
+    fn detach(&self, target: &Handle) {
+        if let Some(parent) = target.parent_node()
+            && let Some(index) = self.index_in(&parent, target)
+        {
+            parent.children.borrow_mut().remove(index);
+        }
+        target.parent.set(None);
+    }
+
     /// An attribute's name, for `gathered` to hold or be asked about.
     ///
     /// Tests count the calls, which is how one holds repeated tags to linear work without
@@ -256,20 +400,27 @@ impl TreeSink for Dom {
     }
 
     fn create_element(&self, name: QualName, attrs: Vec<Attribute>, flags: ElementFlags) -> Handle {
-        Node::new(NodeData::Element {
+        self.count_attributes(&attrs);
+        let contents = flags.template.then(|| self.node(NodeData::Document));
+        let element = self.node(NodeData::Element {
             name,
             attrs: RefCell::new(attrs),
-            template_contents: RefCell::new(flags.template.then(|| Node::new(NodeData::Document))),
+            template_contents: RefCell::new(contents.clone()),
             mathml_annotation_xml_integration_point: flags.mathml_annotation_xml_integration_point,
-        })
+        });
+        if let Some(contents) = contents {
+            // Not one of its children, but nested in it all the same.
+            self.place(&element, &contents);
+        }
+        element
     }
 
     fn create_comment(&self, text: StrTendril) -> Handle {
-        Node::new(NodeData::Comment { contents: text })
+        self.node(NodeData::Comment { contents: text })
     }
 
     fn create_pi(&self, target: StrTendril, data: StrTendril) -> Handle {
-        Node::new(NodeData::ProcessingInstruction {
+        self.node(NodeData::ProcessingInstruction {
             target,
             contents: data,
         })
@@ -283,14 +434,14 @@ impl TreeSink for Dom {
                 {
                     return;
                 }
-                text_node(text)
+                self.text_node(text)
             }
             NodeOrText::AppendNode(node) => {
-                detach(&node);
+                self.detach(&node);
                 node
             }
         };
-        child.parent.set(Some(Rc::downgrade(parent)));
+        self.place(parent, &child);
         parent.children.borrow_mut().push(child);
     }
 
@@ -315,7 +466,7 @@ impl TreeSink for Dom {
     ) {
         self.append(
             &self.document,
-            NodeOrText::AppendNode(Node::new(NodeData::Doctype { name })),
+            NodeOrText::AppendNode(self.node(NodeData::Doctype { name })),
         );
     }
 
@@ -339,7 +490,10 @@ impl TreeSink for Dom {
     fn set_quirks_mode(&self, _mode: QuirksMode) {}
 
     fn append_before_sibling(&self, sibling: &Handle, child: NodeOrText<Handle>) {
-        let Some((parent, index)) = parent_and_index(sibling) else {
+        let place = sibling
+            .parent_node()
+            .and_then(|parent| self.index_in(&parent, sibling).map(|index| (parent, index)));
+        let Some((parent, index)) = place else {
             // The builder promises a sibling in the tree. Where it is not, the node is
             // dropped rather than placed somewhere the builder did not ask for.
             return;
@@ -349,22 +503,17 @@ impl TreeSink for Dom {
                 if index > 0 && extend_text(&parent.children.borrow()[index - 1], &text) {
                     return;
                 }
-                text_node(text)
+                self.text_node(text)
             }
             NodeOrText::AppendNode(node) => {
-                detach(&node);
+                self.detach(&node);
                 node
             }
         };
         // Detaching may have removed an earlier sibling from this same parent, so the
         // sibling's index is read again rather than reused.
-        let index = parent
-            .children
-            .borrow()
-            .iter()
-            .position(|c| Rc::ptr_eq(c, sibling))
-            .unwrap_or(index);
-        child.parent.set(Some(Rc::downgrade(&parent)));
+        let index = self.index_in(&parent, sibling).unwrap_or(index);
+        self.place(&parent, &child);
         parent.children.borrow_mut().insert(index, child);
     }
 
@@ -389,11 +538,18 @@ impl TreeSink for Dom {
             gathered.len() - 1
         });
         let names = &mut gathered[index].1;
+        let before = existing.len();
         existing.extend(attrs.into_iter().filter(|a| names.insert(self.name_of(a))));
+        self.count_attributes(&existing[before..]);
+        // One tag is held to L-8 before it is tokenized. This is the only place an element
+        // gathers attributes from more than one.
+        if existing.len() as u64 > L8_ATTRS_PER_ELEMENT {
+            self.pass_bound(SanitizeError::TooManyAttributes);
+        }
     }
 
     fn remove_from_parent(&self, target: &Handle) {
-        detach(target);
+        self.detach(target);
     }
 
     fn reparent_children(&self, node: &Handle, new_parent: &Handle) {
@@ -402,7 +558,11 @@ impl TreeSink for Dom {
         }
         let moved = core::mem::take(&mut *node.children.borrow_mut());
         for child in &moved {
-            child.parent.set(Some(Rc::downgrade(new_parent)));
+            if child.depth.get() > new_parent.depth.get() {
+                child.parent.set(Some(Rc::downgrade(new_parent)));
+            } else {
+                self.place(new_parent, child);
+            }
         }
         new_parent.children.borrow_mut().extend(moved);
     }
@@ -489,149 +649,7 @@ impl Serialize for SerializableHandle {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use html5ever::driver::ParseOpts;
-    use html5ever::parse_document;
-    use html5ever::tendril::TendrilSink;
+mod bounds;
 
-    fn parse(html: &str) -> Dom {
-        parse_document(Dom::default(), ParseOpts::default()).one(html)
-    }
-
-    fn serialized(dom: &Dom) -> String {
-        let mut out = Vec::new();
-        let handle: SerializableHandle = dom.document.clone().into();
-        html5ever::serialize(
-            &mut out,
-            &handle,
-            html5ever::serialize::SerializeOpts::default(),
-        )
-        .unwrap();
-        String::from_utf8(out).unwrap()
-    }
-
-    #[test]
-    fn builds_and_writes_back_a_document() {
-        let dom = parse("<!doctype html><p>a<b>b</p>c");
-        assert_eq!(
-            serialized(&dom),
-            "<!DOCTYPE html><html><head></head><body><p>a<b>b</b></p><b>c</b></body></html>"
-        );
-    }
-
-    #[test]
-    fn foster_parenting_and_adoption_agency_place_nodes_as_the_spec_does() {
-        // Foster parenting goes through `append_before_sibling` and `append_based_on_parent_node`;
-        // misnested formatting through `reparent_children` and `remove_from_parent`.
-        let dom = parse("<table>x<tr><td>y</td></tr></table><a>1<p>2</a>3</p>");
-        assert_eq!(
-            serialized(&dom),
-            "<html><head></head><body>x<table><tbody><tr><td>y</td></tr></tbody></table>\
-             <a>1</a><p><a>2</a>3</p></body></html>"
-        );
-    }
-
-    #[test]
-    fn template_contents_are_held_apart_from_children() {
-        let dom = parse("<template><p>t</p></template>");
-        let html = dom.document.children.borrow()[0].clone();
-        let head = html.children.borrow()[0].clone();
-        let template = head.children.borrow()[0].clone();
-        assert!(template.children.borrow().is_empty());
-        let NodeData::Element {
-            template_contents, ..
-        } = &template.data
-        else {
-            panic!("not an element");
-        };
-        assert_eq!(
-            template_contents
-                .borrow()
-                .as_ref()
-                .map(|c| c.children.borrow().len()),
-            Some(1)
-        );
-    }
-
-    #[test]
-    fn a_repeated_body_tag_adds_only_the_attributes_the_first_lacks() {
-        // A second `<body>` goes through `add_attrs_if_missing`: the first value of a name
-        // stands, and a new name is appended after the existing ones.
-        let dom = parse("<body a=1><body b=2 a=3>x");
-        assert_eq!(
-            serialized(&dom),
-            r#"<html><head></head><body a="1" b="2">x</body></html>"#
-        );
-    }
-
-    #[test]
-    fn repeated_root_tags_keep_the_first_value_and_the_order_names_arrived_in() {
-        // Several repeats of both elements, interleaved, so each keeps names of its own: a
-        // name one has is still new to the other, a name an earlier repeat added is not new
-        // to a later one, and a name written twice in one tag is added once. The names arrive
-        // out of alphabetical order, which is the order the set beneath holds them in.
-        let dom = parse(
-            "<html z=1><body y=1><html b=2 z=0><body c=2 c=0 y=0><html><body>\
-             <html a=3 b=0 y=3><body b=3 c=0 a=3><html a=0><body a=0 z=4>x",
-        );
-        assert_eq!(
-            serialized(&dom),
-            r#"<html z="1" b="2" a="3" y="3"><head></head><body y="1" c="2" b="3" a="3" z="4">x</body></html>"#
-        );
-        assert!(dom.gathered.borrow().is_empty());
-    }
-
-    #[test]
-    fn a_repeated_root_tag_costs_its_own_attributes_not_every_one_before_it() {
-        // Each tag carries one new name, so rebuilding the names on every repeat reads about
-        // half a million of them. The count is exact, not a ceiling, so that a rebuild which
-        // does not report its reads fails too. The last case alternates the two elements,
-        // which remembering only the latest one would not survive.
-        let repeats = 1_000;
-        for elements in [&["body"][..], &["html"], &["html", "body"]] {
-            let html: String = (0..=repeats)
-                .flat_map(|i| elements.iter().map(move |e| format!("<{e} a{i}=1>")))
-                .collect();
-            let dom = parse(&html);
-            // The first repeat reads the first tag's one name, and every repeat its own.
-            assert_eq!(
-                dom.names_read.get(),
-                elements.len() * (1 + repeats),
-                "{elements:?}"
-            );
-        }
-    }
-
-    #[test]
-    fn a_meta_content_ending_in_a_bare_charset_token_does_not_panic() {
-        // The input the fuzz target minimized for the 0.39 tree builder (NFR-19).
-        let dom = parse(r#"<meta http-equiv="Content-Type"content="charset">"#);
-        assert!(serialized(&dom).contains("<meta"));
-    }
-
-    #[test]
-    fn releasing_a_parent_leaves_a_still_referenced_child_whole() {
-        let dom = parse("<div><p><i>kept</i></p></div>");
-        let body = dom.document.children.borrow()[0].children.borrow()[1].clone();
-        let div = body.children.borrow()[0].clone();
-        let p = div.children.borrow()[0].clone();
-        drop(dom);
-        drop(body);
-        drop(div);
-        assert_eq!(p.children.borrow().len(), 1);
-        assert_eq!(p.children.borrow()[0].children.borrow().len(), 1);
-    }
-
-    #[test]
-    fn a_deep_tree_is_released_and_written_without_recursion() {
-        // Deep enough that a recursive walk would exhaust a test thread's stack, shallow
-        // enough that the tree builder's scope checks, quadratic in depth, stay quick.
-        let depth = 20_000;
-        let mut html = "<div>".repeat(depth);
-        html.push('x');
-        let dom = parse(&html);
-        assert!(serialized(&dom).ends_with("</html>"));
-        drop(dom);
-    }
-}
+#[cfg(test)]
+mod tests;

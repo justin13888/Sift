@@ -18,7 +18,15 @@
 //! Where the two still disagree, the document is refused. A tag expected and not reported is
 //! never read as ordinary mail, so the error falls on the side of the raw view.
 //!
-//! The work is linear: every byte is searched or counted once and fed once.
+//! # Where the tree's own bounds stop the parse
+//!
+//! Feeding a construct at a time also means the parse can stop between any two. The tree
+//! counts its depth, nodes and attributes as the builder adds to it ([`crate::dom`]), and the
+//! first piece that takes it past L-6, L-7, L-8 or L-53 is the last one fed. The builder walks
+//! its open elements for most tags, so stopping there is what keeps the cost of a refused
+//! document to the bounds rather than to the square of its size.
+//!
+//! The reading here is linear: every byte is searched or counted once and fed once.
 
 use super::SanitizeError;
 use crate::dom::{Dom, Handle};
@@ -31,7 +39,8 @@ use html5ever::tokenizer::{
 use html5ever::tree_builder::TreeBuilder;
 use std::cell::Cell;
 
-/// Parse a document, refusing it at the first tag that writes more than `limit` attributes.
+/// Parse a document, refusing it at the first tag that writes more than `limit` attributes,
+/// or as soon as the tree passes one of its own bounds.
 ///
 /// Every attribute written counts, a duplicate included: the tree builder drops a duplicate,
 /// but only after comparing it with the rest. A tag the input ends inside counts too.
@@ -40,19 +49,8 @@ pub(super) fn parse(html: &str, limit: u64) -> Result<Dom, SanitizeError> {
     // so it is told to drop none and the document's own is dropped here.
     let html = html.strip_prefix('\u{feff}').unwrap_or(html);
     let mut feeder = Feeder::new(html);
-    let mut from = 0;
-    while let Some(open) = find(html, from, "<") {
-        let next = match feeder.tokenizer.sink.text.get() {
-            Text::Markup => feeder.markup(open, limit)?,
-            Text::Raw => feeder.raw(open, limit)?,
-            Text::Plain => None,
-        };
-        // Nothing after an unfinished construct can be a tag.
-        let Some(next) = next else { break };
-        from = next;
-    }
-    feeder.feed_to(html.len());
-    Ok(feeder.finish())
+    feeder.feed_all(limit)?;
+    feeder.finish()
 }
 
 /// What the tokenizer is reading between constructs, as the tree builder last set it.
@@ -151,8 +149,24 @@ impl<'a> Feeder<'a> {
         }
     }
 
-    /// Hand over everything up to `end`, and say what the last token of it was.
-    fn feed_to(&mut self, end: usize) -> Seen {
+    fn feed_all(&mut self, limit: u64) -> Result<(), SanitizeError> {
+        let mut from = 0;
+        while let Some(open) = find(self.html, from, "<") {
+            let next = match self.tokenizer.sink.text.get() {
+                Text::Markup => self.markup(open, limit)?,
+                Text::Raw => self.raw(open, limit)?,
+                Text::Plain => None,
+            };
+            // Nothing after an unfinished construct can be a tag.
+            let Some(next) = next else { break };
+            from = next;
+        }
+        self.feed_to(self.html.len()).map(|_| ())
+    }
+
+    /// Hand over everything up to `end`, and say what the last token of it was. Refused where
+    /// that takes the tree past a bound.
+    fn feed_to(&mut self, end: usize) -> Result<Seen, SanitizeError> {
         self.tokenizer.sink.seen.set(Seen::Nothing);
         if end > self.fed {
             // L-1 bounds a body at 8 MB, far inside the 32 bits a tendril addresses.
@@ -167,12 +181,16 @@ impl<'a> Feeder<'a> {
             }
             self.fed = end;
         }
-        self.tokenizer.sink.seen.get()
+        self.tokenizer.sink.builder.sink.within_bounds()?;
+        Ok(self.tokenizer.sink.seen.get())
     }
 
-    fn finish(self) -> Dom {
+    fn finish(self) -> Result<Dom, SanitizeError> {
         self.tokenizer.end();
-        self.tokenizer.sink.builder.sink.finish()
+        let dom = self.tokenizer.sink.builder.sink.finish();
+        // The end of the input can add nodes too.
+        dom.within_bounds()?;
+        Ok(dom)
     }
 
     /// The `<` at `open` is in ordinary content. Returns where to look for the next one, or
@@ -183,7 +201,7 @@ impl<'a> Feeder<'a> {
             (Some(b'/'), Some(b'>')) => Ok(Some(open + 3)),
             (Some(b'/'), Some(c)) if c.is_ascii_alphabetic() => self.tag(open + 2, limit),
             (Some(c), _) if c.is_ascii_alphabetic() => self.tag(open + 1, limit),
-            (Some(b'!' | b'?'), _) | (Some(b'/'), Some(_)) => Ok(self.declaration(open)),
+            (Some(b'!' | b'?'), _) | (Some(b'/'), Some(_)) => self.declaration(open),
             (None, _) | (Some(b'/'), None) => Ok(None),
             // A `<` that opens nothing is text.
             (Some(_), _) => Ok(Some(open + 1)),
@@ -195,7 +213,7 @@ impl<'a> Feeder<'a> {
         let Some(end) = tag_end(self.html.as_bytes(), at, limit)? else {
             return Ok(None);
         };
-        if self.feed_to(end) != Seen::Tag {
+        if self.feed_to(end)? != Seen::Tag {
             return Err(SanitizeError::TooManyAttributes);
         }
         Ok(Some(end))
@@ -203,26 +221,27 @@ impl<'a> Feeder<'a> {
 
     /// A comment, a doctype, or a CDATA section. The first two end at a `>`, and the
     /// tokenizer says which one by reporting the token there.
-    fn declaration(&mut self, open: usize) -> Option<usize> {
+    fn declaration(&mut self, open: usize) -> Result<Option<usize>, SanitizeError> {
         const CDATA: &str = "<![CDATA[";
         if self.html[open..].starts_with(CDATA) {
-            self.feed_to(open + 1);
+            self.feed_to(open + 1)?;
             // Anywhere but in foreign content it is a comment like any other.
             if self
                 .tokenizer
                 .sink
                 .adjusted_current_node_present_but_not_in_html_namespace()
             {
-                return find(self.html, open + CDATA.len(), "]]>").map(|i| i + 3);
+                return Ok(find(self.html, open + CDATA.len(), "]]>").map(|i| i + 3));
             }
         }
         let mut from = open;
-        loop {
-            from = find(self.html, from, ">")? + 1;
-            if self.feed_to(from) == Seen::Declaration {
-                return Some(from);
+        while let Some(close) = find(self.html, from, ">") {
+            from = close + 1;
+            if self.feed_to(from)? == Seen::Declaration {
+                return Ok(Some(from));
             }
         }
+        Ok(None)
     }
 
     /// The `<` at `open` is in raw text, where only an end tag can be a tag and only the
@@ -244,8 +263,8 @@ impl<'a> Feeder<'a> {
         }
         // Up to the `<` on its own first, so that text still pending before it, such as an
         // unfinished character reference, is not taken for the answer.
-        self.feed_to(open + 1);
-        match self.feed_to(after + 1) {
+        self.feed_to(open + 1)?;
+        match self.feed_to(after + 1)? {
             Seen::Characters | Seen::Tag => Ok(Some(after + 1)),
             Seen::Nothing => self.tag(after, limit),
             Seen::Declaration => Err(SanitizeError::TooManyAttributes),
@@ -582,6 +601,77 @@ mod tests {
         for line in read(format!("{fixtures}/mxss/vectors.txt").as_ref()).lines() {
             assert!(!agrees(line, L8_ATTRS_PER_ELEMENT), "refused {line:?}");
         }
+    }
+
+    /// How much of a document is fed before it is refused, and with what.
+    fn fed_before_refusal(html: &str) -> (usize, SanitizeError) {
+        let mut feeder = Feeder::new(html);
+        let refusal = feeder.feed_all(L8_ATTRS_PER_ELEMENT);
+        (feeder.fed, refusal.expect_err("past a bound"))
+    }
+
+    #[test]
+    fn a_tree_past_a_bound_is_refused_before_the_rest_is_parsed() {
+        // Each took seconds at this size, or did not finish. What is fed is counted rather
+        // than timed: it is the same however much follows.
+        const SIZE: usize = 400 * 1024;
+        let repeated = |unit: &str| unit.repeat(SIZE / unit.len());
+        let numbered = |before: &str| -> String {
+            (0..SIZE / 14)
+                .map(|i| format!("{before}<b id={i}>"))
+                .collect()
+        };
+        for (html, most) in [
+            (repeated("<div>"), 3_000),
+            (repeated("<a><div>"), 5_000),
+            (repeated("<b><div></b>"), 7_000),
+            (repeated("<ul><li>"), 3_000),
+            (repeated("<blockquote>"), 7_000),
+            (numbered(""), 6_000),
+            (format!("{}{}", repeated("<span>"), repeated("</i>")), 4_000),
+            (numbered("<p>"), 8_000),
+            // What the policy drops is parsed like anything else.
+            (format!("<svg>{}", repeated("<g>")), 2_000),
+            (repeated("<template>"), 3_000),
+        ] {
+            let (fed, refusal) = fed_before_refusal(&html);
+            assert_eq!(refusal, SanitizeError::TooDeep, "{}", &html[..40]);
+            assert!(fed <= most, "{fed} bytes of {}", &html[..40]);
+        }
+    }
+
+    #[test]
+    fn attributes_gathered_past_the_bound_stop_the_parse() {
+        for tag in ["html", "body"] {
+            let html: String = (0..20_000).map(|i| format!("<{tag} a{i}>")).collect();
+            let (fed, refusal) = fed_before_refusal(&html);
+            assert_eq!(refusal, SanitizeError::TooManyAttributes, "{tag}");
+            assert!(fed < 3_000, "{fed} bytes of {tag}");
+        }
+    }
+
+    #[test]
+    fn copied_formatting_stops_at_the_node_and_attribute_bounds() {
+        // A few kilobytes each, building millions of nodes or gigabytes of attributes. At a
+        // refusal the tree holds at most one more copy of the open formatting than it may.
+        let open: String = (0..400).map(|i| format!("<b id={i}>")).collect();
+        let (fed, refusal) = fed_before_refusal(&format!("<p>{open}{}", "<p>x".repeat(5_000)));
+        assert_eq!(refusal, SanitizeError::TooManyNodes);
+        assert!(fed < 8_000, "{fed}");
+
+        let many: String = (0..L8_ATTRS_PER_ELEMENT)
+            .map(|i| format!(" a{i}"))
+            .collect();
+        let (fed, refusal) = fed_before_refusal(&format!("<p><b{many}>{}", "<p>x".repeat(80_000)));
+        assert_eq!(refusal, SanitizeError::TooManyAttributes);
+        assert!(fed < 20_000, "{fed}");
+
+        // The value is shared in the tree and written out once for each copy.
+        let long = "x".repeat(100_000);
+        let html = format!("<p><b title={long}>{}", "<p>x".repeat(10_000));
+        let (fed, refusal) = fed_before_refusal(&html);
+        assert_eq!(refusal, SanitizeError::TooManyAttributes);
+        assert!(fed < 103_000, "{fed}");
     }
 
     #[test]

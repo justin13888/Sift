@@ -4,9 +4,7 @@ use crate::allowlist;
 use crate::dom::{Handle, Node, NodeData, SerializableHandle};
 use html5ever::serialize;
 use html5ever::tendril::StrTendril;
-use sift_foundation::limits::{
-    L6_DOM_DEPTH, L7_DOM_NODES, L8_ATTRS_PER_ELEMENT, L35_SANITIZE_PASSES,
-};
+use sift_foundation::limits::{L6_DOM_DEPTH, L8_ATTRS_PER_ELEMENT, L35_SANITIZE_PASSES};
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -26,7 +24,7 @@ pub enum SanitizeError {
     TooDeep,
     /// L-7 — "the cap NFR-41's 30 ms budget is actually a function of".
     TooManyNodes,
-    /// L-8, on a tag as written or on an element of the tree.
+    /// L-8, on a tag as written or on an element of the tree; or L-53, on the tree as a whole.
     TooManyAttributes,
     /// L-35. I8 could not be established: after [`STABILITY_PASSES`] passes the output still
     /// reparsed into a different document. Refused rather than rendered, because the tree the
@@ -170,14 +168,14 @@ fn settle(mut later: Sanitized, earlier: Sanitized) -> Sanitized {
 fn pass(html: &str) -> Result<Sanitized, SanitizeError> {
     // I10: the tree builder consumes bytes under the HTML encoding rules and yields UTF-8
     // regardless of what the document declared, including where declarations contradict.
-    // I7: a tag over L-8 is refused before it is tokenized, not once it is in the tree.
+    // I7: a tag over L-8 is refused before it is tokenized, not once it is in the tree, and a
+    // tree over any of its own bounds while it is built, not once it is finished.
     let dom = tags::parse(html, L8_ATTRS_PER_ELEMENT)?;
 
     let state = RefCell::new(State {
         positions: Vec::new(),
         links: Vec::new(),
         removals: Vec::new(),
-        nodes: 0,
         elements: 0,
     });
 
@@ -210,7 +208,6 @@ struct State {
     positions: Vec<FetchingPosition>,
     links: Vec<String>,
     removals: Vec<Removal>,
-    nodes: u64,
     /// How many elements have been kept, which is the next one's handle.
     elements: usize,
 }
@@ -223,15 +220,10 @@ fn walk(
     in_anchor: bool,
     state: &RefCell<State>,
 ) -> Result<(), SanitizeError> {
+    // The parse has already held the tree to this. It is asked again because this descends once
+    // per level, and running out of stack would end the process (NFR-19).
     if depth > L6_DOM_DEPTH {
         return Err(SanitizeError::TooDeep);
-    }
-    {
-        let mut s = state.borrow_mut();
-        s.nodes += 1;
-        if s.nodes > L7_DOM_NODES {
-            return Err(SanitizeError::TooManyNodes);
-        }
     }
 
     // Comments are dropped entirely. This is what strips legacy word-processor conditional
@@ -241,7 +233,7 @@ fn walk(
     let mut keep: Vec<Handle> = Vec::new();
 
     for child in children {
-        let verdict = classify(&child, in_anchor, state)?;
+        let verdict = classify(&child, in_anchor, state);
         match verdict {
             Verdict::Drop => {}
             Verdict::Unwrap => {
@@ -389,13 +381,9 @@ fn is_element(node: &Handle, tag: &str) -> bool {
     matches!(&node.data, NodeData::Element { name, .. } if name.local.eq_str_ignore_ascii_case(tag))
 }
 
-fn classify(
-    node: &Handle,
-    in_anchor: bool,
-    state: &RefCell<State>,
-) -> Result<Verdict, SanitizeError> {
+fn classify(node: &Handle, in_anchor: bool, state: &RefCell<State>) -> Verdict {
     match &node.data {
-        NodeData::Text { .. } => Ok(Verdict::Keep),
+        NodeData::Text { .. } => Verdict::Keep,
         // I4: no document control. A comment additionally carries the legacy conditional
         // markup the dark transform must never meet.
         NodeData::Comment { .. }
@@ -405,9 +393,9 @@ fn classify(
                 rule: "I4 no document control",
                 what: "comment, doctype or processing instruction".to_owned(),
             });
-            Ok(Verdict::Drop)
+            Verdict::Drop
         }
-        NodeData::Document => Ok(Verdict::Keep),
+        NodeData::Document => Verdict::Keep,
         NodeData::Element { name, attrs, .. } => {
             let tag = name.local.to_string().to_ascii_lowercase();
 
@@ -424,13 +412,13 @@ fn classify(
                 && let Some(wrapper) = root_direction_and_language(node, attrs)
             {
                 if let NodeData::Element { attrs, .. } = &wrapper.data {
-                    filter_attributes("div", attrs, state)?;
+                    filter_attributes("div", attrs, state);
                     stamp("div", attrs, state);
                 }
-                return Ok(Verdict::Replace(wrapper));
+                return Verdict::Replace(wrapper);
             }
             if matches!(tag.as_str(), "html" | "head" | "body") {
-                return Ok(Verdict::Unwrap);
+                return Verdict::Unwrap;
             }
 
             if let Some(rule) = forbidden_outright(&tag) {
@@ -438,7 +426,7 @@ fn classify(
                     rule,
                     what: format!("<{tag}>"),
                 });
-                return Ok(Verdict::Drop);
+                return Verdict::Drop;
             }
 
             if !allowlist::element_allowed(&tag) {
@@ -448,7 +436,7 @@ fn classify(
                 });
                 // Unwrap rather than drop: the text inside an unknown element is still the
                 // user's mail.
-                return Ok(Verdict::Unwrap);
+                return Verdict::Unwrap;
             }
 
             // I8: an anchor inside an anchor has no markup that reparses into it. The tree
@@ -463,15 +451,15 @@ fn classify(
                     rule: "I8 no anchor inside an anchor",
                     what: "<a>".to_owned(),
                 });
-                return Ok(Verdict::Unwrap);
+                return Verdict::Unwrap;
             }
 
-            filter_attributes(&tag, attrs, state)?;
+            filter_attributes(&tag, attrs, state);
             stamp(&tag, attrs, state);
             if tag == "style" {
-                return Ok(filter_style_element(node, state));
+                return filter_style_element(node, state);
             }
-            Ok(Verdict::Keep)
+            Verdict::Keep
         }
     }
 }
@@ -582,11 +570,8 @@ fn filter_attributes(
     tag: &str,
     attrs: &RefCell<Vec<html5ever::Attribute>>,
     state: &RefCell<State>,
-) -> Result<(), SanitizeError> {
+) {
     let mut attrs = attrs.borrow_mut();
-    if attrs.len() as u64 > L8_ATTRS_PER_ELEMENT {
-        return Err(SanitizeError::TooManyAttributes);
-    }
 
     // FR-29's heuristics read the fetching element's declared size, style and alt, which may
     // stand before or after its fetching attribute — so they are read off the whole element,
@@ -671,7 +656,6 @@ fn filter_attributes(
         kept.push(a);
     }
     *attrs = kept;
-    Ok(())
 }
 
 /// Give every kept element the handle the rest of the pipeline addresses it by.

@@ -175,7 +175,7 @@ pub fn for_file_name(raw: &str) -> String {
         .trim_start_matches('.')
         .trim_end_matches(['.', ' ']);
 
-    let candidate = truncate_to_bytes_at_grapheme(candidate, L53_FILE_NAME_BYTES);
+    let candidate = truncate_to_bytes_at_grapheme(candidate, FILE_NAME_BYTES);
     if candidate.is_empty() || is_reserved_device_name(candidate) {
         return FALLBACK_FILE_NAME.to_owned();
     }
@@ -192,7 +192,7 @@ pub fn for_file_name(raw: &str) -> String {
 ///
 /// 200 leaves the caller room for a disambiguating suffix inside the 255-byte limit the common
 /// filesystems share.
-const L53_FILE_NAME_BYTES: usize = 200;
+const FILE_NAME_BYTES: usize = 200;
 
 /// What a name that derived to nothing becomes. A message can carry an attachment named `..`
 /// or named entirely of control characters, and the answer is a name rather than a refusal —
@@ -363,7 +363,7 @@ mod file_name_tests {
         for wide in ["\u{1F600}", "\u{e0}", "e\u{301}", "a"] {
             let derived = for_file_name(&wide.repeat(500));
             assert!(
-                derived.len() <= L53_FILE_NAME_BYTES,
+                derived.len() <= FILE_NAME_BYTES,
                 "`{wide}` repeated derived to {} bytes",
                 derived.len()
             );

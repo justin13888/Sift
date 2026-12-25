@@ -1,6 +1,6 @@
 //! Every numeric bound Sift enforces at runtime, in one place.
 //!
-//! Owns L-1 through L-52. See `docs/limits.md`.
+//! Owns L-1 through L-53. See `docs/limits.md`.
 //!
 //! # Why this is a register rather than a scattered set of constants
 //!
@@ -83,13 +83,13 @@ pub const L4_HEADER_BLOCK_BYTES: u64 = 256 * KIB;
 /// L-5 · Header fields per message.
 pub const L5_HEADER_FIELDS: u64 = 1024;
 
-/// L-6 · DOM tree depth after parsing.
+/// L-6 · DOM tree depth, at any point while the tree is built.
 ///
-/// The HTML5 tree builder's own recovery already collapses much deeper nesting; this
-/// bounds what survives it.
+/// Held during the build because the tree builder walks its open elements for most tags, so
+/// a tree this check only saw finished would already have cost the square of its depth.
 pub const L6_DOM_DEPTH: u64 = 512;
 
-/// L-7 · DOM nodes per document.
+/// L-7 · DOM nodes built for a document, whether or not the policy keeps them.
 ///
 /// **This is the cap NFR-41's 30 ms budget is actually a function of**, and the one most
 /// likely to move once measured.
@@ -97,6 +97,13 @@ pub const L7_DOM_NODES: u64 = 250_000;
 
 /// L-8 · Attributes per element.
 pub const L8_ATTRS_PER_ELEMENT: u64 = 256;
+
+/// L-53 · Bytes of attributes across a document's tree.
+///
+/// Every element's own copy counts, at its value's length plus what the tree holds for the
+/// attribute itself. The tree builder copies an unclosed formatting element, attributes and
+/// all, into every later paragraph, so L-1, L-7 and L-8 together still admit gigabytes.
+pub const L53_ATTRIBUTE_BYTES: u64 = 32 * MIB;
 
 /// L-9 · CSS declarations resolved across all stylesheets and style attributes.
 ///
