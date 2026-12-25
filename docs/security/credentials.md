@@ -295,10 +295,115 @@ was refused above. The scheme remains registered, because a provider may still r
 callback arriving that way should be answered rather than dropped.
 
 **Contestable because:** providers document and test the loopback path most thoroughly, and a scheme
-registration that fails to install is a first-run failure with no obvious diagnosis. If a provider
-refuses scheme redirects for the scopes Sift needs, NFR-24 gets its carve-out after all. The
+registration that fails to install is a first-run failure with no obvious diagnosis. ~~If a provider
+refuses scheme redirects for the scopes Sift needs, NFR-24 gets its carve-out after all.~~ **Amended:** that
+case has arrived, for Google on Linux, and the provider is left out there instead of NFR-24 being relaxed
+([below](#google-is-not-offered-on-linux)). The
 authentication session is also a platform affordance rather than a portable one, so a platform without an
-equivalent falls back to the operating system's routing and inherits its failure modes.
+equivalent falls back to the operating system's routing and inherits its failure modes. Linux is that
+platform.
+
+### D-36 on Linux: the desktop delivers the callback, and Sift tests that first
+
+**Chosen:** the browser hands the callback to the desktop, and the desktop hands it to Sift over the
+[session bus name](../architecture/process-model.md) D-145 gives it. Before a browser opens, Sift sends itself an
+address by the same route and goes on only if it comes back. Microsoft signs in this way. **Google is not offered
+on Linux.**
+**Rejected:** a loopback listener for the providers that recommend one; Google's iOS/macOS client type on Linux;
+keeping the PKCE verifier on disk so that a restarted Sift could finish; trusting the package's own claim to the
+scheme; pasting the address back by hand.
+
+**Neither provider has been tried on Linux.** The Linux work is deferred, and what follows was read on 2026-12-25
+from the providers' published pages and the desktop projects' source. Each statement about their behaviour is a
+hypothesis until a real sign-in shows it. #432 holds those sign-ins, and they need a person with accounts.
+
+| Provider | On Linux | Tried |
+|---|---|---|
+| Microsoft | Offered, returning on Sift's own scheme, with the redirect and the client registration macOS uses | **Not tried** |
+| Google | Not offered: no return Google documents for a Linux application is open to Sift. Provisional | **Not tried** |
+| A server address and a password | Unaffected. Nothing returns from a browser | Not part of this question |
+
+#### Before the browser opens
+
+Three things are established when the person asks to sign in, in this order. If one fails, no browser opens.
+
+1. **The package claims the scheme.** The shell reads the installed desktop entry and reports the schemes in it. As
+   on macOS, the core decides whether the one this client needs is among them.
+2. **The desktop knows a handler for it.** The desktop's
+   [link portal](https://github.com/flatpak/xdg-desktop-portal/blob/383383e02538af1487e14b9e2acda7a3684bc410/data/org.freedesktop.portal.OpenURI.xml)
+   answers this without opening anything. Its answer is yes or no and never *which* application, so a yes does not
+   settle the question. An older portal has no such call, and then the third step decides alone.
+3. **The handler is this Sift.** Sift asks the portal to open an address on its own scheme that carries one random
+   value, and waits a short, bounded time for that value to arrive on its bus name. This is the only check that
+   tests the route itself. The address is not a callback: it holds nothing about an account, is never matched
+   against a sign-in, and is worthless once it has arrived or the wait has ended.
+
+The first two are cheap and open nothing, so they also run at launch and raise
+[D-71](../architecture/lifecycle.md)'s condition. The third can start another application, so it runs only when a
+person has asked to sign in.
+
+**What the person is told** names the fault and what to do, and never suggests that a password was refused:
+
+| What failed | What Sift says |
+|---|---|
+| The package does not claim the scheme | This copy of Sift cannot receive sign-in replies. Reinstall it |
+| The desktop knows no handler | The desktop does not list Sift for its sign-in links yet. Log out and in again, and reinstall Sift if that does not help |
+| The address did not come back | Sign-in links on this computer do not reach Sift, and another application may be receiving them. Choose Sift for them, then try again. Sift cannot name the other application, because the desktop does not tell it |
+
+**What the test cannot see.** Where more than one application claims the scheme, the portal
+[asks the person which to use](https://github.com/flatpak/xdg-desktop-portal/blob/383383e02538af1487e14b9e2acda7a3684bc410/desktop-portal/open-uri.c),
+and a browser outside a sandbox need not go through the portal at all. So a passing test can still be followed by a
+callback that goes elsewhere. The application that receives it cannot redeem the code, because the verifier never
+left Sift, and the sign-in ends at its time limit.
+
+#### When the callback arrives
+
+**Sift is running.** The desktop passes the address to the running process, whether or not it has a window. It is
+matched by its state parameter as D-88 says. A match completes the sign-in and brings the window forward. Anything
+else is discarded without comment and raises nothing, because any program of the same user can send one.
+
+**Sift is not running.** The desktop starts it, and the sign-in cannot be finished: the verifier went with the
+process that began it, and D-88 keeps it nowhere else. The code is not redeemed, stored or logged. This is an
+ordinary launch that opens the window, which says **a sign-in did not finish because Sift had closed, and to start
+it again**. It is the one exception to discarding without comment. The person has just given consent, and silence
+would read as a refused password. The sentence is fixed and takes nothing from the address, so a program that forges
+one gains only the power to show it, once per launch.
+
+**If the callback never arrives,** nothing tells Sift that the browser was closed, which macOS's authentication
+session does. The sign-in stays on screen with a way to cancel it, and says that it timed out when D-88's limit is
+reached. A callback that comes later is discarded like any other.
+
+**Quitting ends a sign-in in progress.** Where [D-119](../architecture/process-model.md) makes closing the last
+window a quit, the notice it already shows says that this ends the sign-in too.
+
+#### Google is not offered on Linux
+
+Every return Google documents for an installed application was checked against Sift's constraints:
+
+| Return | Why not |
+|---|---|
+| Loopback, with the desktop client type. The one Google [recommends for Linux](https://developers.google.com/identity/protocols/oauth2/native-app) | It is a listening socket. NFR-24 has no exception |
+| A URI scheme, with the iOS client type, as on macOS | Google documents that type for [iOS and macOS](https://developers.google.com/identity/sign-in/ios/start-integrating). Its [policy](https://developers.google.com/identity/protocols/oauth2/policies) requires a separate client for each platform an application runs on, of the type that best matches the platform. For Linux that is the desktop type |
+| The device flow | [Its permitted scopes](https://developers.google.com/identity/protocols/oauth2/limited-input-device) include none that reads mail, so D-36's rejection of it stands here for a second reason |
+| Copying a code by hand | No longer supported |
+
+**This is a limit of the Linux build, not a stage of it.** The iOS client type might well work on Linux. That is
+not the question that decides it: Sift must put its Gmail access through Google's verification (R-1), and using a
+client type against the published policy risks that access for the macOS users who already have it.
+
+So a Linux build is configured with no Google client, and Gmail is absent from the add-account choices, which say
+that Google offers no sign-in Sift can use on Linux. It is the exception recorded for
+[the Linux release](../product/platforms-and-distribution.md#go-to-release), and it stops no other provider.
+
+**It is provisional on Google's own words, and reopens if they change**: if Google documents a return for Linux
+that needs no listener, or states in writing that the iOS type may be used there. A sign-in that merely succeeds
+does not reopen it. Relaxing NFR-24 would also answer it, and that is the owner's to decide.
+
+**What it costs:** Linux users with Gmail cannot add it. Everyone else gets a sign-in with more ways to fail than
+macOS has, and one extra round trip through the desktop before each.
+
+**Contestable because:** Gmail is the largest provider, and a loopback listener open for one sign-in is what most
+Linux mail clients use. The self-test can also open a chooser, or another application, before the browser appears.
 
 ## D-146 — On Linux, credentials are items in the Secret Service
 

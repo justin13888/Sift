@@ -189,9 +189,11 @@ through that name, and only these can be asked for:
 
 - open the window, or open a given message or a given account's sign-in;
 - pause sync, or resume it;
-- quit.
+- quit;
+- take an address on Sift's own URI scheme, which is a sign-in's callback or the test of the route that precedes
+  one. [D-36](../security/credentials.md#d-36-on-linux-the-desktop-delivers-the-callback-and-sift-tests-that-first)
+  owns what becomes of it. An address on any other scheme is discarded.
 
-An authorization callback would arrive the same way; whether and how is #389's to settle.
 **Rejected:** a lock file, with or without a socket beside it; carrying on as an ordinary process when the name
 cannot be had; publishing the whole action register on the bus.
 
@@ -230,7 +232,7 @@ does not depend on D-119's choice and does not change it. Quitting stays quit un
 name and talk to the portals. Flathub
 [never accepts](https://docs.flathub.org/docs/for-app-authors/linter) a manifest asking for the whole session bus,
 or for a portal by name. Both pages were read on 2026-12-25. The package does need the desktop entry, with its
-two actions, and the service file.
+two actions and the [scheme it claims](../product/platform-baseline.md), and the service file.
 
 **What it costs:** Sift cannot run in a session without a bus, which a bare window manager may not have.
 
