@@ -289,6 +289,11 @@ sometimes not, which is why this state varies twofold between runs while the oth
 D-20's explicit collect is what should return them, and it is not built. That is #382. Every limit here
 is derived again when it lands, because the allocator holds freed memory in all three states.
 
+**The commit.** All seven runs measured the code of `master` at commit `8b1b478`, with only the opening of
+the scale corpus added to it. They are not figures for anything later. In particular they come before
+#322 (`407c31a`), which moved the running layer into a crate of its own, and nobody has yet repeated them
+on that code under comparable conditions. That comparison is #407.
+
 **The runs.** Totals in MiB, which is what *MB* means in these limits, on macOS 26 with a 16 KB page:
 
 | Run | Window open, no reader (NFR-9) | One message shown (NFR-56) | No window, after L3 (NFR-8) |
