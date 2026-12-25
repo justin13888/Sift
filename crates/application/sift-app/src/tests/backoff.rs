@@ -1,4 +1,4 @@
-//! #369, D-136 — an account no server answers for is polled less and less often, to L-24's cap.
+//! #369, D-137 — an account no server answers for is polled less and less often, to L-24's cap.
 
 use super::*;
 use core::time::Duration;

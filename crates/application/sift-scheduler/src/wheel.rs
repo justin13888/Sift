@@ -282,7 +282,7 @@ pub fn backoff(base: Duration, attempt: u32, jitter_source: u64) -> Duration {
 }
 
 /// How many aligned L-30 instants after the one an account's poll failed at its next poll is
-/// made, once `failures` in a row have not been answered (D-136).
+/// made, once `failures` in a row have not been answered (D-137).
 ///
 /// One failure is not backed off: the next poll is the ordinary one, so L-37's two are counted
 /// within two polls. From the second on, [`backoff`] from L-30, to L-24's cap.

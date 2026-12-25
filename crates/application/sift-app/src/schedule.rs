@@ -19,7 +19,7 @@ impl App {
     /// from sleep past an aligned instant, or a path that came back waits a minute rather than
     /// a quarter of an hour.
     ///
-    /// **An account whose polls go unanswered is polled later** (D-136): never sooner than the
+    /// **An account whose polls go unanswered is polled later** (D-137): never sooner than the
     /// tier's own poll, and on an instant the flush already fires at.
     ///
     /// Idempotent by construction — it clears what it armed before re-arming, so a caller
@@ -88,7 +88,7 @@ impl App {
         self.armed.push(timer);
     }
 
-    /// The wheel's poll of `id` was not answered: put the next one off, by L-24's curve (D-136).
+    /// The wheel's poll of `id` was not answered: put the next one off, by L-24's curve (D-137).
     pub(crate) fn poll_unanswered(&mut self, id: AccountId) {
         let wall = self.clock.wall_millis();
         let Some(account) = self.by_id(id) else {
@@ -307,7 +307,7 @@ impl App {
 
 /// When `account` is polled next: at `deadline`, the wheel's next aligned instant; at
 /// `next_poll`, where it has been polled in this L-46 interval already; and in either case not
-/// before its wait is over (D-136).
+/// before its wait is over (D-137).
 ///
 /// The wait is added to `deadline` in whole L-30 steps, so the poll lands on an instant the
 /// flush fires at.

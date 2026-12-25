@@ -1,6 +1,6 @@
 # Scheduling and wakeups
 
-**Owns:** D-25, D-94, D-136, FR-43, NFR-10, NFR-11, NFR-15.
+**Owns:** D-25, D-94, D-137, FR-43, NFR-10, NFR-11, NFR-15.
 
 ## The enemy is wakeups, not cycles
 
@@ -63,9 +63,9 @@ rather than raw timers, and MUST respect low-power and metered states. The mecha
 **Backoff on failure.** Reconnection after network loss MUST use exponential backoff with the cap
 and jitter of L-24 in [limits](../limits.md). Hot-looping reconnect is the classic "the mail client
 ate my battery on a flaky hotspot" bug and MUST NOT be possible by construction. An account's poll follows
-it under D-136 below, and a change stream under the rule above.
+it under D-137 below, and a change stream under the rule above.
 
-## D-136 — A poll nothing answers is made less often
+## D-137 — A poll nothing answers is made less often
 
 **Chosen:** consecutive polls of one account that end with no answer lengthen the wait before its next one,
 doubling from L-30 to L-24's cap with L-24's jitter. The first failure is not backed off. Any answer to a

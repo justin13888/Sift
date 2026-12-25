@@ -213,7 +213,7 @@ impl AccessRefusal {
     }
 }
 
-/// The wait before an account's next poll, after polls in a row that no server answered — D-136,
+/// The wait before an account's next poll, after polls in a row that no server answered — D-137,
 /// L-24.
 ///
 /// Kept apart from [`OpenAccount::transport_failures`], which is L-37's: that one counts only
@@ -357,7 +357,7 @@ pub struct OpenAccount {
     /// could be polled over. What L-46's interval is counted from: not persisted, so a launch
     /// polls at the wheel's next fire whatever the tier.
     pub(crate) polled: Option<u64>,
-    /// How long the wheel's poll waits after consecutive failures (D-136). Not persisted: a
+    /// How long the wheel's poll waits after consecutive failures (D-137). Not persisted: a
     /// launch polls at the wheel's next fire.
     pub(crate) poll_wait: PollWait,
     /// The poll the wheel holds for this account, so that a wait beginning or ending moves
