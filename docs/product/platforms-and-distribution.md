@@ -46,7 +46,7 @@ Every row needs its answer, and a run that gives no verdict is not one. None of 
 | Does the hardened body view hold on WebKitGTK (#104)? | The first answer of [D-139](../rendering/webview-isolation.md)'s spike passes | Any failure. [D-3](../rendering/webview-isolation.md) reopens on Linux |
 | Does the accessibility tree cross the body view (#116)? | The second answer passes | A failure. NFR-50 reopens on Linux |
 | Do sizing and find work without script (#111)? | The third answer passes | A failure. [D-116](../rendering/webview-isolation.md) reopens on Linux |
-| What does GTK4 keep after its window is gone (#100)? | One process can still meet NFR-8 | It cannot, by [the test D-2 states](../architecture/process-model.md#what-reopens-this-decision-on-linux). D-2 reopens |
+| What does GTK4 keep after its window is gone (#100), and what does the core hold without it (after #382)? | One process can still meet NFR-8 | It cannot, by [the test D-2 states](../architecture/process-model.md#what-reopens-this-decision-on-linux). D-2 reopens |
 | Can credentials be stored (#388)? | A mechanism that satisfies NFR-23 as written | None does. The constraint is not relaxed to get a go |
 | Can a person quit, and sign in again, with no window open (#387)? | FR-22 and FR-25 have a mechanism on the [supported desktop](platform-baseline.md#d-142--linux-means-gnome-on-x86-64-from-the-flatpak) as it is installed, with no extension added | They have none |
 
@@ -76,8 +76,11 @@ Linux is ready when all of these hold, on the packaged application and the
 - **It does what the macOS build of the same revision does.** Every FR that build ships, the Linux build
   ships. The exceptions are the ones a document records with a reason, as
   [D-141](../storage/cache-and-blobs.md) does for attachment marking. A gap nobody recorded is a no-go.
-- **It meets every NFR that gates the phases those requirements belong to**, measured on Linux. NFR-8, NFR-9
-  and NFR-56 are first derived there, under the ceiling [D-105](roadmap.md) sets.
+- **It meets the two rows of the [coverage table](roadmap.md#coverage) that ship no requirement**, measured on
+  Linux. The Standing row applies in full, so NFR-20, NFR-21, NFR-23 and NFR-24 are among its gates. So does
+  P0's: NFR-8, NFR-9 and NFR-56 are derived there, under the ceiling [D-105](roadmap.md) sets, and NFR-12,
+  NFR-44 and NFR-45, the 72-hour soak, are met.
+- **It meets every NFR that gates the phases the shipped FRs belong to**, measured on Linux.
 - **D-139's run has been repeated on the packaged application**, as D-139 requires.
 - **The package builds with no network and the channel has accepted it** (#20).
 
@@ -94,11 +97,15 @@ and does not wait. After that, the order puts first whatever could stop the rest
    the cheapest run that can overturn a settled decision.
 2. **#412, then #104, #116 and #111**, the order D-139 fixes. #100's figures with a warm body view are taken
    once #104's view exists.
-3. **Go to build.**
-4. **The shell**, in the order #394 gives, with #411 alongside its attachments. #108 can be done at any point
+3. **#382, then the core's floor on Linux**: what the core holds at idle with the scale corpus open and no
+   toolkit in the process, read with the instrument #100 builds. [D-2's test](../architecture/process-model.md#what-reopens-this-decision-on-linux)
+   cannot say *it stands* without this figure, so a small residue from the first step is not yet a go. #382
+   is a defect in shared code and is not deferred: it may land long before the rest of this list.
+4. **Go to build.**
+5. **The shell**, in the order #394 gives, with #411 alongside its attachments. #108 can be done at any point
    from here, because the fallback it replaces is a permitted one.
-5. **#410, then #95**: fonts before the first baseline, and the threshold once Linux can render.
-6. **#20, then go to release.**
+6. **#410, then #95**: fonts before the first baseline, and the threshold once Linux can render.
+7. **#20, then go to release.**
 
 Generic IMAP (#41) is deferred separately, on both platforms, and nothing here lifts it.
 
