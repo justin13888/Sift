@@ -33,8 +33,9 @@ loudly rather than degrade silently.
 
 Flatpak constrains more than the engine version, and two of those constraints reach decisions made
 elsewhere. [D-14](../runtime/network-conditions.md) reads network state from NetworkManager over D-Bus,
-which requires a permission Flathub may resist; the desktop portal's network monitor is coarser and
-supplies neither the metered flag nor the link class D-14 depends on. Credential access likewise runs
+which requires a permission Flathub may resist; the desktop portal's network monitor is coarser: it
+reports whether the network is metered and whether it is a captive portal, but supplies neither the link
+class nor the network identity D-14 depends on. Credential access likewise runs
 through the secrets portal rather than the session bus directly. Both are
 [tracked as risks](../open-questions.md) rather than assumed away.
 

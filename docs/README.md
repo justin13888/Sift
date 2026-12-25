@@ -142,8 +142,8 @@ answer — a body view pinned to the width the cascade resolves at — keeps D-2
 narrowing it.
 
 The remaining three are bounded. Q-9, which needed a number per provider, was answered by splitting the
-batch row in two and giving each provider a value and source for both. Q-13 asks whether one feature
-works on one platform. Q-20 asks whether one guarantee survives one sandbox, and Q-22 now asks only for
+batch row in two and giving each provider a value and source for both. Q-13, which asked whether one
+feature works on one platform, was answered no: contact names are absent under Flatpak. Q-20 asks whether one guarantee survives one sandbox, and Q-22 now asks only for
 the threshold [D-64](build/verification.md) requires of every gate — its metric and derivation rule are
 recorded.
 
