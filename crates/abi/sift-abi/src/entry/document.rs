@@ -1,6 +1,6 @@
 use super::*;
 
-use sift_layer::model::{Attachment, Invitation, Link, Sealed, Warning, Withheld};
+use sift_layer::model::{Attachment, Invitation, Link, Sealed, Unsubscribe, Warning, Withheld};
 
 /// A rendered message body, as the reader receives it.
 ///
@@ -123,7 +123,6 @@ impl SiftWithheld<'static> {
 }
 
 /// One navigation target, as FR-30 requires it be shown.
-#[derive(Debug)]
 #[repr(C)]
 pub struct SiftLink<'a> {
     /// Punycode-decoded and bidi-**stripped** — the opposite of what NFR-54 does to a display
@@ -153,6 +152,57 @@ impl SiftLink<'static> {
                 needs_a_mail_handler: u8::from(l.needs_a_mail_handler),
             }
         }
+    }
+}
+
+/// An address can carry a token that names its recipient, so neither it nor the host that would
+/// identify the list is in what a log or a panic can print.
+impl core::fmt::Debug for SiftLink<'_> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("SiftLink")
+            .field("wrapped", &!self.wrapper.is_null())
+            .field("needs_a_mail_handler", &self.needs_a_mail_handler)
+            .finish_non_exhaustive()
+    }
+}
+
+/// FR-42's destination, and what its confirmation has to say of it (D-138).
+#[repr(C)]
+pub struct SiftUnsubscribe<'a> {
+    /// The address, shown and opened as any other link is.
+    pub link: SiftLink<'a>,
+    /// The host the address names, for the confirmation to state alone: an address with a long
+    /// path hides it. Worked out here, so a shell never reads an address for itself.
+    pub host: SiftStr<'a>,
+    /// Nonzero where the address is `http`: say the connection is not encrypted.
+    pub unencrypted: u8,
+    /// Nonzero where FR-28 attests nobody as the sender: warn that opening the address can tell
+    /// them this one is in use.
+    pub unattested: u8,
+}
+
+impl SiftUnsubscribe<'static> {
+    /// # Safety
+    /// The borrowed document must outlive every use of the result.
+    pub(super) unsafe fn of(u: &Unsubscribe) -> Self {
+        unsafe {
+            Self {
+                link: SiftLink::of(&u.link),
+                host: SiftStr::new(extend(&u.host)),
+                unencrypted: u8::from(u.unencrypted),
+                unattested: u8::from(u.unattested),
+            }
+        }
+    }
+}
+
+impl core::fmt::Debug for SiftUnsubscribe<'_> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("SiftUnsubscribe")
+            .field("link", &self.link)
+            .field("unencrypted", &self.unencrypted)
+            .field("unattested", &self.unattested)
+            .finish_non_exhaustive()
     }
 }
 

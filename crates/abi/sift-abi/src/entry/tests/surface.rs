@@ -65,6 +65,7 @@ fn receivers(owner: Option<&str>) -> &'static [&'static str] {
         None => &["sift_layer::"],
         Some("Layer") => &["layer(app)?.", "layer(app)}?.", ".layer.", "Layer::"],
         Some("ResourceLoad") => &["load(stream)?.", "load.", "ResourceLoad::"],
+        Some("OpenDocument") => &["open."],
         Some(other) => panic!(
             "sift-layer has a public function on `{other}`: say here how an entry point spells \
              a call to it"

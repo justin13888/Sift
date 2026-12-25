@@ -619,8 +619,8 @@ final class ReaderViewController: NSViewController {
         /// refused something for that alone (#120).
         let verifying: Bool
 
-        /// The same document, with the bar's *Always Load From This Sender* decided again.
-        func allowing(_ mayAlwaysAllow: Bool) -> Opened {
+        /// The same document, with what its verdict decides decided again.
+        func allowing(_ mayAlwaysAllow: Bool, hasUnsubscribe: Bool) -> Opened {
             Opened(
                 message: message, html: html, token: token, blocked: blocked, imagesHeld: imagesHeld,
                 mayAlwaysAllow: mayAlwaysAllow, hasUnsubscribe: hasUnsubscribe,
@@ -774,7 +774,8 @@ final class ReaderViewController: NSViewController {
         body.show(html: html, token: token, app: app)
     }
 
-    var unsubscribeDestination: Link?
+    /// Where the unsubscribe button goes, and what its confirmation says.
+    var unsubscribeDestination: (target: String, words: UnsubscribeWords)?
 
     /// A borrowed UTF-8 pointer-and-length, copied. **Never NUL-terminated.**
     static func string(_ s: SiftStr) -> String {

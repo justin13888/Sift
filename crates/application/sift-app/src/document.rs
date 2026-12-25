@@ -32,7 +32,8 @@ mod select;
 pub(crate) use fetch::{BodyTarget, Fetched, fetch_body, fetch_source, fetches_on_demand};
 pub use fetch::{Remote, ResourceStream, fetch_resource, index_body};
 use fetch::{declares_verdict_read, source_too_large, stored_origin};
-use link::{describe, unsubscribe_among};
+pub use link::Unsubscribe;
+use link::{declared_destination, describe, shown, unsubscribe_among};
 use proxied::ImageRoute;
 use select::NOTHING_TO_RENDER;
 pub(crate) use select::{nothing_but_an_event, select_or_seal};
@@ -104,7 +105,9 @@ pub struct Document {
     /// historical form is a message, which the no-send constraint forbids outright, and the
     /// modern form is an HTTP request carrying a per-recipient token — which is precisely what
     /// FR-29 treats as evidence that a resource is tracking the reader.
-    pub unsubscribe: Option<Link>,
+    ///
+    /// The one its header declares where it has one, and the body's guess otherwise (D-138).
+    pub unsubscribe: Option<Unsubscribe>,
     /// Which stages ran. FR-33's debug view is a view of this.
     pub stages: Vec<String>,
     /// D-39's state: the message's content is sealed, and Sift cannot read it.
@@ -118,8 +121,8 @@ pub struct Document {
     pub invitation: Option<invitation::Summary>,
 }
 
-/// One link in a body, as FR-30 requires it be shown.
-#[derive(Debug, Clone)]
+/// One link in a body, as FR-30 requires it be shown. Its `Debug` prints no address.
+#[derive(Clone, PartialEq, Eq)]
 pub struct Link {
     /// The form a person reads: punycode-decoded and bidi-**stripped**.
     ///
@@ -308,8 +311,8 @@ impl App {
         });
         self.count_lookup(selected.is_some());
         let (parts, (selected, sealed), invitation) = selected?;
-        let authentication = authenticate
-            .then(|| self.cached_authentication(&owner, id))
+        let headers = authenticate
+            .then(|| self.cached_headers(&owner, id))
             .flatten();
         let verifying = !authenticate && self.verdict_to_read(&owner, id);
         let rendered = self.render_fetched(
@@ -322,7 +325,7 @@ impl App {
                     sealed,
                     invitation,
                 },
-                authentication,
+                headers,
                 cached: true,
                 kept: None,
             },
@@ -352,7 +355,7 @@ impl App {
             declares_verdict_read(account)
                 && (account.lent || account.adapter.is_some())
                 && account.may_send(owner).is_ok()
-                && !sift_sync::ingest::holds_authentication(&account.store.store, id)
+                && !sift_sync::ingest::holds_opened_headers(&account.store.store, id)
                     .unwrap_or(true)
         })
     }
@@ -400,9 +403,14 @@ impl App {
             permits_more |= refusals.iter().filter(|r| r.is_some()).count() < blocked;
             waits |= self.awaits_engine(&refusals);
         }
+        let unsubscribe = self
+            .owner_of_stored(message)
+            .and_then(|owner| declared_destination(self.accounts.get(&owner)?, message))
+            .and_then(|address| Unsubscribe::at(shown(&address), !may_always_allow));
         (!waits).then_some(crate::body::Reconsidered {
             may_always_allow,
             permits_more,
+            unsubscribe,
         })
     }
 
@@ -413,19 +421,19 @@ impl App {
         self.filter_building && refusals.iter().any(|r| r == &Some(Reason::Shed))
     }
 
-    /// FR-28's verdict for a cached body, where it is still to be read and the account's own
+    /// What a cached body's headers say, where they are still to be read and the account's own
     /// adapter is free to be asked — `None` otherwise, which withholds nothing.
-    fn cached_authentication(
+    fn cached_headers(
         &self,
         owner: &str,
         id: LocalId,
-    ) -> Option<sift_provider::adapter::AuthenticationReport> {
+    ) -> Option<sift_provider::adapter::OpenedHeaders> {
         let account = self.accounts.get(owner)?;
         let store = &account.store.store;
         if account.lent
             || !declares_verdict_read(account)
             || account.may_send(owner).is_err()
-            || sift_sync::ingest::holds_authentication(store, id).unwrap_or(true)
+            || sift_sync::ingest::holds_opened_headers(store, id).unwrap_or(true)
         {
             return None;
         }
@@ -440,7 +448,7 @@ impl App {
         account
             .adapter
             .as_ref()?
-            .authentication(&sift_provider::adapter::RemoteMessageId(remote))
+            .opened_headers(&sift_provider::adapter::RemoteMessageId(remote))
             .ok()
     }
 
@@ -467,15 +475,15 @@ impl App {
             .ok()
             .flatten()
             .ok_or("this message has no remote identifier yet — sync first")?;
-        // FR-28, read at open where the envelope fetch did not carry it: **once**, for a
-        // message with no stored row.
-        let authentication = declares_verdict_read(account)
-            && !sift_sync::ingest::holds_authentication(store, id).unwrap_or(true);
+        // FR-28 and FR-42, read at open where the envelope fetch did not carry them: **once**,
+        // for a message with no stored rows.
+        let headers = declares_verdict_read(account)
+            && !sift_sync::ingest::holds_opened_headers(store, id).unwrap_or(true);
         Ok(BodyTarget {
             account: account.id,
             owner,
             remote: sift_provider::adapter::RemoteMessageId(remote),
-            authentication,
+            headers,
         })
     }
 
@@ -496,7 +504,7 @@ impl App {
         let owner = owner.to_owned();
         let Fetched {
             body,
-            authentication,
+            headers,
             cached,
             kept,
         } = fetched;
@@ -507,10 +515,10 @@ impl App {
         // is not asked again; a read that failed is stored as nothing, so the origin is null now
         // and the next open asks again. Neither withholds the message from the person who
         // asked to read it.
-        if let Some(report) = authentication {
-            let _ =
-                sift_sync::ingest::store_opened_authentication(&account.store.store, id, &report);
+        if let Some(headers) = headers {
+            let _ = sift_sync::ingest::store_opened_headers(&account.store.store, id, &headers);
         }
+        let declared = declared_destination(account, id);
 
         // Bound before the context borrows it, because whether an allowance has anything to
         // key on is a property of the origin rather than of the render.
@@ -573,13 +581,9 @@ impl App {
             .iter()
             // FR-30: the wrapper is recovered, then the bundled lists' own removal rules strip
             // the tracking parameters (#286), so what is shown is what will be opened.
-            .map(|target| {
-                Link::of(&sift_block::link::unwrap(
-                    target,
-                    sift_block::link::bundled_removals(),
-                ))
-            })
+            .map(|target| shown(target))
             .collect();
+        let unattested = !may_always_allow;
 
         // **The allowance is carried across the re-render.** Accepting withheld content
         // re-opens the message, which mints a new token and revokes the old one — so an
@@ -654,7 +658,9 @@ impl App {
             allowed,
             may_always_allow,
             verifying: awaits_engine,
-            unsubscribe: unsubscribe_among(&links),
+            unsubscribe: declared
+                .and_then(|address| Unsubscribe::at(shown(&address), unattested))
+                .or_else(|| unsubscribe_among(&links, unattested)),
             links,
             stages: rendered.stages.iter().map(|s| (*s).to_owned()).collect(),
             sealed: body.sealed,
@@ -719,7 +725,7 @@ impl App {
             account: account.id,
             owner,
             remote: sift_provider::adapter::RemoteMessageId(remote),
-            authentication: false,
+            headers: false,
         })
     }
 

@@ -177,7 +177,8 @@ extension ReaderViewController {
                 me.verdictArrived(
                     ticket: ticket,
                     mayAlwaysAllow: answer.map { $0.may_always_allow != 0 },
-                    permitsMore: answer.map { $0.permits_more != 0 } ?? false)
+                    permitsMore: answer.map { $0.permits_more != 0 } ?? false,
+                    declaresUnsubscribe: answer.map { $0.declares_unsubscribe != 0 } ?? false)
             },
             context, &ticket)
         guard status == Ok else {
@@ -194,7 +195,12 @@ extension ReaderViewController {
     /// allowed sender's images, which only a new document can load. Otherwise the bar is
     /// redrawn where the verdict changed whether the sender can be always allowed, and nothing
     /// else moves: the layer already judges the document on screen by the verdict.
-    private func verdictArrived(ticket: UInt64, mayAlwaysAllow: Bool?, permitsMore: Bool) {
+    ///
+    /// The unsubscribe button is read again on every answer: the same read brings the address
+    /// the message's header declares, and the verdict decides the warning (D-138).
+    private func verdictArrived(
+        ticket: UInt64, mayAlwaysAllow: Bool?, permitsMore: Bool, declaresUnsubscribe: Bool
+    ) {
         guard ticket == verdictTicket else { return }
         verdictTicket = nil
         guard let mayAlwaysAllow, let row = showing, let app = openApp, let opened,
@@ -204,8 +210,13 @@ extension ReaderViewController {
             render(row, app: app)
             return
         }
+        let hasUnsubscribe = opened.hasUnsubscribe || declaresUnsubscribe
+        self.opened = opened.allowing(mayAlwaysAllow, hasUnsubscribe: hasUnsubscribe)
+        // The raw and sealed views show no button; leaving them draws it from `opened`.
+        if !raw, opened.sealed == UInt32(SIFT_SEALED_NONE) {
+            showUnsubscribe(app: app, token: opened.token, declared: hasUnsubscribe)
+        }
         guard mayAlwaysAllow != opened.mayAlwaysAllow else { return }
-        self.opened = opened.allowing(mayAlwaysAllow)
         // The bar is drawn only over the rendered view; the plain, raw and sealed views hide it,
         // and leaving them opens the body again, under the verdict now stored.
         guard !raw, !plain, !blockedBar.isHidden else { return }

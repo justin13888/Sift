@@ -1,17 +1,91 @@
-//! A document's links, and a withheld resource's reason, in the reader's terms.
+//! A document's links, where it says to unsubscribe, and a withheld resource's reason, in the
+//! reader's terms.
+
+use sift_foundation::destination::{Scheme as Protocol, reach};
 
 use super::*;
 
-impl Link {
-    /// The presentation-facing form of a destination the block layer resolved.
-    pub(super) fn of(destination: &sift_block::link::Destination) -> Self {
-        Self {
-            displayed: destination.display.clone(),
-            target: destination.resolved.clone(),
-            wrapper: destination.wrapper.clone(),
-            needs_a_mail_handler: destination.needs_a_mail_handler,
-        }
+/// The presentation-facing form of an address the sender wrote — FR-30, for every address a
+/// person is asked to open.
+pub(super) fn shown(address: &str) -> Link {
+    let destination = sift_block::link::unwrap(address, sift_block::link::bundled_removals());
+    Link {
+        displayed: destination.display,
+        target: destination.resolved,
+        wrapper: destination.wrapper,
+        needs_a_mail_handler: destination.needs_a_mail_handler,
     }
+}
+
+/// An address in a message can carry a token that names its recipient, so a `Debug` dump, which
+/// a log or a panic can print, says only what kind of link it is.
+impl core::fmt::Debug for Link {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("Link")
+            .field("wrapped", &self.wrapper.is_some())
+            .field("needs_a_mail_handler", &self.needs_a_mail_handler)
+            .finish_non_exhaustive()
+    }
+}
+
+/// FR-42's destination, and what its confirmation has to say of it — D-138.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Unsubscribe {
+    pub link: Link,
+    /// The host the address names, alone and marked as FR-30 marks it, because an address with
+    /// a long path hides it.
+    pub host: String,
+    /// The address is `http`, so others on the network can read it.
+    pub unencrypted: bool,
+    /// FR-28 attests nobody as the message's sender, so opening the address may only tell a
+    /// stranger that this one is in use.
+    pub unattested: bool,
+}
+
+impl Unsubscribe {
+    /// `link` as a destination, or `None` where it goes nowhere Sift will offer.
+    pub(super) fn at(link: Link, unattested: bool) -> Option<Self> {
+        let reach = reach(&link.target)?;
+        Some(Self {
+            link,
+            host: sift_block::link::display_host(&reach.host),
+            unencrypted: reach.scheme == Protocol::Http,
+            unattested,
+        })
+    }
+}
+
+impl core::fmt::Debug for Unsubscribe {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("Unsubscribe")
+            .field("link", &self.link)
+            .field("unencrypted", &self.unencrypted)
+            .field("unattested", &self.unattested)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Document {
+    /// What this document offers once `known` is: the header's destination where the message
+    /// turned out to declare one, and the body's guess where it does not — either judged by the
+    /// sender's origin as it is now.
+    #[must_use]
+    pub fn reconsidered(&self, known: &crate::body::Reconsidered) -> Option<Unsubscribe> {
+        known.unsubscribe.clone().or_else(|| {
+            let offered = self.unsubscribe.clone()?;
+            Some(Unsubscribe {
+                unattested: !known.may_always_allow,
+                ..offered
+            })
+        })
+    }
+}
+
+/// The address `id`'s stored header declares, where one was read.
+pub(super) fn declared_destination(account: &crate::OpenAccount, id: LocalId) -> Option<String> {
+    sift_sync::ingest::declared_unsubscribe(&account.store.store, id)
+        .ok()
+        .flatten()
 }
 
 /// Name a refusal in the words that are true of it.
@@ -56,24 +130,21 @@ pub(super) fn describe(reason: &Reason, authority_loaded: bool) -> String {
 /// FR-33's reason when D-10's authority is absent.
 const SHED: &str = "no filter list is loaded, so nothing is fetched";
 
-/// FR-42 — the unsubscribe destination a message declares, recovered from what is renderable.
-///
-/// **The header form is the authoritative one and is not available here yet**: `List-Unsubscribe`
-/// is a header, and the envelope Sift stores does not carry it. Until it does, this recovers the
-/// in-body form, which is what most senders provide anyway and is the one a person actually
-/// clicks. When the header arrives it takes precedence and this becomes the fallback.
+/// FR-42 — an unsubscribe destination guessed from the body's links, for a message whose header
+/// declares none.
 ///
 /// Matching is on the address rather than on link text because link text is the sender's, and a
-/// sender who wants a click will label anything "unsubscribe".
-pub(super) fn unsubscribe_among(links: &[Link]) -> Option<Link> {
+/// sender who wants a click will label anything "unsubscribe". A match that goes nowhere Sift
+/// will offer — a telephone number, a host with two readings — is passed over for the next.
+pub(super) fn unsubscribe_among(links: &[Link], unattested: bool) -> Option<Unsubscribe> {
     links
         .iter()
-        .find(|l| {
+        .filter(|l| {
             let target = l.target.to_ascii_lowercase();
             target.contains("unsubscribe")
                 || target.contains("optout")
                 || target.contains("opt-out")
                 || (l.needs_a_mail_handler && target.contains("unsub"))
         })
-        .cloned()
+        .find_map(|l| Unsubscribe::at(l.clone(), unattested))
 }

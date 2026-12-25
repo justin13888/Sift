@@ -16,6 +16,7 @@ use sift_provider::adapter::{
     SpecialUse, WireMutation,
 };
 use sift_provider::transport::{Exchange, Replay, Response, TransportError};
+use sift_provider::unsubscribe::UnsubscribeReport;
 
 mod account;
 mod fetch;

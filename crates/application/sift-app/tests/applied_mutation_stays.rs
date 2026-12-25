@@ -13,8 +13,8 @@ use sift_foundation::identity::LocalId;
 use sift_foundation::limits::{L21_READ_DWELL, L31_WHEEL_SLACK};
 use sift_mutations::intent::Intent;
 use sift_provider::adapter::{
-    AuthenticationReport, Cursor, Delta, Envelope, Failure, MutationOutcome, PartDescriptor,
-    Reason, RemoteFolder, RemoteFolderId, RemoteMessageId, SearchTerm, WireMutation,
+    Cursor, Delta, Envelope, Failure, MutationOutcome, OpenedHeaders, PartDescriptor, Reason,
+    RemoteFolder, RemoteFolderId, RemoteMessageId, SearchTerm, WireMutation,
 };
 use sift_provider::capability::Capabilities;
 use sift_provider::erased::{ErasedAdapter, ProviderError};
@@ -258,9 +258,9 @@ impl ErasedAdapter for Switched {
         self.up()?;
         self.inner.fetch_source(id)
     }
-    fn authentication(&self, id: &RemoteMessageId) -> Result<AuthenticationReport, ProviderError> {
+    fn opened_headers(&self, id: &RemoteMessageId) -> Result<OpenedHeaders, ProviderError> {
         self.up()?;
-        self.inner.authentication(id)
+        self.inner.opened_headers(id)
     }
     fn apply(&self, batch: &[WireMutation]) -> Result<Vec<MutationOutcome>, ProviderError> {
         self.up()?;

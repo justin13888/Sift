@@ -383,13 +383,23 @@ fn the_verdict_is_one_request_for_the_header_block_and_never_rides_the_envelope_
                  action=none header.from=news.example.invalid;compauth=pass reason=100"},
             {"name": "Authentication-Results-Original", "value":
                 "news.example.invalid; dkim=pass header.d=bank.example.invalid"},
+            // FR-42, out of the same block: https is preferred, and the header that offers the
+            // one-click form changes nothing.
+            {"name": "List-Unsubscribe", "value":
+                "<mailto:leave@news.example.invalid>, <https://news.example.invalid/u/9f2c>"},
+            {"name": "List-Unsubscribe-Post", "value": "List-Unsubscribe=One-Click"},
         ],
     });
     let mut r = Replay::new();
     let target = wire::rooted(&wire::authentication_target(&id("AAMk-m1")));
     r.on("GET", &target, message.to_string().as_bytes());
     let g = graph(r);
-    let verdict = g.authentication(&id("AAMk-m1")).unwrap().expect("believed");
+    let headers = g.opened_headers(&id("AAMk-m1")).unwrap();
+    assert_eq!(
+        headers.unsubscribe.destination().map(|d| d.as_str()),
+        Some("https://news.example.invalid/u/9f2c")
+    );
+    let verdict = headers.authentication.verdict().expect("believed");
     assert_eq!(
         verdict.signing_domain.as_deref(),
         Some("news.example.invalid")
@@ -414,19 +424,19 @@ fn a_header_block_with_a_second_verdict_attests_nothing_and_a_refusal_is_an_erro
             {"name": "Authentication-Results", "value": "spf=fail smtp.mailfrom=x.invalid"},
             {"name": "Authentication-Results", "value":
                 "spf=pass smtp.mailfrom=bank.example.invalid; dkim=pass header.d=bank.example.invalid"},
+            {"name": "List-Unsubscribe", "value": "<javascript:alert(1)>, https://no.brackets/"},
         ],
     });
     let mut r = Replay::new();
     let target = wire::rooted(&wire::authentication_target(&id("AAMk-m1")));
     r.on("GET", &target, message.to_string().as_bytes());
-    assert_eq!(graph(r).authentication(&id("AAMk-m1")).unwrap(), None);
-
-    // #225: the trait offers the same read, as a report that asked — the open path's call.
-    let mut r = Replay::new();
-    r.on("GET", &target, message.to_string().as_bytes());
+    // #225: a report that asked and found nothing, which is stored as asked.
     assert_eq!(
-        sift_provider::adapter::Adapter::authentication(&graph(r), &id("AAMk-m1")).unwrap(),
-        sift_provider::adapter::AuthenticationReport::Reported(None)
+        graph(r).opened_headers(&id("AAMk-m1")).unwrap(),
+        OpenedHeaders {
+            authentication: AuthenticationReport::Reported(None),
+            unsubscribe: UnsubscribeReport::Reported(None),
+        }
     );
 
     let mut r = Replay::new();
@@ -438,7 +448,7 @@ fn a_header_block_with_a_second_verdict_attests_nothing_and_a_refusal_is_an_erro
             br#"{"error":{"code":"ErrorItemNotFound","message":"gone"}}"#,
         ),
     );
-    assert!(graph(r).authentication(&id("AAMk-m1")).is_err());
+    assert!(graph(r).opened_headers(&id("AAMk-m1")).is_err());
 }
 
 #[test]

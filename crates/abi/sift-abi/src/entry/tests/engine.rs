@@ -84,6 +84,6 @@ fn a_body_drawn_before_the_engine_is_answered_when_the_worker_has_built_it() {
         .ask_filter_build();
     let answer = heard.answer(app, ticket);
     assert_eq!(answer.status, SiftStatus::Ok);
-    assert_eq!(answer.reconsidered.map(|(_, more)| more), Some(1));
+    assert_eq!(answer.reconsidered.map(|(_, more, _)| more), Some(1));
     let _ = unsafe { sift_shutdown(app) };
 }

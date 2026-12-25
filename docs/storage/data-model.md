@@ -184,6 +184,7 @@ Per-account, unless noted.
 | Mutation queue — in the account **journal** rather than the store, per D-74 | serialized intent, intent schema version, state, attempt count, creation time, per-message sequence, expiry, and the pending overlay the intent contributes | durable across process death *and upgrades* — see [mutations](../mail/mutations.md). The overlay lives here because it is retired with the intent that created it, never independently |
 | Blob reference | content hash, role | the account's claim on a shared blob; refcounts live elsewhere, see below |
 | Authentication result | per message: signing domain, sender-policy and alignment outcomes | feeds the [synthetic origin](../rendering/sender-origin.md) |
+| Unsubscribe destination | per message: the one address its header declares, or that it was read and declares none | what [D-138](../rendering/link-handling.md) offers when the body opens, from the cache included. Kept apart from the message row because most mail has none and the address can be long. It carries a per-recipient token, so it never leaves this database but to be shown and opened |
 | Account policy | per-sender remote-content allowlist, per-sender dark-mode choice, notification rules per folder, whether the user has paused this account under [D-95](../runtime/network-conditions.md) | user decisions scoped to this account — see below |
 
 Credentials are **not** in this list and MUST NOT be stored here. See

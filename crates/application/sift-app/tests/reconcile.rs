@@ -10,8 +10,8 @@ use sift_app::App;
 use sift_foundation::identity::LocalId;
 use sift_mutations::intent::{Intent, State};
 use sift_provider::adapter::{
-    AuthenticationReport, Cursor, Delta, Envelope, Failure, MutationOutcome, PartDescriptor,
-    Reason, RemoteFolder, RemoteFolderId, RemoteMessageId, SearchTerm, WireMutation,
+    Cursor, Delta, Envelope, Failure, MutationOutcome, OpenedHeaders, PartDescriptor, Reason,
+    RemoteFolder, RemoteFolderId, RemoteMessageId, SearchTerm, WireMutation,
 };
 use sift_provider::capability::Capabilities;
 use sift_provider::erased::{ErasedAdapter, ProviderError};
@@ -214,8 +214,8 @@ impl ErasedAdapter for Scripted {
     fn fetch_source(&self, id: &RemoteMessageId) -> Result<Option<Vec<u8>>, ProviderError> {
         self.inner.fetch_source(id)
     }
-    fn authentication(&self, id: &RemoteMessageId) -> Result<AuthenticationReport, ProviderError> {
-        self.inner.authentication(id)
+    fn opened_headers(&self, id: &RemoteMessageId) -> Result<OpenedHeaders, ProviderError> {
+        self.inner.opened_headers(id)
     }
     fn apply(&self, batch: &[WireMutation]) -> Result<Vec<MutationOutcome>, ProviderError> {
         let mut script = self.script.lock().expect("script");

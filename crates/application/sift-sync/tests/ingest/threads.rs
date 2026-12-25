@@ -289,6 +289,56 @@ fn a_reported_verdict_is_stored_on_the_message_and_follows_the_envelope() {
     assert_eq!(stored(&account), None);
 }
 
+/// FR-42, D-138: the destination follows FR-28's rule — a read that asked decides, one that did
+/// not ask leaves it — and an open's read is settled only once both of its halves are held.
+#[test]
+fn the_declared_destination_is_stored_and_only_a_read_that_asked_changes_it() {
+    let s = Scratch::new("unsubscribe");
+    let mut account = s.open();
+    let asked = |header: &str| UnsubscribeReport::Reported(declared(&[header]));
+    let store = |account: &mut Account, unsubscribe: UnsubscribeReport| {
+        let mut e = envelope("m1", "Hello", 100);
+        e.unsubscribe = unsubscribe;
+        ingest::ingest_found(&mut account.store, &[e], &ids()).unwrap()[0].1
+    };
+    let held = |account: &Account, local| {
+        ingest::declared_unsubscribe(&account.store, local).expect("read")
+    };
+    let first = Some("https://list.test/1".to_owned());
+
+    let local = store(&mut account, asked("<https://list.test/1>"));
+    assert_eq!(held(&account, local), first);
+    store(&mut account, UnsubscribeReport::Unasked);
+    assert_eq!(held(&account, local), first);
+    store(&mut account, asked("<https://list.test/2>"));
+    assert_eq!(
+        held(&account, local).as_deref(),
+        Some("https://list.test/2")
+    );
+    store(&mut account, asked("<javascript:alert(1)>"));
+    assert_eq!(held(&account, local), None);
+
+    // An open's read: a verdict alone — what an earlier build stored — is not both halves.
+    let verdict = AuthenticationReport::Reported(None);
+    let read = |unsubscribe| OpenedHeaders {
+        authentication: verdict.clone(),
+        unsubscribe,
+    };
+    ingest::store_opened_headers(&account.store, local, &read(asked(""))).unwrap();
+    assert!(ingest::holds_opened_headers(&account.store, local).unwrap());
+    assert_eq!(held(&account, local), None);
+    account
+        .store
+        .execute("DELETE FROM unsubscribe_destination", [])
+        .unwrap();
+    assert!(!ingest::holds_opened_headers(&account.store, local).unwrap());
+    let found = read(asked("<https://list.test/1>"));
+    ingest::store_opened_headers(&account.store, local, &found).unwrap();
+    // One that did not ask for the header leaves what is held.
+    ingest::store_opened_headers(&account.store, local, &verdict.clone().into()).unwrap();
+    assert_eq!(held(&account, local), first);
+}
+
 /// FR-28 and #225: an envelope that did not ask for a verdict leaves the one the open path
 /// read where it is — through a delta's refetch and through a search hit alike — while one
 /// that asked and heard nothing still clears it.
@@ -319,7 +369,7 @@ fn an_envelope_that_did_not_ask_keeps_the_verdict_read_at_open() {
         })
         .unwrap();
     let local = sift_foundation::identity::LocalId::from_bytes(local.try_into().unwrap());
-    assert!(!ingest::holds_authentication(&account.store, local).unwrap());
+    assert!(!ingest::holds_opened_headers(&account.store, local).unwrap());
 
     // The open path's read, stored.
     let read = Verdict {
@@ -327,10 +377,10 @@ fn an_envelope_that_did_not_ask_keeps_the_verdict_read_at_open() {
         sender_policy_pass: Some(true),
         alignment_pass: Some(true),
     };
-    ingest::store_opened_authentication(
+    ingest::store_opened_headers(
         &account.store,
         local,
-        &AuthenticationReport::Reported(Some(read.clone())),
+        &AuthenticationReport::Reported(Some(read.clone())).into(),
     )
     .unwrap();
     let stored = |account: &Account| -> Option<Option<String>> {
@@ -372,9 +422,9 @@ fn an_envelope_that_did_not_ask_keeps_the_verdict_read_at_open() {
 
     // Unasked from the open path itself writes nothing.
     let other = sift_foundation::identity::LocalId::from_u128(9);
-    ingest::store_opened_authentication(&account.store, other, &AuthenticationReport::Unasked)
+    ingest::store_opened_headers(&account.store, other, &AuthenticationReport::Unasked.into())
         .unwrap();
-    assert!(!ingest::holds_authentication(&account.store, other).unwrap());
+    assert!(!ingest::holds_opened_headers(&account.store, other).unwrap());
 
     // An envelope that asked and heard nothing is still believed over the stored row.
     ingest::apply_page(
@@ -389,12 +439,12 @@ fn an_envelope_that_did_not_ask_keeps_the_verdict_read_at_open() {
 
     // An open read that found nothing is stored as a row attesting nothing, so it is held
     // and not asked again.
-    ingest::store_opened_authentication(
+    ingest::store_opened_headers(
         &account.store,
         local,
-        &AuthenticationReport::Reported(None),
+        &AuthenticationReport::Reported(None).into(),
     )
     .unwrap();
-    assert!(ingest::holds_authentication(&account.store, local).unwrap());
+    assert!(ingest::holds_opened_headers(&account.store, local).unwrap());
     assert_eq!(stored(&account), Some(None));
 }

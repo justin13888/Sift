@@ -83,7 +83,7 @@ pub enum Kind {
 pub const UNASKED: u64 = 0;
 
 /// What a verdict read after a cached open changes for the reader (#269).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Reconsidered {
     /// Whether "always load from this sender" now has an attested sender to key on — the
     /// bar's button and D-98's menu item, which are present exactly where this is true.
@@ -92,6 +92,10 @@ pub struct Reconsidered {
     /// it was drawn withholding: the one case the reader opens the body again, because only a
     /// new document can load what the body view was already refused.
     pub permits_more: bool,
+    /// FR-42's destination where the message's header declares one, which the read that brought
+    /// the verdict brought too. `None` leaves what the document found in its body; see
+    /// [`Document::reconsidered`].
+    pub unsubscribe: Option<crate::document::Unsubscribe>,
 }
 
 /// One request, as a shell made it.
@@ -230,8 +234,8 @@ enum Got {
         written: u64,
         warning: crate::attachment::Warning,
     },
-    /// FR-28's read, where it answered.
-    Verdict(Option<sift_provider::adapter::AuthenticationReport>),
+    /// FR-28's read, and FR-42's beside it, where it answered.
+    Verdict(Option<sift_provider::adapter::OpenedHeaders>),
 }
 
 /// Whose adapter a served request is asked through.
@@ -657,7 +661,7 @@ impl App {
         // that failed or was not offered is not, and the next cached open asks again.
         if let Ok(Got::Verdict(report)) = got {
             if let (Some(report), Ok(account)) = (report, self.account(owner)) {
-                let _ = sift_sync::ingest::store_opened_authentication(
+                let _ = sift_sync::ingest::store_opened_headers(
                     &account.store.store,
                     request.message,
                     &report,
@@ -723,7 +727,7 @@ fn ask_provider(adapter: &dyn ErasedAdapter, ask: &Ask) -> Result<Got, Failure> 
         }
         // A read that failed withholds nothing — the document is already on screen — so it is
         // an answer that changes nothing rather than a failure.
-        Ask::Verdict(target) => Ok(Got::Verdict(adapter.authentication(&target.remote).ok())),
+        Ask::Verdict(target) => Ok(Got::Verdict(adapter.opened_headers(&target.remote).ok())),
     }
 }
 

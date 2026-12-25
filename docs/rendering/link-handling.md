@@ -90,7 +90,8 @@ link in a message about unsubscribing. The guess stays, because many messages ca
 **A secure web address is preferred; otherwise the sender's own order decides.** The browser can finish the
 first without sending anything as the user. Between an unencrypted address and a mail one neither is
 plainly safer: one shows the token to the network, the other writes from the user's own address. The
-header's standard makes the order the sender's preference, so that is what is used.
+header's standard makes the order the sender's preference, so that is what is used. The address chosen is
+then unwrapped and stripped under FR-30 as any other link is, so what is shown is what is opened.
 
 **What is refused.** Only secure web, plain web and mail addresses are offered, from the header or from the
 body. An address whose host can be read two ways (a user name before it, an escape inside it, a reversed

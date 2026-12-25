@@ -19,9 +19,11 @@
 
 use sift_provider::adapter::calendar::{self, Invitation, Kind, Moment, Organizer};
 use sift_provider::adapter::{
-    AuthenticationReport, Change, Envelope, Provenance, RemoteFolderId, RemoteMessageId, SearchTerm,
+    AuthenticationReport, Change, Envelope, OpenedHeaders, Provenance, RemoteFolderId,
+    RemoteMessageId, SearchTerm,
 };
 use sift_provider::authres::{self, Verdict};
+use sift_provider::unsubscribe::{self, UnsubscribeReport};
 
 use crate::folder::Folder;
 
@@ -86,8 +88,8 @@ pub const ENVELOPE_SELECT: &[&str] = &[
     "hasAttachments",
 ];
 
-/// What FR-28's verdict is read from: the header block, and the sender alignment is measured
-/// against.
+/// What FR-28's verdict and FR-42's destination are read from: the header block, and the sender
+/// alignment is measured against.
 ///
 /// **Not part of [`ENVELOPE_SELECT`].** The block cannot be narrowed to one header, and on
 /// Exchange Online mail it is about ten kilobytes before compression — several times the rest

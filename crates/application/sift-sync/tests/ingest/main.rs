@@ -9,9 +9,11 @@
 use sift_foundation::identity::{AccountId, AccountOrdinal, LocalIdGenerator};
 use sift_provider::adapter::{
     Adapter, AuthenticationReport, Change, Cursor, Delta, Envelope, Failure, MutationOutcome,
-    Provenance, RemoteFolder, RemoteFolderId, RemoteMessageId, SpecialUse, WireMutation,
+    OpenedHeaders, Provenance, RemoteFolder, RemoteFolderId, RemoteMessageId, SpecialUse,
+    WireMutation,
 };
 use sift_provider::capability::Capabilities;
+use sift_provider::unsubscribe::{UnsubscribeReport, declared};
 use sift_store::account::{Account, AccountPaths};
 use sift_sync::ingest;
 use sift_sync::run::{self, Turn};

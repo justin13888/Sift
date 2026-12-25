@@ -111,7 +111,7 @@ fn target() -> BodyTarget {
         account: AccountId::from_u128(1),
         owner: "mail".to_owned(),
         remote: RemoteMessageId("r1".to_owned()),
-        authentication: false,
+        headers: false,
     }
 }
 

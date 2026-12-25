@@ -23,9 +23,10 @@ use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use sift_foundation::identity::{LocalId, LocalIdGenerator};
 use sift_foundation::normalize;
 use sift_provider::adapter::{
-    AuthenticationReport, Change, Delta, Envelope, Provenance, RemoteFolder, RemoteFolderId,
-    RemoteMessageId, SpecialUse,
+    AuthenticationReport, Change, Delta, Envelope, OpenedHeaders, Provenance, RemoteFolder,
+    RemoteFolderId, RemoteMessageId, SpecialUse,
 };
+use sift_provider::unsubscribe::UnsubscribeReport;
 use sift_store::flags;
 use sift_store::schema::{HELD_DEPARTURES, HELD_SELECT};
 

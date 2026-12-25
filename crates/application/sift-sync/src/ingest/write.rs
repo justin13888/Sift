@@ -299,6 +299,7 @@ pub(super) fn upsert(
         }
         write_tags(tx, local, &envelope.tags)?;
         write_authentication(tx, local, &envelope.authentication)?;
+        write_unsubscribe(tx, local, &envelope.unsubscribe)?;
     } else if existing.is_none() {
         // A presence with no envelope. The message exists and nothing is known about it yet;
         // recording it as present is honest, and inventing content for it would not be.
@@ -335,7 +336,7 @@ pub(super) fn upsert(
 /// The row mirrors the envelope it came with, like the tags: an envelope that asked and heard
 /// no verdict leaves none behind, so a stored row is never older than what the adapter last
 /// said. **An envelope that did not ask says nothing**, and leaves the row as it is: on a
-/// provider whose verdict is read once at open ([`store_opened_authentication`]), every later
+/// provider whose verdict is read once at open ([`store_opened_headers`]), every later
 /// refetch — a flag change, a search hit — is one of those, and erasing the verdict on it would
 /// undo the open's read. What D-11 makes of the row is the open path's business, not this one's.
 fn write_authentication(
@@ -358,15 +359,76 @@ fn write_authentication(
     write_verdict(tx, &key, verdict)
 }
 
-/// Whether the store holds an FR-28 row for `message` — a verdict read, or a read that found
-/// none (see [`store_opened_authentication`]).
+/// FR-42: the destination an envelope's header declares, under [`write_authentication`]'s rule.
+/// An envelope that asked and heard none leaves no row, so mail that declares nothing — most of
+/// it — costs none.
+fn write_unsubscribe(
+    tx: &Connection,
+    message: LocalId,
+    report: &UnsubscribeReport,
+) -> Result<(), IngestError> {
+    let key = message.to_bytes().to_vec();
+    match report {
+        UnsubscribeReport::Unasked => {}
+        UnsubscribeReport::Reported(None) => {
+            tx.execute(
+                "DELETE FROM unsubscribe_destination WHERE message_id = ?1",
+                params![key],
+            )?;
+        }
+        UnsubscribeReport::Reported(Some(destination)) => {
+            write_destination(tx, &key, Some(destination.as_str()))?;
+        }
+    }
+    Ok(())
+}
+
+fn write_destination(
+    tx: &Connection,
+    key: &[u8],
+    destination: Option<&str>,
+) -> Result<(), IngestError> {
+    tx.execute(
+        "INSERT OR REPLACE INTO unsubscribe_destination (message_id, destination)
+         VALUES (?1, ?2)",
+        params![key, destination],
+    )?;
+    Ok(())
+}
+
+/// Where `message`'s own header says to unsubscribe, or `None` where it declares nothing or was
+/// never read.
 ///
 /// # Errors
 /// The store refused the read.
-pub fn holds_authentication(store: &Connection, message: LocalId) -> Result<bool, IngestError> {
+pub fn declared_unsubscribe(
+    store: &Connection,
+    message: LocalId,
+) -> Result<Option<String>, IngestError> {
     Ok(store
         .query_row(
-            "SELECT 1 FROM authentication_result WHERE message_id = ?1",
+            "SELECT destination FROM unsubscribe_destination WHERE message_id = ?1",
+            params![message.to_bytes().to_vec()],
+            |r| r.get(0),
+        )
+        .optional()?
+        .flatten())
+}
+
+/// Whether the store holds what [`store_opened_headers`] writes for `message` — each half read,
+/// or a read that found none of it.
+///
+/// **Both halves**, so a message whose verdict a build before FR-42's header stored is asked
+/// for once more rather than never gaining the header.
+///
+/// # Errors
+/// The store refused the read.
+pub fn holds_opened_headers(store: &Connection, message: LocalId) -> Result<bool, IngestError> {
+    Ok(store
+        .query_row(
+            "SELECT 1 FROM authentication_result a
+             JOIN unsubscribe_destination u ON u.message_id = a.message_id
+             WHERE a.message_id = ?1",
             params![message.to_bytes().to_vec()],
             |_| Ok(()),
         )
@@ -374,30 +436,41 @@ pub fn holds_authentication(store: &Connection, message: LocalId) -> Result<bool
         .is_some())
 }
 
-/// FR-28: store the verdict the open path read for one message through
-/// [`Adapter::authentication`](sift_provider::adapter::Adapter::authentication).
+/// FR-28 and FR-42: store what the open path read of one message through
+/// [`Adapter::opened_headers`](sift_provider::adapter::Adapter::opened_headers).
 ///
 /// **A read that found no believable verdict is stored too**, as a row that attests nothing,
-/// which D-11 reads exactly as it reads no row — the strictest origin. It is there so the read
-/// is made once: without it, every open of a message whose server said nothing would ask
-/// again. [`AuthenticationReport::Unasked`] — an adapter that does not offer the read — writes
-/// nothing.
+/// which D-11 reads exactly as it reads no row — the strictest origin — and one that found no
+/// destination as a row naming none. They are there so the read is made once: without them,
+/// every open of a message whose server said nothing would ask again. For the same reason a
+/// read of the verdict alone marks the destination as read, leaving one already held.
+///
+/// An adapter that does not offer the read — both halves unasked — writes nothing.
 ///
 /// # Errors
 /// The store refused the write.
-pub fn store_opened_authentication(
+pub fn store_opened_headers(
     store: &Connection,
     message: LocalId,
-    report: &AuthenticationReport,
+    headers: &OpenedHeaders,
 ) -> Result<(), IngestError> {
-    let AuthenticationReport::Reported(verdict) = report else {
-        return Ok(());
-    };
-    write_verdict(
-        store,
-        &message.to_bytes(),
-        &verdict.clone().unwrap_or_default(),
-    )
+    let key = message.to_bytes();
+    if let AuthenticationReport::Reported(verdict) = &headers.authentication {
+        write_verdict(store, &key, &verdict.clone().unwrap_or_default())?;
+    }
+    match (&headers.unsubscribe, &headers.authentication) {
+        (UnsubscribeReport::Reported(destination), _) => {
+            write_destination(store, &key, destination.as_ref().map(|d| d.as_str()))
+        }
+        (UnsubscribeReport::Unasked, AuthenticationReport::Reported(_)) => {
+            store.execute(
+                "INSERT OR IGNORE INTO unsubscribe_destination (message_id) VALUES (?1)",
+                params![key],
+            )?;
+            Ok(())
+        }
+        (UnsubscribeReport::Unasked, AuthenticationReport::Unasked) => Ok(()),
+    }
 }
 
 fn write_verdict(

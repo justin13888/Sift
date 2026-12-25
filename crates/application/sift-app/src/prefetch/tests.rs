@@ -72,18 +72,19 @@ impl wire::Adapter for Fake {
             detail: String::new(),
         })
     }
-    fn authentication(
+    fn opened_headers(
         &self,
         _: &wire::RemoteMessageId,
-    ) -> Result<wire::AuthenticationReport, Self::Error> {
+    ) -> Result<wire::OpenedHeaders, Self::Error> {
         self.verdicts.fetch_add(1, Ordering::Relaxed);
-        Ok(wire::AuthenticationReport::Reported(Some(
-            sift_provider::authres::Verdict {
+        Ok(
+            wire::AuthenticationReport::Reported(Some(sift_provider::authres::Verdict {
                 signing_domain: Some("signer.test".into()),
                 sender_policy_pass: None,
                 alignment_pass: None,
-            },
-        )))
+            }))
+            .into(),
+        )
     }
     fn apply(&self, _: &[wire::WireMutation]) -> Result<Vec<wire::MutationOutcome>, Self::Error> {
         Ok(Vec::new())
@@ -175,10 +176,10 @@ fn prefetch_reads_and_stores_the_verdict_beside_the_body() {
     let (mut app, ids) = inbox(3);
     let held = ids[0];
     let store = &app.account("mail").expect("open").store.store;
-    sift_sync::ingest::store_opened_authentication(
+    sift_sync::ingest::store_opened_headers(
         store,
         held,
-        &wire::AuthenticationReport::Reported(None),
+        &wire::AuthenticationReport::Reported(None).into(),
     )
     .expect("stored");
 

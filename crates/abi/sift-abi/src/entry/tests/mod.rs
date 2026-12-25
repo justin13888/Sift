@@ -20,6 +20,7 @@ mod sign_in;
 mod surface;
 mod tags;
 mod timer;
+mod unsubscribe;
 
 use super::*;
 use documents::*;

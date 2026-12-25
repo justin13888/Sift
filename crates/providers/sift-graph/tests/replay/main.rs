@@ -12,10 +12,12 @@
 use sift_graph::adapter::Position;
 use sift_graph::{Departed, Graph, MoveOutcome, rejoin, wire};
 use sift_provider::adapter::{
-    Adapter, Change, Cursor, Envelope, Failure, MutationOutcome, Operation, Provenance,
-    RemoteFolderId, RemoteMessageId, SearchTerm, SpecialUse, WireMutation,
+    Adapter, AuthenticationReport, Change, Cursor, Envelope, Failure, MutationOutcome,
+    OpenedHeaders, Operation, Provenance, RemoteFolderId, RemoteMessageId, SearchTerm, SpecialUse,
+    WireMutation,
 };
 use sift_provider::transport::{Replay, Response, Stage, TransportError};
+use sift_provider::unsubscribe::UnsubscribeReport;
 
 mod account;
 mod fetch;

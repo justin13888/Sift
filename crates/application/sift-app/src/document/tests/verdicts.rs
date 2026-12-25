@@ -82,7 +82,7 @@ struct Offering {
     inner: crate::Live,
     /// What it declares: the wrapped adapter's, unless a test declares otherwise.
     capabilities: sift_provider::capability::Capabilities,
-    report: Result<sift_provider::adapter::AuthenticationReport, ()>,
+    report: Result<sift_provider::adapter::OpenedHeaders, ()>,
     asked: std::sync::Arc<std::sync::atomic::AtomicUsize>,
     /// The read panics rather than answering.
     panics: bool,
@@ -123,10 +123,10 @@ impl sift_provider::adapter::Adapter for Offering {
     ) -> Result<Vec<u8>, Self::Error> {
         self.inner.fetch_part(id, part)
     }
-    fn authentication(
+    fn opened_headers(
         &self,
         _: &sift_provider::adapter::RemoteMessageId,
-    ) -> Result<sift_provider::adapter::AuthenticationReport, Self::Error> {
+    ) -> Result<sift_provider::adapter::OpenedHeaders, Self::Error> {
         self.asked
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         assert!(!self.panics, "the read this test makes panic");
@@ -162,7 +162,7 @@ impl sift_provider::adapter::Adapter for Offering {
 /// A message that opens, its account's adapter replaced by one offering `report`, and no
 /// FR-28 row stored for it — so what the open path stores is what the read said.
 fn offering(
-    report: Result<sift_provider::adapter::AuthenticationReport, ()>,
+    report: Result<sift_provider::adapter::OpenedHeaders, ()>,
 ) -> (App, LocalId, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
     let mut app = App::new();
     let id = a_synced_message(&mut app);
@@ -184,7 +184,7 @@ fn offering(
     account
         .store
         .store
-        .execute("DELETE FROM authentication_result", [])
+        .execute_batch("DELETE FROM authentication_result; DELETE FROM unsubscribe_destination")
         .expect("cleared");
     (app, id, asked)
 }
@@ -198,14 +198,7 @@ fn asked(counter: &std::sync::atomic::AtomicUsize) -> usize {
 #[test]
 fn the_open_path_reads_the_verdict_once_where_the_adapter_offers_it() {
     use sift_block::origin::{Confidence, Origin};
-    let (mut app, id, counter) =
-        offering(Ok(sift_provider::adapter::AuthenticationReport::Reported(
-            Some(sift_provider::authres::Verdict {
-                signing_domain: Some("signer.test".into()),
-                sender_policy_pass: Some(false),
-                alignment_pass: Some(false),
-            }),
-        )));
+    let (mut app, id, counter) = offering(Ok(signed()));
     let document = app.open_document(id, false, false).expect("opened");
     assert_eq!(asked(&counter), 1);
     assert!(
@@ -229,7 +222,7 @@ fn the_open_path_reads_the_verdict_once_where_the_adapter_offers_it() {
 #[test]
 fn a_read_that_found_nothing_is_held_and_one_that_failed_is_asked_again() {
     let (mut app, id, counter) = offering(Ok(
-        sift_provider::adapter::AuthenticationReport::Reported(None),
+        sift_provider::adapter::AuthenticationReport::Reported(None).into(),
     ));
     app.open_document(id, false, false).expect("opened");
     app.open_document(id, false, false).expect("opened again");
@@ -273,25 +266,26 @@ fn an_adapter_that_does_not_offer_the_read_stores_nothing_at_open() {
     let adapter = account.adapter.as_ref().expect("a synced account has one");
     assert_eq!(
         adapter
-            .authentication(&sift_provider::adapter::RemoteMessageId(remote))
+            .opened_headers(&sift_provider::adapter::RemoteMessageId(remote))
             .expect("the default does not fail"),
-        sift_provider::adapter::AuthenticationReport::Unasked
+        sift_provider::adapter::OpenedHeaders::default()
     );
 
     app.open_document(id, false, false).expect("opened");
     app.open_document(id, false, false).expect("opened again");
     let account = app.account("mail").expect("open");
-    assert!(!sift_sync::ingest::holds_authentication(&account.store.store, id).unwrap());
+    assert!(!sift_sync::ingest::holds_opened_headers(&account.store.store, id).unwrap());
     assert_eq!(app.origin_of_stored(id), sift_block::origin::Origin::Null);
 }
 
 /// The verdict [`offering`] answers with: a passing signature by `signer.test`.
-fn signed() -> sift_provider::adapter::AuthenticationReport {
+fn signed() -> sift_provider::adapter::OpenedHeaders {
     sift_provider::adapter::AuthenticationReport::Reported(Some(sift_provider::authres::Verdict {
         signing_domain: Some("signer.test".into()),
         sender_policy_pass: Some(false),
         alignment_pass: Some(false),
     }))
+    .into()
 }
 
 fn signer() -> sift_block::origin::Origin {
@@ -424,14 +418,15 @@ fn the_reader_is_told_what_the_verdict_changes() {
         let answered = app.take_answered();
         assert_eq!(answered.len(), 1, "{answered:?}");
         assert_eq!(answered[0].ticket, 2);
-        let Ok(Answer::Reconsidered(reconsidered)) = answered[0].result else {
+        let Ok(Answer::Reconsidered(reconsidered)) = &answered[0].result else {
             panic!("{:?}", answered[0].result);
         };
         assert_eq!(
-            reconsidered,
+            *reconsidered,
             Reconsidered {
                 may_always_allow: true,
                 permits_more: allowed,
+                unsubscribe: None,
             }
         );
         assert_eq!(app.resources.origin_of(&first.token), Some(signer()));
@@ -486,6 +481,7 @@ fn an_adapter_without_the_per_message_read_queues_nothing() {
             Ok(Answer::Reconsidered(Reconsidered {
                 may_always_allow: false,
                 permits_more: false,
+                unsubscribe: None,
             }))
         ));
 
@@ -511,7 +507,7 @@ fn no_read_is_queued_where_the_verdict_is_stored() {
     use crate::body::{Answer, Kind, Reconsidered, Request, UNASKED};
     let (mut app, id, counter) = cached_unverified();
     let store = &app.account("mail").expect("open").store.store;
-    sift_sync::ingest::store_opened_authentication(store, id, &signed()).expect("stored");
+    sift_sync::ingest::store_opened_headers(store, id, &signed()).expect("stored");
 
     assert!(
         !app.request_body(document_request(1, id)),
@@ -529,6 +525,7 @@ fn no_read_is_queued_where_the_verdict_is_stored() {
         Ok(Answer::Reconsidered(Reconsidered {
             may_always_allow: true,
             permits_more: false,
+            unsubscribe: None,
         }))
     ));
     assert!(!app.bodies_pending());
@@ -548,3 +545,4 @@ fn no_read_is_queued_where_the_verdict_is_stored() {
 }
 
 mod engine_build;
+mod unsubscribe;

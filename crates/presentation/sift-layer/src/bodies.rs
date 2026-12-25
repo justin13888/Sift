@@ -8,7 +8,7 @@ use sift_app::body::{Answer, Failure, Kind, Reconsidered, Request};
 use sift_foundation::identity::LocalId;
 
 use crate::Failed;
-use crate::documents::{OpenDocument, hold_document};
+use crate::documents::{OpenDocument, hold_document, reconsider_documents};
 use crate::layer::{Held, Layer};
 use crate::post::{Task, post};
 use crate::work::{BodySink, Job, Reply};
@@ -309,6 +309,7 @@ fn answer_reader(layer: &Layer, reply: Ready) {
         }
         (Reply::Save(answer), other) => answer(ticket, BodyAnswer::without(other)),
         (Reply::Verdict(answer), Ok(Answer::Reconsidered(reconsidered))) => {
+            reconsider_documents(layer, message, &reconsidered);
             answer(ticket, BodyAnswer::Ready(reconsidered));
         }
         (Reply::Verdict(answer), other) => answer(ticket, BodyAnswer::without(other)),

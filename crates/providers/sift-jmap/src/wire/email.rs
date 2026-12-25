@@ -24,12 +24,17 @@ pub const ENVELOPE_PROPERTIES: &[&str] = &[
     // FR-20's `has:attachment`, recorded at ingest so it is answered offline.
     "hasAttachment",
     AUTHENTICATION_RESULTS,
+    LIST_UNSUBSCRIBE,
 ];
 
 /// Every `Authentication-Results` header, decoded and in the order the message carries them
 /// (RFC 8621's `:all` form). FR-28 believes only the topmost, and only where the account's
 /// own server wrote it.
 pub const AUTHENTICATION_RESULTS: &str = "header:Authentication-Results:asText:all";
+
+/// Every `List-Unsubscribe` header, **raw**. RFC 8621 lets a server refuse this header as text,
+/// and its own parsed form drops the comments and the bounds [`unsubscribe::declared`] applies.
+pub const LIST_UNSUBSCRIBE: &str = "header:List-Unsubscribe:asRaw:all";
 
 /// Envelopes for `ids`.
 #[must_use]
@@ -91,19 +96,20 @@ pub fn parse_envelope(email: &Value, server: &str) -> Result<Envelope, Refusal> 
     };
     let millis = |key: &str| email.get(key).and_then(Value::as_str).and_then(utc_millis);
     let from = addresses("from").into_iter().next();
-    let verdicts: Vec<&str> = email
-        .get(AUTHENTICATION_RESULTS)
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .filter_map(Value::as_str)
-        .collect();
+    let every = |property: &str| -> Option<Vec<&str>> {
+        let headers = email.get(property)?.as_array()?;
+        Some(headers.iter().filter_map(Value::as_str).collect())
+    };
     Ok(Envelope {
         authentication: AuthenticationReport::Reported(authres::verdict(
-            &verdicts,
+            &every(AUTHENTICATION_RESULTS).unwrap_or_default(),
             &[server],
             from.as_deref(),
         )),
+        // A server that left the property out has said nothing, which leaves what is held.
+        unsubscribe: every(LIST_UNSUBSCRIBE).map_or(UnsubscribeReport::Unasked, |headers| {
+            UnsubscribeReport::Reported(unsubscribe::declared(&headers))
+        }),
         id: RemoteMessageId(id),
         thread_id: text(email, "threadId"),
         internet_message_id: ids(email, "messageId").first().map(|m| bracketed(m)),

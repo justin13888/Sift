@@ -61,10 +61,10 @@ mod quiet {
         fn fetch_part(&self, _: &wire::RemoteMessageId, _: &str) -> Result<Vec<u8>, Self::Error> {
             unreachable!("a poll opens nothing")
         }
-        fn authentication(
+        fn opened_headers(
             &self,
             _: &wire::RemoteMessageId,
-        ) -> Result<wire::AuthenticationReport, Self::Error> {
+        ) -> Result<wire::OpenedHeaders, Self::Error> {
             unreachable!("a poll reads no verdict")
         }
         fn apply(

@@ -15,7 +15,7 @@ fn built() -> Option<Box<Blocker>> {
 fn drawn_while_building(allowed: bool) -> (App, LocalId, Document) {
     let (mut app, id, _) = cached_unverified();
     let store = &app.account("mail").expect("open").store.store;
-    sift_sync::ingest::store_opened_authentication(store, id, &signed()).expect("stored");
+    sift_sync::ingest::store_opened_headers(store, id, &signed()).expect("stored");
     if allowed {
         assert!(app.resources.allow_origin("mail", &signer()));
     }
@@ -141,6 +141,7 @@ fn a_body_refused_only_for_the_absent_engine_is_refreshed_when_it_arrives() {
         Reconsidered {
             may_always_allow: true,
             permits_more: true,
+            unsubscribe: None,
         }
     );
 
@@ -218,6 +219,7 @@ fn a_verdict_that_arrives_before_the_engine_waits_for_it() {
         Reconsidered {
             may_always_allow: true,
             permits_more: true,
+            unsubscribe: None,
         }
     );
 }
@@ -300,6 +302,7 @@ fn a_verdict_read_that_fails_leaves_the_body_waiting_for_the_engine() {
                     Some(Ok(Answer::Reconsidered(Reconsidered {
                         may_always_allow: false,
                         permits_more: true,
+                        unsubscribe: None,
                     })))
                 ),
                 "{what}, engine first {engine_first}: {heard:?}"

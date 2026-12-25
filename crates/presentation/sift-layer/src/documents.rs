@@ -2,9 +2,10 @@
 //! one, a save planned from one, and closing it.
 
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
-use sift_app::document::{Document, Withheld};
+use sift_app::body::Reconsidered;
+use sift_app::document::{Document, Unsubscribe, Withheld};
 use sift_foundation::identity::LocalId;
 
 use crate::Failed;
@@ -17,6 +18,18 @@ pub struct OpenDocument {
     /// decision about the message and the shell holds only a token.
     pub message: LocalId,
     pub document: Document,
+    /// Where to unsubscribe, once a read made behind this document changed it (D-138). Beside
+    /// the document rather than written into it: what was lent out of the document stays valid
+    /// until it is closed. Set once, because that read is made once.
+    later: OnceLock<Unsubscribe>,
+}
+
+impl OpenDocument {
+    /// FR-42's destination, as it is known now.
+    #[must_use]
+    pub fn unsubscribe(&self) -> Option<&Unsubscribe> {
+        self.later.get().or(self.document.unsubscribe.as_ref())
+    }
 }
 
 /// A save, resolved to the exact path it will write — NFR-53. **What the user is shown**, and
@@ -39,10 +52,29 @@ pub(crate) fn hold_document(
     document: Document,
 ) -> Option<Arc<OpenDocument>> {
     let mut open = layer.documents.lock().ok()?;
-    let held = open
-        .entry(document.token.clone())
-        .or_insert_with(|| Arc::new(OpenDocument { message, document }));
+    let held = open.entry(document.token.clone()).or_insert_with(|| {
+        Arc::new(OpenDocument {
+            message,
+            document,
+            later: OnceLock::new(),
+        })
+    });
     Some(Arc::clone(held))
+}
+
+/// Tell every open document of `message` what a read made behind it found, before the reader
+/// that asked is told to look.
+pub(crate) fn reconsider_documents(layer: &Layer, message: LocalId, known: &Reconsidered) {
+    let Ok(open) = layer.documents.lock() else {
+        return;
+    };
+    for held in open.values().filter(|held| held.message == message) {
+        if let Some(now) = held.document.reconsidered(known)
+            && held.unsubscribe() != Some(&now)
+        {
+            let _ = held.later.set(now);
+        }
+    }
 }
 
 impl Layer {
