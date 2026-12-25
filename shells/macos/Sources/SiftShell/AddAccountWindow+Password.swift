@@ -28,8 +28,8 @@ extension AddAccountWindow {
         let note = NSTextField(
             wrappingLabelWithString: """
                 Sift connects to this address over HTTPS only, and sends the password to it and \
-                nowhere else. The password is kept in your keychain. A server on your own \
-                network or VPN works too.
+                nowhere else. Once the server accepts it, the password is kept in your \
+                keychain. A server on your own network or VPN works too.
                 """)
         note.font = .preferredFont(forTextStyle: .callout)
         note.textColor = .secondaryLabelColor

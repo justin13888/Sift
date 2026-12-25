@@ -5,8 +5,8 @@ import CSift
 /// The account-less state, which **is** the add-account flow rather than an empty inbox.
 ///
 /// An empty inbox with a hint in it tells a new user the product is broken. So first run is a
-/// screen, and this is it: what Sift is, what it will not do, what it is about to look up, and
-/// then the handoff to the browser.
+/// screen, and this is it: what Sift is, what it will not do, what each sign-in contacts, and
+/// then the sign-in itself — the browser's, or the server form.
 ///
 /// # The three things this screen has to say before anything else
 ///
@@ -14,10 +14,10 @@ import CSift
 /// product, and a user who discovers it after connecting their mail has been misled by
 /// omission. It is the first sentence on the screen.
 ///
-/// **What Sift is about to look up, before it looks anything up.** FR-3 requires the discovery
-/// steps be disclosed in order, with the one that leaves the user's machine — the public
-/// provider database — carrying its own control to decline it. A disclosure shown after the
-/// lookup is a notification, not a disclosure.
+/// **What each sign-in contacts, before it contacts anything.** The provider whose page the
+/// browser opens, or the server whose address was typed (NFR-22). It is said only for the
+/// kinds this build offers, and it says only what they do: a request described here that no
+/// sign-in makes is as wrong as one made and not described.
 ///
 /// **That the account starts read-only.** Sift will sync and show the mail and change nothing
 /// in it until the user says otherwise, and saying that up front is what makes the first sync
@@ -108,6 +108,34 @@ final class AddAccountWindow: NSWindowController {
         case "provider.jmap": return "JMAP"
         default: return displayKey
         }
+    }
+
+    /// What each kind of sign-in on offer contacts, and when — a paragraph for the browser's
+    /// and one for the server form's, each only where this build offers it.
+    static func signInDisclosure(for choices: [Choice]) -> String {
+        func names(_ some: [Choice]) -> String {
+            some.map { label(for: $0.displayKey) }.joined(separator: " or ")
+        }
+        let browser = choices.filter { !$0.takesPassword }
+        let server = choices.filter(\.takesPassword)
+        var paragraphs: [String] = []
+        if !browser.isEmpty {
+            paragraphs.append(
+                """
+                Connecting a \(names(browser)) account opens that provider's sign-in page in \
+                your browser. When you finish there, Sift asks the provider to complete the \
+                sign-in and to say which address the mailbox has, then starts fetching your mail.
+                """)
+        }
+        if !server.isEmpty {
+            paragraphs.append(
+                """
+                Connecting a \(names(server)) server sends nothing until you have entered its \
+                address and your sign-in and pressed Add Account. Sift then signs in to that \
+                server, and no other, and starts fetching your mail once it accepts.
+                """)
+        }
+        return paragraphs.joined(separator: "\n\n")
     }
 
     static func offered(app: OpaquePointer) -> [Choice] {
@@ -271,23 +299,13 @@ final class AddAccountWindow: NSWindowController {
         body.textColor = .secondaryLabelColor
         body.preferredMaxLayoutWidth = 560
 
-        // FR-3, in order, and before anything runs. The step that leaves the machine is marked
-        // as such and can be declined on its own — a disclosure the user cannot act on is a
-        // notice rather than a disclosure.
+        // NFR-22: what each sign-in contacts, on screen before any of them is started. A build
+        // that offers none has nothing to say here, and the status line says why.
         let disclosure = NSTextField(
-            wrappingLabelWithString: """
-                Before connecting, Sift looks for your provider in this order:
-
-                    1.  a setting you type in yourself — nothing leaves your machine
-                    2.  the well-known configuration path on your own mail domain
-                    3.  your domain's published mail records
-                    4.  a public database of provider settings — this one tells a third \
-                party which domain you use
-
-                You can skip the last step and enter the settings by hand.
-                """)
+            wrappingLabelWithString: AddAccountWindow.signInDisclosure(for: choices))
         disclosure.font = .preferredFont(forTextStyle: .callout)
         disclosure.preferredMaxLayoutWidth = 560
+        disclosure.isHidden = choices.isEmpty
 
         nameField.placeholderString = "Work, Personal, …"
         // The name the person already gave this mailbox. If it is still taken when the sign-in
