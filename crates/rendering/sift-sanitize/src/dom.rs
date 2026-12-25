@@ -146,25 +146,6 @@ impl core::fmt::Debug for Node {
     }
 }
 
-/// The parent of `target` and its index there, where it has one.
-fn parent_and_index(target: &Handle) -> Option<(Handle, usize)> {
-    let parent = target.parent_node()?;
-    let index = parent
-        .children
-        .borrow()
-        .iter()
-        .position(|child| Rc::ptr_eq(child, target))?;
-    Some((parent, index))
-}
-
-/// Detach `target` from its parent, where it has one.
-fn detach(target: &Handle) {
-    if let Some((parent, index)) = parent_and_index(target) {
-        parent.children.borrow_mut().remove(index);
-    }
-    target.parent.set(None);
-}
-
 /// Extend `node` with `text` if it is a text node.
 fn extend_text(node: &Handle, text: &str) -> bool {
     if let NodeData::Text { contents } = &node.data {
@@ -200,6 +181,9 @@ pub(crate) struct Dom {
     /// How many names [`Dom::name_of`] has read.
     #[cfg(test)]
     names_read: Cell<usize>,
+    /// The most children [`Dom::index_in`] has compared to find one.
+    #[cfg(test)]
+    farthest: Cell<usize>,
 }
 
 impl Default for Dom {
@@ -210,11 +194,47 @@ impl Default for Dom {
             gathered: RefCell::new(Vec::new()),
             #[cfg(test)]
             names_read: Cell::new(0),
+            #[cfg(test)]
+            farthest: Cell::new(0),
         }
     }
 }
 
 impl Dom {
+    /// The index of `target` among the children of `parent`.
+    ///
+    /// Searched from the end, because the builder's own rules make every node it asks about
+    /// the last child, so the search does not grow with the number of children (NFR-41):
+    ///
+    /// - **A table, for what is moved in front of it.** It is open, and nothing is added
+    ///   behind an open table: what is written inside it goes into it or before it, and an
+    ///   end tag cannot reach an element opened outside it.
+    /// - **A block, for what misnested formatting moves.** It is open, and so is the element
+    ///   around it, which takes nothing more until the block closes.
+    /// - **The body, where a `frameset` replaces it.** Comments can follow it, but this
+    ///   happens once in a document.
+    fn index_in(&self, parent: &Handle, target: &Handle) -> Option<usize> {
+        let children = parent.children.borrow();
+        let index = children.iter().rposition(|child| Rc::ptr_eq(child, target));
+        #[cfg(test)]
+        self.farthest.set(
+            self.farthest
+                .get()
+                .max(children.len() - index.unwrap_or_default()),
+        );
+        index
+    }
+
+    /// Detach `target` from its parent, where it has one.
+    fn detach(&self, target: &Handle) {
+        if let Some(parent) = target.parent_node()
+            && let Some(index) = self.index_in(&parent, target)
+        {
+            parent.children.borrow_mut().remove(index);
+        }
+        target.parent.set(None);
+    }
+
     /// An attribute's name, for `gathered` to hold or be asked about.
     ///
     /// Tests count the calls, which is how one holds repeated tags to linear work without
@@ -286,7 +306,7 @@ impl TreeSink for Dom {
                 text_node(text)
             }
             NodeOrText::AppendNode(node) => {
-                detach(&node);
+                self.detach(&node);
                 node
             }
         };
@@ -339,7 +359,10 @@ impl TreeSink for Dom {
     fn set_quirks_mode(&self, _mode: QuirksMode) {}
 
     fn append_before_sibling(&self, sibling: &Handle, child: NodeOrText<Handle>) {
-        let Some((parent, index)) = parent_and_index(sibling) else {
+        let place = sibling
+            .parent_node()
+            .and_then(|parent| self.index_in(&parent, sibling).map(|index| (parent, index)));
+        let Some((parent, index)) = place else {
             // The builder promises a sibling in the tree. Where it is not, the node is
             // dropped rather than placed somewhere the builder did not ask for.
             return;
@@ -352,18 +375,13 @@ impl TreeSink for Dom {
                 text_node(text)
             }
             NodeOrText::AppendNode(node) => {
-                detach(&node);
+                self.detach(&node);
                 node
             }
         };
         // Detaching may have removed an earlier sibling from this same parent, so the
         // sibling's index is read again rather than reused.
-        let index = parent
-            .children
-            .borrow()
-            .iter()
-            .position(|c| Rc::ptr_eq(c, sibling))
-            .unwrap_or(index);
+        let index = self.index_in(&parent, sibling).unwrap_or(index);
         child.parent.set(Some(Rc::downgrade(&parent)));
         parent.children.borrow_mut().insert(index, child);
     }
@@ -393,7 +411,7 @@ impl TreeSink for Dom {
     }
 
     fn remove_from_parent(&self, target: &Handle) {
-        detach(target);
+        self.detach(target);
     }
 
     fn reparent_children(&self, node: &Handle, new_parent: &Handle) {
@@ -530,6 +548,78 @@ mod tests {
             "<html><head></head><body>x<table><tbody><tr><td>y</td></tr></tbody></table>\
              <a>1</a><p><a>2</a>3</p></body></html>"
         );
+    }
+
+    #[test]
+    fn a_node_is_found_from_the_end_however_many_children_come_before_it() {
+        // Counted rather than timed. 400 KB of the first took 3 s, comparing up to 100,000
+        // children for each new one. The third moves a block for every misnested tag.
+        for unit in ["<br>", "<table><b>", "<b><p>x</b></p>", "x<tr>"] {
+            let html = format!("<table>{}", unit.repeat(4_000));
+            let farthest = parse(&html).farthest.get();
+            assert_eq!(farthest, 1, "{unit}");
+        }
+    }
+
+    #[test]
+    fn no_generated_markup_puts_a_node_the_builder_asks_about_far_from_the_end() {
+        const NAMES: &[&str] = &[
+            "a",
+            "b",
+            "i",
+            "nobr",
+            "p",
+            "div",
+            "li",
+            "h1",
+            "table",
+            "tbody",
+            "tr",
+            "td",
+            "caption",
+            "colgroup",
+            "select",
+            "option",
+            "template",
+            "object",
+            "form",
+            "button",
+            "svg",
+            "foreignObject",
+            "math",
+            "mi",
+            "body",
+            "html",
+            "frameset",
+            "br",
+            "hr",
+        ];
+        // A fixed sequence, so a failure is the same failure on every run.
+        let mut seed: u64 = 0x5eed_0434;
+        let mut below = |n: usize| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed % n as u64) as usize
+        };
+        let mut searched = 0;
+        for _ in 0..3_000 {
+            let unit: String = (0..=below(10))
+                .map(|_| {
+                    let name = NAMES[below(NAMES.len())];
+                    match below(8) {
+                        0..=4 => format!("<{name}>"),
+                        5 | 6 => format!("</{name}>"),
+                        _ => "x<!---->".to_owned(),
+                    }
+                })
+                .collect();
+            // Repeated, so that a distance which grows with the document shows.
+            let farthest = parse(&unit.repeat(60)).farthest.get();
+            assert!(farthest <= 1, "{farthest} children compared: {unit}");
+            searched += usize::from(farthest > 0);
+        }
+        assert!(searched > 300, "{searched}");
     }
 
     #[test]
