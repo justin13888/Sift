@@ -398,10 +398,10 @@ impl App {
                     adapter.present_credential(&password);
                 }
                 account.adapter = Some(adapter);
-                // #275: what it declares replaces what it was restored with, and is kept.
-                account.adopt_declared();
                 account.unreachable = false;
                 account.credentials_unavailable = false;
+                // #275: what it declares replaces what it was restored with, and is kept.
+                self.adopt_declared_of(id);
                 Ok(())
             }
             Err(unreached) => {

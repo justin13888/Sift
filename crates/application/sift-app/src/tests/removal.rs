@@ -309,6 +309,62 @@ fn an_adapter_out_across_a_refused_removal_is_neither_lost_nor_doubled() {
     }
 }
 
+/// What the account's own store says it can do.
+fn stored_capabilities(account: &OpenAccount) -> Vec<u8> {
+    account
+        .store
+        .store
+        .query_row("SELECT capabilities FROM account", [], |r| r.get(0))
+        .expect("read")
+}
+
+#[test]
+fn what_an_adapter_declares_is_written_only_once_the_account_is_listed_again() {
+    // Returned by a sync or a flush, and rebuilt by a reconnect.
+    for reconnected in [false, true] {
+        let mut two = Two::new(&format!("declared-{reconnected}"));
+        if reconnected {
+            two = two.relaunch();
+        }
+        two.store.refuse(&[Item::Password]);
+        let account = two.app.account("home").expect("open");
+        // Unlike what the adapter declares, so there is something to write.
+        account.capabilities = Capabilities::undeclared();
+        account
+            .store
+            .store
+            .execute("UPDATE account SET capabilities = X'00'", [])
+            .expect("staled");
+
+        let forgetting = if reconnected {
+            let mut held = RemovedWhileLent {
+                app: two.app,
+                forgetting: None,
+            };
+            let _ = App::reconnect_held(&mut held, "home").expect("reachable");
+            two.app = held.app;
+            held.forgetting.expect("removed while it was out")
+        } else {
+            let (id, adapter) = two.app.lend("home").expect("lent");
+            let forgetting = two.app.begin_forget("home").expect("begun");
+            two.app.give_back(id, adapter);
+            forgetting
+        };
+        let leaving = two.app.leaving.get("home").expect("being removed");
+        assert!(leaving.adapter.is_some() && !leaving.lent);
+        assert_eq!(stored_capabilities(leaving), [0], "written while leaving");
+
+        App::complete_forget_held(&mut two.app, forgetting).expect_err("refused");
+        let account = two.app.account("home").expect("listed");
+        let declares = account.adapter.as_ref().expect("returned").capabilities();
+        assert_eq!(
+            stored_capabilities(account),
+            declares.encode().into_bytes(),
+            "never made up"
+        );
+    }
+}
+
 /// The application, with `home`'s removal begun in the gap after the step that lends it.
 struct RemovedWhileLent {
     app: App,

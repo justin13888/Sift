@@ -752,7 +752,7 @@ impl App {
             // An adapter may refine what it declares once it has spoken to its server — a
             // batch size the server publishes in its session, say — and the job that just
             // ended is where that happens.
-            account.adopt_declared();
+            self.adopt_declared_of(id);
         }
     }
 

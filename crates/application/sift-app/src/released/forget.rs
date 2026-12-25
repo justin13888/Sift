@@ -146,9 +146,20 @@ impl App {
     /// The last held step of a removal that was refused: the account listed again as it is now
     /// — with its adapter where a job returned it meanwhile, and still lent where one has not.
     fn put_back(&mut self, name: &str) {
-        if let Some((name, account)) = self.leaving.remove_entry(name) {
+        if let Some((name, mut account)) = self.leaving.remove_entry(name) {
+            // What an adapter returned meanwhile declares, which was not written then.
+            account.adopt_declared();
             self.accounts.insert(name, account);
             self.follow_the_list();
+        }
+    }
+
+    /// Adopt what this account's adapter declares, and store it — **for a listed account only**:
+    /// nothing is written for one being removed but the answer to what it had already sent, and
+    /// a refusal makes this up as it puts the account back.
+    pub(crate) fn adopt_declared_of(&mut self, id: AccountId) {
+        if let Some(account) = self.by_id(id) {
+            account.adopt_declared();
         }
     }
 

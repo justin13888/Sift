@@ -549,7 +549,7 @@ through removing one account would cost the person every account they have.
 **While it is being removed, an account is out of the list but its name is not free**, and work already out for
 it still has somewhere to return to. A request that comes back gives up the account, and an answer to a sent
 change is still recorded, so an account that goes back in the list is neither busy for ever nor unsure what it
-sent.
+sent. What its provider was found to support is written down only once it is listed again.
 
 **What it costs.** A person who changes their mind after the record is made cannot keep the account. Revocation
 reads the grant before the sign-in is erased, so a removal that finishes on a later attempt may have no grant
