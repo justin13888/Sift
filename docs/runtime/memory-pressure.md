@@ -278,9 +278,11 @@ raise it. The three are always derived together, from the same runs.
 | **NFR-9**, window open, no reader | 123.1 | 153.9 | 150 | **150**, unchanged |
 | **NFR-56**, one message shown | 157.9 | 197.4 | none | **197**, new |
 
-So the measurement moved neither existing number. It found that NFR-9's holds, that NFR-8's is broken
-in three of the seven runs, and that the state nobody had budgeted needs 47 MB more than NFR-9 allows. That
-remainder has to hold the body view, whose three engine processes came to between 35 and 45 MB.
+So the measurement moved neither existing number. It found that NFR-9's held in all seven runs, that
+NFR-8's is broken in three of them, and that the state nobody had budgeted needs 47 MB more than NFR-9
+allows. That remainder has to hold the body view, whose three engine processes came to between 35 and
+45 MB. All of this is about the commit those runs measured. The one full-length run on later code read
+over both NFR-9 and NFR-56, as **the commit** below says.
 
 **NFR-8 stays at 90 MB and Sift exceeds it.** At L3 the caches go and the memory they held mostly does
 not: 18.8 MB was live in the process's main allocation zone in one launch whose footprint was still
@@ -291,8 +293,29 @@ is derived again when it lands, because the allocator holds freed memory in all 
 
 **The commit.** All seven runs measured the code of `master` at commit `8b1b478`, with only the opening of
 the scale corpus added to it. They are not figures for anything later. In particular they come before
-#322 (`407c31a`), which moved the running layer into a crate of its own, and nobody has yet repeated them
-on that code under comparable conditions. That comparison is #407.
+#322 (`407c31a`), which moved the running layer into a crate of its own.
+
+One full-length run has been taken on code that includes #322, and it is over two of the three limits. It
+is run C of #407, under the same protocol:
+
+| | Run C | Limit | Worst of the seven |
+|---|---:|---:|---:|
+| **NFR-8**, no window | 89.0 | 90 | 124.5 |
+| **NFR-9**, window open, no reader | **164.8** | 150 | 123.1 |
+| **NFR-56**, one message shown | **205.2** | 197 | 157.9 |
+
+The excess is in Sift's own process, not in its engine processes. Another project's builds were loading
+the machine, with a one-minute load average of about 21 at the start and the end, so this one run cannot
+say whether #322 or the load is responsible.
+
+Run C is left out of the derivation because it measured different code, not because the machine was
+loaded: run 5 below was loaded too, and stays because it is a complete run of the commit the others
+measured. Leaving run C out loosens nothing. Counting it would have left NFR-8 and NFR-9 where they are,
+since neither may be raised, and would have put NFR-56 at 256.
+
+**So these limits are not shown to hold on code after #322.** A result over a limit is a defect to file,
+and that defect is #407. It is suspected, not confirmed: it still needs the two builds measured in turn on
+a quiet machine.
 
 **The runs.** Totals in MiB, which is what *MB* means in these limits, on macOS 26 with a 16 KB page:
 
