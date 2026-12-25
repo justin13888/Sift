@@ -382,11 +382,11 @@ run = "cargo run -p sift-gmail --example reach"
 
 [tasks.gmail-schema]
 description = "D-13 — check the committed endpoint list against the live discovery document"
-run = "cargo run -p sift-gmail --example schema-check"
+run = "cargo run -p sift-gmail --example gmail-schema-check"
 
 [tasks.graph-schema]
 description = "D-13 — check the committed Graph endpoint list against the live published metadata"
-run = "cargo run -p sift-graph --example schema-check"
+run = "cargo run -p sift-graph --example graph-schema-check"
 
 [tasks.relevance-eval]
 description = "#24 — score D-79's ranking against a recorded relevance corpus. Args: --root DIR CORPUS"
