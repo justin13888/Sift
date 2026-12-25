@@ -245,10 +245,23 @@ alive() {
     }
 }
 
-# The window counts Sift last wrote, `open closed`. Each request appends one line to its log.
+answers() { grep -c '^windows: open=' "$scratch/sift.log" || true; }
+
+# The window counts Sift last wrote, `open closed`, or nothing if it answers none of the requests.
+# The main thread answers, by appending a line to the log. On a loaded machine that takes many
+# seconds just after a launch, and a request sent before Sift listens for one is lost, so an
+# unanswered request is sent again.
 window_counts() {
-    kill -INFO "$pid"; sleep 1; alive
-    sed -n 's/^windows: open=\([0-9]*\) closed=\([0-9]*\)$/\1 \2/p' "$scratch/sift.log" | tail -1
+    local before
+    before="$(answers)"
+    for try in $(seq 0 119); do
+        if ((try % 10 == 0)); then kill -INFO "$pid"; fi
+        sleep 1; alive
+        if (($(answers) > before)); then
+            sed -n 's/^windows: open=\([0-9]*\) closed=\([0-9]*\)$/\1 \2/p' "$scratch/sift.log" | tail -1
+            return
+        fi
+    done
 }
 
 # Fail unless `$1` windows are open in the state `$2`. The measured copy is an ordinary
@@ -295,7 +308,9 @@ fi
 
 {
     printf 'arch\tstate\tcomponent\tbytes\n'
-    sleep "$settle"; alive
+    # Counted from Sift answering, not from starting it: a loaded machine can spend the whole
+    # settling time before the first window exists.
+    expect_open 1 launch; sleep "$settle"; alive
     # Off the scale corpus's newest message, which has no body, and onto the recorded one. The
     # signal toggles, so a list that had not drawn its first rows by now ends with nothing
     # selected instead, and one more selects it.
