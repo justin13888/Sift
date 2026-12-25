@@ -219,7 +219,15 @@ final class BodyView: NSView {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("not loaded from a nib") }
 
-    static let internalScheme = "sift-resource"
+    /// N-1's one scheme, read from the core rather than restated here, so this view registers
+    /// exactly what the sanitizer writes into a body.
+    static let internalScheme: String = {
+        var out = SiftStr()
+        guard sift_internal_scheme(&out) == Ok else {
+            fatalError("the core supplied no internal scheme, so no body view can be isolated")
+        }
+        return SiftText.string(out)
+    }()
 
     /// Render a document, revoking the previous one first.
     func show(html: String, token: String, app: OpaquePointer) {
@@ -618,7 +626,8 @@ private final class Load {
 ///
 /// **Block everything, then except the internal scheme.** `ignore-previous-rules` is how a
 /// rule list states an exception, and it overrides only rules before it — so the list denies
-/// by default and a scheme nobody thought of is refused rather than admitted.
+/// by default and a scheme nobody thought of is refused rather than admitted. The list itself is
+/// written in the core, for this shell and the GTK one alike.
 ///
 /// Compiled once per process and shared by every body view: the compiled form is immutable
 /// and D-54 keeps at most one view per window anyway. It is recompiled at every launch rather
@@ -626,11 +635,13 @@ private final class Load {
 enum BodyViewIsolation {
     static let identifier = "net.justinchung.sift.body-view.n1"
 
-    static let rules = """
-        [{"trigger":{"url-filter":".*"},"action":{"type":"block"}},\
-        {"trigger":{"url-filter":"^\(BodyView.internalScheme):"},\
-        "action":{"type":"ignore-previous-rules"}}]
-        """
+    /// The core's list. Were it ever refused, this is empty, does not compile, and no body
+    /// renders — the same end as a list the engine rejects.
+    static let rules: String = {
+        var out = SiftStr()
+        guard sift_body_content_rules(&out) == Ok else { return "" }
+        return SiftText.string(out)
+    }()
 
     private enum State {
         case idle, compiling, ready(WKContentRuleList), failed
