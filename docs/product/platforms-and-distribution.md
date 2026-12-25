@@ -271,7 +271,14 @@ the divergence left open: it is named here rather than discovered in a snapshot.
 
 **This set is the rendering baseline, so it is chosen before the corpora are built.** Replacing a face
 later changes wrapping everywhere that face is used, which invalidates every NFR-26 snapshot and NFR-47
-measurement at once. Colour management also differs — macOS is
+measurement at once. **So the faces are bundled on both platforms before the first render is kept as a
+baseline**, which means before NFR-26's threshold is calibrated (#95) and before any NFR-47 figure is
+recorded. Collecting messages for the corpus (#92) does not wait, because a message carries no face, and
+neither does the WebKitGTK spike ([D-139](../rendering/webview-isolation.md)), whose verdict measures no text.
+No build bundles the faces yet, on either platform (#410). The engine lays text out in a process of its own,
+so a face counts as bundled only once the body view is shown to use it, not once the application can.
+
+Colour management also differs — macOS is
 colour-managed end to end, Linux varies by compositor — which matters because the dark transform's colour
 maths assumes a known working space.
 
