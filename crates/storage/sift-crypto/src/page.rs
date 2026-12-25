@@ -47,8 +47,8 @@
 //! ```
 //!
 //! Twenty-four bytes per page, which "reduces usable bytes in every page, changing store
-//! size and page-fault behaviour" — a cost Q-10's rig has to measure rather than one this
-//! module can argue away.
+//! size and page-fault behaviour" — a cost NFR-5's benchmark measures on the reference rig,
+//! rather than one this module can argue away.
 //!
 //! # What this does not defend against, stated rather than discovered
 //!

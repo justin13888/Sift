@@ -353,8 +353,9 @@ mod tests {
         assert_eq!(page.len(), 50);
         assert!(
             elapsed < std::time::Duration::from_millis(200),
-            "a five-account first page took {elapsed:?}; NFR-2's budget is 50 ms on the \
-             reference rig, and this machine is not it"
+            "a five-account first page took {elapsed:?}; NFR-2's budget is 50 ms at the 95th \
+             percentile of a release build on the reference rig, and this bound is four times \
+             it because one debug-build sample on any machine is not that measurement"
         );
     }
 

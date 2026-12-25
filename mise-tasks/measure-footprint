@@ -58,9 +58,9 @@
 #
 # **The signature and the identity are not the shipping ones**, and that is stated rather than
 # hidden. What runs is a copy of the Release bundle under an identifier of its own, signed ad
-# hoc, with every entitlement a release # hoc, with every entitlement a release carries — the sandbox included — except the Keychain access
-# group, and with one a release does not carry: the sandbox may reach the run's own copy of the
-# scale corpus, which lies outside its container. Two reasons for the copy:
+# hoc, with every entitlement a release carries — the sandbox included — except the Keychain
+# access group, and with one a release does not carry: the sandbox may reach the run's own copy
+# of the scale corpus, which lies outside its container. Two reasons for the copy:
 #
 #   - that group is restricted: with no profile authorising it the platform refuses to launch
 #     the process, and a hosted runner has no profile. The scratch session never asks for it.

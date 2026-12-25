@@ -26,7 +26,7 @@ dbg_macro = "deny"
 [dependencies]
 # D-23's content address and D-43's keyed derivation. Chosen "to avoid a hardware mandate
 # rather than for speed" — the SHA extensions a SHA-256 choice would want arrived late on
-# mainstream Intel mobile, later than the 2020-era reference laptop.
+# mainstream Intel mobile, later than some the platform floor admits.
 # `pure` turns off the hand-written SIMD assembly. That costs throughput and buys two
 # things D-23 cares about more: it removes a C toolchain from the build, and it takes an
 # unsafe SIMD path off a surface that hashes attacker-influenced blob bytes. D-23 is
