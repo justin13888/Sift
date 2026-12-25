@@ -365,7 +365,9 @@ written, so one locked keyring reported as empty would replace the keys to every
 ### Locked, or missing, when Sift starts
 
 A login normally unlocks the keyring, but a login without a typed password — automatic, or by fingerprint — may
-not, and [D-119](../architecture/ui-shell.md) can start Sift before the person has done anything.
+not, and
+[D-119](../architecture/process-model.md#d-119-on-linux-settings-holds-the-choice-and-sift-cannot-read-it-back)
+can start Sift before the person has done anything.
 
 - **Sift asks for nothing at a launch.** It reads the lock state, which needs no prompt. If the keyring is locked,
   every account enters *storage unavailable*, and [D-144](../architecture/ui-shell.md)'s status line and one
