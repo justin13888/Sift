@@ -10,12 +10,15 @@
 #
 # With no target named both run, in one of two modes (D-63's tiers, D-120):
 #
-#   per-change     (the default, and the leg `mise run ci` includes; no workflow calls it yet) a
-#                  fixed number of executions, FUZZ_RUNS per target, from a fixed random seed
-#                  and the seed corpus alone. The same commit
-#                  explores the same inputs on every run, so the leg fails because of the change
+#   per-change     (the default, and the leg per-change.yml and `mise run ci` run) a fixed number
+#                  of executions, FUZZ_RUNS per target, from a fixed random seed and the seed
+#                  corpus alone. The same commit, on the same toolchain and target, is meant to
+#                  explore the same inputs on every run, so the leg fails because of the change
 #                  under review — never because a runner happened to be fast enough to reach a
 #                  finding that was always there, which would block whichever change was unlucky.
+#                  `parse` does: two runs on one Mac end on the same `DONE` line. `sanitize` does
+#                  not yet, because the sanitizer hashes with random keys (#421). Neither has
+#                  been compared between hosts.
 #   --continuous   (`mise run fuzz-continuous`, the dedicated tier) a fresh random seed each run,
 #                  the discovered corpus kept between runs in target/fuzz/corpus/<target>, and
 #                  FUZZ_SECONDS per target — 0, the default, runs until stopped.
@@ -144,7 +147,10 @@ for target in "${targets[@]}"; do
         # different inputs from the same commit's run anywhere else.
         corpus="$work/per-change/$target"
         rm -rf "$corpus"
-        mode=(-runs="$bound" -seed=1)
+        # A seed is not enough to repeat a run. Guided by comparisons, libFuzzer mutates with the
+        # operands it saw, which include pointers that move with every launch; and it rereads its
+        # own corpus directory on a timer. The continuous mode keeps both.
+        mode=(-runs="$bound" -seed=1 -use_cmp=0 -reload=0)
     fi
     rm -rf "$seeds"
     mkdir -p "$seeds" "$corpus" "$artifacts"
