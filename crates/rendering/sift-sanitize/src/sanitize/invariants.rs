@@ -285,6 +285,35 @@ fn i7_a_document_over_the_node_bound_is_rejected() {
 }
 
 #[test]
+fn i7_a_tag_over_the_attribute_bound_is_rejected_before_its_cost_is_paid() {
+    // 256,000 attributes took `sanitize` 16.7 s on a `body` in a release build, and was then
+    // accepted. Each of these would hang the suite if the count came after the tokenizer.
+    let many: String = (0..256_000).map(|i| format!(" a{i}")).collect();
+    for html in [
+        format!("<body{many}>x"),
+        format!("<div{many}>x</div>"),
+        format!("<p>x</p{many}>"),
+        format!("<style></style{many}>x"),
+        format!("<p>x</p><div{many}"),
+    ] {
+        assert_eq!(sanitize(&html), Err(SanitizeError::TooManyAttributes));
+    }
+}
+
+#[test]
+fn i7_the_attribute_bound_admits_exactly_its_own_number() {
+    let tag = |count: u64| -> String {
+        let many: String = (0..count).map(|i| format!(" a{i}")).collect();
+        format!("<div{many}>x</div>")
+    };
+    assert!(clean(&tag(L8_ATTRS_PER_ELEMENT)).html.contains('x'));
+    assert_eq!(
+        sanitize(&tag(L8_ATTRS_PER_ELEMENT + 1)),
+        Err(SanitizeError::TooManyAttributes)
+    );
+}
+
+#[test]
 fn i7_rejection_is_not_truncation() {
     // The rule the limits register exists to state. A truncated document is one whose
     // structure the sender chose by choosing where the cap fell — a parse-differential
