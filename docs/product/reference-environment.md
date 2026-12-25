@@ -162,7 +162,7 @@ threshold recorded yet, and until one has, it reports a figure and blocks nothin
 - **macOS owes everything it can show alone.** Rendering is correct across the whole fidelity corpus, and the
   snapshot comparison runs in CI on the macOS renders, with its threshold recorded and blocking. That
   threshold comes from one build rendering the same messages repeatedly, so none of this needs Linux. P4 is
-  not complete on macOS, and v1 is not met, without it.
+  not complete on macOS without it, and v1 keeps this gate.
 - **The macOS-versus-Linux diff waits for a Linux render** (#95). It holds neither P4 on macOS nor v1. It is
   owed by P4 on Linux, and so by [Linux's release](platforms-and-distribution.md#go-to-release). Once its
   threshold is recorded it blocks a change on either platform.
