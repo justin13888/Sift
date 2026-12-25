@@ -154,9 +154,21 @@ snapshots alone would let the two platforms drift apart while each remains self-
 This gate is a CI job, not a manual spot check.
 
 The perceptual metric, the statistic gated per message, and the rule that derives the threshold from
-agreed corpus pairs are recorded under [D-64](../build/verification.md). The threshold's value is not yet
-recorded, because the pairs it is calibrated on need a Linux render, and until it is the gate reports a
-figure and blocks nothing.
+agreed corpus pairs are recorded under [D-64](../build/verification.md). Neither comparison has its
+threshold recorded yet, and until one has, it reports a figure and blocks nothing.
+
+**What each platform owes**, since a phase is complete per platform ([D-143](roadmap.md)):
+
+- **macOS owes everything it can show alone.** Rendering is correct across the whole fidelity corpus, and the
+  snapshot comparison runs in CI on the macOS renders, with its threshold recorded and blocking. That
+  threshold comes from one build rendering the same messages repeatedly, so none of this needs Linux. P4 is
+  not complete on macOS, and v1 is not met, without it.
+- **The macOS-versus-Linux diff waits for a Linux render** (#95). It holds neither P4 on macOS nor v1. It is
+  owed by P4 on Linux, and so by [Linux's release](platforms-and-distribution.md#go-to-release). Once its
+  threshold is recorded it blocks a change on either platform.
+
+Until then nothing checks that the two platforms agree. With one platform shipping there is nothing for it to
+drift from.
 
 ## Measurement discipline
 

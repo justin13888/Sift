@@ -104,7 +104,8 @@ and does not wait. After that, the order puts first whatever could stop the rest
 4. **Go to build.**
 5. **The shell**, in the order #394 gives, with #411 alongside its attachments. #108 can be done at any point
    from here, because the fallback it replaces is a permitted one.
-6. **#410, then #95**: fonts before the first baseline, and the threshold once Linux can render.
+6. **The Linux half of #410, then #95**: fonts before the first Linux baseline, and the diff's threshold once
+   Linux can render. The macOS half of each needs nothing on this list.
 7. **#20, then go to release.**
 
 Generic IMAP (#41) is deferred separately, on both platforms, and nothing here lifts it.
@@ -369,8 +370,9 @@ the divergence left open: it is named here rather than discovered in a snapshot.
 
 **This set is the rendering baseline, so it is chosen before the corpora are built.** Replacing a face
 later changes wrapping everywhere that face is used, which invalidates every NFR-26 snapshot at once.
-**So the faces are bundled on both platforms before the first render is kept as a baseline**, which means
-before NFR-26's threshold is calibrated (#95). NFR-47 does not wait: its metric is a ratio between two
+**So the faces are bundled on a platform before that platform's first render is kept as a baseline**, and on
+both before the threshold of NFR-26's cross-platform diff is calibrated (#95). macOS snapshots do not wait for
+the Linux bundle. NFR-47 does not wait: its metric is a ratio between two
 resolved colours, computed without drawing any text, so the figure [dark mode](../rendering/dark-mode.md)
 records stands whichever face is bundled. Collecting messages for the corpus (#92) does not wait, because a
 message carries no face, and neither does the WebKitGTK spike ([D-139](../rendering/webview-isolation.md)),

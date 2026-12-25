@@ -197,6 +197,13 @@ complete on macOS until that work was done, and D-124 allows only an alpha befor
 exactly the work that has been put off. Judging each platform by its own measurements keeps every gate and
 removes that wait.
 
+**A gate that compares the two platforms is split, and only the comparison waits.** Whatever one platform can
+show alone gates its phase there in full. The comparison itself gates the phase on Linux, the platform that
+comes second, because until Linux renders there is nothing to compare. NFR-26 is the only such gate in the
+coverage table. P4 on macOS still needs rendering correct across the corpus and the macOS snapshot
+comparison, with its own threshold recorded and blocking. The macOS-versus-Linux diff does not hold P4 on
+macOS or v1, and Linux is not ready without it ([reference environment](reference-environment.md)).
+
 **What it does not do.** It waives nothing on macOS, where P0 is still open: the soak run, NFR-44's figure
 and the login cycle in the table above are macOS items. It does not make a macOS result evidence about
 Linux. And Linux inherits no phase: it starts at P0, with the same coverage table and the same gates.
