@@ -34,8 +34,10 @@ not hold on Linux:
   criteria for this one are met.
 
 **A no-go stops the Linux build and nothing else.** macOS ships on its own gates either way
-([D-143](roadmap.md)). The Linux build is the one thing a Linux figure can block, which is the exception
-[D-136](reference-environment.md) makes.
+([D-143](roadmap.md)). The Linux build is the one thing a Linux performance or resource figure can block,
+which is the exception [D-136](reference-environment.md) makes. NFR-26's macOS-versus-Linux diff is a separate
+check on rendering, and [NFR-26](reference-environment.md#nfr-26--rendering-correctness-gate) says what it
+blocks and when. It holds no macOS phase and not v1.
 
 #### Go to build
 

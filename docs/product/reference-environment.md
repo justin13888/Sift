@@ -43,6 +43,9 @@ move, not that it is slow.
   one exception is the Linux build itself**, which its own figures do block:
   [D-9](platforms-and-distribution.md#what-the-linux-gono-go-decides) says which ones, and
   [D-142](platform-baseline.md#d-142--linux-means-gnome-on-x86-64-from-the-flatpak) says where they count.
+- **A figure here is a performance or resource measurement**, taken on one machine and held against a target.
+  [NFR-26's macOS-versus-Linux diff](#nfr-26--rendering-correctness-gate) is not one. It compares two renders,
+  no rig's speed enters into it, and NFR-26 says what it blocks and when.
 - **Changing the rig is an amendment here**, which says so and re-measures every figure that rests on it.
 
 **What it costs:** the rig is a current, fast machine with a large memory. Memory pressure is rare on it,
@@ -164,8 +167,14 @@ threshold recorded yet, and until one has, it reports a figure and blocks nothin
   threshold comes from one build rendering the same messages repeatedly, so none of this needs Linux. P4 is
   not complete on macOS without it, and v1 keeps this gate.
 - **The macOS-versus-Linux diff waits for a Linux render** (#95). It holds neither P4 on macOS nor v1. It is
-  owed by P4 on Linux, and so by [Linux's release](platforms-and-distribution.md#go-to-release). Once its
-  threshold is recorded it blocks a change on either platform.
+  owed by P4 on Linux, and so by [Linux's release](platforms-and-distribution.md#go-to-release).
+
+**What the diff blocks, and when.** It blocks nothing until its threshold is recorded and v1 has shipped,
+whichever comes later. From then on it is a check on each change: one that fails it does not merge, whichever
+platform's code it touches, because a macOS change can move the two apart as easily as a Linux one. It never
+decides whether a phase is complete on macOS. If Linux is given a no-go there is no second render to compare,
+and the diff stops blocking. This is a separate check from the Linux figures
+[D-136](#d-136--the-reference-rig-is-the-development-machine) keeps from blocking anything on macOS.
 
 Until then nothing checks that the two platforms agree. With one platform shipping there is nothing for it to
 drift from.
