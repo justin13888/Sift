@@ -520,7 +520,7 @@ impl App {
     /// # Errors
     /// The refresh could not be made, or the provider did not grant it. A well-formed denial
     /// has latched FR-2's *needs authentication* by the time this returns; nothing else does.
-    fn refresh_held<L: Locked + ?Sized>(
+    pub(crate) fn refresh_held<L: Locked + ?Sized>(
         lock: &mut L,
         id: AccountId,
     ) -> Result<Option<String>, String> {
@@ -592,7 +592,8 @@ impl App {
     }
 
     /// The last held step of [`Self::refresh_held`]: store what was granted — or, for an
-    /// account removed while the request was out, nothing — and latch a denial.
+    /// account removed while the request was out, what [`crate::released::Grants`] says — and
+    /// latch a denial.
     fn finish_token_refresh(
         &mut self,
         id: AccountId,
@@ -600,15 +601,14 @@ impl App {
         answer: Result<sift_provider::oauth::TokenAnswer, sift_credentials::oauth::AuthError>,
     ) -> Result<String, String> {
         use sift_credentials::oauth::AuthError;
-        // FR-4 erased this account's credentials when it was removed. A pair granted after
-        // that must not put them back, so the answer is discarded and the slot given back.
+        let settled = self
+            .grants
+            .settle(self.broker.store(), id, refreshing, answer);
+        self.broker.release_refresh(id);
         if self.by_id(id).is_none() {
-            let _ = self
-                .broker
-                .finish_refresh(refreshing, Err(AuthError::NoSuchFlow));
             return Err("the account was removed while its token was being renewed".to_owned());
         }
-        match self.broker.finish_refresh(refreshing, answer) {
+        match settled {
             Ok(pair) => {
                 self.diagnose(&diagnostics::refresh_renewed_event(id.as_u128()));
                 Ok(pair.access)
@@ -630,6 +630,16 @@ impl App {
     /// The account by identity, which is how every held step after the first finds it.
     pub(crate) fn by_id(&mut self, id: AccountId) -> Option<&mut OpenAccount> {
         self.accounts.values_mut().find(|a| a.id == id)
+    }
+
+    /// The same, or an account being removed (D-147) — for a job handing back what it had out,
+    /// and for nothing else: a refused removal puts the account back, and one still marked
+    /// lent then would be busy for the life of the process.
+    pub(crate) fn by_id_or_leaving(&mut self, id: AccountId) -> Option<&mut OpenAccount> {
+        self.accounts
+            .values_mut()
+            .chain(self.leaving.values_mut())
+            .find(|a| a.id == id)
     }
 
     /// Lend this account's adapter to the caller for one conversation with its provider —
@@ -676,8 +686,6 @@ impl App {
         Ok((account.id, adapter))
     }
 
-    /// Return a lent adapter. An account removed while it was out has nothing to return it to,
-    /// and the adapter is dropped.
     /// D-49's *server unreachable*, from what one sync came to — L-37.
     ///
     /// **Counted only while the network path is up.** With no path every account fails at
@@ -732,8 +740,10 @@ impl App {
             .is_some_and(|c| c.reachability == sift_net::condition::Reachability::Offline)
     }
 
+    /// Return a lent adapter. An account removed while it was out has nothing to return it to,
+    /// and the adapter is dropped.
     pub(crate) fn give_back(&mut self, id: AccountId, adapter: Live) {
-        if let Some(account) = self.by_id(id) {
+        if let Some(account) = self.by_id_or_leaving(id) {
             if let Some(password) = account.fresh_password.take() {
                 adapter.present_credential(&password);
             }
@@ -742,7 +752,7 @@ impl App {
             // An adapter may refine what it declares once it has spoken to its server — a
             // batch size the server publishes in its session, say — and the job that just
             // ended is where that happens.
-            account.adopt_declared();
+            self.adopt_declared_of(id);
         }
     }
 

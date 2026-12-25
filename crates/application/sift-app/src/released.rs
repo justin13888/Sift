@@ -14,6 +14,7 @@
 //! the adapter constructor — so it reaches nothing the session protects, and it fails a debug
 //! build where it is made on the shell's loop.
 //!
+//! A removal has two released steps, with the registry's record of it held between them (D-147).
 //! The installation secret's discard-and-refill (#154) is made the same way, and came later.
 //!
 //! The one-call forms ([`App::complete_authorization`], [`App::set_password`],
@@ -31,10 +32,12 @@ use std::path::PathBuf;
 
 mod discard;
 mod forget;
+mod grants;
 mod password;
 mod reconnect;
 mod sign_in;
 
 pub use forget::Forgetting;
+pub(crate) use grants::Grants;
 pub use password::PasswordChange;
 pub use sign_in::{Completion, Exchanged};

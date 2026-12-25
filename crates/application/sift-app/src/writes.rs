@@ -159,25 +159,29 @@ impl App {
     /// 1. **The grant is read out**, where it may be revoked afterwards — see
     ///    [`Revocation`]. Only while the credential store still holds it: after step 3 there
     ///    is nothing to read.
-    /// 2. **The account is closed.** The files cannot be removed from underneath an open
-    ///    connection on every platform, and a half-removed account is the state this is
-    ///    preventing. Its queue goes with it: what had not been flushed is *discarded*, and
-    ///    the count comes back so the caller can say so — D-32 notes a queued mutation is the
-    ///    one thing a resync cannot restore, which is why the confirmation states it first.
-    /// 3. **The container erases it** — credentials, both files and their siblings, and the
-    ///    registry and setting rows in one transaction.
-    /// 4. **The wheel is re-armed without it**, so no deadline names an identity that no
-    ///    longer exists. A fire already taken off the wheel resolves by identity and skips it.
-    /// 5. **Nothing in front of the user still names it** — the selection, the open message
+    /// 2. **The account leaves the list**, and is kept aside until the erasure has answered.
+    ///    What had not been flushed is *discarded* with it, and the count comes back so the
+    ///    caller can say so — D-32 notes a queued mutation is the one thing a resync cannot
+    ///    restore, which is why the confirmation states it first.
+    /// 3. **The wheel is re-armed without it**, so no deadline names an identity that is
+    ///    going. A fire already taken off the wheel resolves by identity and skips it.
+    /// 4. **Nothing in front of the user still names it** — the selection, the open message
     ///    and FR-8's show-once allowance are dropped where they belonged to it.
+    /// 5. **It is erased** — credentials, both files and their siblings, and the registry and
+    ///    setting rows in one transaction, in D-147's order.
+    ///
+    /// # Refused
+    ///
+    /// The account goes back in the list and on the wheel, and can be removed again. Where the
+    /// refusal came after its keys began to go, the next launch finishes the removal.
     ///
     /// Work already running for this account is not something this has to wait for. A sync
     /// or flush holds the application only across its store work (D-122), so this can run
     /// while one is inside a round trip: its next held step finds no account with that
-    /// identity, writes nothing, and drops the adapter it was lent.
+    /// identity, writes nothing, and gives up the adapter it was lent.
     ///
     /// # Errors
-    /// There is no such account, or the registry refused.
+    /// There is no such account, or the credential store or the registry refused.
     pub fn forget_account(&mut self, name: &str) -> Result<Forgotten, String> {
         Self::forget_account_held(self, name)
     }
@@ -496,9 +500,10 @@ impl App {
     ) -> Result<Flushed, String> {
         let now = self.clock.monotonic();
         // Removed while the batch was out: its queue went with it under FR-4, so the answer
-        // has nothing to settle, and the adapter nothing to go back to.
+        // has nothing to settle, and the adapter nothing to go back to. One still being removed
+        // is settled, because a refusal puts it back (D-147).
         let account = self
-            .by_id(id)
+            .by_id_or_leaving(id)
             .ok_or("the account was removed while its queue was being sent")?;
         let ids = issued.ids().to_vec();
         let outcome = sift_mutations::flush::settle(&mut account.queue, issued, answer);

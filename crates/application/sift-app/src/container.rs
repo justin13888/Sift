@@ -31,6 +31,7 @@ use std::path::{Path, PathBuf};
 mod discard;
 mod keys;
 mod refusal;
+mod removal;
 mod saved;
 mod set_aside;
 
@@ -40,6 +41,7 @@ pub use keys::{
 };
 use keys::{held_key, installation_secret, mint_generation};
 pub use refusal::{OpenRefusal, OpenRefused};
+pub(crate) use removal::{destroy_keys, erase_sign_in};
 pub use saved::Saved;
 use set_aside::REGISTRY;
 pub use set_aside::{SetAsideRefused, registry_can_be_set_aside, set_aside_registry};
@@ -70,6 +72,9 @@ pub struct Registered {
     /// **Neither half is a secret**, so both are here; the password is the credential store's
     /// alone (NFR-23).
     pub server: Option<Server>,
+    /// Whether a removal got as far as this account's keys, which the next launch finishes
+    /// before it opens the account — D-147.
+    pub removing: bool,
 }
 
 /// Where an account added by server address is reached, and as whom.
@@ -202,7 +207,10 @@ impl Container {
                  writes_enabled INTEGER NOT NULL DEFAULT 0,
                  -- D-89's corroborating address, read at sign-in. Never a key (D-44): NULL is
                  -- unknown, and nothing joins or indexes on it.
-                 address        TEXT
+                 address        TEXT,
+                 -- D-147: a removal has got as far as this account's keys. Never cleared: the
+                 -- next launch finishes the removal before it opens the account.
+                 removing       INTEGER NOT NULL DEFAULT 0
              ) STRICT;
              CREATE TABLE IF NOT EXISTS ordinal_watermark (
                  -- One row. The highest ordinal ever issued, which is *not* the highest in
@@ -247,6 +255,7 @@ impl Container {
         .map_err(|e| format!("the registry schema: {e}"))?;
         add_address_column(&conn)?;
         add_server_columns(&conn)?;
+        removal::add_removing_column(&conn)?;
         saved::create_table(&conn)?;
         Ok(conn)
     }
@@ -273,7 +282,8 @@ impl Container {
         let mut statement = self
             .registry
             .prepare(
-                "SELECT id, ordinal, kind, display_name, writes_enabled, address, server, username
+                "SELECT id, ordinal, kind, display_name, writes_enabled, address, server, username,
+                        removing
                  FROM account ORDER BY ordinal",
             )
             .map_err(|e| e.to_string())?;
@@ -293,6 +303,7 @@ impl Container {
                     server: server
                         .zip(username)
                         .map(|(address, username)| Server { address, username }),
+                    removing: r.get::<_, i64>(8)? != 0,
                 })
             })
             .map_err(|e| e.to_string())?;
@@ -365,6 +376,7 @@ impl Container {
             writes_enabled: false,
             address: None,
             server: None,
+            removing: false,
         })
     }
 
@@ -595,63 +607,6 @@ impl Container {
                 rusqlite::params![identity, name],
             )
             .map_err(|e| e.to_string())?;
-        Ok(())
-    }
-
-    /// FR-4 — erase an account, by enumeration.
-    ///
-    /// The registry row, both files, and every credential item. The ordinal is **not** freed:
-    /// D-78 makes local identity never reused, and handing the next account a removed one's
-    /// ordinal would give it that account's local identities.
-    ///
-    /// # Errors
-    /// The registry refused. A file that is already gone is not an error — the caller's intent
-    /// is that it must not exist, and it does not.
-    pub fn forget<S: CredentialStore>(
-        &mut self,
-        id: AccountId,
-        credentials: &S,
-    ) -> Result<(), String> {
-        // Credentials first. Destroying the key is what makes the files unreadable, so a
-        // failure part-way through leaves ciphertext nobody can open rather than plaintext
-        // nobody has removed.
-        for item in Item::ALL {
-            match credentials.delete(id, *item) {
-                Ok(()) => {}
-                Err(sift_credentials::store::StoreError::NotFound) => {}
-                Err(e) => return Err(e.to_string()),
-            }
-        }
-        remove_account_files(&self.root, id);
-        self.forget_row(id)
-    }
-
-    /// FR-4's last step: the account's registry and setting rows, once its credentials and its
-    /// files are gone — what [`Self::forget`] ends with, for a caller that erased those with
-    /// the application let go of (#271).
-    ///
-    /// # Errors
-    /// The registry refused.
-    pub fn forget_row(&mut self, id: AccountId) -> Result<(), String> {
-        // **One transaction, which is what the schema comment above claims.** The settings and
-        // the saved searches scoped to it (FR-44) reference the row, so they go first — and all
-        // go or none does, or a failure between them leaves an account whose per-account
-        // decisions have been erased and which is otherwise intact.
-        let removal = self.registry.transaction().map_err(|e| e.to_string())?;
-        removal
-            .execute(
-                "DELETE FROM account_setting WHERE account = ?1",
-                [id.as_u128().to_be_bytes().to_vec()],
-            )
-            .map_err(|e| e.to_string())?;
-        saved::forget_account(&removal, id)?;
-        removal
-            .execute(
-                "DELETE FROM account WHERE id = ?1",
-                [id.as_u128().to_be_bytes().to_vec()],
-            )
-            .map_err(|e| e.to_string())?;
-        removal.commit().map_err(|e| e.to_string())?;
         Ok(())
     }
 

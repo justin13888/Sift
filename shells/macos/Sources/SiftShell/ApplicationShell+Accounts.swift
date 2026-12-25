@@ -252,12 +252,12 @@ extension ApplicationShell {
         syncActivationPolicy()
     }
 
+    /// The keychain or the registry refused part-way (#430), so what is already erased is not
+    /// known here, and the account is listed again either way.
     private func removalFailed() {
         let alert = NSAlert()
-        alert.messageText = "Sift could not remove this account."
-        alert.informativeText =
-            "Nothing was removed. If the account is still listed, try again; if it is not, "
-            + "it has already gone."
+        alert.messageText = RemovalWords.unfinished
+        alert.informativeText = RemovalWords.unfinishedDetail
         alert.runModal()
     }
 
@@ -265,7 +265,11 @@ extension ApplicationShell {
     fileprivate func removed(ticket: UInt64, status: SiftStatus) {
         guard let id = removing.removeValue(forKey: ticket) else { return }
         guard status == Ok else {
+            // Listed again: a sidebar redrawn while it was being erased has lost its rows.
+            for window in windows { window.refreshAccounts() }
             settingsWindow?.reload()
+            refreshAnnunciator()
+            refreshTrayState()
             removalFailed()
             return
         }

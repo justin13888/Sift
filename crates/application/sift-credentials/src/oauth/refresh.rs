@@ -74,23 +74,27 @@ impl Refreshing {
         store: &S,
         answer: Result<TokenAnswer, AuthError>,
     ) -> Result<Pair, AuthError> {
-        let Self {
-            account,
-            held_refresh,
-            ..
-        } = self;
-        answer.and_then(|answer| {
-            let TokenAnswer::Granted(grant) = answer else {
-                return Err(AuthError::Failed(classify(&answer)));
-            };
-            let pair = Pair {
-                access: grant.access,
-                // A provider that does not rotate returns no new refresh token, and the one
-                // held is still good. Treating the absence as a loss would break the account.
-                refresh: grant.refresh.unwrap_or(held_refresh),
-            };
-            store_pair(store, account, &pair)?;
-            Ok(pair)
+        let account = self.account;
+        let pair = self.granted(answer)?;
+        store_pair(store, account, &pair)?;
+        Ok(pair)
+    }
+
+    /// The pair that was granted, **not yet stored** — for a caller that has to know the
+    /// account is still there before it stores one (#437).
+    ///
+    /// # Errors
+    /// The request did not reach the provider, or it did not grant a pair.
+    pub fn granted(self, answer: Result<TokenAnswer, AuthError>) -> Result<Pair, AuthError> {
+        let answer = answer?;
+        let TokenAnswer::Granted(grant) = answer else {
+            return Err(AuthError::Failed(classify(&answer)));
+        };
+        Ok(Pair {
+            access: grant.access,
+            // A provider that does not rotate returns no new refresh token, and the one held
+            // is still good. Treating the absence as a loss would break the account.
+            refresh: grant.refresh.unwrap_or(self.held_refresh),
         })
     }
 }

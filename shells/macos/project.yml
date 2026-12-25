@@ -181,6 +181,7 @@ targets:
       - path: Sources/SiftShell/InvitationWords.swift
       - path: Sources/SiftShell/QueueList.swift
       - path: Sources/SiftShell/QueueWords.swift
+      - path: Sources/SiftShell/RemovalWords.swift
       - path: Sources/SiftShell/SidebarModel.swift
       - path: Sources/SiftShell/SettingsTopic.swift
       - path: Sources/SiftShell/StaleAnswer.swift
