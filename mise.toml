@@ -232,7 +232,7 @@ description = "The fast local sweep: formatting, lints, tests, the architecture 
 depends = ["fmt-check", "clippy", "test", "gates", "links"]
 
 [tasks.ci]
-description = "Everything per-change.yml runs, locally, plus the body-view probe on a macOS host"
+description = "Every task per-change.yml runs that this host can, for its own target, plus two live probes on macOS"
 depends = [
   "fmt-check",
   "clippy",
@@ -251,7 +251,11 @@ depends = [
 # The macOS shell leg is the one part that cannot run everywhere — D-61 gives the bundle to
 # the platform toolchain, and "CI needs a macOS host for even a smoke build" is a stated cost
 # of that decision rather than an inconvenience. Skipped with a word rather than silently.
+#
+# `bench-search` is here rather than in `depends` because it times keystrokes: beside the
+# parallel tasks it would measure their load.
 run = '''
+mise run bench-search -- --divide 100
 if [ "$(uname -s)" = "Darwin" ]; then
     mise run macos
     mise run body-view-probe
