@@ -101,7 +101,10 @@ over at the next fire, and one whose clock was set back to before it began is ov
 **Behind a captive portal the wait does not apply.** The offline-portal tier reattempts an account's own
 operation every L-28 ([D-96](network-conditions.md)), and the ordinary poll is that reattempt: a portal ends
 when the person signs in to it, and a wait would leave mail stale long after. A portal the platform has not
-reported does not put Sift in that tier, looks like an untrusted certificate, and follows the curve.
+reported does not put Sift in that tier, can look like an untrusted certificate, and follows the curve.
+macOS reports none, so there any portal on a path it calls online does. Unless signing in to one is also
+reported as a path change, the account then waits out the curve, up to L-24's cap with its jitter, or until
+the person syncs it.
 
 **A path change ends every wait**, and each account whose last poll went unanswered is polled at the wheel's
 next fire, as a change stream is opened again. That holds in the Minimal tier too, where a poll nothing

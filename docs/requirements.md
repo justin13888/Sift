@@ -131,7 +131,7 @@ two homes and one of them would go stale.
 | NFR-31 | Minimal tier at or under 10 KB per hour per account | [runtime/network-conditions](runtime/network-conditions.md) |
 | NFR-32 | Zero speculative prefetch in Conservative or Minimal | [runtime/network-conditions](runtime/network-conditions.md) |
 | NFR-33 | Connections re-established within 5 s of a path change, nothing lost | [runtime/network-conditions](runtime/network-conditions.md) |
-| NFR-34 | Captive portal handled without an authentication-failure cascade | [runtime/network-conditions](runtime/network-conditions.md) |
+| NFR-34 | Captive portal handled without an authentication-failure cascade or a credential re-prompt; the 60-second reattempt applies only where the platform reports the portal, which macOS does not | [runtime/network-conditions](runtime/network-conditions.md) |
 | NFR-35 | Per-network user override persisted and takes precedence | [runtime/network-conditions](runtime/network-conditions.md) |
 | ~~NFR-36~~ | ~~Data usage accounted per account per link class with optional cap~~ — **struck as a verbatim duplicate of FR-36**, which owns this requirement. The number is retired and MUST NOT be reused | [runtime/network-conditions](runtime/network-conditions.md) |
 | NFR-37 | At most 6 radio-waking events per hour per account on cellular | [runtime/network-conditions](runtime/network-conditions.md) |

@@ -56,6 +56,12 @@ enum UnreachableWords {
             ? "The server\u{2019}s certificate isn\u{2019}t trusted" : "No answer from the server"
     }
 
+    /// D-96: macOS tells an app nothing about a network that wants a sign-in, and one can look
+    /// like either of the two causes this follows. A possibility, never a diagnosis; Sift opens
+    /// no page itself.
+    static let networkSignIn =
+        "This network may need you to sign in first; open a web page to check."
+
     /// The account popover's explanation.
     static func explanation(_ cause: Cause) -> String {
         switch cause {
@@ -65,7 +71,8 @@ enum UnreachableWords {
             return "This Mac doesn\u{2019}t trust the certificate presented for this "
                 + "account\u{2019}s server, so Sift won\u{2019}t connect to it. The certificate "
                 + "may have expired, be for another name, or be one the server issued itself, "
-                + "or something on this network may be inspecting secure connections. Check "
+                + "or something on this network may be inspecting secure connections. "
+                + networkSignIn + " Otherwise, check "
                 + "the server\u{2019}s certificate or try another network, then try again."
         default:
             return "The network is up, but this account\u{2019}s server isn\u{2019}t answering: "
@@ -73,6 +80,7 @@ enum UnreachableWords {
                 // The name-resolution reason already says so.
                 + (cause == .nameUnresolved
                     ? "" : " If it\u{2019}s only reachable on a VPN, is the VPN on?")
+                + (cause == .secureConnectionFailed ? " " + networkSignIn : "")
         }
     }
 }

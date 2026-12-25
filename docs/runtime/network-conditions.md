@@ -13,9 +13,9 @@ NetworkManager over D-Bus on Linux — and they are entirely disjoint in shape. 
 small; this is roughly a file, not a project, and the alternative is per-platform conditionals scattered
 through the sync engine.
 
-What the abstraction reports: reachability (offline, captive portal, limited, online); link class (wired,
-wifi, cellular, tethered, VPN, unknown); metered as a three-valued flag; a constrained-mode flag; and a
-stable network identity for per-network overrides.
+What the abstraction reports: reachability (offline, captive portal where the platform reports one, limited,
+online); link class (wired, wifi, cellular, tethered, VPN, unknown); metered as a three-valued flag; a
+constrained-mode flag; and a stable network identity for per-network overrides.
 
 **When nothing resolves, report unknown. Never guess "not metered."** The cost of a wrong optimistic guess
 is the user's data allowance; the cost of a wrong pessimistic guess is a delayed prefetch.
@@ -69,7 +69,7 @@ correction there.
 | **Unrestricted** | wired or wifi, definitely unmetered | full body and inline-image prefetch, attachment prefetch under NFR-39's ceiling |
 | **Conservative** | metered unknown or guessed, or cellular | envelopes only; bodies on demand; no image prefetch; mutations flush normally |
 | **Minimal** | metered, or constrained mode | inbox envelopes only, polled every L-46; mutations flush — they are bytes; everything else deferred (D-132) |
-| **Offline — portal** | captive portal | queue everything; one bounded reattempt per L-28 against the account's own provider — D-96, never a probe to a detection host; no connection churn |
+| **Offline — portal** | a captive portal the platform reports — macOS reports none (D-96) | queue everything; one bounded reattempt per L-28 against the account's own provider — D-96, never a probe to a detection host; no connection churn |
 | **Offline — no path** | offline, airplane mode, or system sleep | queue everything; **zero connection attempts of any kind, including the reattempt above**, until the path returns |
 | **Paused** | the user pausing sync under FR-22, or cumulative usage reaching FR-36's cap | no delta, no push, no prefetch; connections torn down under NFR-33; **mutations still flush** |
 
@@ -187,11 +187,14 @@ than a switch.
 
 ## D-96 — Portal detection uses the connection Sift already has, and names no host
 
-**Chosen:** a captive portal is detected from the behaviour of connections to **the user's own
-providers** — a TLS handshake that fails in a way consistent with interception, or a response that is not
-the provider's protocol. Sift contacts **no** detection endpoint, its own or anyone else's.
+**Chosen:** Sift contacts **no** detection endpoint, its own or anyone else's. Its only sign of a captive
+portal is how the connections it makes anyway to **the user's own providers** behave: a TLS handshake that
+fails in a way consistent with interception, or a response that is not the provider's protocol.
 **Amended:** that behaviour is a sign of a portal and not proof of one, so on its own it does not enter
 the offline-portal tier. Only a portal the platform reports does.
+**Amended again:** macOS reports none, so on macOS the tier is never entered. While the path is online, an
+account there that cannot reach its server reads *server unreachable*, and where the cause is an untrusted
+certificate or a failed secure connection its explanation says the network may need a sign-in.
 **Rejected:** probing a well-known connectivity-check URL; standing up a Sift-operated probe endpoint.
 
 **Why not a probe endpoint, which is the conventional answer.** The tier table above requires a probe
@@ -209,9 +212,34 @@ means a build keeps calling the address it shipped with for as long as it stays 
 was first raised about the list endpoint, as Q-18, and was scoped to it, so adding a probe endpoint would
 have created a permanent operational commitment without anyone noticing it was one.
 
+**What macOS offers, which is nothing an application can read.** Its own captive-network support finds
+these networks and shows the sign-in sheet, and does not tell applications what it found. Apple's developer
+support [says so directly](https://developer.apple.com/forums/thread/747798): *"macOS does not have an API
+that returns whether it thinks a network is captive."* The interfaces that sound like one are not. The
+path monitor has no such state or reason; the hotspot-helper interface is marked unavailable on macOS; and
+the older captive-network calls let an application tell the system about a portal, never ask. The tier and
+its value at the shell boundary stay, for a platform that does report one.
+
+**Not tested:** what the macOS path monitor says behind a real portal, before or after the sign-in. If it
+reports no usable path until then, the account is in the row below this one. If it reports an online path,
+what follows applies. The same Apple reply says that behind a portal macOS has detected, the system *"won’t
+make the network the default route until it thinks it’s successfully negotiated the captive portal"*. That is
+Apple's statement and has not been tried here. If it holds, the online path, and the wait after signing in
+described next, mainly concern a portal macOS has not detected.
+
+**After signing in on macOS, mail can still be late.** The account has been backing off under
+[D-137](scheduling.md), and a sign-in the path monitor does not report as a change of path does not end
+that wait. The account can then stay unsynced for up to L-24's cap, jitter included, unless the person
+syncs it by hand.
+
+**Sift suggests and does not act.** The explanation for an untrusted certificate, and the one for a secure
+connection that could not be set up, each add that the network may need a sign-in and that opening a web
+page is a way to check. That is a possibility and never a diagnosis, and Sift opens no page itself: a page it
+chose would be the detection endpoint this decision refuses.
+
 **Why the provider connection is a better signal anyway.** A portal that intercepts a TLS connection
 cannot present a valid certificate for the provider's name, so interception is *distinguishable from
-being offline* — which is the entire distinction this tier exists to draw. A connectivity-check endpoint
+being offline*, though not from an inspection proxy or an expired certificate. A connectivity-check endpoint
 answers "is there a portal between me and that host", which is a proxy for the question Sift actually has:
 "can I reach my mail". Asking the real question is both more accurate and free, because the connection
 attempt was going to happen.
@@ -220,20 +248,22 @@ attempt was going to happen.
 account's own next scheduled operation, on the wheel like everything else under
 [D-87](../mail/provider-model.md)'s rule, so it takes no wakeup of its own and adds no destination.
 
-**What it costs:** detection is per account rather than global, so a portal is discovered when the first
-account tries and not before, and a Sift with every account paused would not notice a portal at all —
-correctly, since it has nothing to do about it. It also cannot distinguish a portal from a
-misconfigured or hostile network presenting a bad certificate, so it does not guess: only a portal the
-platform reports gets the offline-portal tier. While the platform says the path is online, a bad
-certificate is a transport failure of that account, which becomes *server unreachable* with the
-certificate as its cause under [D-49](failure-model.md) and backs off under [D-137](scheduling.md). That
-is still the safe direction, because nothing is sent either way. A portal the platform has missed is
-therefore shown as a server that cannot be reached, until the person signs in to it.
+**What it costs:** on macOS the offline-portal tier and its 60-second cadence are never in force, and the
+person learns of a portal from the system's own sheet or from the account's explanation. The sign is per
+account rather than global, so it appears when the first account tries and not before, and a Sift with every
+account paused would not notice a portal at all — correctly, since it has nothing to do about it. It also
+cannot distinguish a portal from a misconfigured or hostile network presenting a bad certificate, so it
+does not guess: only a portal the platform reports gets the offline-portal tier. While the platform says
+the path is online, a bad certificate is a transport failure of that account, which becomes *server
+unreachable* with the certificate as its cause under [D-49](failure-model.md) and backs off under
+[D-137](scheduling.md). That is still the safe direction, because nothing is sent either way. A portal the
+platform has not reported is therefore shown as a server that cannot be reached, until the person signs in
+to it and the account's next sync succeeds.
 
 **Contestable because:** conventional portal detection is a solved problem with well-known endpoints, and
-declining to use them means Sift's detection is weaker on networks that pass TLS through and interfere
-only with plain HTTP. The answer is that Sift makes no plain HTTP requests, so that class of portal is one
-Sift cannot see and does not need to.
+declining to use them leaves Sift unable to name a portal on macOS, and blind to networks that pass TLS
+through and interfere only with plain HTTP. For the second, the answer is that Sift makes no plain HTTP
+requests, so that class of portal is one Sift cannot see and does not need to.
 
 ## D-58 — Pause is a policy tier, not a second mechanism
 
@@ -274,12 +304,13 @@ never does. The condition model carries that difference; if it proves that users
 behaviour rather than in status, the answer is two rows, not two mechanisms.
 
 **Offline is two states, not one, and collapsing them contradicts NFR-38.** A captive portal is a *usable*
-path that lies about its responses, so probing it is the only way to learn that the user has signed in —
-NFR-34 requires exactly that probe. Airplane mode and system sleep are the absence of a path, where a
-probe can only fail, and NFR-38 says **zero** connection attempts with no qualifier. One row carrying both
-triggers and one behaviour read as licensing a probe every sixty seconds in airplane mode, which is the
-retry-storm pathology [scheduling](scheduling.md) exists to prevent, spelled out as policy. The
-reachability values D-14 reports already distinguish the two; the tier table now does too.
+path that lies about its responses, so trying the account's own next operation is the only way to learn
+that the user has signed in — NFR-34 requires exactly that reattempt. Airplane mode and system sleep are
+the absence of a path, where a probe can only fail, and NFR-38 says **zero** connection attempts with no
+qualifier. One row carrying both triggers and one behaviour read as licensing a probe every sixty seconds
+in airplane mode, which is the retry-storm pathology [scheduling](scheduling.md) exists to prevent, spelled
+out as policy. The reachability values D-14 reports already distinguish the two; the tier table now does
+too.
 
 ## On cellular, polling beats push
 
@@ -330,7 +361,7 @@ carried the budgets and not the accounting they imply.
 | **NFR-31** | In Minimal tier, at or under 10 KB per hour per account steady-state, excluding user-initiated fetches |
 | **NFR-32** | **Zero speculative prefetch of any kind** — bodies, images, attachments — in Conservative or Minimal |
 | **NFR-33** | On a path change, all connections torn down within 5 seconds and re-established within 5 seconds **of a usable path being available**: no stuck sockets, no duplicate delivery, no lost mutations. Where the new path is offline, teardown is the whole requirement — re-establishment waits, per NFR-38 |
-| **NFR-34** | Captive portals detected and handled: one probe per 60 seconds, no authentication-failure cascade, no credential re-prompt |
+| **NFR-34** | A captive portal never causes an authentication-failure cascade or a credential re-prompt, whether or not the platform reports it. One the platform reports gets one reattempt of each account's own next operation per 60 seconds, and never a probe. macOS reports none, so there the account backs off as *server unreachable* (D-96, D-137) |
 | **NFR-35** | The override is persisted **by network identity** and takes precedence over detection every time. FR-35 owns the feature; this is the testable property — that a returning network is recognised as the same one, and that detection never overrules a stored answer |
 | ~~NFR-36~~ | ~~Data usage accounted per account per link class, user-visible, with an optional hard cap~~ — **struck: a verbatim duplicate of FR-36 above.** Two identifiers for one requirement means a test can satisfy one while the other silently lapses, and dropping either reads as dropping a distinct guarantee. FR-36 is the owner; the number is retired and MUST NOT be reused |
 | **NFR-37** | On cellular, at most 6 radio-waking events per hour per account at idle |

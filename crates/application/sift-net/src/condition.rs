@@ -5,6 +5,10 @@
 pub enum Reachability {
     Online,
     /// A path that carries packets but not to the provider — D-96.
+    ///
+    /// **Only ever the platform's own report.** A failed handshake or a foreign response is a
+    /// sign of a portal and not proof of one, so nothing here infers this from a connection.
+    /// macOS reports none, so its shell never sends it.
     CaptivePortal,
     /// A path that is up but restricted.
     Limited,
@@ -69,42 +73,6 @@ impl Default for Conditions {
     }
 }
 
-/// D-96 — how a captive portal is detected.
-///
-/// **From the behaviour of connections to the user's own providers.** Sift contacts no
-/// detection endpoint, its own or anyone else's, and the reasons are two:
-///
-/// A sixty-second beacon from a resident application is "a coarse record of when this
-/// machine is awake and roughly where it is" — the disclosure the privacy egress table exists
-/// to enumerate. And it would be **permanent**, for the reason D-33's section gives: a build
-/// keeps calling the address it shipped with for as long as it stays installed.
-///
-/// The signal is better anyway. An intercepting portal **cannot present a valid certificate
-/// for the provider's name**, so interception is distinguishable from being offline — which
-/// a connectivity probe to a third party is not.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ConnectionOutcome {
-    Succeeded,
-    /// A handshake that failed in a way consistent with interception.
-    TlsInterception,
-    /// A response that was not the provider's protocol.
-    NotTheExpectedProtocol,
-    /// Nothing answered.
-    NoRoute,
-}
-
-/// What one account's connection attempt says about the network.
-#[must_use]
-pub const fn infer(outcome: ConnectionOutcome) -> Reachability {
-    match outcome {
-        ConnectionOutcome::Succeeded => Reachability::Online,
-        ConnectionOutcome::TlsInterception | ConnectionOutcome::NotTheExpectedProtocol => {
-            Reachability::CaptivePortal
-        }
-        ConnectionOutcome::NoRoute => Reachability::Offline,
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -121,28 +89,5 @@ mod tests {
         // A boolean would have to pick a default, which is the guess D-14 forbids.
         assert_ne!(Metered::Unknown, Metered::No);
         assert_ne!(Metered::Unknown, Metered::Yes);
-    }
-
-    #[test]
-    fn interception_is_distinguishable_from_being_offline() {
-        // The reason D-96's signal is better than a probe: an intercepting portal cannot
-        // present a valid certificate for the provider's name.
-        assert_eq!(
-            infer(ConnectionOutcome::TlsInterception),
-            Reachability::CaptivePortal
-        );
-        assert_eq!(infer(ConnectionOutcome::NoRoute), Reachability::Offline);
-        assert_ne!(
-            infer(ConnectionOutcome::TlsInterception),
-            infer(ConnectionOutcome::NoRoute)
-        );
-    }
-
-    #[test]
-    fn a_response_that_is_not_the_protocol_is_a_portal() {
-        assert_eq!(
-            infer(ConnectionOutcome::NotTheExpectedProtocol),
-            Reachability::CaptivePortal
-        );
     }
 }
