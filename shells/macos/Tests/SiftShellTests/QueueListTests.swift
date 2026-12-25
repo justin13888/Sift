@@ -89,6 +89,39 @@ final class QueueListTests: XCTestCase {
     private func pressReturn() throws { try press("\r", keyCode: 36) }
     private func pressDelete() throws { try press("\u{7F}", keyCode: 51) }
 
+    /// Open the context menu with a secondary click on a change, or below them all, and hand
+    /// back which of its items are offered.
+    @discardableResult
+    private func openMenu(on change: QueuedChange?) throws -> [Bool] {
+        let table = list.table
+        var point = NSPoint(x: 5, y: table.rect(ofRow: list.changes.count - 1).maxY + 5)
+        if let change {
+            let row = try XCTUnwrap(list.changes.firstIndex(of: change))
+            point = NSPoint(x: 5, y: table.rect(ofRow: row).midY)
+        }
+        let click = try XCTUnwrap(
+            NSEvent.mouseEvent(
+                with: .rightMouseDown, location: table.convert(point, to: nil), modifierFlags: [],
+                timestamp: 0, windowNumber: window.windowNumber, context: nil, eventNumber: 0,
+                clickCount: 1, pressure: 1))
+        return try openMenu(XCTUnwrap(table.menu(for: click)))
+    }
+
+    /// What AppKit does to a menu it is about to put on screen, which a test does not do.
+    private func openMenu(_ menu: NSMenu) throws -> [Bool] {
+        try XCTUnwrap(menu.delegate).menuNeedsUpdate?(menu)
+        menu.update()
+        XCTAssertEqual(menu.items.map(\.title), ["Try Again", "Dismiss"])
+        return menu.items.map(\.isEnabled)
+    }
+
+    /// Choose an item of the open menu, which closes before the item is acted on.
+    private func choose(_ title: String) throws {
+        let menu = try XCTUnwrap(list.table.menu)
+        menu.delegate?.menuDidClose?(menu)
+        menu.performActionForItem(at: menu.indexOfItem(withTitle: title))
+    }
+
     /// Answer the question with the button of that title, as its sheet would.
     private func answer(_ title: String) throws {
         let (alert, answer) = try XCTUnwrap(asked, "nothing was asked")
@@ -200,14 +233,8 @@ final class QueueListTests: XCTestCase {
 
     // MARK: what is offered
 
-    func testTheButtonsAndTheMenuOfferWhatTheSelectionAllows() throws {
-        let menu = try XCTUnwrap(list.table.menu)
-        func offered() -> [Bool] {
-            menu.update()
-            let buttons = [list.retryButton.isEnabled, list.dismissButton.isEnabled]
-            XCTAssertEqual(menu.items.map(\.isEnabled), buttons, "the menu and buttons disagree")
-            return buttons
-        }
+    func testTheButtonsOfferWhatTheSelectionAllows() {
+        func offered() -> [Bool] { [list.retryButton.isEnabled, list.dismissButton.isEnabled] }
         XCTAssertEqual(offered(), [false, false], "nothing is selected")
         select(Self.waiting)
         XCTAssertEqual(offered(), [false, false])
@@ -217,15 +244,107 @@ final class QueueListTests: XCTestCase {
         XCTAssertEqual(offered(), [true, true])
     }
 
-    func testTheButtonsAndTheMenuActOnTheSelection() throws {
-        let menu = try XCTUnwrap(list.table.menu)
+    func testTheButtonsActOnTheSelection() {
         select(Self.archive)
         list.retryButton.performClick(nil)
         list.dismissButton.performClick(nil)
-        menu.performActionForItem(at: 0)
-        menu.performActionForItem(at: 1)
+        XCTAssertEqual(retried.map(\.key), ["archive"])
+        XCTAssertEqual(dismissed, ["archive"])
+    }
+
+    // MARK: the context menu
+
+    func testTheMenuOnAnUnselectedChangeTakesThatChangeAlone() throws {
+        select(Self.archive, Self.waiting)
+        XCTAssertEqual(try openMenu(on: Self.flag), [true, true])
+        try choose("Try Again")
+        try choose("Dismiss")
+        XCTAssertEqual(retried.map(\.key), ["flag"])
+        XCTAssertEqual(dismissed, ["flag"])
+        XCTAssertEqual(list.table.selectedRowIndexes, [0, 4], "the click moved the selection")
+    }
+
+    func testTheMenuOnAnUnselectedChangeOffersWhatThatChangeAllows() throws {
+        select(Self.archive)
+        XCTAssertEqual(try openMenu(on: Self.waiting), [false, false])
+        XCTAssertEqual(try openMenu(on: Self.unreadable), [false, true])
+        select(Self.waiting)
+        XCTAssertEqual(try openMenu(on: Self.archive), [true, true])
+    }
+
+    func testTheMenuInsideTheSelectionTakesAllOfIt() throws {
+        select(Self.archive, Self.flag, Self.waiting)
+        XCTAssertEqual(
+            try openMenu(on: Self.waiting), [true, true], "it offered the clicked change's alone")
+        try choose("Try Again")
+        try choose("Dismiss")
+        XCTAssertEqual(retried.map(\.key), ["archive", "flag"])
+        XCTAssertEqual(dismissed, ["archive", "flag"])
+    }
+
+    func testTheMenuBelowTheChangesTakesTheSelection() throws {
+        XCTAssertEqual(try openMenu(on: nil), [false, false], "nothing is selected")
+        select(Self.archive)
+        try openMenu(on: Self.flag)
+        XCTAssertEqual(try openMenu(on: nil), [true, true])
+        try choose("Try Again")
+        try choose("Dismiss")
+        XCTAssertEqual(retried.map(\.key), ["archive"])
+        XCTAssertEqual(dismissed, ["archive"])
+    }
+
+    /// `clickedRow` still names the last row clicked when the keyboard then opens the menu.
+    func testAMenuOpenedWithoutAClickTakesTheSelection() throws {
+        select(Self.archive)
+        try openMenu(on: Self.waiting)
+        try choose("Dismiss")
+        XCTAssertEqual(dismissed, [])
+        XCTAssertEqual(list.table.clickedRow, 4)
+        XCTAssertEqual(try openMenu(XCTUnwrap(list.table.menu)), [true, true])
+        try choose("Dismiss")
+        XCTAssertEqual(dismissed, ["archive"])
+    }
+
+    /// FR-14, for the change that was clicked and not for the one that was selected.
+    func testAPermanentDeleteFromTheMenuIsAskedAbout() throws {
+        select(Self.archive, Self.destroyToo)
+        try openMenu(on: Self.destroy)
+        try choose("Try Again")
+        XCTAssertEqual(asked?.alert.messageText, "Delete 1 message permanently?")
+        XCTAssertEqual(retried, [], "it was sent while it was still being asked about")
+        try answer("Cancel")
+        XCTAssertEqual(retried, [])
+
+        try choose("Try Again")
+        try answer("Delete Permanently")
+        XCTAssertEqual(retried, [Sent(account: "mail", key: "destroy", confirmed: true)])
+    }
+
+    /// The table goes on naming the row that was last clicked after its menu has closed.
+    func testTheKeysAndTheButtonsIgnoreTheClickedRow() throws {
+        select(Self.archive)
+        try openMenu(on: Self.flag)
+        XCTAssertEqual(list.table.clickedRow, 1)
+        try pressReturn()
+        try pressDelete()
+        list.retryButton.performClick(nil)
+        list.dismissButton.performClick(nil)
         XCTAssertEqual(retried.map(\.key), ["archive", "archive"])
         XCTAssertEqual(dismissed, ["archive", "archive"])
+
+        select(Self.waiting)
+        XCTAssertFalse(list.retryButton.isEnabled)
+        XCTAssertFalse(list.dismissButton.isEnabled)
+    }
+
+    /// A flush's answer refills the list whether or not its menu is open.
+    func testARefillUnderAnOpenMenuDoesNotChangeWhatItIsAbout() throws {
+        try openMenu(on: Self.flag)
+        list.show([Self.waiting, Self.archive, Self.flag], of: "another")
+        try choose("Try Again")
+        try choose("Dismiss")
+        XCTAssertEqual(retried, [Sent(account: "mail", key: "flag", confirmed: false)])
+        XCTAssertEqual(dismissed, ["flag"])
     }
 
     func testTheRemedyIsForOneChangeAtATime() {

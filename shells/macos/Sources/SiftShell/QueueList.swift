@@ -16,7 +16,8 @@ struct QueuedChange: Equatable {
 }
 
 /// FR-34's queue as a list, and what a person can do about a change in it that has stopped
-/// (#406): which of the selection each action takes, when it is offered, and what is asked first.
+/// (#406): which changes each action takes, when it is offered, and what is asked first. The keys
+/// and the buttons take the selection, and the context menu takes what it was opened on.
 ///
 /// **It reaches no core**, so all of that is tested without one. It hands each decision out
 /// through `retry` and `dismiss`, and the panel that made it puts them to the layer.
@@ -44,6 +45,10 @@ final class QueueList: NSObject {
 
     private(set) var changes: [QueuedChange] = []
     private var account: String?
+    /// What the context menu was opened on, and whose it is. Held from the opening rather than
+    /// read when an item is chosen: a flush's answer can refill the list under an open menu, and
+    /// the clicked row's number then names another change.
+    private var menuTarget: (account: String?, changes: [QueuedChange]) = (nil, [])
 
     private static let columns: [(id: String, title: String, width: CGFloat)] = [
         ("change", "Change", 150), ("state", "State", 90), ("sequence", "Order", 50),
@@ -71,10 +76,11 @@ final class QueueList: NSObject {
 
         let menu = NSMenu()
         menu.addItem(
-            withTitle: "Try Again", action: #selector(retrySelected), keyEquivalent: "")
+            withTitle: "Try Again", action: #selector(retryFromMenu), keyEquivalent: "")
         menu.addItem(
-            withTitle: "Dismiss", action: #selector(dismissSelected), keyEquivalent: "")
+            withTitle: "Dismiss", action: #selector(dismissFromMenu), keyEquivalent: "")
         for item in menu.items { item.target = self }
+        menu.delegate = self
         table.menu = menu
 
         retryButton.bezelStyle = .rounded
@@ -106,16 +112,29 @@ final class QueueList: NSObject {
         table.selectedRowIndexes.filter { $0 < changes.count }.map { changes[$0] }
     }
 
-    private var retryable: [QueuedChange] { selectedChanges().filter(\.canRetry) }
-    private var dismissable: [QueuedChange] {
-        selectedChanges().filter { QueueWords.stopped($0.state) }
+    private static func retryable(_ chosen: [QueuedChange]) -> [QueuedChange] {
+        chosen.filter(\.canRetry)
+    }
+
+    private static func dismissable(_ chosen: [QueuedChange]) -> [QueuedChange] {
+        chosen.filter { QueueWords.stopped($0.state) }
+    }
+
+    /// What a context menu opened now is about: the clicked row alone when it is outside the
+    /// selection, and otherwise the whole selection, as Finder and Mail have it.
+    private func clickedChanges() -> [QueuedChange] {
+        let row = table.menuRow
+        guard changes.indices.contains(row), !table.selectedRowIndexes.contains(row) else {
+            return selectedChanges()
+        }
+        return [changes[row]]
     }
 
     /// Bring the buttons and the sentence above them in line with the selection.
     private func offer() {
-        retryButton.isEnabled = !retryable.isEmpty
-        dismissButton.isEnabled = !dismissable.isEmpty
         let chosen = selectedChanges()
+        retryButton.isEnabled = !Self.retryable(chosen).isEmpty
+        dismissButton.isEnabled = !Self.dismissable(chosen).isEmpty
         remedy.stringValue =
             chosen.count == 1
             ? QueueWords.remedy(
@@ -123,19 +142,24 @@ final class QueueList: NSObject {
             : ""
     }
 
-    /// Queue the selection's stopped changes again. A permanent delete among them is asked
-    /// about first, as it was when it was made (FR-14), and nothing in the selection is queued
-    /// until it is answered.
-    @objc private func retrySelected() {
-        let again = retryable
+    @objc private func retrySelected() { retry(selectedChanges(), in: account) }
+    @objc private func dismissSelected() { dismiss(selectedChanges(), in: account) }
+    @objc private func retryFromMenu() { retry(menuTarget.changes, in: menuTarget.account) }
+    @objc private func dismissFromMenu() { dismiss(menuTarget.changes, in: menuTarget.account) }
+
+    /// Queue the stopped changes among these again. A permanent delete among them is asked
+    /// about first, as it was when it was made (FR-14), and none of them is queued until it is
+    /// answered.
+    private func retry(_ chosen: [QueuedChange], in account: String?) {
+        let again = Self.retryable(chosen)
         guard let account, !again.isEmpty else { return refused() }
         let destroying = again.filter(\.destroysMessage).count
-        guard destroying > 0 else { return retry(again, in: account, confirmed: false) }
+        guard destroying > 0 else { return send(again, in: account, confirmed: false) }
         // With no window there is nowhere to ask, and so nothing is sent.
         guard let window = table.window else { return refused() }
         ask(Self.question(destroying), window) { [weak self] response in
             guard response == .alertFirstButtonReturn else { return }
-            self?.retry(again, in: account, confirmed: true)
+            self?.send(again, in: account, confirmed: true)
         }
     }
 
@@ -153,12 +177,12 @@ final class QueueList: NSObject {
         return alert
     }
 
-    private func retry(_ again: [QueuedChange], in account: String, confirmed: Bool) {
+    private func send(_ again: [QueuedChange], in account: String, confirmed: Bool) {
         finish(again, done: "queued again") { retry(account, $0, confirmed && $0.destroysMessage) }
     }
 
-    @objc private func dismissSelected() {
-        let going = dismissable
+    private func dismiss(_ chosen: [QueuedChange], in account: String?) {
+        let going = Self.dismissable(chosen)
         guard let account, !going.isEmpty else { return refused() }
         finish(going, done: "dismissed") { dismiss(account, $0) }
     }
@@ -175,9 +199,16 @@ final class QueueList: NSObject {
     }
 }
 
-extension QueueList: NSMenuItemValidation {
+extension QueueList: NSMenuDelegate, NSMenuItemValidation {
+    func menuNeedsUpdate(_ menu: NSMenu) { menuTarget = (account, clickedChanges()) }
+
+    /// The item chosen is acted on after this, from `menuTarget`.
+    func menuDidClose(_ menu: NSMenu) { table.menuRow = -1 }
+
     func validateMenuItem(_ item: NSMenuItem) -> Bool {
-        item.action == #selector(retrySelected) ? !retryable.isEmpty : !dismissable.isEmpty
+        let chosen = menuTarget.changes
+        return item.action == #selector(retryFromMenu)
+            ? !Self.retryable(chosen).isEmpty : !Self.dismissable(chosen).isEmpty
     }
 }
 
@@ -220,6 +251,19 @@ extension QueueList: NSTableViewDataSource, NSTableViewDelegate {
 final class QueueTable: NSTableView {
     var onRetry: () -> Void = {}
     var onDismiss: () -> Void = {}
+    /// The row whose click is opening the context menu, or -1 for a menu opened without one.
+    /// Not `clickedRow`, which goes on naming the last row clicked, so that a menu then opened
+    /// from the keyboard would be about it.
+    var menuRow = -1
+
+    override func menu(for event: NSEvent) -> NSMenu? {
+        let menu = super.menu(for: event)
+        switch event.type {
+        case .rightMouseDown, .leftMouseDown, .otherMouseDown: menuRow = clickedRow
+        default: menuRow = -1
+        }
+        return menu
+    }
 
     override func keyDown(with event: NSEvent) {
         switch event.specialKey {
