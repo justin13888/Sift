@@ -243,8 +243,8 @@ as [D-66](view-protocol.md) requires, so a condition added later cannot be left 
 holds is shown:
 
 1. *needs authentication*, the one condition D-49 says MUST reach a person with no window open;
-2. a process condition whose answer is to refuse, such as a scheduler that never started, because then nothing
-   syncs whatever each account says;
+2. a process condition whose answer is to refuse, because Sift then cannot do part of its job whatever each
+   account says: with no scheduler nothing syncs, and with no URI scheme nobody can sign in;
 3. the worst remaining account condition, in D-49's own order. Being offline is no condition of an account, and
    goes just above *recovering*, since a backfill with no network is not progress;
 4. a process condition whose answer is to degrade;
