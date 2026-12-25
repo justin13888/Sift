@@ -12,6 +12,7 @@ mod on_the_hop;
 mod pressure;
 mod reader;
 mod saved;
+mod scale_corpus;
 mod search;
 mod set_aside;
 mod sign_in;

@@ -384,3 +384,66 @@ fn the_measured_corpus_opens_beside_the_recorded_inbox_and_beneath_it() {
         );
     }
 }
+
+/// Run the binary over `root` with `args`, a thousandth of the size so a refusal that stops
+/// working fails here in seconds rather than after writing half a million messages. Only ever
+/// `--unattended`, which reaches no credential store.
+fn unattended(root: &std::path::Path, args: &[&str]) -> std::process::Output {
+    std::process::Command::new(env!("CARGO_BIN_EXE_sift-corpus"))
+        .arg("--root")
+        .arg(root)
+        .args(["--unattended", "--divide", "1000"])
+        .args(args)
+        .output()
+        .expect("run sift-corpus")
+}
+
+fn entries(dir: &std::path::Path) -> Vec<std::ffi::OsString> {
+    std::fs::read_dir(dir)
+        .expect("read the root")
+        .map(|e| e.expect("entry").file_name())
+        .collect()
+}
+
+/// The scratch session opens the corpus with [`sift_corpus::Scratch::measured`] and can be told
+/// nothing else, so a corpus written any other way is refused before a file of it exists.
+#[test]
+fn an_unattended_run_refuses_what_the_scratch_session_could_not_open() {
+    for flag in ["--seed", "--accounts"] {
+        let scratch = Scratch::new("fixed");
+        let out = unattended(&scratch.0, &[flag, "2"]);
+        let said = String::from_utf8_lossy(&out.stderr);
+        assert!(!out.status.success(), "{flag} was accepted");
+        assert!(
+            said.contains(&format!("{flag} cannot be combined with --unattended")),
+            "{said}"
+        );
+        assert!(entries(&scratch.0).is_empty(), "{flag} still wrote files");
+    }
+}
+
+/// It writes into an empty directory only, and into that one it does write.
+#[test]
+fn an_unattended_run_refuses_a_root_that_is_not_empty_and_fills_one_that_is() {
+    let scratch = Scratch::new("occupied");
+    std::fs::write(scratch.0.join("theirs"), b"kept").expect("occupy");
+    let out = unattended(&scratch.0, &[]);
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success(), "an occupied root was accepted");
+    assert!(said.contains("is not empty"), "{said}");
+    assert_eq!(entries(&scratch.0), ["theirs"], "a refused run wrote files");
+
+    let empty = Scratch::new("unattended");
+    let out = unattended(&empty.0, &[]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    sift_corpus::attach(
+        &mut sift_app::App::new(),
+        &empty.0,
+        &sift_corpus::Scratch::measured(),
+    )
+    .expect("what it wrote opens as the scratch session opens it");
+}
