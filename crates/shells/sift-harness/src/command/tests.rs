@@ -1,6 +1,6 @@
 //! The commands' tests.
 
-use super::account::{client_variable, refresh_client, requested_kind};
+use super::account::{client_variable, credentials_left, refresh_client, requested_kind};
 use super::search::SEARCH_SHOWN;
 use super::*;
 
@@ -36,6 +36,56 @@ fn scratch(tag: &str) -> Scratch {
     ));
     std::fs::create_dir_all(&dir).unwrap();
     Scratch(dir)
+}
+
+/// A credential store that answers every read the same way, and holds nothing.
+struct Answering(sift_credentials::store::StoreError);
+
+impl sift_credentials::store::CredentialStore for Answering {
+    fn write(
+        &self,
+        _: sift_foundation::identity::AccountId,
+        _: sift_credentials::store::Item,
+        _: &str,
+    ) -> Result<(), sift_credentials::store::StoreError> {
+        Ok(())
+    }
+    fn read(
+        &self,
+        _: sift_foundation::identity::AccountId,
+        _: sift_credentials::store::Item,
+    ) -> Result<String, sift_credentials::store::StoreError> {
+        Err(self.0.clone())
+    }
+    fn delete(
+        &self,
+        _: sift_foundation::identity::AccountId,
+        _: sift_credentials::store::Item,
+    ) -> Result<(), sift_credentials::store::StoreError> {
+        Ok(())
+    }
+}
+
+/// FR-4: `account forget` counts what is left only where the store answered. One that refuses
+/// is an error, not a count of zero.
+#[test]
+fn forgetting_an_account_reports_a_store_that_cannot_be_read_instead_of_a_count() {
+    use sift_credentials::store::StoreError;
+    let id = sift_foundation::identity::AccountId::from_u128(1);
+    assert_eq!(
+        credentials_left("mail", &Answering(StoreError::NotFound), id),
+        Ok(vec!["mail: 0 credential item(s) remain".to_owned()])
+    );
+    let why = credentials_left(
+        "mail",
+        &Answering(StoreError::Unavailable("locked".into())),
+        id,
+    )
+    .unwrap_err();
+    assert!(
+        why.starts_with("mail: the erasure is not confirmed: ") && why.contains("locked"),
+        "{why}"
+    );
 }
 
 /// #24: the protocol's failed search — the sought message found some other way and named by

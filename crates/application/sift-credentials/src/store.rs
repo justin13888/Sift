@@ -133,6 +133,36 @@ impl core::fmt::Display for StoreError {
 
 impl std::error::Error for StoreError {}
 
+/// The store refused at least one read, so [`CredentialStore::remaining`] cannot say what an
+/// account still has. FR-4's erasure is **not** established by this, whatever `found` holds.
+///
+/// It names items and never their contents.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Unconfirmed {
+    /// The items that were read, and so are certainly still there.
+    pub found: Vec<Item>,
+    /// The items the store refused to read, which may or may not be there.
+    pub unread: Vec<Item>,
+    /// Why the first of them was refused.
+    pub why: StoreError,
+}
+
+impl core::fmt::Display for Unconfirmed {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        let names = |items: &[Item]| {
+            let names: Vec<&str> = items.iter().map(|i| i.name()).collect();
+            names.join(", ")
+        };
+        write!(f, "{}; could not check {}", self.why, names(&self.unread))?;
+        if !self.found.is_empty() {
+            write!(f, "; still present: {}", names(&self.found))?;
+        }
+        Ok(())
+    }
+}
+
+impl std::error::Error for Unconfirmed {}
+
 /// The platform's credential store.
 pub trait CredentialStore {
     /// # Errors
@@ -164,12 +194,31 @@ pub trait CredentialStore {
     }
 
     /// Which items this account still has. The check FR-4's claim rests on.
-    fn remaining(&self, account: AccountId) -> Vec<Item> {
-        Item::ALL
-            .iter()
-            .filter(|item| self.read(account, **item).is_ok())
-            .copied()
-            .collect()
+    ///
+    /// **Only [`StoreError::NotFound`] counts as gone.** A locked store refuses every read, and
+    /// counting a refusal as an absence would report an erasure nobody established. Every item
+    /// is asked for even after a refusal, so what was found is still reported.
+    ///
+    /// # Errors
+    /// [`Unconfirmed`] where the store refused any of the reads.
+    fn remaining(&self, account: AccountId) -> Result<Vec<Item>, Unconfirmed> {
+        let mut found = Vec::new();
+        let mut unread = Vec::new();
+        let mut refusal = None;
+        for item in Item::ALL {
+            match self.read(account, *item) {
+                Ok(_) => found.push(*item),
+                Err(StoreError::NotFound) => {}
+                Err(why) => {
+                    unread.push(*item);
+                    refusal.get_or_insert(why);
+                }
+            }
+        }
+        match refusal {
+            None => Ok(found),
+            Some(why) => Err(Unconfirmed { found, unread, why }),
+        }
     }
 }
 
@@ -474,11 +523,12 @@ mod tests {
             store.read(account, Item::Refresh).unwrap(),
             "a-refresh-token"
         );
-        assert_eq!(store.remaining(account), vec![Item::Refresh]);
+        assert_eq!(store.remaining(account), Ok(vec![Item::Refresh]));
 
         store.erase(account).unwrap();
-        assert!(
-            store.remaining(account).is_empty(),
+        assert_eq!(
+            store.remaining(account),
+            Ok(vec![]),
             "FR-4's erasure left something behind"
         );
         assert_eq!(

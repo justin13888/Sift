@@ -1,6 +1,7 @@
 //! The authorization flow's tests.
 
 use super::*;
+use crate::store::Unconfirmed;
 use sift_provider::oauth::Endpoint;
 use sift_provider::transport::{Replay, Response, Stage};
 use std::cell::RefCell;
@@ -479,9 +480,69 @@ fn erasure_leaves_nothing_and_says_so_by_enumeration() {
         },
     )
     .unwrap();
-    assert_eq!(b.store().remaining(account()).len(), 4);
+    assert_eq!(b.store().remaining(account()).unwrap().len(), 4);
     b.erase(account()).unwrap();
-    assert!(b.store().remaining(account()).is_empty());
+    assert_eq!(b.store().remaining(account()), Ok(vec![]));
+}
+
+/// A store that refuses to read the items `refuses` names, as a locked one refuses them all.
+struct Refusing {
+    items: InMemory,
+    refuses: fn(Item) -> bool,
+}
+
+impl CredentialStore for Refusing {
+    fn write(&self, a: AccountId, i: Item, secret: &str) -> Result<(), StoreError> {
+        self.items.write(a, i, secret)
+    }
+    fn read(&self, a: AccountId, i: Item) -> Result<String, StoreError> {
+        if (self.refuses)(i) {
+            return Err(StoreError::Unavailable("locked".into()));
+        }
+        self.items.read(a, i)
+    }
+    fn delete(&self, a: AccountId, i: Item) -> Result<(), StoreError> {
+        self.items.delete(a, i)
+    }
+}
+
+#[test]
+fn a_store_that_refuses_every_read_is_not_reported_as_erased() {
+    // FR-4: a locked store cannot say an account's credentials are gone, whether or not they
+    // are.
+    let store = Refusing {
+        items: InMemory::default(),
+        refuses: |_| true,
+    };
+    let unconfirmed = Unconfirmed {
+        found: vec![],
+        unread: Item::ALL.to_vec(),
+        why: StoreError::Unavailable("locked".into()),
+    };
+    assert_eq!(store.remaining(account()), Err(unconfirmed.clone()));
+    store.write(account(), Item::Refresh, "rt").unwrap();
+    assert_eq!(store.remaining(account()), Err(unconfirmed));
+}
+
+#[test]
+fn one_refused_item_leaves_the_erasure_unconfirmed_and_what_was_found_reported() {
+    // The refused item is the first asked for, so the later ones are found only if the check
+    // goes on past the refusal.
+    let store = Refusing {
+        items: InMemory::default(),
+        refuses: |i| i == Item::Access,
+    };
+    for item in [Item::Access, Item::Refresh, Item::Password] {
+        store.write(account(), item, "a-secret").unwrap();
+    }
+    let unconfirmed = store.remaining(account()).unwrap_err();
+    assert_eq!(unconfirmed.found, vec![Item::Refresh, Item::Password]);
+    assert_eq!(unconfirmed.unread, vec![Item::Access]);
+    assert_eq!(
+        unconfirmed.to_string(),
+        "the credential store is unavailable: locked; could not check access; \
+         still present: refresh, password"
+    );
 }
 
 #[test]
@@ -499,5 +560,5 @@ fn erasing_one_account_leaves_another_alone() {
         .unwrap();
     }
     b.erase(account()).unwrap();
-    assert_eq!(b.store().remaining(other).len(), 2);
+    assert_eq!(b.store().remaining(other).unwrap().len(), 2);
 }

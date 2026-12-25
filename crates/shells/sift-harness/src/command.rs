@@ -3,7 +3,6 @@
 //! script that happens to call the same crates.
 
 use sift_app::App;
-use sift_credentials::store::CredentialStore as _;
 use sift_foundation::identity::LocalId;
 use sift_mutations::intent::{Intent, State};
 use sift_presentation::action;
