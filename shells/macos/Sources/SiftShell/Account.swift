@@ -115,7 +115,7 @@ struct AccountStatus: Equatable {
         switch account.condition {
         case Annunciator.serverUnreachable:
             return AccountStatus(
-                text: "Server unreachable \u{2014} \(unreachableReason(account.unreachable))",
+                text: "Server unreachable \u{2014} \(UnreachableWords.reason(unreachableCause(account.unreachable)))",
                 symbol: "wifi.exclamationmark", tint: .systemOrange)
         case Annunciator.accessRefused:
             return AccountStatus(
@@ -154,23 +154,17 @@ struct AccountStatus: Equatable {
         }
     }
 
-    /// D-56: the layer says which transport failure it was; the words are this shell's.
-    static func unreachableReason(_ reason: UInt32) -> String {
+    /// D-56: the layer says which transport failure it was; the words are `UnreachableWords`'.
+    static func unreachableCause(_ reason: UInt32) -> UnreachableWords.Cause {
         switch reason {
-        case UInt32(SIFT_UNREACHABLE_NAME_UNRESOLVED):
-            return "its name doesn\u{2019}t resolve. Check the address, or connect to the VPN or network that reaches it."
-        case UInt32(SIFT_UNREACHABLE_NO_ADDRESS_ANSWERED):
-            return "nothing answered at its address."
-        case UInt32(SIFT_UNREACHABLE_NO_ANSWER):
-            return "the connection dropped or timed out."
-        case UInt32(SIFT_UNREACHABLE_SECURE_CONNECTION_FAILED):
-            return "a secure connection to it couldn\u{2019}t be set up."
-        case UInt32(SIFT_UNREACHABLE_CLOSED_WITHOUT_ANSWER):
-            return "it closed the connection without answering."
-        case UInt32(SIFT_UNREACHABLE_NO_ANSWER_IN_TIME):
-            return "it didn\u{2019}t answer in time."
-        default:
-            return "it didn\u{2019}t answer."
+        case UInt32(SIFT_UNREACHABLE_NAME_UNRESOLVED): return .nameUnresolved
+        case UInt32(SIFT_UNREACHABLE_NO_ADDRESS_ANSWERED): return .noAddressAnswered
+        case UInt32(SIFT_UNREACHABLE_NO_ANSWER): return .noAnswer
+        case UInt32(SIFT_UNREACHABLE_SECURE_CONNECTION_FAILED): return .secureConnectionFailed
+        case UInt32(SIFT_UNREACHABLE_CLOSED_WITHOUT_ANSWER): return .closedWithoutAnswer
+        case UInt32(SIFT_UNREACHABLE_NO_ANSWER_IN_TIME): return .noAnswerInTime
+        case UInt32(SIFT_UNREACHABLE_CERTIFICATE_UNTRUSTED): return .certificateUntrusted
+        default: return .unstated
         }
     }
 
@@ -304,14 +298,10 @@ struct AccountDiagnosis: Equatable {
         }
         switch account.condition {
         case Annunciator.serverUnreachable:
+            let cause = AccountStatus.unreachableCause(account.unreachable)
             return AccountDiagnosis(
-                standing: .warning, headline: "No answer from the server",
-                cause: "The network is up, but this account\u{2019}s server isn\u{2019}t answering: "
-                    + AccountStatus.unreachableReason(account.unreachable)
-                    // The name-resolution reason already says so.
-                    + (account.unreachable == UInt32(SIFT_UNREACHABLE_NAME_UNRESOLVED)
-                        ? "" : " If it\u{2019}s only reachable on a VPN, is the VPN on?"),
-                remedy: .tryAgain)
+                standing: .warning, headline: UnreachableWords.headline(cause),
+                cause: UnreachableWords.explanation(cause), remedy: .tryAgain)
         case Annunciator.accessRefused:
             return AccountDiagnosis(
                 standing: .warning, headline: "The server refused access",

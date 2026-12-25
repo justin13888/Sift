@@ -157,7 +157,23 @@ enum AccountStatusProbe {
         if !timedOut.cause.contains("VPN") {
             failures.append("timed out: the VPN is not suggested")
         }
-        checked += 2
+        // #405: a server whose certificate is not trusted did answer, and no VPN fixes it.
+        let untrusted = record(
+            Annunciator.serverUnreachable, offline: false, syncing: false, writes: true,
+            queued: 0, unreachable: UInt32(SIFT_UNREACHABLE_CERTIFICATE_UNTRUSTED))
+        let distrust = AccountDiagnosis.of(untrusted)
+        if !AccountStatus.of(untrusted).text.contains("certificate")
+            || !distrust.cause.contains("certificate")
+        {
+            failures.append("untrusted certificate: the certificate is not named")
+        }
+        if distrust.cause.contains("VPN") || distrust.cause.contains("isn\u{2019}t answering") {
+            failures.append("untrusted certificate: explained as a server that is silent")
+        }
+        if distrust.standing != .warning || distrust.remedy != .tryAgain {
+            failures.append("untrusted certificate: not a warning that can be tried again")
+        }
+        checked += 3
 
         for failure in failures { print("probe: FAIL  \(failure)") }
         guard failures.isEmpty else { return 1 }

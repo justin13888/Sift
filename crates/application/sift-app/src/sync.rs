@@ -41,17 +41,14 @@ struct SyncLoan {
 /// Whether a failed exchange ended with no answer from the server, which is what puts an
 /// account's next poll off (D-137).
 ///
-/// Wider than [`OutOfReach`]: a certificate the platform does not trust and a transport that
-/// could not be set up are not L-37's *server unreachable*, and nothing answered there either.
+/// Wider than [`OutOfReach`]: a transport that could not be set up is not L-37's *server
+/// unreachable*, and nothing answered there either.
 const fn unanswered(reason: sift_provider::adapter::Reason) -> bool {
     use sift_provider::adapter::Reason;
     OutOfReach::of(reason).is_some()
         || matches!(
             reason,
-            Reason::CertificateUntrusted
-                | Reason::TransportRefused
-                | Reason::AddressRefused
-                | Reason::Retryable
+            Reason::TransportRefused | Reason::AddressRefused | Reason::Retryable
         )
 }
 
