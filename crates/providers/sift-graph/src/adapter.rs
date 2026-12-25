@@ -6,7 +6,7 @@ use sift_foundation::limits::{
     L36_RAW_SOURCE_BYTES,
 };
 use sift_provider::adapter::{
-    Adapter, AuthenticationReport, Cursor, Delta, Envelope, Failure, MutationOutcome, Operation,
+    Adapter, Cursor, Delta, Envelope, Failure, MutationOutcome, OpenedHeaders, Operation,
     PartDescriptor, Reason, RemoteFolder, RemoteFolderId, RemoteMessageId, SearchTerm, SpecialUse,
     WireMutation, calendar,
 };
@@ -63,26 +63,6 @@ impl<T: Transport> Graph<T> {
     #[must_use]
     pub fn transport(&self) -> core::cell::Ref<'_, T> {
         self.transport.borrow()
-    }
-
-    /// FR-28: the verdict Exchange Online wrote on one message, at the cost of one request for
-    /// its header block and sender.
-    ///
-    /// The envelope fetch leaves the block behind because it costs several envelopes, so this
-    /// is the per-message read a caller makes for a message whose origin it needs — not one
-    /// made for every message synced. `None` where the service's own header cannot be told
-    /// from another (`wire::parse_authentication`).
-    ///
-    /// # Errors
-    /// The transport's failure, a refused token, or the provider's refusal of the read.
-    pub fn authentication(
-        &self,
-        id: &RemoteMessageId,
-    ) -> Result<Option<sift_provider::authres::Verdict>, GraphError> {
-        let body = self.get(&wire::rooted(&wire::authentication_target(id)), None)?;
-        let value: serde_json::Value = serde_json::from_slice(&body)
-            .map_err(|_| Refusal::Malformed("the header block did not parse"))?;
-        Ok(wire::parse_authentication(&value))
     }
 
     fn send(&self, request: Request<'_>) -> Result<Response, GraphError> {
@@ -443,11 +423,18 @@ impl<T: Transport> Adapter for Graph<T> {
         Ok(Some(source))
     }
 
-    /// FR-28: offered, through [`Graph::authentication`]'s one request, because
-    /// [`wire::ENVELOPE_SELECT`] leaves the header block behind and every envelope this
-    /// adapter returns says it did not ask.
-    fn authentication(&self, id: &RemoteMessageId) -> Result<AuthenticationReport, Self::Error> {
-        Graph::authentication(self, id).map(AuthenticationReport::Reported)
+    /// FR-28 and FR-42: the verdict Exchange Online wrote on one message and the destination
+    /// the message declares, at the cost of one request for its header block and sender.
+    ///
+    /// [`wire::ENVELOPE_SELECT`] leaves the block behind because it costs several envelopes, so
+    /// every envelope this adapter returns says it did not ask, and this is the per-message
+    /// read a caller makes for a message whose origin it needs — not one made for every
+    /// message synced.
+    fn opened_headers(&self, id: &RemoteMessageId) -> Result<OpenedHeaders, Self::Error> {
+        let body = self.get(&wire::rooted(&wire::authentication_target(id)), None)?;
+        let value: serde_json::Value = serde_json::from_slice(&body)
+            .map_err(|_| Refusal::Malformed("the header block did not parse"))?;
+        Ok(wire::parse_opened_headers(&value))
     }
 
     /// FR-45: the message's own meeting fields, at the cost of one request.

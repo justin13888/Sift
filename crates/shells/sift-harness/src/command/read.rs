@@ -67,17 +67,30 @@ pub(super) fn links(app: &mut App, args: &[&str]) -> Output {
     let document = app.open_document(id, false, false)?;
     let mut out = vec![format!("{} link(s)", document.links.len())];
     out.extend(link_lines(&document));
-    out.push(match &document.unsubscribe {
-        None => "no unsubscribe destination is declared".to_owned(),
-        Some(link) if link.needs_a_mail_handler => format!(
-            "unsubscribe: {} — requires a mail handler; Sift will not send it",
-            link.displayed
-        ),
-        Some(link) => format!(
-            "unsubscribe: {} — opens in the browser on confirmation; Sift never requests it",
-            link.displayed
-        ),
-    });
+    let Some(offered) = &document.unsubscribe else {
+        out.push("no unsubscribe destination is declared".to_owned());
+        return Ok(out);
+    };
+    out.push(format!(
+        "unsubscribe: {} — {}",
+        offered.link.displayed,
+        if offered.link.needs_a_mail_handler {
+            "requires a mail handler; Sift will not send it"
+        } else {
+            "opens in the browser on confirmation; Sift never requests it"
+        }
+    ));
+    // What the confirmation says beside the address (D-138).
+    out.push(format!("  host {}", offered.host));
+    if offered.unencrypted {
+        out.push("  not encrypted".to_owned());
+    }
+    if offered.unattested {
+        out.push(
+            "  the sender is not attested; opening it can confirm this address is in use"
+                .to_owned(),
+        );
+    }
     Ok(out)
 }
 

@@ -80,6 +80,50 @@ fn a_server_that_leaves_attachment_presence_out_has_said_nothing() {
     );
     let got = jmap(r).fetch_envelopes(&ids_of(&["quiet"])).unwrap();
     assert_eq!(got[0].attachments, None);
+    // FR-42's header likewise: it leaves what is held rather than clearing it.
+    assert_eq!(got[0].unsubscribe, UnsubscribeReport::Unasked);
+}
+
+/// FR-42, D-138: the header rides the envelope fetch as raw text, one that is malformed or
+/// hostile declares nothing, and reading either makes no request but the envelopes'.
+#[test]
+fn the_unsubscribe_header_comes_with_the_envelope_and_nothing_is_asked_of_it() {
+    let asked_for = ids_of(&["list", "hostile", "none"]);
+    let mut r = account(&[]);
+    constructed(
+        &mut r,
+        &[wire::envelopes_call(ACCOUNT, &asked_for)],
+        json!({ "methodResponses": [["Email/get", {
+            "accountId": ACCOUNT, "state": "s",
+            "list": [
+                { "id": "list", wire::LIST_UNSUBSCRIBE: [
+                    " <mailto:leave@list.example.test>,\r\n <https://list.example.test/u/9f2c>",
+                ] },
+                { "id": "hostile", wire::LIST_UNSUBSCRIBE: [
+                    " <https://bank.example.test@evil.example.test/u>, <file:///etc>",
+                ] },
+                { "id": "none", wire::LIST_UNSUBSCRIBE: [] },
+            ],
+            "notFound": [],
+        }, "e"]] }),
+    );
+    let j = jmap(r);
+    let envelopes = j.fetch_envelopes(&asked_for).unwrap();
+    let read: Vec<_> = envelopes.iter().map(|e| e.unsubscribe.clone()).collect();
+    assert_eq!(
+        read[0].destination().map(|d| d.as_str()),
+        Some("https://list.example.test/u/9f2c")
+    );
+    assert_eq!(read[1..], [const { UnsubscribeReport::Reported(None) }; 2]);
+
+    // Discovery and the one call: nothing went to the address, or anywhere for it.
+    let asked = asked(&j);
+    let calls: Vec<_> = asked.iter().flat_map(|(_, _, b)| methods(b)).collect();
+    assert_eq!(calls, ["Email/get"]);
+    assert_eq!(asked.iter().filter(|(verb, _, _)| verb != "GET").count(), 1);
+    assert!(wire::LIST_UNSUBSCRIBE.ends_with(":asRaw:all"));
+    let body = asked.last().unwrap().2.to_string();
+    assert!(!body.contains("List-Unsubscribe-Post"), "{body}");
 }
 
 #[test]

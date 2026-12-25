@@ -21,6 +21,7 @@ mod stopped;
 mod surface;
 mod tags;
 mod timer;
+mod unsubscribe;
 
 use super::*;
 use documents::*;

@@ -20,6 +20,7 @@ use sift_provider::adapter::{
     AuthenticationReport, Change, Denial, Envelope, Provenance, RemoteFolderId, RemoteMessageId,
     SearchTerm,
 };
+use sift_provider::unsubscribe::{self, UnsubscribeReport};
 use sift_provider::{authres, rfc5322};
 
 use crate::label::Label;
@@ -45,8 +46,9 @@ pub const USER: &str = "/gmail/v1/users/me";
 /// Each one is needed by something named: the first five by the list row and FR-20's
 /// operators, whose `to:` asks about `To` and `Cc` together (#289); the next three by D-44,
 /// whose corroborating digest is over the originator address, the origination date, the
-/// normalized subject and the reference chain; and the last by FR-28, which reads the verdict
-/// the account's server wrote at delivery.
+/// normalized subject and the reference chain; then FR-28's, which reads the verdict the
+/// account's server wrote at delivery; and the last by FR-42. The header that offers one-click
+/// unsubscribing is not asked for, because Sift never makes the request it offers (D-138).
 pub const ENVELOPE_HEADERS: &[&str] = &[
     "Subject",
     "From",
@@ -57,6 +59,7 @@ pub const ENVELOPE_HEADERS: &[&str] = &[
     "References",
     "In-Reply-To",
     "Authentication-Results",
+    "List-Unsubscribe",
 ];
 
 /// The authserv-id Gmail's receiving servers write on `Authentication-Results`, and the only

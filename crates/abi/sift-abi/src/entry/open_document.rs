@@ -128,8 +128,10 @@ pub unsafe extern "C" fn sift_document_links(
 
 /// FR-42: the unsubscribe destination, where the message declares one.
 ///
-/// Fails where there is none, which the shell already knows from `has_unsubscribe` — the two
-/// agree by construction because both read the same field.
+/// Fails where there is none, which the shell already knows from `has_unsubscribe`, or from
+/// `declares_unsubscribe` where a read behind an open document found one: ask again on that
+/// answer, because the destination and its warnings may both have changed. The strings borrow
+/// from the document and are valid until [`sift_close_document`].
 ///
 /// **Sift never issues the request.** The historical form is a message, which the no-send
 /// constraint forbids outright; the modern form is an HTTP request to an address carrying a
@@ -144,14 +146,14 @@ pub unsafe extern "C" fn sift_document_unsubscribe(
     app: *mut SiftApp,
     token: *const u8,
     token_len: usize,
-    out: *mut SiftLink<'static>,
+    out: *mut SiftUnsubscribe<'static>,
 ) -> SiftStatus {
     unsafe {
         guard_out(out, || {
             let open = layer(app)?.document(borrowed(token, token_len)?)?;
-            let link = open.document.unsubscribe.as_ref().ok_or(Failed)?;
+            let offered = open.unsubscribe().ok_or(Failed)?;
             // SAFETY: the layer holds the document until `sift_close_document`.
-            Ok(SiftLink::of(link))
+            Ok(SiftUnsubscribe::of(offered))
         })
     }
 }

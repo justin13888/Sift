@@ -93,8 +93,9 @@ pub(super) struct Answer {
     pub(super) attachments: Vec<(String, String, String, u32)>,
     /// What a save wrote: its byte count and its warning bits.
     pub(super) saved: Option<(u64, u32)>,
-    /// What a verdict changes: *always allow*, and whether to open the body again.
-    pub(super) reconsidered: Option<(u8, u8)>,
+    /// What a verdict changes: *always allow*, whether to open the body again, and whether the
+    /// header declares where to unsubscribe.
+    pub(super) reconsidered: Option<(u8, u8, u8)>,
 }
 
 /// The answers one test's requests were given — the callbacks' context, per test.
@@ -155,7 +156,7 @@ pub(super) extern "C" fn heard_verdict(
     // SAFETY: valid for this callback, and copied before it returns.
     heard.reconsidered = (!reconsidered.is_null()).then(|| {
         let r = unsafe { *reconsidered };
-        (r.may_always_allow, r.permits_more)
+        (r.may_always_allow, r.permits_more, r.declares_unsubscribe)
     });
     Heard::push(context, heard);
 }
@@ -204,7 +205,7 @@ fn a_cached_open_without_a_verdict_is_answered_what_the_verdict_changes() {
     );
     let answer = heard.answer(app, ticket);
     assert_eq!(answer.status, SiftStatus::Ok);
-    assert_eq!(answer.reconsidered, Some((0, 0)));
+    assert_eq!(answer.reconsidered, Some((0, 0, 0)));
     assert_eq!(heard.count(), 0, "answered more than once");
     let _ = unsafe { sift_shutdown(app) };
 }

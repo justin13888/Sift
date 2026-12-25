@@ -719,12 +719,11 @@ impl sift_provider::erased::ErasedAdapter for Gated {
     ) -> Result<Option<Vec<u8>>, sift_provider::erased::ProviderError> {
         self.inner.fetch_source(id)
     }
-    fn authentication(
+    fn opened_headers(
         &self,
         id: &sift_provider::adapter::RemoteMessageId,
-    ) -> Result<sift_provider::adapter::AuthenticationReport, sift_provider::erased::ProviderError>
-    {
-        self.inner.authentication(id)
+    ) -> Result<sift_provider::adapter::OpenedHeaders, sift_provider::erased::ProviderError> {
+        self.inner.opened_headers(id)
     }
     fn apply(
         &self,

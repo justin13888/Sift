@@ -31,7 +31,7 @@
 //! **And FR-28's verdict, where it is still to be read** (#269): a cached body opens with no
 //! provider asked, so a body kept without its verdict would open under a null origin and out
 //! of reach of the sender's durable allowance. It is read as the first open of an uncached body
-//! reads it — once, beside the body, through [`ErasedAdapter::authentication`] — and stored as
+//! reads it — once, beside the body, through [`ErasedAdapter::opened_headers`] — and stored as
 //! that open stores it.
 //!
 //! # What it writes to the log
@@ -190,7 +190,7 @@ pub(crate) fn after_sync<L: Locked + ?Sized>(
         // Only where the adapter declares the per-message read (#269): elsewhere the verdict
         // came with the envelope, or there is none, and asking would be a wasted request.
         let report = if verdict && adapter.capabilities().reads_verdict_per_message() {
-            match adapter.authentication(&remote) {
+            match adapter.opened_headers(&remote) {
                 Ok(report) => Some(report),
                 Err(e) => {
                     after_keep = Stopped::of(e.failure);
@@ -338,7 +338,9 @@ impl App {
         let since = i64::try_from(now.saturating_sub(window)).unwrap_or(i64::MAX);
         let Ok(mut stmt) = account.store.store.prepare(
             "SELECT m.id, m.remote_id,
-                    NOT EXISTS (SELECT 1 FROM authentication_result a WHERE a.message_id = m.id)
+                    NOT EXISTS (SELECT 1 FROM authentication_result a
+                                JOIN unsubscribe_destination u ON u.message_id = a.message_id
+                                WHERE a.message_id = m.id)
              FROM message m
              WHERE m.remote_id IS NOT NULL
                AND (m.flags & ?1) = 0
@@ -406,18 +408,14 @@ impl App {
         id: AccountId,
         message: LocalId,
         body: &Body,
-        report: Option<&sift_provider::adapter::AuthenticationReport>,
+        report: Option<&sift_provider::adapter::OpenedHeaders>,
     ) -> Option<u64> {
         if let Some(report) = report
             && let Some(account) = self.by_id(id)
-            && !sift_sync::ingest::holds_authentication(&account.store.store, message)
+            && !sift_sync::ingest::holds_opened_headers(&account.store.store, message)
                 .unwrap_or(true)
         {
-            let _ = sift_sync::ingest::store_opened_authentication(
-                &account.store.store,
-                message,
-                report,
-            );
+            let _ = sift_sync::ingest::store_opened_headers(&account.store.store, message, report);
         }
         if self.prefetch_cached(id, message) {
             return None;

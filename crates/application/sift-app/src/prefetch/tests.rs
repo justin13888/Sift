@@ -72,18 +72,19 @@ impl wire::Adapter for Fake {
             detail: String::new(),
         })
     }
-    fn authentication(
+    fn opened_headers(
         &self,
         _: &wire::RemoteMessageId,
-    ) -> Result<wire::AuthenticationReport, Self::Error> {
+    ) -> Result<wire::OpenedHeaders, Self::Error> {
         self.verdicts.fetch_add(1, Ordering::Relaxed);
-        Ok(wire::AuthenticationReport::Reported(Some(
-            sift_provider::authres::Verdict {
+        Ok(
+            wire::AuthenticationReport::Reported(Some(sift_provider::authres::Verdict {
                 signing_domain: Some("signer.test".into()),
                 sender_policy_pass: None,
                 alignment_pass: None,
-            },
-        )))
+            }))
+            .into(),
+        )
     }
     fn apply(&self, _: &[wire::WireMutation]) -> Result<Vec<wire::MutationOutcome>, Self::Error> {
         Ok(Vec::new())
@@ -175,10 +176,10 @@ fn prefetch_reads_and_stores_the_verdict_beside_the_body() {
     let (mut app, ids) = inbox(3);
     let held = ids[0];
     let store = &app.account("mail").expect("open").store.store;
-    sift_sync::ingest::store_opened_authentication(
+    sift_sync::ingest::store_opened_headers(
         store,
         held,
-        &wire::AuthenticationReport::Reported(None),
+        &wire::AuthenticationReport::Reported(None).into(),
     )
     .expect("stored");
 
@@ -213,6 +214,36 @@ fn prefetch_reads_and_stores_the_verdict_beside_the_body() {
         panic!("{:?}", answered[0].result);
     };
     assert!(document.may_always_allow && !document.verifying);
+}
+
+/// #376 — a message stored by a build that read only the verdict has one and no row for the
+/// address its header declares. Prefetch asks for it once more, and then has both.
+#[test]
+fn prefetch_asks_again_where_the_unsubscribe_header_was_never_read() {
+    let (mut app, ids) = inbox(2);
+    let store = &app.account("mail").expect("open").store.store;
+    for &id in &ids {
+        sift_sync::ingest::store_opened_headers(
+            store,
+            id,
+            &wire::AuthenticationReport::Reported(None).into(),
+        )
+        .expect("stored");
+    }
+    let earlier = ids[0];
+    let removed = store
+        .execute(
+            "DELETE FROM unsubscribe_destination WHERE message_id = ?1",
+            [earlier.to_bytes().to_vec()],
+        )
+        .expect("delete");
+    assert_eq!(removed, 1);
+
+    let (ran, _, asked) = run_counting(&mut app, usize::MAX);
+    assert_eq!(ran.expect("it ran").bodies, 2);
+    assert_eq!(asked, 1, "only the message missing the row is asked about");
+    let store = &app.account("mail").expect("open").store.store;
+    assert!(sift_sync::ingest::holds_opened_headers(store, earlier).expect("read"));
 }
 
 /// `(message, opened_millis)` for every entry, in message order.

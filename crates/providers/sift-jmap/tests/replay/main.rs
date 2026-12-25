@@ -25,6 +25,7 @@ use sift_provider::capability::{
     ArchiveSemantics, JunkReporting, Magnitude, MagnitudeSource, PushMechanism,
 };
 use sift_provider::transport::{Replay, Response, Stage, TransportError};
+use sift_provider::unsubscribe::UnsubscribeReport;
 
 mod account;
 mod fetch;

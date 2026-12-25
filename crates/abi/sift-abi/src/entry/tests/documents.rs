@@ -410,36 +410,6 @@ fn a_sealed_message_crosses_as_its_state_and_scheme() {
     );
 }
 
-/// FR-42. Shown, reported as needing a mail handler, and never sent — nothing on this
-/// boundary can be made to issue the request.
-#[test]
-fn the_unsubscribe_destination_crosses_and_says_it_needs_a_mail_handler() {
-    let app = start(run_inline, ignored_root());
-    let message = hostile_message(app);
-    let document = open(app, message);
-    assert_eq!(document.has_unsubscribe, 1);
-    // A readable message says so, rather than leaving the field as the caller set it.
-    assert_eq!(
-        (document.sealed, document.scheme),
-        (SIFT_SEALED_NONE, SIFT_SCHEME_UNKNOWN)
-    );
-    let token = text(document.token);
-
-    let mut link = SiftLink {
-        displayed: SiftStr::null(),
-        target: SiftStr::null(),
-        wrapper: SiftStr::null(),
-        needs_a_mail_handler: 0,
-    };
-    assert_eq!(
-        unsafe { sift_document_unsubscribe(app, token.as_ptr(), token.len(), &raw mut link) },
-        SiftStatus::Ok
-    );
-    assert!(text(link.target).starts_with("mailto:"));
-    assert_eq!(link.needs_a_mail_handler, 1);
-    let _ = unsafe { sift_shutdown(app) };
-}
-
 /// FR-45: an invitation's event crosses with its times and its normalized words, an ordinary
 /// message says it has none, and the call that would read one fails rather than answers.
 #[test]

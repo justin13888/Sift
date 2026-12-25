@@ -27,7 +27,8 @@
             "cc",
             "preview",
             "hasAttachment",
-            "header:Authentication-Results:asText:all"
+            "header:Authentication-Results:asText:all",
+            "header:List-Unsubscribe:asRaw:all"
           ]
         },
         "e"
@@ -54,6 +55,7 @@
               ],
               "hasAttachment": false,
               "header:Authentication-Results:asText:all": [],
+              "header:List-Unsubscribe:asRaw:all": [],
               "id": "maaaaad",
               "inReplyTo": null,
               "keywords": {
@@ -95,6 +97,7 @@
               ],
               "hasAttachment": false,
               "header:Authentication-Results:asText:all": [],
+              "header:List-Unsubscribe:asRaw:all": [],
               "id": "eaaaaac",
               "inReplyTo": [
                 "receipt-1@shop.example.test"
@@ -134,6 +137,7 @@
               ],
               "hasAttachment": true,
               "header:Authentication-Results:asText:all": [],
+              "header:List-Unsubscribe:asRaw:all": [],
               "id": "eaaaaab",
               "inReplyTo": null,
               "keywords": {

@@ -57,6 +57,45 @@ fn an_envelope_fetch_asks_for_metadata_and_never_for_a_whole_message() {
     assert!(sent.contains("metadataHeaders=Cc"), "{sent}");
 }
 
+/// FR-42, D-138: the header rides the envelope fetch, one that is malformed or hostile declares
+/// nothing, and reading either makes no request but the batch.
+#[test]
+fn the_unsubscribe_header_comes_with_the_envelope_and_nothing_is_asked_of_it() {
+    let mut r = account();
+    r.respond(
+        "POST",
+        &wire::batch_target(),
+        batch_answer(&[
+            (0, 200, r#"{"id":"m1","payload":{"headers":[
+                {"name":"list-unsubscribe","value":"<mailto:leave@list.example>,\r\n <https://list.example/u/9f2c>"},
+                {"name":"List-Unsubscribe-Post","value":"List-Unsubscribe=One-Click"}]}}"#),
+            (1, 200, r#"{"id":"m2","payload":{"headers":[
+                {"name":"List-Unsubscribe","value":"<https://bank.example@evil.example/u>, <file:///etc>"}]}}"#),
+            (2, 200, r#"{"id":"m3"}"#),
+        ]),
+    );
+    let g = gmail(r);
+    let ids = ["m1", "m2", "m3"].map(|id| RemoteMessageId(id.into()));
+    let envelopes = g.fetch_envelopes(&ids).unwrap();
+    let read: Vec<_> = envelopes.iter().map(|e| e.unsubscribe.clone()).collect();
+    assert_eq!(
+        read[0].destination().map(|d| d.as_str()),
+        Some("https://list.example/u/9f2c")
+    );
+    assert_eq!(read[1..], [const { UnsubscribeReport::Reported(None) }; 2]);
+
+    let replay = replay_of(&g);
+    let batch = format!("POST {}", wire::batch_target());
+    assert!(
+        wire_log(&g).iter().all(|r| *r == batch),
+        "{:?}",
+        wire_log(&g)
+    );
+    let sent = String::from_utf8(replay.bodies[0].clone()).unwrap();
+    assert!(sent.contains("metadataHeaders=List-Unsubscribe"), "{sent}");
+    assert!(!sent.contains("List-Unsubscribe-Post"), "{sent}");
+}
+
 #[test]
 fn a_batch_answered_out_of_order_still_lands_on_the_right_messages() {
     // The provider does not promise order. Matching on position would attach one message's

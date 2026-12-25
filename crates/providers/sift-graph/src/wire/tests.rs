@@ -183,6 +183,7 @@ fn a_message_resource_becomes_an_envelope() {
     assert!(e.read && e.flagged);
     // The envelope fetch leaves the header block behind, so it did not ask.
     assert_eq!(e.authentication, AuthenticationReport::Unasked);
+    assert_eq!(e.unsubscribe, UnsubscribeReport::Unasked);
 }
 
 /// A header block in the shape Exchange Online delivers: its own verdict with no

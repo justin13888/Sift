@@ -26,7 +26,8 @@
             "cc",
             "preview",
             "hasAttachment",
-            "header:Authentication-Results:asText:all"
+            "header:Authentication-Results:asText:all",
+            "header:List-Unsubscribe:asRaw:all"
           ]
         },
         "e"
@@ -53,6 +54,7 @@
               ],
               "hasAttachment": false,
               "header:Authentication-Results:asText:all": [],
+              "header:List-Unsubscribe:asRaw:all": [],
               "id": "uaaaaaf",
               "inReplyTo": null,
               "keywords": {
@@ -87,6 +89,7 @@
               ],
               "hasAttachment": false,
               "header:Authentication-Results:asText:all": [],
+              "header:List-Unsubscribe:asRaw:all": [],
               "id": "maaaaad",
               "inReplyTo": null,
               "keywords": {

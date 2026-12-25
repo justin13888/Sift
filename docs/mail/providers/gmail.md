@@ -36,6 +36,8 @@ The history window is finite. When the stored cursor falls outside it, the accou
 invalidation and MUST recover per NFR-18 in [sync engine](../sync-engine.md).
 
 Envelope fetches MUST request metadata only rather than full messages, and MUST use the batch endpoint.
+The metadata form names the headers it wants, so the unsubscribe header
+([D-138](../../rendering/link-handling.md)) is one more name on that list and costs no request.
 
 ## Batch sizes
 

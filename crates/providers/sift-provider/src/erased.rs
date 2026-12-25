@@ -19,9 +19,8 @@
 use core::fmt;
 
 use crate::adapter::{
-    Adapter, AuthenticationReport, Cursor, Delta, Envelope, Failure, MutationOutcome,
-    PartDescriptor, Reason, RemoteFolder, RemoteFolderId, RemoteMessageId, SearchTerm,
-    WireMutation,
+    Adapter, Cursor, Delta, Envelope, Failure, MutationOutcome, OpenedHeaders, PartDescriptor,
+    Reason, RemoteFolder, RemoteFolderId, RemoteMessageId, SearchTerm, WireMutation,
 };
 use crate::capability::Capabilities;
 use sift_mime::calendar::Invitation;
@@ -79,8 +78,9 @@ pub trait ErasedAdapter: Send {
     fn fetch_part(&self, id: &RemoteMessageId, part: &str) -> Result<Vec<u8>, ProviderError>;
     /// D-126's one whole-message fetch, for FR-9's raw view only.
     fn fetch_source(&self, id: &RemoteMessageId) -> Result<Option<Vec<u8>>, ProviderError>;
-    /// FR-28's per-message verdict, where the envelope fetch does not carry it.
-    fn authentication(&self, id: &RemoteMessageId) -> Result<AuthenticationReport, ProviderError>;
+    /// FR-28's verdict and FR-42's destination for one message, where the envelope fetch does
+    /// not carry them.
+    fn opened_headers(&self, id: &RemoteMessageId) -> Result<OpenedHeaders, ProviderError>;
     /// FR-45's event, where the provider keeps it on the message rather than in a part. By
     /// default it keeps none, as [`Adapter::invitation`] answers.
     fn invitation(&self, _id: &RemoteMessageId) -> Result<Option<Invitation>, ProviderError> {
@@ -154,9 +154,9 @@ where
         Adapter::fetch_source(self, id).map_err(|e| self.erase(&e))
     }
 
-    fn authentication(&self, id: &RemoteMessageId) -> Result<AuthenticationReport, ProviderError> {
+    fn opened_headers(&self, id: &RemoteMessageId) -> Result<OpenedHeaders, ProviderError> {
         round_trip();
-        Adapter::authentication(self, id).map_err(|e| self.erase(&e))
+        Adapter::opened_headers(self, id).map_err(|e| self.erase(&e))
     }
 
     fn invitation(&self, id: &RemoteMessageId) -> Result<Option<Invitation>, ProviderError> {
@@ -269,8 +269,8 @@ impl Adapter for dyn ErasedAdapter + '_ {
         ErasedAdapter::fetch_source(self, id)
     }
 
-    fn authentication(&self, id: &RemoteMessageId) -> Result<AuthenticationReport, Self::Error> {
-        ErasedAdapter::authentication(self, id)
+    fn opened_headers(&self, id: &RemoteMessageId) -> Result<OpenedHeaders, Self::Error> {
+        ErasedAdapter::opened_headers(self, id)
     }
 
     fn invitation(&self, id: &RemoteMessageId) -> Result<Option<Invitation>, Self::Error> {
@@ -364,8 +364,8 @@ impl<A: Adapter + ?Sized> Adapter for Box<A> {
         (**self).fetch_source(id)
     }
 
-    fn authentication(&self, id: &RemoteMessageId) -> Result<AuthenticationReport, Self::Error> {
-        (**self).authentication(id)
+    fn opened_headers(&self, id: &RemoteMessageId) -> Result<OpenedHeaders, Self::Error> {
+        (**self).opened_headers(id)
     }
 
     fn invitation(&self, id: &RemoteMessageId) -> Result<Option<Invitation>, Self::Error> {

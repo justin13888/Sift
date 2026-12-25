@@ -102,6 +102,10 @@ fetched stores no verdict, and its sender's origin stays null until it is. Every
 change, a search hit — leaves the stored verdict where it is, as
 [sender origin](../../rendering/sender-origin.md) requires.
 
+**The same request carries the unsubscribe header**, which [D-138](../../rendering/link-handling.md) reads
+from the block and stores beside the verdict, at no further cost. A message whose verdict was stored
+before the header was read has the request made for it once more, at its next open.
+
 ## Invitations
 
 **This provider exposes no calendar part.** The attachment listing leaves out the part an invitation

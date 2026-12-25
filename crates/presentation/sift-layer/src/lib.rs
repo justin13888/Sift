@@ -71,7 +71,7 @@ pub mod model {
     pub use sift_app::document::invitation::{
         Kind as InvitationKind, Moment, Summary as Invitation, When,
     };
-    pub use sift_app::document::{Document, Link, Scheme, Sealed, Withheld, Wrapper};
+    pub use sift_app::document::{Document, Link, Scheme, Sealed, Unsubscribe, Withheld, Wrapper};
     pub use sift_app::folder::Folder;
     pub use sift_app::rows::MessageRow;
     pub use sift_app::search::{

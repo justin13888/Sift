@@ -270,6 +270,17 @@ pub const L44_REBUILD_STEP_ENTRIES: u64 = 200;
 /// would without one, and the part stays in the attachment list.
 pub const L45_CALENDAR_PART_BYTES: u64 = MIB;
 
+/// L-50 · Bytes of one `List-Unsubscribe` header read for FR-42 — D-138.
+///
+/// **A header past it is not read at all**: a list of addresses cut short can end inside one,
+/// and an address missing its end is a different address. The body's link is still offered.
+pub const L50_UNSUBSCRIBE_HEADER_BYTES: u64 = 4 * 1024;
+
+/// L-51 · Entries read from a message's `List-Unsubscribe` headers together — D-138.
+///
+/// What is past it is not considered. A message lists one or two.
+pub const L51_UNSUBSCRIBE_ENTRIES: u64 = 8;
+
 // ---------------------------------------------------------------------------
 // Time limits. Bounds on behaviour, not performance targets: a target belongs to its
 // requirement, and appears here only if exceeding it changes what Sift *does* rather

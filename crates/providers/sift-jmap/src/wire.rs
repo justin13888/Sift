@@ -17,6 +17,7 @@ use sift_provider::adapter::{
 };
 use sift_provider::authres;
 use sift_provider::transport::{Replay, Request, Response, Transport, TransportError};
+use sift_provider::unsubscribe::{self, UnsubscribeReport};
 
 mod call;
 mod date;

@@ -40,31 +40,32 @@ extension ReaderViewController {
             unsubscribeDestination = nil
             return
         }
-        var link = SiftLink()
+        var offered = SiftUnsubscribe()
         let read = SiftText.withBytes(token) { ptr, len in
-            sift_document_unsubscribe(UnsafeMutablePointer(app), ptr, len, &link) == Ok
+            sift_document_unsubscribe(UnsafeMutablePointer(app), ptr, len, &offered) == Ok
         }
         guard read else {
             unsubscribe.isHidden = true
             unsubscribeDestination = nil
             return
         }
-        let destination = Link(
+        let link = offered.link
+        let words = UnsubscribeWords(
+            host: SiftText.string(offered.host),
             displayed: SiftText.string(link.displayed),
-            target: SiftText.string(link.target),
             wrapper: link.wrapper.ptr == nil ? nil : SiftText.string(link.wrapper),
-            needsAMailHandler: link.needs_a_mail_handler != 0)
-        unsubscribeDestination = destination
+            needsAMailHandler: link.needs_a_mail_handler != 0,
+            unencrypted: offered.unencrypted != 0,
+            unattested: offered.unattested != 0)
+        unsubscribeDestination = (SiftText.string(link.target), words)
         unsubscribe.isHidden = false
-        unsubscribe.title =
-            destination.needsAMailHandler
-            ? "Unsubscribe… (opens your mail app)" : "Unsubscribe…"
+        unsubscribe.title = words.button
     }
 
-
     @objc func tapUnsubscribe() {
-        guard let destination = unsubscribeDestination else { return }
-        confirm(destination, verb: "Unsubscribe")
+        guard let (target, words) = unsubscribeDestination else { return }
+        confirm(
+            target, question: words.question, detail: words.detail, button: words.confirm)
     }
 
     /// This document's links, copied out of the layer.
@@ -100,14 +101,6 @@ extension ReaderViewController {
             // the shell's own reading of an address the layer did not vouch for.
             return
         }
-        confirm(link, verb: "Open")
-    }
-
-    private func confirm(_ link: Link, verb: String) {
-        guard let window = view.window else { return }
-        let alert = NSAlert()
-        alert.messageText = link.needsAMailHandler ? "Open this in your mail app?" : "Open this link?"
-
         var text = link.displayed
         if let wrapper = link.wrapper {
             // FR-30 keeps the wrapper available on request rather than discarding it: a user
@@ -119,10 +112,21 @@ extension ReaderViewController {
         if link.needsAMailHandler {
             text += "\n\nThis needs a mail app. Sift does not send mail."
         }
-        alert.informativeText = text
-        alert.addButton(withTitle: link.needsAMailHandler ? "\(verb) in Mail App" : "\(verb) in Browser")
+        confirm(
+            link.target,
+            question: link.needsAMailHandler ? "Open this in your mail app?" : "Open this link?",
+            detail: text,
+            button: link.needsAMailHandler ? "Open in Mail App" : "Open in Browser")
+    }
+
+    /// The one sheet every address leaves through, a body's link or FR-42's destination.
+    private func confirm(_ target: String, question: String, detail: String, button: String) {
+        guard let window = view.window else { return }
+        let alert = NSAlert()
+        alert.messageText = question
+        alert.informativeText = detail
+        alert.addButton(withTitle: button)
         alert.addButton(withTitle: "Cancel")
-        let target = link.target
         alert.beginSheetModal(for: window) { response in
             guard response == .alertFirstButtonReturn, let url = URL(string: target) else {
                 return

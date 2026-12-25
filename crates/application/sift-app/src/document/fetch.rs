@@ -96,20 +96,21 @@ pub(crate) const fn fetches_on_demand(tier: sift_net::tier::Tier) -> bool {
 pub type ResourceStream = sift_broker::stream::Stream;
 
 /// Where a message's body is asked for: its account, by label and by identity, its remote
-/// identifier, and whether FR-28's verdict is to be read with it.
+/// identifier, and whether what an open needs of its headers — FR-28's verdict and FR-42's
+/// destination — is to be read with it.
 #[derive(Debug, Clone)]
 pub(crate) struct BodyTarget {
     pub(crate) account: sift_foundation::identity::AccountId,
     pub(crate) owner: String,
     pub(crate) remote: sift_provider::adapter::RemoteMessageId,
-    pub(crate) authentication: bool,
+    pub(crate) headers: bool,
 }
 
 /// What a body fetch brought back, before it is rendered.
 pub(crate) struct Fetched {
     pub(crate) body: crate::body::Body,
-    /// FR-28's verdict, where it was asked for and answered.
-    pub(crate) authentication: Option<sift_provider::adapter::AuthenticationReport>,
+    /// What the headers said, where they were asked for and answered.
+    pub(crate) headers: Option<sift_provider::adapter::OpenedHeaders>,
     /// Whether the body cache answered rather than a provider.
     pub(crate) cached: bool,
     /// The parts the open chose, with their bytes — what NFR-14's cache keeps. `None` keeps
@@ -174,8 +175,8 @@ pub(crate) fn fetch_body(
         // A failed read withholds nothing: the body is the message.
         event => event.ok().flatten(),
     };
-    let authentication = if target.authentication {
-        adapter.authentication(&target.remote).ok()
+    let headers = if target.headers {
+        adapter.opened_headers(&target.remote).ok()
     } else {
         None
     };
@@ -186,7 +187,7 @@ pub(crate) fn fetch_body(
             sealed,
             invitation,
         },
-        authentication,
+        headers,
         cached: false,
         kept: keep.then_some(kept),
     })

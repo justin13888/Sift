@@ -117,6 +117,10 @@ fn a_mailto_unsubscribe_is_shown_and_reported_rather_than_omitted() {
     );
     assert!(out.contains("requires a mail handler"), "{out}");
     assert!(out.contains("Sift will not send it"), "{out}");
+    // D-138: what the confirmation says beside the address.
+    assert!(out.contains("  host list.test"), "{out}");
+    assert!(out.contains("the sender is not attested"), "{out}");
+    assert!(!out.contains("not encrypted"), "{out}");
 }
 
 /// FR-10's list is built from the structure, and the structure is a few kilobytes. The

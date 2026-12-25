@@ -299,7 +299,7 @@ impl App {
             account: account.id,
             owner,
             remote,
-            authentication: false,
+            headers: false,
         })
     }
 

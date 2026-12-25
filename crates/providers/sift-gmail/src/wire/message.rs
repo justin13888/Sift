@@ -52,29 +52,32 @@ fn envelope_from(value: &serde_json::Value) -> Result<Envelope, Refusal> {
         references.push(parent.to_owned());
     }
 
-    // Every `Authentication-Results`, in the order the message carries them: FR-28 believes
-    // only the topmost, and only where Gmail wrote it.
-    let verdicts: Vec<&str> = value
-        .get("payload")
-        .and_then(|p| p.get("headers"))
-        .and_then(|h| h.as_array())
-        .into_iter()
-        .flatten()
-        .filter(|h| {
-            h.get("name")
-                .and_then(|n| n.as_str())
-                .is_some_and(|n| n.eq_ignore_ascii_case("Authentication-Results"))
-        })
-        .filter_map(|h| h.get("value").and_then(|v| v.as_str()))
-        .collect();
+    // Every header of one name, in the order the message carries them.
+    let every = |name: &str| -> Vec<&str> {
+        value
+            .get("payload")
+            .and_then(|p| p.get("headers"))
+            .and_then(|h| h.as_array())
+            .into_iter()
+            .flatten()
+            .filter(|h| {
+                h.get("name")
+                    .and_then(|n| n.as_str())
+                    .is_some_and(|n| n.eq_ignore_ascii_case(name))
+            })
+            .filter_map(|h| h.get("value").and_then(|v| v.as_str()))
+            .collect()
+    };
     let from = header("From").as_deref().and_then(rfc5322::address_of);
 
     Ok(Envelope {
+        // FR-28 believes only the topmost, and only where Gmail wrote it.
         authentication: AuthenticationReport::Reported(authres::verdict(
-            &verdicts,
+            &every("Authentication-Results"),
             &[AUTHSERV_ID],
             from.as_deref(),
         )),
+        unsubscribe: UnsubscribeReport::Reported(unsubscribe::declared(&every("List-Unsubscribe"))),
         id: RemoteMessageId(id.to_owned()),
         thread_id: value
             .get("threadId")

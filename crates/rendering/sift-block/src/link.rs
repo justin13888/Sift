@@ -19,8 +19,9 @@
 
 use sift_foundation::normalize;
 
-/// A destination, as it will be shown.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// A destination, as it will be shown. Its `Debug` prints no address: one in a message can carry
+/// a token that names its recipient, and a log or a panic can print this.
+#[derive(Clone, PartialEq, Eq)]
 pub struct Destination {
     /// What the user is shown. Safe to render in native chrome.
     pub display: String,
@@ -36,13 +37,34 @@ pub struct Destination {
     pub needs_a_mail_handler: bool,
 }
 
+impl core::fmt::Debug for Destination {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("Destination")
+            .field("wrapped", &self.wrapper.is_some())
+            .field("needs_a_mail_handler", &self.needs_a_mail_handler)
+            .finish_non_exhaustive()
+    }
+}
+
+/// The display form of a host: each punycode label marked, whatever case its prefix is in.
+#[must_use]
+pub fn display_host(host: &str) -> String {
+    host.split('.')
+        .map(|l| decode_punycode_label(l).unwrap_or_else(|| l.to_owned()))
+        .collect::<Vec<_>>()
+        .join(".")
+}
+
 /// Whether a host is punycode and needs decoding for display.
 fn decode_punycode_label(label: &str) -> Option<String> {
     // Only the shape matters here: a label starting with the ACE prefix is one whose
     // displayed form differs from its wire form, which is the property the display rule is
     // about. Full decoding belongs with the platform's IDN support; what must never happen
     // is showing the wire form as though it were the display form, or the reverse.
-    label.strip_prefix("xn--").map(|rest| format!("[{rest}]"))
+    let (prefix, rest) = label.split_at_checked(4)?;
+    prefix
+        .eq_ignore_ascii_case("xn--")
+        .then(|| format!("[{rest}]"))
 }
 
 /// The display form of a URL.
@@ -67,11 +89,7 @@ pub fn display_form(url: &str) -> String {
         return normalized;
     };
     let (host, path) = rest.split_once('/').map_or((rest, ""), |(h, p)| (h, p));
-    let decoded: Vec<String> = host
-        .split('.')
-        .map(|l| decode_punycode_label(l).unwrap_or_else(|| l.to_owned()))
-        .collect();
-    let host = decoded.join(".");
+    let host = display_host(host);
     if path.is_empty() {
         format!("{scheme}://{host}")
     } else {
@@ -93,10 +111,15 @@ pub fn unwrap(url: &str, parameter_removals: &[Removal]) -> Destination {
     let needs_a_mail_handler = url.trim_start().to_ascii_lowercase().starts_with("mailto:");
 
     // A wrapper carries its destination as a parameter. Anything else needs a request to
-    // resolve, and Sift does not make one.
+    // resolve, and Sift does not make one. A `mailto:` wraps nothing — its parameters are the
+    // message it composes — and a wrapper that holds another scheme redirects no browser there.
+    let web = |v: &str| {
+        let v = v.to_ascii_lowercase();
+        v.starts_with("https://") || v.starts_with("http://")
+    };
     let embedded = url
         .split(['?', '&'])
-        .skip(1)
+        .skip(if needs_a_mail_handler { usize::MAX } else { 1 })
         .filter_map(|p| p.split_once('='))
         .filter(|(k, _)| {
             matches!(
@@ -105,7 +128,7 @@ pub fn unwrap(url: &str, parameter_removals: &[Removal]) -> Destination {
             )
         })
         .map(|(_, v)| percent_decode(v))
-        .find(|v| v.contains("://"));
+        .find(|v| web(v));
 
     let (resolved, wrapper) = match embedded {
         Some(destination) => (
@@ -251,8 +274,10 @@ fn percent_decode(value: &str) -> String {
     let mut i = 0;
     while i < bytes.len() {
         if bytes[i] == b'%'
-            && i + 2 < bytes.len()
-            && let Ok(b) = u8::from_str_radix(&value[i + 1..i + 3], 16)
+            // `get`, because the two bytes may end inside a character the sender put there, and
+            // a slice that panicked would print the address.
+            && let Some(hex) = value.get(i + 1..i + 3)
+            && let Ok(b) = u8::from_str_radix(hex, 16)
         {
             out.push(b);
             i += 3;
@@ -381,6 +406,18 @@ mod tests {
     }
 
     #[test]
+    fn a_mailto_and_a_wrapper_of_another_scheme_are_not_unwrapped() {
+        for address in [
+            "mailto:leave@list.test?url=https%3A%2F%2Felsewhere.test",
+            "https://click.test/r?url=file%3A%2F%2F%2Fetc",
+            "https://click.test/r?url=x%3Ahttps%3A%2F%2Felsewhere.test",
+        ] {
+            let d = unwrap(address, &removals());
+            assert_eq!((d.resolved.as_str(), d.wrapper), (address, None));
+        }
+    }
+
+    #[test]
     fn a_wrapper_whose_destination_is_not_in_it_is_left_alone() {
         // Following the redirect to find out where it goes **is** the tracking event.
         let d = unwrap("https://click.test/x/9f3a2b", &removals());
@@ -427,6 +464,8 @@ mod tests {
         let shown = display_form("https://xn--80ak6aa92e.test/path");
         assert_ne!(shown, "https://xn--80ak6aa92e.test/path");
         assert!(shown.contains("[80ak6aa92e]"), "{shown}");
+        // A browser reads the prefix in any case.
+        assert_eq!(display_host("a.XN--80ak6aa92e.test"), "a.[80ak6aa92e].test");
     }
 
     #[test]
@@ -462,6 +501,7 @@ mod tests {
             "https://",
             "https://a",
             "%%%",
+            "https://click.test/r?u=%\u{e9}%2\u{e9}%",
             "\u{0000}",
             &"a".repeat(10_000),
         ] {

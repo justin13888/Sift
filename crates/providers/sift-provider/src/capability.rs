@@ -193,7 +193,7 @@ pub enum AuthenticationVerdict {
     /// Every envelope fetch carries it, so it is stored at ingest and nothing is asked later.
     WithEnvelope,
     /// Too costly for the envelope fetch, so it is read **one message at a time** through
-    /// [`Adapter::authentication`](crate::adapter::Adapter::authentication), once, wherever a
+    /// [`Adapter::opened_headers`](crate::adapter::Adapter::opened_headers), once, wherever a
     /// body is fetched — and behind an open from the body cache that found none (#269).
     PerMessage,
     /// The provider offers no verdict Sift can believe. Every sender's origin is null, and

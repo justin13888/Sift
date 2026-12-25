@@ -269,6 +269,7 @@ fn envelope(id: &str) -> Option<Value> {
     Some(json!({
         "from": [{ "email": "someone@example.test", "name": "Someone" }],
         "header:Authentication-Results:asText:all": [],
+        "header:List-Unsubscribe:asRaw:all": [],
         "id": id, "inReplyTo": null, "keywords": {}, "mailboxIds": { "a": true },
         "messageId": [format!("{id}@example.test")],
         "preview": "a scrubbed preview", "receivedAt": received, "references": null,

@@ -107,6 +107,10 @@ pub struct SiftReconsidered {
     /// drawn withholding — the one case to open the body again, because only a new document can
     /// load what the body view was already refused. Zero means the body stays as it is.
     pub permits_more: u8,
+    /// Nonzero where the message's own header declares FR-42's destination. Whatever this says,
+    /// a shell showing one reads it again with [`sift_document_unsubscribe`], because the
+    /// verdict also decides its warning.
+    pub declares_unsubscribe: u8,
 }
 
 /// The answer to [`sift_request_verdict`]: as [`SiftDocumentCallback`], with what the verdict
@@ -149,6 +153,7 @@ pub unsafe extern "C" fn sift_request_verdict(
                 let answer = ready(answer).map(|r| SiftReconsidered {
                     may_always_allow: u8::from(r.may_always_allow),
                     permits_more: u8::from(r.permits_more),
+                    declares_unsubscribe: u8::from(r.unsubscribe.is_some()),
                 });
                 let reconsidered = answer
                     .as_ref()
@@ -272,7 +277,7 @@ impl SiftDocument<'static> {
                 .map_or(0, |d| u32::try_from(d.as_secs()).unwrap_or(u32::MAX)),
             links: count(document.links.len()),
             may_always_allow: u8::from(document.may_always_allow),
-            has_unsubscribe: u8::from(document.unsubscribe.is_some()),
+            has_unsubscribe: u8::from(open.unsubscribe().is_some()),
             has_invitation: u8::from(document.invitation.is_some()),
             verifying: u8::from(document.verifying),
             sealed,

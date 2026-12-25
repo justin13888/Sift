@@ -349,6 +349,18 @@ pub const ALL: &[Limit] = &[
         consequence: Refuse,
     },
     Limit {
+        id: "L-50",
+        magnitude: Bytes(L50_UNSUBSCRIBE_HEADER_BYTES),
+        bounds: "bytes of one unsubscribe header read",
+        consequence: Refuse,
+    },
+    Limit {
+        id: "L-51",
+        magnitude: Count(L51_UNSUBSCRIBE_ENTRIES),
+        bounds: "entries read from a message's unsubscribe headers",
+        consequence: Capacity,
+    },
+    Limit {
         id: "L-42",
         magnitude: Bytes(L42_ACCOUNT_PAGE_CACHE),
         bounds: "bytes of page cache one account's databases hold in memory",

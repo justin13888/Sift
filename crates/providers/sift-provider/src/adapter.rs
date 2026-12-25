@@ -12,6 +12,7 @@
 //! and any decision about *when* to run (D-25's wheel owns that).
 
 use crate::capability::Capabilities;
+use crate::unsubscribe::UnsubscribeReport;
 
 mod failure;
 
@@ -130,21 +131,22 @@ pub trait Adapter {
         Ok(None)
     }
 
-    /// 4d. Read one message's FR-28 verdict, where [`Self::fetch_envelopes`] does not carry it.
+    /// 4d. Read what an open needs of one message's headers — FR-28's verdict and FR-42's
+    /// destination — where [`Self::fetch_envelopes`] does not carry them.
     ///
-    /// For a provider whose verdict costs too much to ask for with every envelope, so the
-    /// envelope fetch reports [`AuthenticationReport::Unasked`] and the open path asks here
-    /// instead, once, for a message whose origin it needs. Not a seventh responsibility: it is
-    /// the third's, read at a different grain — the same header block, for one message.
+    /// For a provider whose header block costs too much to ask for with every envelope, so the
+    /// envelope fetch reports both as unasked and the open path asks here instead, once, for a
+    /// message whose origin it needs. **One request for both**: they come out of the same
+    /// block. Not a seventh responsibility: it is the third's, read at a different grain.
     ///
-    /// [`AuthenticationReport::Unasked`] by default, which is "not offered": an adapter whose
-    /// envelopes already carry the verdict has nothing further to say here, and the caller
-    /// stores nothing for that answer.
+    /// Both unasked by default, which is "not offered": an adapter whose envelopes already
+    /// carry them has nothing further to say here, and the caller stores nothing for that
+    /// answer.
     ///
     /// # Errors
     /// The provider could not be reached or refused.
-    fn authentication(&self, _id: &RemoteMessageId) -> Result<AuthenticationReport, Self::Error> {
-        Ok(AuthenticationReport::Unasked)
+    fn opened_headers(&self, _id: &RemoteMessageId) -> Result<OpenedHeaders, Self::Error> {
+        Ok(OpenedHeaders::default())
     }
 
     /// 4e. Read the event one invitation describes, from what the provider itself keeps on the
@@ -464,6 +466,8 @@ pub struct Envelope {
     /// ask says [`AuthenticationReport::Unasked`], which is not the same as a server that
     /// reported nothing: the first leaves a verdict already stored where it is.
     pub authentication: AuthenticationReport,
+    /// FR-42 — where the message's `List-Unsubscribe` header says to go, where the fetch asked.
+    pub unsubscribe: UnsubscribeReport,
 }
 
 impl Envelope {
@@ -487,7 +491,7 @@ impl Envelope {
 /// asked**.
 ///
 /// A provider whose verdict is too costly to fetch with every envelope reads it once, at open
-/// ([`Adapter::authentication`]); its later envelope refetches — a flag change, a search hit —
+/// ([`Adapter::opened_headers`]); its later envelope refetches — a flag change, a search hit —
 /// did not ask, and must not be mistaken for a server that said nothing, or the next flag
 /// change would erase the verdict the open read.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -515,6 +519,31 @@ impl AuthenticationReport {
 impl Default for AuthenticationReport {
     fn default() -> Self {
         Self::Reported(None)
+    }
+}
+
+/// What [`Adapter::opened_headers`] read of one message.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OpenedHeaders {
+    pub authentication: AuthenticationReport,
+    pub unsubscribe: UnsubscribeReport,
+}
+
+/// Nothing was asked, which is what an adapter that does not offer the read answers — and not
+/// [`AuthenticationReport`]'s own default, which is an envelope's.
+impl Default for OpenedHeaders {
+    fn default() -> Self {
+        AuthenticationReport::Unasked.into()
+    }
+}
+
+/// A read of the verdict alone.
+impl From<AuthenticationReport> for OpenedHeaders {
+    fn from(authentication: AuthenticationReport) -> Self {
+        Self {
+            authentication,
+            unsubscribe: UnsubscribeReport::Unasked,
+        }
     }
 }
 

@@ -30,6 +30,10 @@ rather than being derived from an awkward case and generalized upward.
 | Authentication verdict | with the envelope |
 | Attachment presence | with the envelope — the protocol's own attachment-presence property, asked beside the rest of the envelope |
 
+The unsubscribe header ([D-138](../../rendering/link-handling.md)) is asked for with the envelope too, as the
+header's own text rather than the server's parsing of it, so one parser and one set of bounds serve every
+provider.
+
 ## Delta and push
 
 A first-class changes mechanism, plus a changes query for filtered views, resumable from a state

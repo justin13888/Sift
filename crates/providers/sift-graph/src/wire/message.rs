@@ -16,6 +16,15 @@ fn address(value: Option<&serde_json::Value>) -> Option<String> {
 /// [`Refusal::Malformed`] where the resource carries no identifier.
 pub fn parse_envelope(value: &serde_json::Value) -> Result<Envelope, Refusal> {
     let id = string(value, "id").ok_or(Refusal::Malformed("a message carried no identifier"))?;
+    // FR-28 and FR-42: read where the resource carries the header block. `ENVELOPE_SELECT`
+    // leaves it behind for cost, so an envelope fetch did not ask — which is not a server
+    // reporting nothing, and leaves what the open path read (`Adapter::opened_headers`) where
+    // it is stored.
+    let headers = if value.get("internetMessageHeaders").is_some() {
+        parse_opened_headers(value)
+    } else {
+        OpenedHeaders::default()
+    };
     Ok(Envelope {
         id: RemoteMessageId(id),
         // The provider's own conversation identifier: FR-11's preference, and D-44's scope.
@@ -66,16 +75,37 @@ pub fn parse_envelope(value: &serde_json::Value) -> Result<Envelope, Refusal> {
         // interface's advisory field allows; L-13 bounds the transfer regardless.
         size_estimate: 0,
         attachments: attachment_presence(value),
-        // FR-28: read where the resource carries the header block. `ENVELOPE_SELECT` leaves it
-        // behind for cost, so an envelope fetch did not ask — which is not a server reporting
-        // nothing, and leaves the verdict the open path read (`Adapter::authentication`) where
-        // it is stored.
-        authentication: if value.get("internetMessageHeaders").is_some() {
-            AuthenticationReport::Reported(parse_authentication(value))
-        } else {
-            AuthenticationReport::Unasked
-        },
+        authentication: headers.authentication,
+        unsubscribe: headers.unsubscribe,
     })
+}
+
+/// What a message resource asked for with its header block says, FR-28's and FR-42's halves.
+#[must_use]
+pub fn parse_opened_headers(value: &serde_json::Value) -> OpenedHeaders {
+    OpenedHeaders {
+        authentication: AuthenticationReport::Reported(parse_authentication(value)),
+        unsubscribe: UnsubscribeReport::Reported(unsubscribe::declared(&headers_named(
+            value,
+            "List-Unsubscribe",
+        ))),
+    }
+}
+
+/// Every header of one name in a resource's block, in the order the message carries them.
+fn headers_named<'a>(value: &'a serde_json::Value, name: &str) -> Vec<&'a str> {
+    value
+        .get("internetMessageHeaders")
+        .and_then(|h| h.as_array())
+        .into_iter()
+        .flatten()
+        .filter(|h| {
+            h.get("name")
+                .and_then(|n| n.as_str())
+                .is_some_and(|n| n.trim().eq_ignore_ascii_case(name))
+        })
+        .filter_map(|h| h.get("value").and_then(|v| v.as_str()))
+        .collect()
 }
 
 /// FR-20: what the resource's `hasAttachments` says about attachment presence — **only where
@@ -105,16 +135,7 @@ fn attachment_presence(value: &serde_json::Value) -> Option<bool> {
 /// reports none.
 #[must_use]
 pub fn parse_authentication(value: &serde_json::Value) -> Option<Verdict> {
-    let headers = value.get("internetMessageHeaders")?.as_array()?;
-    let verdicts: Vec<&str> = headers
-        .iter()
-        .filter(|h| {
-            h.get("name")
-                .and_then(|n| n.as_str())
-                .is_some_and(|n| n.trim().eq_ignore_ascii_case("Authentication-Results"))
-        })
-        .filter_map(|h| h.get("value").and_then(|v| v.as_str()))
-        .collect();
+    let verdicts = headers_named(value, "Authentication-Results");
     let from = address(value.get("from"));
     authres::verdict_of_renaming_server(&verdicts, from.as_deref())
 }

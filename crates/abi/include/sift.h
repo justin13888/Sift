@@ -1791,6 +1791,12 @@ typedef struct {
    * load what the body view was already refused. Zero means the body stays as it is.
    */
   uint8_t permits_more;
+  /**
+   * Nonzero where the message's own header declares FR-42's destination. Whatever this says,
+   * a shell showing one reads it again with [`sift_document_unsubscribe`], because the
+   * verdict also decides its warning.
+   */
+  uint8_t declares_unsubscribe;
 } SiftReconsidered;
 
 /**
@@ -1954,6 +1960,30 @@ typedef struct {
   const SiftLink *ptr;
   size_t len;
 } SiftRows_SiftLink;
+
+/**
+ * FR-42's destination, and what its confirmation has to say of it (D-138).
+ */
+typedef struct {
+  /**
+   * The address, shown and opened as any other link is.
+   */
+  SiftLink link;
+  /**
+   * The host the address names, for the confirmation to state alone: an address with a long
+   * path hides it. Worked out here, so a shell never reads an address for itself.
+   */
+  SiftStr host;
+  /**
+   * Nonzero where the address is `http`: say the connection is not encrypted.
+   */
+  uint8_t unencrypted;
+  /**
+   * Nonzero where FR-28 attests nobody as the sender: warn that opening the address can tell
+   * them this one is in use.
+   */
+  uint8_t unattested;
+} SiftUnsubscribe;
 
 /**
  * One of an event's times. The shell writes it out in the person's own locale (D-56).
@@ -3590,8 +3620,10 @@ SiftStatus sift_document_links(SiftApp *app,
 /**
  * FR-42: the unsubscribe destination, where the message declares one.
  *
- * Fails where there is none, which the shell already knows from `has_unsubscribe` — the two
- * agree by construction because both read the same field.
+ * Fails where there is none, which the shell already knows from `has_unsubscribe`, or from
+ * `declares_unsubscribe` where a read behind an open document found one: ask again on that
+ * answer, because the destination and its warnings may both have changed. The strings borrow
+ * from the document and are valid until [`sift_close_document`].
  *
  * **Sift never issues the request.** The historical form is a message, which the no-send
  * constraint forbids outright; the modern form is an HTTP request to an address carrying a
@@ -3605,7 +3637,7 @@ SiftStatus sift_document_links(SiftApp *app,
 SiftStatus sift_document_unsubscribe(SiftApp *app,
                                      const uint8_t *token,
                                      size_t token_len,
-                                     SiftLink *out);
+                                     SiftUnsubscribe *out);
 
 /**
  * FR-45: the event an open document's message is an invitation to.
