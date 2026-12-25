@@ -150,6 +150,14 @@ from property-value pairs that each passed the same allowlist a `style` attribut
 text refused outright if it contains a `<` at all. Nothing the sender wrote is copied through, so there is
 no path by which `</style>` reaches the serializer.
 
+**Its nesting is bounded separately.** Conditional groups nest inside one text node, where I7's cap on tree
+depth does not see them, and a stage that descends once per group can exhaust its stack. That ends the
+process, so nothing is left to show the raw view NFR-19 requires. The rebuild therefore does not descend: it
+reads the sheet in one pass, in time proportional to its length however deep it nests. Groups nested past
+[L-52](../limits.md) drop the whole element, as a `<` does, and the removal is recorded. Dropping only the
+groups past the bound was rejected because the sender would then choose which rules survive, and refusing
+the message was rejected because a message without one of its stylesheets is still readable.
+
 **Any future allowlist entry whose content model is raw text or escapable raw text is held to the same
 rule**, and there is one other in the language.
 
