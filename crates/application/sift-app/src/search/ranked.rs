@@ -46,8 +46,7 @@ use super::Position;
 /// A tier at most this large, before the walk begins, is looked up row by row. A lookup costs a
 /// message row; a walk, once begun, costs an index entry per message it passes. A small tier
 /// is cheap to look up and dear to walk for, since completing it means walking to its oldest
-/// member. A hypothesis, measured on the development machine against the scale corpus rather
-/// than the reference environment (#69).
+/// member. A hypothesis, measured on the development machine against the scale corpus.
 ///
 /// A handful under test, so the search tests' small mailboxes reach both ways and hold each to
 /// the same order.

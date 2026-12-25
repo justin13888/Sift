@@ -18,8 +18,8 @@ use sift_foundation::identity::LocalId;
 /// hundred messages; asking costs about two per member the walk passes, which a common source
 /// keeps few. Counted in blocks at the full scale corpus (#355), listing read fewer for every
 /// source up to 57,000 messages and more for one of 68,000; for a source half its account's
-/// mail, the two met near this figure. A count on the development machine, not the reference
-/// environment (#69) — a hypothesis like every other figure.
+/// mail, the two met near this figure. A count of blocks, not a time, on the development
+/// machine — a hypothesis like every other figure.
 ///
 /// Only folder sources were counted. The unread listing is held to the same figure because it
 /// reads only its partial index, where a folder's listing also reads each location row, and

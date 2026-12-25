@@ -1,6 +1,6 @@
 # Memory pressure
 
-**Owns:** D-20, D-93, NFR-8, NFR-9, NFR-12, NFR-13.
+**Owns:** D-20, D-93, NFR-8, NFR-9, NFR-12, NFR-13, NFR-56.
 
 ## D-93 — The governor is one serialized task, shedding is issue-and-forget, and restoring waits
 
@@ -43,8 +43,8 @@ once into a system that was under pressure a moment ago.
 **This is what fixes the filter engine's permanent absence.** [Content
 blocking](../rendering/content-blocking.md) says the engine returns *"when pressure clears **and**
 the next window opens"*, which for a user who keeps one window open and passes through L1 once means
-it never returns for that window's life — in the tier this document itself calls *"the tier Sift
-will spend real time in"*. That was a consequence of having no hysteresis: without a settling rule,
+it never returns for that window's life. One brief passage through the mildest tier would be enough,
+however rare that tier is. That was a consequence of having no hysteresis: without a settling rule,
 reloading on clearance alone would be the shed undoing itself, which that document correctly
 refuses. With L-19 the two are distinguishable. **The engine returns when pressure has been clear
 for L-19 and a window is open** — not when a *new* window opens — and the no-reload-on- demand rule
@@ -75,13 +75,13 @@ reflects it.
 
 | Tier | Trigger | Action | Target |
 |---|---|---|---|
-| **L0** | normal | steady state | NFR-9 — at or under 150 MB, window open |
+| **L0** | normal | steady state | NFR-9 — at or under 150 MB, window open and no message shown; NFR-56 — at or under 197 MB while one is |
 | **L1** | mild | drop decoded-image caches, rendered-body caches, the remote fetches messages share ([D-133](../architecture/resource-broker.md)), and prefetch queues; release the filter engine | L0 less the filter engine and those caches |
 | **L2** | warning | destroy the body view; drop parsed-MIME caches; release database memory; shrink the search index cache | L1 less the body view and those caches; **never below the NFR-8 floor, because a window is still live** |
 | **L3** | critical | destroy every window and every window shell's view hierarchy, leaving the application shell that owns the always-on surface; drop every remaining cache to its floor; collect the allocator; repaint from cold on next activation | toolkit residue plus the resident floor — the NFR-8 state with every cache at its floor |
 
 **Tier targets are compositions, not percentages, and the change is a coherence fix rather than a
-measurement.** They previously read −30% at L1 and −50% at L2 against L0's 150 MB, which is arithmetically
+measurement.** They once read −30% at L1 and −50% at L2 against L0's 150 MB, which is arithmetically
 impossible against the other two numbers on this page. −50% is 75 MB, while NFR-8 puts the floor with **no
 window at all** at 90 MB — so L2, which keeps the window, was required to reach a figure below the
 window-less floor. It was also required to reach a figure below L3's, since L3's stated target *is* that
@@ -127,8 +127,7 @@ keeps nothing of Sift's. One thing outlives the shed itself and is **recorded ra
 engine's GPU process, which the engine starts for the first web view and no tier can release. It is not part
 of the idle floor: it was still there 30 seconds after L3 in the five launches sampled then, and the
 engine had ended it in the three left idle for five minutes. So a shed answers pressure without that
-memory at first. What it costs is a hypothesis left to Q-12 to derive with the rest of the floor, not
-a figure this section states.
+memory at first; that process held 11 to 13 MB beside an open message in the [runs the limits come from](#the-derivation).
 
 **A closed window is freed, and MUST NOT wait for the person's next gesture to be** (#360). On macOS the
 toolkit's event loop keeps every window it lists alive from the start of one turn until an event ends
@@ -149,20 +148,20 @@ If the operating system needs more than L3 can give, it will terminate the proce
 correct across that — the store and the mutation queue are crash-consistent under NFR-16 in
 [mutations](../mail/mutations.md), so termination costs a repaint and nothing else.
 
-**L1 is not a rare event on the reference rig, and what depends on it should be read that way.** The
-[reference environment](../product/reference-environment.md) specifies a deliberately unflattering
-machine — a 2020-era laptop with 8 GB of memory. Mild pressure there, with a browser and the rest of the
-user's work already resident, is nearer a steady state than an incident. L1 is the tier Sift will spend
-real time in, not a corner it occasionally visits.
+**L1 is rare on the reference rig, and it MUST be designed as though it were not.** The
+[reference environment](../product/reference-environment.md) is a machine with 36 GB of memory, where
+mild pressure is an incident. On a machine with little memory, with a browser and the rest of the user's
+work already resident, it may be nearer a steady state. Nobody has measured how often, because the
+project has no such machine, so no figure taken on the rig is evidence that L1 is uncommon for users.
 
 That matters because of what L1 releases. Dropping the filter engine puts
 [content blocking](../rendering/content-blocking.md) into its absent-authority state, in which every
 remote fetch is denied. That is the failure direction that document chooses deliberately and it is the
-right one — but the consequence on this rig is that a user who has allowed a sender's images may still see
-them withheld, repeatedly, for a reason that is neither the sender nor the network. The reason MUST be
+right one — but the consequence is that a user under pressure who has allowed a sender's images may still
+see them withheld, repeatedly, for a reason that is neither the sender nor the network. The reason MUST be
 reported as the shed it is under [FR-33](observability.md), which that document already requires. What is
-recorded here is only that the state is ordinary rather than exceptional, so its cost to the user should
-be weighed at that frequency rather than at an incident's.
+recorded here is only that the state may be ordinary for some users, so its cost should be weighed at that
+frequency rather than at an incident's.
 
 ## D-20 — mimalloc, with purge driven by the governor
 
@@ -210,7 +209,8 @@ as `phys_footprint` on macOS and PSS on Linux, never RSS — see [observability]
 | ID | Target |
 |---|---|
 | **NFR-8** | Resident idle footprint with no window open at or under 90 MB at the reference corpus, **excluding the filter engine**, which is not loaded in this state |
-| **NFR-9** | Full application idle — window open, **no reader visible**, filter engine loaded — at or under 150 MB, **inclusive of NFR-42's 40 MB**. The reading peak is a different state, and no requirement budgets it yet — see below |
+| **NFR-9** | Full application idle — window open, **no reader visible**, filter engine loaded — at or under 150 MB, **inclusive of NFR-42's 40 MB** |
+| **NFR-56** | The reading peak — one window open, one message shown and settled, filter engine loaded — at or under 197 MB across Sift and every engine process it owns, **inclusive of NFR-42's 40 MB**. A launch's own transient is outside it — see [the derivation](#the-derivation) |
 | **NFR-12** | Footprint growth at or under 5% over 14 days of continuous uptime: **no ratchet** |
 | **NFR-13** | L2 shedding is **issued** within 500 ms of Sift's receipt of the signal, L3 within 1 second — see the note on the two clocks below, and D-93 for what *issued* means and why the governor never waits |
 
@@ -226,34 +226,27 @@ that could not be used. Reloading at window open costs a list parse well before 
 so NFR-3's 80 ms first paint is untouched; the reload is on NFR-1's cold-start path rather than on the
 reading path, which is the right place for it.
 
-**NFR-8's number is the least trustworthy figure in this documentation set.** It was 60 MB when a
-window-less daemon could avoid linking a toolkit at all. Under [D-2](../architecture/process-model.md) it
-must instead absorb toolkit residue, and the Linux figure is expected to be the worse of the two because
-GTK4's renderer loads a graphics driver stack it cannot unload. P0 MUST measure both platforms and replace
-this number; it is a placeholder standing in for a measurement, not an estimate anyone should defend.
+**NFR-8 absorbs toolkit residue, and on Linux that is still a guess.** It was 60 MB when a window-less
+daemon could avoid linking a toolkit at all. Under [D-2](../architecture/process-model.md) it must also
+hold whatever the toolkit keeps. The Linux figure is expected to be the worse of the two, because GTK4's
+renderer loads a graphics driver stack it cannot unload.
 
-**NFR-9's number inherits that placeholder, and its own definition contradicted another requirement.** It
-previously read "window open, body view warm", but NFR-46 in
-[webview isolation](../rendering/webview-isolation.md) requires the body view to be torn down after a
-configured period with no reader visible. The idle state this target names is the state *after* that
-teardown, so it cannot hold a warm view, and NFR-9 now says so. That is a coherence fix, not a
-measurement.
+**NFR-9 excludes the body view because NFR-46 does.** It previously read "window open, body view warm", but
+NFR-46 in [webview isolation](../rendering/webview-isolation.md) requires the body view to be torn down
+after a configured period with no reader visible. The idle state this target names is the state *after*
+that teardown, so it cannot hold a warm view.
 
-**The repair is not a rescue.** Decomposed against the figures on this page the target still reads: 90 MB
-of window-less floor, plus NFR-42's 40 MB of filter engine, leaving **20 MB for a live window** — tight
-rather than arithmetically hopeless, which is what the previous reading was when it asked those same
-20 MB to hold a WebKit content process as well.
+**NFR-56 names the state between them.** Reading a message means the window, the filter engine and a warm
+body view at once, and that view is the largest single allocation in the running application — the one L2
+exists to reclaim. [D-54](../rendering/webview-isolation.md) fixes the count at exactly one, so the state
+is determinate rather than a function of how a thread is presented. It is what a user sees for most of the
+time they are actually using Sift, and a window opens in it, with its newest message selected.
 
-**What the repair exposes is a third state that no requirement budgets.** Reading a message means the
-window, the filter engine, and a warm body view at once, and that view is the largest single allocation in
-the running application — the one L2 exists to reclaim. [D-54](../rendering/webview-isolation.md) fixes
-that count at exactly one, so the state is determinate rather than a function of how a thread is
-presented; before it, "a warm body view" named a quantity nothing bounded. It sits above L0, it is what a
-user sees for most of the time they are actually using Sift, and no NFR names it. NFR-8, NFR-9 and that
-reading peak MUST be re-derived together once P0 has measured toolkit residue and a warm body view: they
-are one budget stated at three lifecycle points, and moving any one of them alone reintroduces exactly the
-incoherence the tier targets above were just corrected for. Tracked with NFR-8's placeholder in
-[open questions](../open-questions.md).
+**The three are one budget stated at three lifecycle points, and MUST be derived together.** Moving any
+one of them alone brings back the incoherence the tier targets above were corrected for. As they stand
+they add up: 197 less the 47 MB a body view may hold is NFR-9's 150, which is where L2's first action
+leaves the application, and 150 less NFR-42's 40 MB is 110, which leaves 20 MB for a live window and its
+caches above NFR-8's 90.
 
 **NFR-13 and NFR-46 measure different clocks, and the distinction is normative.** NFR-13 bounds the time
 from the pressure signal to the governor having *issued* every release the tier calls for — caches
@@ -268,70 +261,123 @@ cache-discipline problem that only appears in long-running soak tests. The soak 
 MUST exist in **P0**, not P4 — see [observability](observability.md) and
 [roadmap](../product/roadmap.md), which state the same phase.
 
-### Provisional figures
+### The derivation
 
-**This section changes no target.** The figures below come from the interim rig in the
-[reference environment](../product/reference-environment.md). No target may be accepted on that
-machine's evidence, and it covers one of the four platform and architecture pairs that P0 owes. So
-NFR-8, NFR-9 and the reading peak are **not** re-derived here, and the placeholders above stand. What
-this records is the first cell of the derivation, together with what measuring it showed about the
-states the targets name.
+**These three limits were set from a measurement, and this section says so because the
+[rules here](../README.md) require it.** They answer [Q-12](../open-questions.md) for macOS on Apple
+silicon, under [D-105](../product/roadmap.md) and on the
+[reference rig](../product/reference-environment.md).
+
+**The rule.** Each limit is the worst result of at least five complete runs, plus 25%, and is **never
+looser than the limit it replaces**. A result over the old limit is a defect to file, not a reason to
+raise it. The three are always derived together, from the same runs.
+
+| | Worst result | Plus 25% | Limit before | Limit now |
+|---|---:|---:|---:|---:|
+| **NFR-8**, no window | 124.5 | 155.6 | 90 | **90**, unchanged. The build does not meet it in every run |
+| **NFR-9**, window open, no reader | 123.1 | 153.9 | 150 | **150**, unchanged |
+| **NFR-56**, one message shown | 157.9 | 197.4 | none | **197**, new |
+
+So the measurement moved neither existing number. It found that NFR-9's held in all seven runs, that
+NFR-8's is broken in three of them, and that the state nobody had budgeted needs 47 MB more than NFR-9
+allows. That remainder has to hold the body view, whose three engine processes came to between 35 and
+45 MB. All of this is about the commit those runs measured. The one full-length run on later code read
+over both NFR-9 and NFR-56, as **the commit** below says.
+
+**NFR-8 stays at 90 MB and Sift exceeds it.** At L3 the caches go and the memory they held mostly does
+not: 18.8 MB was live in the process's main allocation zone in one launch whose footprint was still
+112 MB. The allocator keeps freed pages until it chooses to return them, sometimes within five minutes and
+sometimes not, which is why this state varies twofold between runs while the others vary by a tenth.
+D-20's explicit collect is what should return them, and it is not built. That is #382. Every limit here
+is derived again when it lands, because the allocator holds freed memory in all three states.
+
+**The commit.** All seven runs measured the code of `master` at commit `8b1b478`, with only the opening of
+the scale corpus added to it. They are not figures for anything later. In particular they come before
+#322 (`407c31a`), which moved the running layer into a crate of its own.
+
+One full-length run has been taken on code that includes #322, and it is over two of the three limits. It
+is run C of #407, under the same protocol:
+
+| | Run C | Limit | Worst of the seven |
+|---|---:|---:|---:|
+| **NFR-8**, no window | 89.0 | 90 | 124.5 |
+| **NFR-9**, window open, no reader | **164.8** | 150 | 123.1 |
+| **NFR-56**, one message shown | **205.2** | 197 | 157.9 |
+
+The excess is in Sift's own process, not in its engine processes. Another project's builds were loading
+the machine, with a one-minute load average of about 21 at the start and the end, so this one run cannot
+say whether #322 or the load is responsible.
+
+Run C is left out of the derivation because it measured different code, not because the machine was
+loaded: run 5 below was loaded too, and stays because it is a complete run of the commit the others
+measured. Leaving run C out loosens nothing. Counting it would have left NFR-8 and NFR-9 where they are,
+since neither may be raised, and would have put NFR-56 at 256.
+
+**So these limits are not shown to hold on code after #322.** A result over a limit is a defect to file,
+and that defect is #407. It is suspected, not confirmed: it still needs the two builds measured in turn on
+a quiet machine.
+
+**The runs.** Totals in MiB, which is what *MB* means in these limits, on macOS 26 with a 16 KB page:
+
+| Run | Window open, no reader (NFR-9) | One message shown (NFR-56) | No window, after L3 (NFR-8) |
+|---|---:|---:|---:|
+| 1 | 110.0 | 145.6 | **90.4** |
+| 2 | 110.0 | 145.6 | 80.1 |
+| 3 | 111.6 | 147.0 | 80.2 |
+| 4 | 111.2 | 156.9 | 60.1 |
+| 5 | 123.1 | 157.9 | **124.5** |
+| 6 | 116.1 | 152.6 | **94.1** |
+| 7 | 115.6 | 151.7 | 57.2 |
+
+Both idle states were Sift's own process alone in every run: no engine process remained. In the reading
+state Sift itself held 110 to 124, the content process 19 to 28, the GPU process 11 to 13 and the
+networking process 4.
+
+Runs that did not complete are not in the table. Neither are one inspected with memory tools while it ran
+and two disturbed from outside, most likely by somebody using the machine: in one a window was open again
+in the last state, in the other no message was shown. The states of those three that were what they
+claimed to be were all below the worst results here. After the disturbed ones the protocol began to count
+Sift's open windows in every state and to refuse a run where the count is wrong. The first three runs
+above came before that check, and are kept because the engine processes present in each state were the
+ones it should have. Run 5 shared the machine with heavy unrelated work. It is kept because it is a
+complete run and the rule takes the worst.
 
 **The protocol.** The shipping Release code runs over a scratch session, with no registry and no
-credential store, and the recorded fixture corpus loaded. It is a copy under an identity of its own,
-carrying every release entitlement except the credential store's access group, which the scratch session
-never asks for, so a run shares nothing with an installed Sift. It is driven from outside the process
-through the three states. The reading peak is sampled 30 seconds after the message is shown. The other two
-are sampled after five minutes with no input to Sift, because the
-[reference environment](../product/reference-environment.md#the-protocol) defines idle that way and NFR-8
-and NFR-9 are stated over it. L3 is entered from the reading state shown a second time, and a run in
-which that state holds no content process fails. The figure is the median of five `phys_footprint`
-samples under D-16, where each sample adds up Sift **and every engine process it owns**, found through
-the application's own launchd domain. The protocol is automated, and the per-integration tier is where it
-runs natively on both architectures.
+credential store, so it needs no permission from anybody. It opens the scale corpus of the
+[reference environment](../product/reference-environment.md) beside the recorded fixture inbox, which
+supplies the message that is shown. It is a copy under an identity of its own, so a run shares nothing
+with an installed Sift. It is driven from outside the process through the states. The reading state is
+sampled 30 seconds after the message is shown. The other two are sampled after five minutes with no
+input to Sift, because the [reference environment](../product/reference-environment.md#the-protocol)
+defines idle that way. L3 is entered from the reading state shown a second time. The figure is the median
+of five `phys_footprint` samples under D-16, where each sample adds up Sift **and every engine process it
+owns**, found through the application's own launchd domain. The standard filter lists were compiled into
+the measured build and loaded, so NFR-9 and NFR-56 include the engine NFR-42 bounds at 40 MB.
 
-| State | Sift | Content | GPU | Networking | Total |
-|---|---:|---:|---:|---:|---:|
-| Newest message selected, as a window opens (the reading peak) | 43–47 | 19–28 | 11–12 | 4 | **77–91** |
-| Selection cleared, L-18 passed, then idle: window open, no reader visible (NFR-9's state) | 42 | — | — | — | **42** |
-| L3 from the reading state, then idle: every window destroyed, allocator collected (NFR-8's state) | 41–42 | — | — | — | **41–42** |
+**Why the reading figure differs between runs.** Two things move it, and both are in the table.
 
-The figures are MiB on arm64 with macOS 26.6.1 and a 16 KB page. The two idle rows are the range over
-three launches in one sitting.
+- **The content process settles at one of two levels, about 19 or about 28.** Just after a message is
+  shown it holds a second drawing surface for the pane, of about 8 MB, and usually gives it up within
+  seconds. The higher level is most likely that surface not given up. That is an inference: the surface was
+  seen being released, and no launch that stayed high was caught under inspection. Earlier sittings
+  read 77 to 91 in total for the same reason, over a small corpus.
+- **Sift's own process carries what the allocator has not returned.** Run 5 held 11 to 13 MB more than
+  runs 1 to 4 in both window states.
 
-**The reading peak did not reproduce between sittings, and why is unknown.** Its row is the range over
-eight launches of the same code on the same machine. Five in the first sitting gave 91 each time, with 28
-in the content process. Three in the second gave 77 to 78, with 19. Within a sitting these totals
-varied by about 1. Only the second sitting followed the whole protocol above: the first sampled every
-state after 30 seconds, and did not check for a content process in the state L3 was entered from.
-Shorter trial launches in the second sitting ranged from 78 to 83. They covered the window, changed its
-size and forced a light appearance, once each, and none brought the higher figure back: the content
-process stayed between 19 and 21. The window's size is now fixed by the protocol, and each run records
-the system's appearance and memory pressure level. Until
-the cause is found, a single sitting MUST NOT be read as the reading peak, and the upper end is the one
-to budget against.
+The limit is therefore set against the upper level, and one sitting MUST NOT be read as the reading peak.
 
-What they do not measure is stated so that a total is not read as more than it is:
+**What NFR-56 does not bound.**
 
-- **The index at scale.** The scratch session opens no container, so the resident floor's growth with
-  the reference corpus is not here.
-- **NFR-42's 40 MB.** The filter engine is loaded while the window is open, but the lists the
-  measured build carried are a small fraction of the ones that budget is for.
+- **A launch.** For up to two minutes after it starts, Sift's own process holds 110 to 190 MB, because
+  building the filter engine frees memory the allocator keeps. With a message shown the total reached 226.
+  It is a transient, as NFR-42's build peak is, and the protocol records it with no limit. #382 is
+  where it would shrink.
+- **A large message.** The one shown is a few words of HTML. A heavier document costs the content process
+  more, and nothing here says how much.
+- **More than one window.** The figure is for one window showing one message
+  ([D-90](../rendering/webview-isolation.md)).
 
-The figures show three things:
-
-- **NFR-9's state exists in the shell.** With nothing selected and L-18 passed, no content process and no
-  networking process remained in any launch. A window opens with its newest message selected, so this is
-  the state after the selection goes and not the state a launch arrives in: **a window left alone after
-  it opens stays at the reading peak**, which no requirement budgets.
-- **L3 released the body view in the second sitting's three launches**, where a content process was
-  observed just before it each time. The first sitting's five also held none after L3, but whether one was
-  there to release was not observed.
-- **An open window with no reader costs almost nothing over the floor**: about 1 MB. Once idle, both
-  states are Sift's own process alone. The engine's GPU process, at about 12 MB, was still present 30
-  seconds into either state in the first sitting's five launches, and gone after five idle minutes in the
-  second's three, so a figure taken early overstates both.
-
-What remains before the three targets can be re-derived together: the same protocol on Intel; Linux,
-with PSS in place of `phys_footprint`, which has no instrument yet; the scale corpus; and the reference
-rig itself, which [Q-10](../open-questions.md) has not chosen.
+**What it does not cover.** Nothing was searched, so the database caches held only what opening and
+listing put in them. **Intel** is unmeasured, and its figure is reported when somebody takes it and blocks
+nothing (#381). **Linux** is unmeasured and has no instrument yet (#100). These limits are not evidence
+about it, and [D-2](../architecture/process-model.md) still waits on that figure.

@@ -114,8 +114,8 @@ that must be at every stage boundary rather than at the ones an implementer reme
 
 **Contestable because:** giving the pipeline its own pool rather than sharing the blocking one would keep
 a large decode from delaying a database read, and the reason it is not proposed is that two pools are two
-things to size against [Q-12](../open-questions.md)'s unmeasured budgets. If contention between rendering
-and storage shows up in the P0 measurements, splitting them is the answer rather than reweighting one.
+things to size against [NFR-9 and NFR-56](../runtime/memory-pressure.md). If contention between rendering
+and storage shows up in a measurement, splitting them is the answer rather than reweighting one.
 
 ## Rewriting is not the same decision as blocking, and they happen in different places
 

@@ -39,15 +39,16 @@ pub enum Pressure {
 /// The shed tiers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Tier {
-    /// Steady state — NFR-9's 150 MB with a window open.
+    /// Steady state — NFR-9's 150 MB with a window open, and NFR-56's 197 MB while it shows a
+    /// message.
     L0,
     /// Mild. Drops decoded-image caches, rendered-body caches and prefetch queues, and
     /// **releases the filter engine**.
     ///
-    /// "L1 is the tier Sift will spend real time in, not a corner it occasionally visits" —
-    /// the reference rig is a 2020-era laptop with 8 GB. Which means the state where a user
-    /// who allowed a sender's images still does not see them is **ordinary**, and FR-33 must
-    /// report it as the shed it is rather than as a rule.
+    /// Rare on the reference rig, and designed as though it were not: on a machine short of
+    /// memory it may be nearer a steady state. So the state where a user who allowed a
+    /// sender's images still does not see them may be **ordinary**, and FR-33 must report it as
+    /// the shed it is rather than as a rule.
     L1,
     /// Warning. **Destroys the body view** — the largest single allocation in the running
     /// application — drops parsed-MIME caches, releases database memory, shrinks the search
@@ -60,7 +61,7 @@ pub enum Tier {
     ///
     /// **L3 terminates nothing.** Removing the tray would leave the application unreachable,
     /// and the honest floor is toolkit residue — whatever the toolkit keeps resident once
-    /// initialized, which Q-12 says is unmeasured and which is why NFR-8 is a placeholder.
+    /// initialized, which NFR-8 has to absorb.
     L3,
 }
 

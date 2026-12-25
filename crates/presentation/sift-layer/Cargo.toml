@@ -34,6 +34,10 @@ sift-broker.workspace = true
 # The filter engine, which the layer's worker builds (#120).
 sift-block.workspace = true
 sift-app.workspace = true
+# Q-12's footprint protocol opens the scale corpus in the scratch session (`SIFT_SCALE_CORPUS`).
+# Linked rather than put behind a feature, because what is measured has to be the code that
+# ships. The layer calls only `attach`, which opens files; it generates nothing.
+sift-corpus.workspace = true
 sift-presentation.workspace = true
 sift-session.workspace = true
 

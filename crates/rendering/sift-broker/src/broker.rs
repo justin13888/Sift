@@ -69,7 +69,7 @@ pub enum Reason {
     ///
     /// **Names the shed rather than a rule**, because there was no rule. Telling a user
     /// their image matched a filter would send them looking for one that does not exist.
-    /// L1 is not a rare event on the reference rig, so this is a state users will meet.
+    /// L1 may be ordinary on a machine short of memory, so this is a state users will meet.
     Shed,
 }
 

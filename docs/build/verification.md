@@ -27,11 +27,14 @@ mandatory.
 
 **The machines, because they are a cost nobody had accepted.**
 [Reference environment](../product/reference-environment.md) requires that *"both architectures and both
-platforms report separately, and neither is averaged into the other"*, and the rig is a 2020-era laptop
-class of machine. That is **three dedicated hosts** — an Intel Mac, an Apple-silicon Mac, and a Linux
-machine — each occupied for the length of a soak run, none of which a hosted runner supplies. They are
-part of the project's standing cost in the same way the corpora are, and a phase gated on a measurement
-no machine can take is not gated.
+platforms report separately, and neither is averaged into the other"*. That is **three dedicated hosts** —
+an Intel Mac, an Apple-silicon Mac, and a Linux machine — each occupied for the length of a soak run, none
+of which a hosted runner supplies. They are part of the project's standing cost in the same way the
+corpora are, and a phase gated on a measurement no machine can take is not gated. **Only the reference rig
+exists, and it is not dedicated**: it is the machine Sift is developed on
+([D-136](../product/reference-environment.md)), so it takes measurements somebody runs on it rather than a
+fixed cadence. Intel and Linux figures are reported when a machine takes them and block nothing until
+then.
 
 **Until the hosts are owned, the per-integration tier runs on hosted runners as a scaffold**, one
 Intel and one Apple-silicon, on the same cadence and blocking the same thing. It exists so the tier
@@ -69,9 +72,10 @@ the [reference environment](../product/reference-environment.md) and a verdict t
 either block a phase on a machine nobody chose or be quietly ignored. Only the instrument failing —
 the benchmark not building, or not completing — fails the run, since that is the series going absent.
 Each run records the host it ran on, the same as the per-integration scaffold, and its figures are
-never promoted to a reference baseline. The bound is never adjusted to the runner. When the rig exists
-the gate moves to it and blocks a phase there; the per-change tier's reduced-size run of the same
-benchmark is an ordinary per-change gate and blocks a merge.
+never promoted to a reference baseline. The bound is never adjusted to the runner. The verdict that blocks
+a phase is a full-size run on the reference rig, recorded in the benchmark's owning document; the
+per-change tier's reduced-size run of the same benchmark is an ordinary per-change gate and blocks a
+merge.
 
 **Three per-change gates need a real macOS session rather than a runner image**, and are called out
 because each fails silently on the wrong host rather than erroring:
@@ -159,8 +163,8 @@ The three that were procedure without a value:
 NFR-12 permits 5% footprint growth over 14 days, so the soak passes when the fitted slope — least-squares,
 first hour discarded, per the measurement protocol — extrapolated over 14 days stays within 5% of that
 run's own post-first-hour baseline. Expressing it as a fraction of the run's own baseline rather than as
-an absolute byte rate is deliberate: NFR-8 and NFR-9 are placeholders under
-[Q-12](../open-questions.md), and a gate keyed on an absolute number would have to be re-derived every
+an absolute byte rate is deliberate: NFR-8 and NFR-9 are derived from measurements on one architecture,
+and a gate keyed on an absolute number would have to be re-derived every
 time they move, which is exactly when nobody would notice it had been loosened.
 
 **NFR-26's perceptual diff** needs a metric as well as a number, and the metric is the harder half: a
@@ -243,9 +247,8 @@ without discriminating; that is written down beside the figure rather than read 
 **What it costs:** a gate can exist, run, and block nothing for a period, which is uncomfortable and is
 still better than a threshold that means whatever the last failing build needed it to mean.
 
-**Contestable because:** it front-loads calibration work onto a corpus that
-[Q-10](../open-questions.md) says does not exist yet, so in the short term it converts two silent gates
-into two loud absences. That is the intended trade and it is not obviously the right one if the corpora
+**Contestable because:** it front-loads calibration work onto corpus pairs that do not exist yet, so in
+the short term it converts two silent gates into two loud absences. That is the intended trade and it is not obviously the right one if the corpora
 slip.
 
 ## D-65 — Three harnesses are P0, for the reason the soak harness is

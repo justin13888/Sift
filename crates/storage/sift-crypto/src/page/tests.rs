@@ -23,8 +23,8 @@ fn a_page_round_trips() {
 
 #[test]
 fn the_overhead_is_twenty_four_bytes_per_page() {
-    // Q-10's rig has to measure what this does to store size and page-fault behaviour,
-    // so the number is asserted rather than assumed.
+    // NFR-5's benchmark measures what this costs on the reference rig, so the number it is
+    // measured with is asserted rather than assumed.
     let c = cipher();
     let plain = [0u8; 4096];
     assert_eq!(

@@ -160,7 +160,7 @@ match, before that narrowing. A heavy tier large enough to walk for could theref
 hundred members, spread across the whole mailbox, and completing it walked most of the order index. That
 walk was the doubling, not the narrowing threshold or how `in:` is resolved per account. The tier's size
 is now decided again once it is narrowed. Counted the way #350 counted, at the full scale corpus on the
-development machine and not the reference environment, `is:unread b` fell from about 9,300 sealed blocks
+development machine, `is:unread b` fell from about 9,300 sealed blocks
 to about 6,400 against 6,100 for `b` alone. `in:inbox qu` fell from about 9,200 to about 6,100 against
 5,500 for `qu`, and the harness's 95th percentile fell from about 7,700 to about 6,700. What remains on
 `in:inbox` is the primary account, whose 50,000-message inbox is above the narrowing threshold, so its
@@ -188,8 +188,8 @@ partial index where a folder's also reads each location row, and asking it reads
 row where asking a folder reads two index entries, so its crossover lies no earlier. What a keystroke
 holds while it narrows grows with the threshold: each listing of up to 60,000 identities is a table of
 about 2.2 MB, the set so far is narrowed in place beside the listing being read, and the peak is about
-5.6 MB, freed when the keystroke returns. The figures are block counts on the development machine, not
-the reference environment, and the threshold is a hypothesis like every other.
+5.6 MB, freed when the keystroke returns. The figures are block counts, not times, and the threshold is a
+hypothesis like every other.
 
 **The ranking function is stated where it is used, not here.** Within one account the index's own scoring
 orders results; across accounts D-79 above ranks on corpus-independent features, and that boundary is
@@ -379,9 +379,41 @@ with each launch's first search and each first keystroke after the L2 shed repor
 cold paths D-42 names. It fails when the overall p95, or either cold path's, exceeds 100 ms, naming the
 class that breached. A run at a hundredth of the size is a per-change gate; the full size is a
 continuous-tier one, which under [D-63](../build/verification.md) reports a series rather than a
-verdict until it runs on the reference rig. A figure it reports from any machine but the reference rig is that machine's, and
-says so; it neither confirms NFR-5 nor moves its number. Relevance is not measured here — that is the
+verdict wherever it runs but the reference rig. A figure from any other machine is that machine's, and
+says so; it neither confirms NFR-5 nor moves its number. A breach also names the keystrokes behind it, by
+their median over the launches. Relevance is not measured here — that is the
 [relevance corpus](../product/relevance-corpus.md)'s.
+
+**On the reference rig NFR-5 is not met, by about four times** (#380). The full size ran twice, five
+launches each, on 24 December 2026. The bound stands: it is a target the product misses, not one to move.
+The harness's machine line reads *macos aarch64, 12 logical CPUs, Apple M3 Pro, 36 GiB, release build*,
+and its corpus line *5 accounts, 500000 messages, a 50000-message inbox, 10% of bodies opened, seed 22*.
+The first run, in milliseconds:
+
+| Class | Keystrokes | p50 | p95 | p99 | Max |
+|---|---:|---:|---:|---:|---:|
+| word | 160 | 94 | 294 | 402 | 599 |
+| multi-word | 265 | 131 | 443 | 490 | 504 |
+| phrase | 130 | 105 | 423 | 481 | 502 |
+| operator | 245 | 49 | 348 | 629 | 806 |
+| mixed | 300 | 105 | 402 | 531 | 682 |
+| folder | 170 | 48 | 119 | 145 | 161 |
+| cjk | 50 | 65 | 135 | 164 | 164 |
+| body | 135 | 53 | 352 | 543 | 782 |
+| **overall** | 1455 | 92 | **387** | 502 | 806 |
+| **cold launch** | 5 | 239 | **268** | 268 | 268 |
+| **after L2** | 5 | 117 | **293** | 293 | 293 |
+
+- **Every class breaches, and so do both cold paths.** The keystrokes with the highest medians, taken in the
+  second run, are mostly one- and two-character prefixes, alone or as the last word typed: `dinner party p`,
+  `r`, `"re`, `in:inbox quarterly re`, `s`, `budget re`. That is the reading #350 said would reopen its
+  rejection of prefix indexes.
+- **The time is not the disk's.** The files were on the internal disk and stayed in the system's file cache:
+  of 842 MB, about 180 MB was read from the disk during the first launch and almost none in the other four.
+  The repository was on a USB volume, where the system does not keep them.
+- **The machine was in use and the benchmark ran at a lowered priority.** The load average was 7 to 9 in this
+  run. In the second it was 12 to 22, and the overall p95 was 618 ms, the cold launch 715 ms and the first
+  keystroke after L2 552 ms. A quiet machine would read lower than either, by an amount not measured.
 
 The index's memory use is a declared, budgeted cache like any other — see
 [memory pressure](../runtime/memory-pressure.md). Its pages share each account's database page cache,

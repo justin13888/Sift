@@ -319,7 +319,9 @@ description = "NFR-5 — keystroke search latency over the scale corpus; fails o
 # from the seed — no credential store, no network, no container of anybody's — then typed
 # queries are replayed against `App::search` a keystroke at a time. Release, because NFR-5 is a
 # property of release. `--divide 100` is the per-change smoke CI runs; the full size is the
-# continuous tier's. The figure is the machine's it ran on, which the run prints first.
+# continuous tier's. The figure is the machine's it ran on, which the run prints first. On a
+# checkout macOS does not cache, such as a USB volume, name an empty directory on the internal
+# disk with a `--dir` of your own, which outranks this one: `-- --dir "$(mktemp -d)"`.
 run = '''
 dir="${CARGO_TARGET_DIR:-target}/bench-search"
 rm -rf "$dir"
@@ -328,9 +330,9 @@ cargo run -q --release -p sift-soak --bin sift-bench-search -- --dir "$dir" "$@"
 
 # ── The footprint protocol (Q-12) ────────────────────────────────────────────
 #
-# `measure-footprint` is a script in mise-tasks/: it builds the Release bundle, runs a copy of it
-# over the scratch session and the recorded corpus, drives it through NFR-9's state, the reading
-# peak and L3 by signal, and reports D-16's `phys_footprint` for Sift and every engine process it
+# `measure-footprint` is a script in mise-tasks/: it builds the Release bundle, generates the
+# scale corpus, runs a copy of the bundle over a scratch session that opens that corpus beside the
+# recorded one, drives it through NFR-9's state, the reading peak and L3 by signal, and reports D-16's `phys_footprint` for Sift and every engine process it
 # owns. `--cycles N` instead closes and reopens the main window N times and fails if a closed
 # one is not freed (#360). macOS only, and one architecture per run (D-46). Launches a window, so
 # it is never a hook.

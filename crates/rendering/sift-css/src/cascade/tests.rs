@@ -282,8 +282,8 @@ fn the_cascade_fits_inside_its_share_of_thirty_milliseconds() {
     // sanitizer and the blocker", and D-27 says this is where the pressure lands first if
     // NFR-41 is missed.
     //
-    // This is **not** a conformance gate — Q-10's rig does not exist, so a figure from
-    // this machine describes this machine. What it is worth is a tripwire: an order of
+    // This is **not** a conformance gate — it runs on whatever machine runs the tests, so a
+    // figure from this machine describes this machine. What it is worth is a tripwire: an order of
     // magnitude regression shows up here rather than in a phase gate months later.
     let css = (0..400)
         .map(|i| {

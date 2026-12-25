@@ -1,6 +1,7 @@
 //! The layer as one process holds it: starting it, stopping it, and D-122's held step.
 
 use std::collections::BTreeMap;
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU64};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, Weak};
 
@@ -209,7 +210,8 @@ impl Layer {
     ///
     /// # Errors
     /// The container root is empty, the ephemeral session's scratch directory could not be
-    /// made, or a worker thread could not be started.
+    /// made, the scale corpus it was given could not be opened, or a worker thread could not be
+    /// started.
     pub fn start(host: Box<dyn Host>, init: Init) -> Result<Arc<Self>, Failed> {
         // The container is the shell's to name and is not optional. A layer that fell back to a
         // path of its own would be wrong under the sandbox and under Flatpak, and would give
@@ -248,6 +250,15 @@ impl Layer {
         let ephemeral = init.ephemeral || std::env::var_os("SIFT_EPHEMERAL").is_some();
         if ephemeral {
             app.open_scratch("sift-ephemeral").map_err(|_| Failed)?;
+            // Q-12's measurement at scale: the accounts `sift-corpus --unattended` wrote, sealed
+            // under keys drawn from its seed, so no credential store is asked. Read only in a
+            // scratch session, which holds nobody's mail. A corpus named and not opened refuses
+            // the launch: measured without it, the figure would be a different state's under
+            // this one's name.
+            if let Some(dir) = std::env::var_os("SIFT_SCALE_CORPUS") {
+                let measured = sift_corpus::Scratch::measured();
+                sift_corpus::attach(&mut app, Path::new(&dir), &measured).map_err(|_| Failed)?;
+            }
             // NFR-55's log. **Never a refused launch:** a log Sift cannot write is a missing
             // diagnostic, not a missing application.
             let _ = app.open_diagnostic_log(init.core_dumps_disabled);

@@ -427,7 +427,7 @@ final class ApplicationShell: NSObject, NSApplicationDelegate, NSMenuDelegate {
     /// **Off unless asked for, like `SIFT_FIXTURES`, and for the same reason**: the code
     /// measured has to be what ships, not a build configuration of it. With `SIFT_MEASURE`
     /// set, two signals move the application between the lifecycle states NFR-8, NFR-9 and
-    /// the reading peak are stated over, two count what closing a window leaves (#360), and one
+    /// NFR-56 are stated over, two count what closing a window leaves (#360), and one
     /// ends it:
     ///
     /// - `SIGUSR2` clears the main window's selection where it has one, and selects the first

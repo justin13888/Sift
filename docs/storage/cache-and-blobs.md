@@ -176,10 +176,10 @@ that does not exist.
 
 What decided it is the absence of a hardware requirement. SHA-256 is the more conservative primitive and
 is the one nobody argues about, but its competitive throughput depends on a CPU extension that arrived
-late on mainstream Intel mobile parts — later than the 2020-era laptop the
-[reference environment](../product/reference-environment.md) specifies as the rig. Making acceleration a
-hard startup requirement could therefore exclude the reference machine itself and narrow the Linux install
-base, to buy back a millisecond nobody perceives. BLAKE3 performs uniformly across the target CPUs with no
+late on mainstream Intel mobile parts — later than some the
+[platform floor](../product/platform-baseline.md) admits. Making acceleration a hard startup requirement
+could therefore exclude supported Intel machines and narrow the Linux install base, to buy back a
+millisecond nobody perceives. BLAKE3 performs uniformly across the target CPUs with no
 mandate at all, and its keyed derivation feeds D-22 without a separate step.
 
 That last property turned out to be worth more than it looked. [D-43](encryption.md) keys the content

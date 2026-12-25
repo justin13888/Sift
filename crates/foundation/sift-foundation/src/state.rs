@@ -243,7 +243,7 @@ impl State {
     ///
     /// An image withheld because the pressure governor dropped the filter engine did not
     /// match a filter rule, and saying it did would be a lie the user could act on — they
-    /// would go looking for the rule. L1 is not a rare event on the reference rig, so this
+    /// would go looking for the rule. L1 may be ordinary on a machine short of memory, so this
     /// is a state users will meet.
     #[must_use]
     pub fn content_withheld_by_a_shed(count: u64) -> Self {

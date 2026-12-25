@@ -502,7 +502,7 @@ fn the_transferred_length_is_checked_as_well_as_the_declared_one() {
 
 #[test]
 fn an_absent_authority_names_the_shed_rather_than_a_rule() {
-    // L1 is not a rare event on the reference rig, so this is a state users will meet.
+    // L1 may be ordinary on a machine short of memory, so this is a state users will meet.
     // Telling them their image matched a filter would send them looking for a rule that
     // does not exist.
     let origin = attested("sender.test");

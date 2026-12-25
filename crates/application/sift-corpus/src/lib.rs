@@ -263,6 +263,26 @@ impl Scratch {
     /// A tenth of the mailbox opened: a guess at what a person has read of ten years of mail,
     /// stated so two runs search the same index. A hypothesis like every other figure here.
     pub const DEFAULT_OPENED_PERCENT: u64 = 10;
+
+    /// 2023-11-01T00:00:00Z: before every message of D-65's recorded inbox.
+    pub const MEASURED_ANCHOR_MILLIS: u64 = 1_698_796_800_000;
+
+    /// The one corpus `sift-corpus --unattended` writes and the footprint protocol's scratch
+    /// session opens (`SIFT_SCALE_CORPUS`): the scale corpus, dated so that the recorded inbox
+    /// opened beside it holds the newest messages. A corpus message has no provider to fetch a
+    /// body from, so a list with one on top would open on a reader with nothing to show.
+    ///
+    /// One value rather than an argument to each side, because [`attach`] opens only what was
+    /// written with the same seed.
+    #[must_use]
+    pub const fn measured() -> Self {
+        let mut options = Options::scale();
+        options.anchor_millis = Self::MEASURED_ANCHOR_MILLIS;
+        Self {
+            options,
+            opened_percent: Self::DEFAULT_OPENED_PERCENT,
+        }
+    }
 }
 
 /// What [`into_app`] wrote: the corpus report, and how many bodies it indexed.
@@ -333,7 +353,8 @@ pub fn into_app(
 /// from the file again. Nothing is written.
 ///
 /// `app` must be new, so its accounts get the identities the writing application gave them,
-/// and `scratch` must be what the corpus was written with.
+/// and `scratch` must be what the corpus was written with — save that a divided corpus opens
+/// under the undivided one's options, because only the seed and the accounts are read here.
 ///
 /// # Errors
 /// The shape cannot be planned, an account could not be added, or its files are missing or do
