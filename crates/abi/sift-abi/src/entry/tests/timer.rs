@@ -225,6 +225,10 @@ fn a_sync_and_a_wheel_fire_return_without_waiting_for_the_work() {
         .first()
         .copied()
         .expect("adding an account armed no timer");
+    // Adding the account posted a delivery of its own, so what the work posts is counted from
+    // here.
+    let before = asked.posts.load(std::sync::atomic::Ordering::SeqCst);
+    let weak = watch(app);
 
     let layer = unsafe { layer(app) }.expect("a live layer");
     let held = layer.session.lock().expect("session");
@@ -242,10 +246,9 @@ fn a_sync_and_a_wheel_fire_return_without_waiting_for_the_work() {
         returns_promptly(move || sift_run_scheduled(fired)),
         "a wheel fire waited for the session, so its work ran on the shell's loop"
     );
-    assert!(
-        layer.worker_running(),
-        "the work is not running anywhere, so the calls above returned by dropping it"
-    );
+    // The work is on the worker. Waited for rather than asked: a call returns once its job is
+    // queued, which can be before the worker's thread has taken it (#409).
+    job_holds(&weak);
 
     // The provider answers.
     drop(held);
@@ -262,9 +265,10 @@ fn a_sync_and_a_wheel_fire_return_without_waiting_for_the_work() {
             "the sync that returned early never happened"
         );
     }
-    assert!(
-        asked.posts.load(std::sync::atomic::Ordering::SeqCst) > 0,
-        "the work finished and its completion never hopped to the shell's loop"
+    assert_eq!(
+        asked.posts.load(std::sync::atomic::Ordering::SeqCst) - before,
+        2,
+        "the sync and the fire did not each hop one completion to the shell's loop"
     );
     assert_eq!(
         asked.timers.lock().expect("timers").len(),
@@ -295,9 +299,9 @@ pub(super) fn watch(app: *mut SiftApp) -> Watched {
 
 /// Wait until a job on the worker holds its own reference to the layer.
 ///
-/// **The reference, not `running()`.** The worker reports a job running before the job
-/// upgrades its weak handle, so a shutdown in that gap would free the layer while the test
-/// still holds a lock inside it. Two strong references — the shell's and the job's — is the
+/// **The reference, not the worker being busy.** The worker is busy before the job upgrades
+/// its weak handle, so a shutdown in that gap would free the layer while the test still holds
+/// a lock inside it. Two strong references — the shell's and the job's — is the
 /// moment the layer is guaranteed to outlive a quit.
 pub(super) fn job_holds(watched: &Watched) {
     let started = std::time::Instant::now();
