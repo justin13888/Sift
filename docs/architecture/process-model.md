@@ -1,6 +1,6 @@
 # Process model
 
-**Owns:** D-2, D-119, FR-25, FR-26.
+**Owns:** D-2, D-119, D-145, FR-25, FR-26.
 
 ## D-2 — One resident process, with a disposable web engine content process
 
@@ -101,7 +101,9 @@ residency is a fact about the process rather than about any account, and the pla
 whether it is on. A launch the login mechanism made opens no window when an account exists; with none,
 there is nothing to be resident for, and it opens the add-account flow as any other launch does.
 Contestable because a user who never finds the toggle gets no notifications after a restart until they
-open Sift, which is the gap residency exists to close.
+open Sift, which is the gap residency exists to close. **On Linux** there is no tray and the platform does not
+say whether it is on; [the amendment below](#d-119-on-linux-settings-holds-the-choice-and-sift-cannot-read-it-back)
+says what changes.
 
 The Linux mechanism is the portal rather than a systemd user unit, because
 [D-15](../product/platforms-and-distribution.md) distributes through Flatpak, and a sandboxed
@@ -110,6 +112,104 @@ application cannot install a unit on the host.
 Residency is independent of whether a window exists. The process MUST continue to sync, apply queued
 mutations, and post notifications with no window open, and MUST NOT hold a window's resources while none
 is visible.
+
+### D-119 on Linux: Settings holds the choice, and Sift cannot read it back
+
+**Amended for Linux.** The choice is still the user's and still off by default. Three things differ, because the
+[background portal](https://github.com/flatpak/xdg-desktop-portal/blob/383383e02538af1487e14b9e2acda7a3684bc410/desktop-portal/background.c)
+(its development branch of 2026-12-18, read on 2026-12-25 and not run) works differently from a login item.
+
+**The toggle is in Settings, and is offered once when the first account is added.** There is no tray to put it
+in, and [D-144](ui-shell.md)'s places cannot hold a toggle. The offer is not ticked. The same step says that
+closing the window leaves Sift running, and how to quit it.
+
+**Sift shows the last answer it was given, not the current state.** The portal has a request and an answer to
+it. It has no way to ask what is set now, so another tool can remove the entry without Sift knowing. Sift
+records the answer with the installation's own settings and words it as that: *asked for*, *not asked for*, or
+*refused by the system*. It does not claim that Sift will start. Sift MUST NOT ask for permission to read the
+desktop's autostart folder to find out, because that shows it every other application's entry too.
+
+**A request is a write, so Sift makes one only when the user acts:** adding the first account, changing the
+toggle, or trying again after a refusal. Every request to run in the background also sets autostart, and one
+that leaves autostart out removes the entry. So **each request MUST carry the user's recorded choice**, and Sift
+MUST NOT send one at launch as a check: that could restore an entry the user had removed somewhere else.
+
+**Consent is Sift's own question.** On the source read, the portal shows a dialog only if the stored permission
+says to ask. With nothing stored it grants the request and records it. So the answer to a request is not
+evidence that a person agreed to anything.
+
+**A login launch says that it is one.** The entry carries an argument that marks it, and does not use D-Bus
+activation, whose request looks the same as the user opening Sift. As on macOS, a login launch opens no window
+when an account exists. If Sift is already running, it exits without asking the running one for a window.
+
+**A refusal means closing the last window quits.** Where the user has turned off background running, the portal
+kills the process, with no warning to it, within seconds of its last window closing. Being resident is then not
+possible, and pretending otherwise is what FR-25 forbids. Once Sift has been told of a refusal, it MUST say that
+closing the last window will quit, and then quit in order rather than wait to be killed. The setting names the
+system's own switch, because asking again does not bring up a dialog. With no portal at all nothing enforces
+this, so Sift stays running, and the toggle says starting at login is not available. Under a refusal
+[L3](../runtime/memory-pressure.md) ends Sift too, because it closes every window.
+
+**A refusal does not remove an entry that already exists.** The portal declines the request before it touches
+the entry, so turning the toggle off can fail too. The setting then says that the entry may still be there. A
+login launch that finds a recorded refusal exits at once, rather than run for a few seconds and be killed.
+
+**What it costs:** a toggle that can be wrong and says so. And a refusal made while Sift runs is not seen until
+the next request, so the first sign of it is Sift being killed after its window closes. NFR-16 is what makes that
+safe for the mail; nothing makes it polite.
+
+## D-145 — One name on the session bus, and a short list of what may be asked of it
+
+**Chosen:** on Linux, Sift owns its [application id](../product/platform-baseline.md) as a name on the session
+bus, and holds it before it opens any database. Everything that reaches a running Sift from outside arrives
+through that name, and only these can be asked for:
+
+- open the window, or open a given message or a given account's sign-in;
+- pause sync, or resume it;
+- quit.
+
+An authorization callback would arrive the same way; whether and how is #389's to settle.
+**Rejected:** a lock file, with or without a socket beside it; carrying on as an ordinary process when the name
+cannot be had; publishing the whole action register on the bus.
+
+**This is not a listening socket, and [NFR-24](shell-boundary.md) is not relaxed for it.** The socket belongs to
+the bus, which the user's session runs whether or not Sift is installed. Sift connects to it as a client, and
+owning a name asks the bus to pass on messages addressed to it. Sift never binds an address and never accepts a
+connection. When Sift is not running, the bus starts it as an ordinary process that then connects in the same
+way. **Two neighbouring mechanisms are forbidden**, because each does give Sift a listener: running a private bus
+server inside the process, and being started by a service manager that hands over an open listening socket.
+
+**What the rule does not buy is privacy from other programs of the same user.** Any of them can send those
+requests. The [threat model](../security/threat-model.md) already counts this name as reachable, and the short
+list is the defence. **Nothing on it can change, move, delete or reveal mail**, and an identifier Sift does not
+recognise opens the window and nothing more. The toolkit publishes an application's actions, and those of its
+windows, on the bus unless told not to ([GTK's source](https://github.com/GNOME/gtk/blob/9fae511e7704325280fa6e5a3ad2d48a6bb5ed52/gtk/gtkapplication-dbus.c),
+read on 2026-12-25), so an archive or delete bound in the usual way would be callable by anyone. Those MUST NOT be
+published, and a check on a running build has to show it.
+
+**A second launch** finds the name taken, asks the running Sift to open its window, and exits without having
+opened a database. It MUST NOT be able to take the name over from the running one.
+
+**With no session bus, Sift does not start**, and says why. GLib's default is to carry on as if it were the only
+copy ([source](https://github.com/GNOME/glib/blob/3bf410cbd8575c6f6d166c21e06151f4712d45dd/gio/gapplicationimpl-dbus.c),
+2026-12-24), which would put two processes on one store.
+
+**Activation after exit** needs the desktop entry and a bus service file with the same name, both exported by the
+package. A start caused by a notification or by the launcher is the user acting, so it is an ordinary launch: it
+does not depend on D-119's choice and does not change it. Quitting stays quit until then.
+
+**What the package needs** (for #392). No permission beyond Flatpak's defaults is needed for D-144, D-119 or this:
+[Flatpak](https://docs.flatpak.org/en/latest/sandbox-permissions.html) already lets an application own its own
+name and talk to the portals. Flathub
+[never accepts](https://docs.flathub.org/docs/for-app-authors/linter) a manifest asking for the whole session bus,
+or for a portal by name. Both pages were read on 2026-12-25. The package does need the desktop entry, with its
+two actions, and the service file.
+
+**What it costs:** Sift cannot run in a session without a bus, which a bare window manager may not have.
+
+**Contestable because:** pause and quit are callable by any program the user runs, and a hostile one could keep
+sync paused. It could also simply kill the process, so the list gives it nothing it lacked; and the status line
+shows a pause, which a kill would not.
 
 ## FR-25 — Quitting must be unambiguous
 
@@ -121,7 +221,11 @@ the whole design.
 A single process makes this easier to express than the two-process design did, because closing a window
 on a still-running application is ordinary platform behaviour rather than something to explain. Closing
 the window sheds the shell; quitting terminates the process and stops sync. The always-on surface that
-expresses both is the menu-bar or tray presence — see [UI shell](ui-shell.md).
+expresses both is the menu-bar or tray presence — see [UI shell](ui-shell.md), and
+[D-144](ui-shell.md#d-144--on-linux-the-always-on-surface-is-three-places-the-desktop-already-has) for what that
+is on Linux. **Where the system does not let Sift run without a window**, closing the last one does quit it, and
+Sift says so first: the two actions have become one there, and what this requirement forbids is that happening in
+silence.
 
 ## FR-26 — Updates
 
