@@ -169,6 +169,8 @@ struct AccountStatus: Equatable {
             return "it closed the connection without answering."
         case UInt32(SIFT_UNREACHABLE_NO_ANSWER_IN_TIME):
             return "it didn\u{2019}t answer in time."
+        case UInt32(SIFT_UNREACHABLE_CERTIFICATE_UNTRUSTED):
+            return "this Mac doesn\u{2019}t trust its certificate."
         default:
             return "it didn\u{2019}t answer."
         }
@@ -303,6 +305,18 @@ struct AccountDiagnosis: Equatable {
                 remedy: .showLog)
         }
         switch account.condition {
+        case Annunciator.serverUnreachable
+        where account.unreachable == UInt32(SIFT_UNREACHABLE_CERTIFICATE_UNTRUSTED):
+            // #405: something did answer, so neither the silence nor the VPN is the story. Which
+            // check the certificate failed is not known, so the possibilities are offered as such.
+            return AccountDiagnosis(
+                standing: .warning, headline: "The server\u{2019}s certificate isn\u{2019}t trusted",
+                cause: "This Mac doesn\u{2019}t trust the certificate presented for this "
+                    + "account\u{2019}s server, so Sift won\u{2019}t connect to it. The certificate "
+                    + "may have expired, be for another name, or be one the server issued itself, "
+                    + "or something on this network may be inspecting secure connections. Check "
+                    + "the server\u{2019}s certificate or try another network, then try again.",
+                remedy: .tryAgain)
         case Annunciator.serverUnreachable:
             return AccountDiagnosis(
                 standing: .warning, headline: "No answer from the server",
