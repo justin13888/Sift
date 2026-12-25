@@ -15,7 +15,8 @@
 #      back the clients, the schemes, the entitlements, the identity, the timestamp, the
 #      stamps and both architectures.
 #   3. Notarize the app and staple it, so a first launch does not need the network.
-#   4. A DMG of the stapled app, itself signed, notarized, stapled and assessed.
+#   4. A DMG of the stapled app, laid out and read back by `mise-tasks/dmg`, then itself signed,
+#      notarized, stapled and assessed.
 #   5. Its sha256 beside it and in `packaging/homebrew/sift.rb`, which must then pass
 #      `brew style`. That diff is left in the worktree for a person to commit.
 #   6. The dSYM beside the DMG: `profile.release` keeps line tables so a D-35 backtrace can be
@@ -144,6 +145,12 @@ for kind in gmail graph; do
     fi
 done
 
+# The DMG's layout, on a stub app: it fetches the pinned `dmgbuild`, so a package index that cannot
+# be reached stops the release here rather than after the app is notarized.
+if ! mise run dmg-check >&2; then
+    problems+=("mise run dmg-check fails — see above; the DMG could not be laid out.")
+fi
+
 command -v brew >/dev/null 2>&1 || problems+=("brew is not on PATH, and the Cask is checked with brew style.")
 
 if [[ ${#problems[@]} -gt 0 ]]; then
@@ -210,12 +217,8 @@ echo "release-rc: $app stapled; $(tr '\n' ' ' <<<"$assessment")"
 # 4. The DMG — named as the Cask's URL expects, signed, notarized, stapled, assessed.
 # ---------------------------------------------------------------------------------------------
 dmg="$out/Sift-$version.dmg"
-stage="$out/stage"
-mkdir -p "$stage"
-ditto "$app" "$stage/Sift.app"
-ln -s /Applications "$stage/Applications"
-hdiutil create -volname "Sift" -srcfolder "$stage" -fs HFS+ -format UDZO -ov "$dmg" >/dev/null
-rm -rf "$stage"
+# The window's layout, and the mount that reads it back with the app inside (#132).
+"$root/mise-tasks/dmg" "$app" "$dmg" || fail "the DMG was not assembled as #132 lays it out."
 codesign --sign "$identity" --timestamp "$dmg"
 codesign --verify --strict "$dmg" || fail "the DMG's signature does not verify."
 notarize "$dmg"

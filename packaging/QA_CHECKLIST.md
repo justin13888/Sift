@@ -74,7 +74,7 @@ for example `V=0.1.0`.
 |---|---|---|---|---|---|
 | INS-1 | `shasum -a 256 -c Sift-$V.dmg.sha256` | `OK`, and the digest equals the Cask's `sha256` line | D-62 | | |
 | INS-2 | `xcrun stapler validate Sift-$V.dmg` and `spctl -a -t open --context context:primary-signature -vv Sift-$V.dmg` | Validated; `accepted` with `source=Notarized Developer ID` | D-45 | | |
-| INS-3 | Open the DMG | It mounts and shows *Sift* with the app icon, beside an *Applications* link. Dragging one onto the other installs it | D-33, #62 | #132 (no background or layout) | |
+| INS-3 | Open the DMG | A small window opens in icon view with no toolbar and no sidebar: *Sift* with the app icon on the left, an *Applications* folder on the right, level with it, and nothing else. Both icons and both names are whole without scrolling or resizing. Dragging *Sift* onto *Applications* installs it. `mise run dmg-check` asserts the layout's values, so this judges how it looks | D-33, #62 | | |
 | INS-4 | `codesign --verify --deep --strict --verbose=2 /Applications/Sift.app` and `codesign -dv /Applications/Sift.app` | Valid on disk, satisfies its designated requirement, `TeamIdentifier=854G577S2Y`, flags include `runtime` | D-45 | | |
 | INS-5 | `codesign -d --entitlements - /Applications/Sift.app` | `com.apple.security.app-sandbox` is true, and the Keychain access group is `854G577S2Y.net.justinchung.sift`. No `get-task-allow`, `disable-library-validation` or `allow-unsigned-executable-memory` | D-45, NFR-23 | | |
 | INS-6 | `spctl -a -vv -t exec /Applications/Sift.app` and `xcrun stapler validate /Applications/Sift.app` | `accepted`, `source=Notarized Developer ID`; validated | D-45 | | |

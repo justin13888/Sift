@@ -1,0 +1,35 @@
+#!/usr/bin/env bash
+#MISE description="Lay an app out in a DMG with the release's window (#132). Needs no signing credentials and signs nothing."
+#USAGE arg "<app>" help="The signed Sift.app to put in the image; an ad-hoc signature is enough"
+#USAGE arg "<dmg>" help="The image to write, replacing any file already there"
+#
+# The assembly step `mise run release-rc` calls between notarizing the app and signing the image.
+# It stands alone so the layout can be built and checked where no credential exists (D-63).
+#
+# `packaging/dmg/settings.py` holds the layout and pins `dmgbuild`; `uv` (mise.toml) resolves it.
+# The image is mounted and read back before this succeeds, so a caller never holds one whose
+# window or contents were not checked.
+set -euo pipefail
+
+root="${MISE_PROJECT_ROOT:-$(cd "$(dirname "$0")/.." && pwd)}"
+settings="$root/packaging/dmg/settings.py"
+
+fail() {
+    echo "dmg: $1" >&2
+    exit 1
+}
+
+[[ "$(uname -s)" == "Darwin" ]] || fail "a DMG is built on macOS only."
+[[ $# -eq 2 ]] || fail "usage: mise run dmg -- <Sift.app> <out.dmg>"
+app="${1%/}"
+dmg="$2"
+[[ -d "$app" && "$(basename "$app")" == "Sift.app" ]] || fail "'$app' is not a Sift.app."
+[[ "$dmg" == *.dmg ]] || fail "'$dmg' does not end in .dmg."
+command -v uv >/dev/null 2>&1 || fail "uv is not on PATH — run this through mise, after mise install."
+
+rm -f "$dmg"
+uv run --quiet --no-project --isolated --python '>=3.10' --with-requirements "$settings" \
+    python -m dmgbuild --settings "$settings" -D "app=$app" "Sift" "$dmg" >/dev/null
+[[ -f "$dmg" ]] || fail "dmgbuild left no $dmg."
+
+"$root/mise-tasks/dmg-check" --image "$dmg" --app "$app"
