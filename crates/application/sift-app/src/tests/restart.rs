@@ -3,6 +3,12 @@
 use super::*;
 use sift_mutations::intent::{Intent, State};
 
+/// When a gesture made now is enqueued: a flush expires one enqueued L-17 ago (#374).
+fn now() -> u64 {
+    use sift_scheduler::clock::Clock;
+    sift_scheduler::clock::SystemClock.wall_millis()
+}
+
 /// One launch of the product over `root`, with the keychain every launch of it shares.
 fn launch(root: &std::path::Path, keys: &std::sync::Arc<Keys>) -> App {
     let mut app = App::new();
@@ -48,7 +54,7 @@ fn an_applied_write_is_not_restored_by_the_next_launch() {
         .first()
         .expect("the corpus holds mail")
         .0;
-    app.enqueue_intent("mail", message, &Intent::Flag, 1, 0)
+    app.enqueue_intent("mail", message, &Intent::Flag, 1, now())
         .expect("enqueued");
     let flushed = app.flush("mail").expect("flushed");
     assert_eq!(flushed.report.applied, 1, "{flushed:?}");
@@ -94,7 +100,7 @@ fn a_write_in_flight_at_exit_is_reconciled_after_the_next_runs_first_sync() {
         .first()
         .expect("the corpus holds mail")
         .0;
-    app.enqueue_intent("mail", message, &Intent::Flag, 1, 0)
+    app.enqueue_intent("mail", message, &Intent::Flag, 1, now())
         .expect("enqueued");
     // What the marker leaves when the process ends before the answer arrives.
     let written = app
@@ -400,4 +406,76 @@ fn a_refused_journal_row_leaves_the_queue_as_it_was() {
         before,
         "the journal disagrees with the queue"
     );
+}
+
+/// #374: a pause holds the queue for the person, so nothing in it expires however long the
+/// pause lasts; resuming starts L-17 again, and the next launch keeps that start.
+#[test]
+fn a_paused_accounts_queue_expires_l17_after_the_resume_across_a_restart() {
+    use sift_foundation::limits::L17_INTENT_EXPIRY;
+    use sift_scheduler::clock::Clock;
+
+    let scratch = Scratch(
+        std::env::temp_dir().join(format!("sift-app-restart-expiry-{}", std::process::id())),
+    );
+    let root = &scratch.0;
+    let _ = std::fs::remove_dir_all(root);
+    let keys = std::sync::Arc::new(Keys::default());
+    let hand = Hand::default();
+    hand.advance(core::time::Duration::from_secs(1_000_000_000));
+    let hour = core::time::Duration::from_secs(3_600);
+    let relaunch = || {
+        let mut app = launch(root, &keys);
+        app.clock = Box::new(hand.clone());
+        app
+    };
+
+    let mut app = relaunch();
+    app.add_replayed_account("mail").expect("added");
+    for _ in 0..3 {
+        app.sync("mail", 10).expect("sync");
+    }
+    app.set_writes_enabled("mail", true).expect("authorized");
+    let account = app.account("mail").expect("open");
+    let message = crate::list_messages(account).expect("list")[0].0;
+    // Unsendable for the whole test, as a departure D-44 holds is.
+    let cleared = account
+        .store
+        .store
+        .execute(
+            "UPDATE message SET remote_id = NULL WHERE id = ?1",
+            [message.to_bytes().to_vec()],
+        )
+        .expect("cleared");
+    assert_eq!(cleared, 1);
+    app.enqueue_intent("mail", message, &Intent::Flag, 1, hand.wall_millis())
+        .expect("enqueued");
+    app.set_account_setting("mail", "sync.paused", "true")
+        .expect("paused");
+    hand.advance(L17_INTENT_EXPIRY * 3);
+    app.flush("mail").expect("held");
+    assert_eq!(queued(&mut app), vec![(State::Pending, 0)]);
+    app.set_account_setting("mail", "sync.paused", "false")
+        .expect("resumed");
+    drop(app);
+
+    let mut app = relaunch();
+    hand.advance(L17_INTENT_EXPIRY - hour);
+    app.flush("mail").expect("flushed");
+    assert_eq!(
+        queued(&mut app),
+        vec![(State::Pending, 0)],
+        "expired on the clock from before the pause"
+    );
+    // Resuming what is not paused is not a second start.
+    app.set_account_setting("mail", "sync.paused", "false")
+        .expect("recorded");
+    hand.advance(hour);
+    app.flush("mail").expect("flushed");
+    assert_eq!(queued(&mut app), vec![(State::Expired, 0)]);
+    drop(app);
+
+    // Terminal, and restored as what it is.
+    let mut app = relaunch();
+    assert_eq!(queued(&mut app), vec![(State::Expired, 0)]);
 }

@@ -353,9 +353,9 @@ struct AccountDiagnosis: Equatable {
         case Annunciator.attention:
             return AccountDiagnosis(
                 standing: .warning, headline: "Needs attention",
-                cause: "A change you made couldn\u{2019}t be applied to the server, and Sift "
-                    + "couldn\u{2019}t tell whether it took effect. It is held, not lost. The "
-                    + "queue says which change.",
+                cause: "Sift has stopped trying to send a change you made, because it was never "
+                    + "confirmed in time or this account can\u{2019}t accept it. It is held, not "
+                    + "lost. The queue says which change.",
                 remedy: .showQueue)
         default:
             return AccountDiagnosis(

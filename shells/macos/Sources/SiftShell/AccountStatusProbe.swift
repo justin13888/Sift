@@ -67,7 +67,7 @@ enum AccountStatusProbe {
         case Annunciator.attention where watching:
             return Expected(standing: .warning, remedy: .showQueue, tint: .systemOrange, says: "only watching", explains: "only watching")
         case Annunciator.attention:
-            return Expected(standing: .warning, remedy: .showQueue, tint: .systemOrange, says: "couldn\u{2019}t be applied", explains: "couldn\u{2019}t be applied")
+            return Expected(standing: .warning, remedy: .showQueue, tint: .systemOrange, says: "couldn\u{2019}t be applied", explains: "stopped trying to send")
         default:
             return Expected(standing: .healthy, remedy: .syncNow, tint: grey, says: "Online", explains: "as it should")
         }

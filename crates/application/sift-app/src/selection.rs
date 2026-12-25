@@ -137,6 +137,7 @@ impl App {
         let account = self.account(owner)?;
         let enqueued = account.queue.preview(intent_id, message, intent);
         let refused = |e: rusqlite::Error| format!("the journal refused `{}`: {e}", intent.name());
+        let expires = i64::try_from(sift_mutations::intent::expiry_from(now)).unwrap_or(i64::MAX);
         // #349: a coalesce changes an entry the journal already holds, and a restart restores
         // without coalescing again — so the row follows the queue here, or the next launch
         // sends the pair D-86 collapsed, or the move the user replaced.
@@ -153,10 +154,7 @@ impl App {
                     intent.name(),
                     i64::try_from(now).unwrap_or(i64::MAX),
                     i64::try_from(sequence).unwrap_or(i64::MAX),
-                    i64::try_from(now.saturating_add(
-                        sift_foundation::limits::L17_INTENT_EXPIRY.as_millis() as u64
-                    ))
-                    .unwrap_or(i64::MAX),
+                    expires,
                     // The destination or the tag. Without it a restart rebuilds a move with
                     // nowhere to go, which NFR-48 can only quarantine.
                     intent.parameter(),
@@ -167,13 +165,15 @@ impl App {
                 [earlier.to_be_bytes().to_vec()],
             ),
             Enqueued::Replaced { survivor } => account.store.journal.execute(
-                "UPDATE intent SET operation = ?2, parameter = ?3, undo_group = ?4
+                "UPDATE intent SET operation = ?2, parameter = ?3, undo_group = ?4,
+                                   expires_millis = ?5
                  WHERE id = ?1",
                 rusqlite::params![
                     survivor.to_be_bytes().to_vec(),
                     intent.name(),
                     intent.parameter(),
                     undo_group.to_be_bytes().to_vec(),
+                    expires,
                 ],
             ),
         }

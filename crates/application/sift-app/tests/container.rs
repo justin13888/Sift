@@ -483,7 +483,7 @@ fn read_back(journal: &rusqlite::Connection) -> Vec<sift_mutations::queue::Resto
     let mut statement = journal
         .prepare(
             "SELECT id, undo_group, message_id, operation, parameter, state, attempt_count,
-                    created_millis, per_message_seq
+                    created_millis, per_message_seq, expires_millis
              FROM intent WHERE state != 'Settled'",
         )
         .expect("prepare");
@@ -506,6 +506,7 @@ fn read_back(journal: &rusqlite::Connection) -> Vec<sift_mutations::queue::Resto
                 attempts: u32::try_from(r.get::<_, i64>(6)?).unwrap_or(0),
                 created_millis: u64::try_from(r.get::<_, i64>(7)?).unwrap_or(0),
                 sequence: u64::try_from(r.get::<_, i64>(8)?).unwrap_or(0),
+                expires_millis: u64::try_from(r.get::<_, i64>(9)?).unwrap_or(0),
             })
         })
         .expect("query");

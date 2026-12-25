@@ -16,6 +16,12 @@ use sift_app::App;
 use sift_scheduler::clock::{Clock, Monotonic};
 use std::sync::Mutex;
 
+/// When a gesture made now is enqueued: a flush expires one enqueued L-17 ago (#374).
+fn now() -> u64 {
+    use sift_scheduler::clock::Clock;
+    sift_scheduler::clock::SystemClock.wall_millis()
+}
+
 /// A clock the test advances itself.
 #[derive(Debug)]
 struct Hand {
@@ -572,7 +578,7 @@ fn an_intent_made_while_a_flush_is_out_waits_behind_it() {
     app.account("mail")
         .expect("open")
         .queue
-        .enqueue(1, message, Intent::Archive, 0);
+        .enqueue(1, message, Intent::Archive, now());
 
     let mut between = Between {
         app,
@@ -586,7 +592,7 @@ fn an_intent_made_while_a_flush_is_out_waits_behind_it() {
                 account.lent,
                 "the flush's adapter was not lent while it was out"
             );
-            account.queue.enqueue(2, message, Intent::MarkRead, 0);
+            account.queue.enqueue(2, message, Intent::MarkRead, now());
         },
     };
     let flushed = App::flush_held(&mut between, "mail").expect("flushed");
@@ -616,7 +622,7 @@ fn an_account_removed_while_its_flush_is_out_settles_nothing_and_drops_its_adapt
     app.account("mail")
         .expect("open")
         .queue
-        .enqueue(1, message, Intent::Archive, 0);
+        .enqueue(1, message, Intent::Archive, now());
 
     let mut between = Between {
         app,

@@ -45,6 +45,10 @@ pub struct FlushReport {
     pub reconciling: usize,
     /// Held rather than executed: unrecognised, or its gating capability has gone away.
     pub quarantined: usize,
+    /// Settled unsent, because the store no longer holds the message: the account's sync
+    /// deleted it, so nothing is left to act on. The identifiers, so the caller can take each
+    /// out of the journal.
+    pub gone: Vec<u128>,
     /// A stated delay the wheel should honour, where the provider gave one.
     pub retry_after_millis: Option<u64>,
 }
@@ -96,14 +100,28 @@ impl core::fmt::Display for FlushError {
     }
 }
 
+/// What the caller's store says about a message an intent names.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Located {
+    /// The provider's identifier for it.
+    Known(RemoteMessageId),
+    /// Held, and with no identifier yet: a sync that has not finished will give it one or
+    /// delete it. Also what a store that could not be read answers, because an intent is not
+    /// settled on the strength of a failed read.
+    Unidentified,
+    /// No longer held. A message that comes back is given a new local identity, so nothing
+    /// can make an intent naming this one sendable again.
+    Gone,
+}
+
 /// What the caller must supply to turn a local intent into a wire mutation.
 ///
 /// The mapping needs the store — a message's remote identifier, a folder's — and this crate
 /// must not reach it, so the lookup crosses as a function. It is a closure rather than a
 /// trait because there is exactly one implementation and it lives at the call site.
 pub trait Resolve {
-    /// The provider's identifier for a message Sift knows locally.
-    fn message(&self, local: LocalId) -> Option<RemoteMessageId>;
+    /// Where a message an intent names stands in the store.
+    fn message(&self, local: LocalId) -> Located;
     /// The provider's identifier for a folder Sift knows locally.
     fn folder(&self, local: i64) -> Option<RemoteFolderId>;
 }
@@ -229,11 +247,23 @@ pub fn issue(
             report.quarantined += 1;
             continue;
         }
-        let Some(remote) = resolve.message(message) else {
+        let remote = match resolve.message(message) {
+            Located::Known(remote) => remote,
             // Not an error for the batch: the sync that gives this message a remote
             // identifier has simply not run yet, and the next flush will find it.
-            report.deferred += 1;
-            continue;
+            Located::Unidentified => {
+                report.deferred += 1;
+                continue;
+            }
+            // FR-16, silently: deleted elsewhere is a change made elsewhere, and there is
+            // nothing left for the intent to be right or wrong about. Left pending it would
+            // hold a place in every batch, ahead of intents that can go.
+            Located::Gone => {
+                queue.set_state(id, State::Settled);
+                queue.collect_settled();
+                report.gone.push(id);
+                continue;
+            }
         };
         let operation = operation_for(&intent, resolve).map_err(|error| FlushFailure {
             report: Box::new(report.clone()),

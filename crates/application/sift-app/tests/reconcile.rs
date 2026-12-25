@@ -17,6 +17,12 @@ use sift_provider::capability::Capabilities;
 use sift_provider::erased::{ErasedAdapter, ProviderError};
 use std::sync::{Arc, Mutex};
 
+/// When a gesture made now is enqueued: a flush expires one enqueued L-17 ago (#374).
+fn now() -> u64 {
+    use sift_scheduler::clock::Clock;
+    sift_scheduler::clock::SystemClock.wall_millis()
+}
+
 const NAME: &str = "mail";
 
 /// What the provider answers the next write with, and every write it was sent.
@@ -55,7 +61,7 @@ fn account(prefix: &str) -> (App, LocalId, Arc<Mutex<Script>>) {
 }
 
 fn enqueue(app: &mut App, message: LocalId, intent: &Intent) {
-    app.enqueue_intent(NAME, message, intent, 1, 0)
+    app.enqueue_intent(NAME, message, intent, 1, now())
         .expect("enqueued");
 }
 

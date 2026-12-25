@@ -16,15 +16,16 @@ impl App {
     /// triage between batches.
     ///
     /// It stops at the first batch that:
-    /// - sends nothing — the queue is empty of anything sendable, writes are withheld, the
-    ///   account is paused, or a stated delay has not run out (D-87);
+    /// - sends nothing and settles nothing — the queue is empty of anything sendable, writes are
+    ///   withheld, the account is paused, or a stated delay has not run out (D-87);
     /// - fails, a throttle included: the batch's own stated delay becomes the floor the next
     ///   fire honours, the throttled batch returns to `Pending`, and everything not yet
     ///   issued stays there;
     /// - had an intent the provider answered as transient, which another batch now would only
     ///   send again.
     ///
-    /// So every batch it goes on from settled at least one intent for good, and it ends.
+    /// So every batch it goes on from took at least one intent out of what can be sent, and it
+    /// ends.
     pub fn drain_held<L: Locked + ?Sized>(lock: &mut L, name: &str) -> Drained {
         let mut drained = Drained::default();
         loop {
@@ -36,7 +37,7 @@ impl App {
                 }
             };
             let report = flushed.report;
-            let progressed = report.issued > 0 || report.quarantined > 0;
+            let progressed = report.issued > 0 || report.quarantined > 0 || !report.gone.is_empty();
             let go_on = progressed && !sent_back && flushed.error.is_none() && flushed.queued > 0;
             drained.notices.extend(flushed.notices);
             drained.batches.push(report);

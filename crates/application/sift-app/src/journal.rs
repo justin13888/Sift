@@ -3,9 +3,9 @@
 use sift_foundation::identity::LocalId;
 use sift_mutations::queue::Queue;
 
-/// Make what a settle decided durable: each intent of the batch the queue no longer holds — the
-/// provider applied it or refused it — leaves the journal, and each it still holds is written
-/// with the state it now has (#335).
+/// Make what became of these intents durable: each the queue no longer holds — the provider
+/// applied it or refused it, or its message is gone — leaves the journal, and each it still
+/// holds is written with the state it now has (#335).
 ///
 /// Without this an intent stays `Issued` in the journal however it ended, and a restart moves
 /// it to `Reconciling` and sends it again: every write ever applied, asked for once more on
@@ -45,7 +45,7 @@ pub(crate) fn read_intents(
     let mut statement = journal
         .prepare(
             "SELECT id, undo_group, message_id, operation, parameter, state,
-                    attempt_count, created_millis, per_message_seq
+                    attempt_count, created_millis, per_message_seq, expires_millis
              FROM intent WHERE state != 'Settled' ORDER BY message_id, per_message_seq",
         )
         .map_err(|e| e.to_string())?;
@@ -67,14 +67,25 @@ pub(crate) fn read_intents(
                 r.get::<_, i64>(6)?,
                 r.get::<_, i64>(7)?,
                 r.get::<_, i64>(8)?,
+                r.get::<_, i64>(9)?,
             ))
         })
         .map_err(|e| e.to_string())?;
 
     let mut out = Vec::new();
     for row in rows {
-        let (id, undo_group, message, operation, parameter, state, attempts, created, sequence) =
-            row.map_err(|e| e.to_string())?;
+        let (
+            id,
+            undo_group,
+            message,
+            operation,
+            parameter,
+            state,
+            attempts,
+            created,
+            sequence,
+            expires,
+        ) = row.map_err(|e| e.to_string())?;
         let bytes: [u8; 16] = message
             .as_slice()
             .try_into()
@@ -100,6 +111,7 @@ pub(crate) fn read_intents(
             state,
             attempts: u32::try_from(attempts).unwrap_or(u32::MAX),
             created_millis: u64::try_from(created).unwrap_or(0),
+            expires_millis: u64::try_from(expires).unwrap_or(u64::MAX),
             sequence: u64::try_from(sequence).unwrap_or(0),
         });
     }

@@ -375,6 +375,42 @@ watched succeed, which is the single failure [data model](../storage/data-model.
 to prevent. Surfacing is the only option that loses nothing, and it is the same answer NFR-48 already
 gives for an intent that cannot be executed for a different reason.
 
+**The account's own flush does the sweep (#374).** Each flush first expires what has run out, before
+anything that could end it early, because a provider that throttles or cannot be reached is exactly what
+an intent runs out of time against. It costs no wakeup: the flush is already on
+[D-25](../runtime/scheduling.md)'s wheel. An intent whose request is out is left until its answer is in.
+
+**An account whose writes are held expires nothing, and the clock starts when the hold is lifted.** An
+intent held because writes are not yet authorised (D-110), or because the user paused the account, has not
+failed and is not being retried: it is waiting for a person. Authorising the account or resuming it gives
+everything still waiting the whole of L-17 from that moment, durably, so a week of triage on an account
+being watched does not expire the moment it is allowed out. If the journal refuses the restart, the hold
+stays. A gesture that replaces a pending one under the coalescing rule also has the whole of L-17, since
+it is the later gesture the user is waiting on. **What it costs:** pausing and resuming an account extends
+what it holds, so L-17 bounds the time an intent could have been sent in rather than its age.
+
+**A refused sign-in is not a hold: the queue expires under it.** An account whose password or grant the
+provider refused gets nothing through until the user signs in again, and its intents run out of L-17 as
+they would against a server that cannot be reached. The two holds above are choices the user made and Sift
+records; a refusal is the provider's answer, and *needs authentication* already carries it to the user
+with no window open. Exempting it was rejected on two grounds. The refusal is kept for the life of the
+process ([D-88](../security/credentials.md)), so an exemption would end at the next launch, before the
+password had been tried again. And a queue released weeks later is the replay onto changed mail that L-17
+exists to prevent. **What it costs:** someone who leaves a refused account for longer than L-17 signs in
+to find those changes expired. They are still in the queue and still visible, and *attention* says so
+once the sign-in no longer outranks it.
+
+**An intent whose message is gone is settled, not expired.** Where a sync has deleted the message from
+the store, the next flush takes the intent out of the queue without sending it and without a notice.
+Waiting out L-17 was rejected: a message that comes back is given a new local identity, so nothing can
+make the intent sendable, and while it waited it would hold a place in every batch and end by raising
+*attention* about a message the user cannot look at. It is silent because FR-16 below asks for silence
+where the outcome is unambiguous, and a message deleted elsewhere leaves nothing to adjudicate. Only a
+message the store no longer holds counts: one that is held without a provider identifier, as a departure
+[D-44](../storage/data-model.md) has not yet settled is, keeps its intent waiting. **What it costs:** a
+message moved into a folder Sift does not watch is deleted from the store in the same way, so a change
+queued against it is dropped without a word.
+
 ## D-85 — The queue's states, and what a crash mid-flight means
 
 **Chosen:** an intent occupies one of six states; retry is exponential with a cap and jitter under the
@@ -391,11 +427,11 @@ transitions in a machine nobody had drawn.
 
 | State | Meaning | Leaves to |
 |---|---|---|
-| **Pending** | durably enqueued, overlay applied, not yet issued | Issued, Coalesced, Quarantined, Expired |
+| **Pending** | durably enqueued, overlay applied, not yet issued | Issued, Coalesced, Quarantined, Expired; Settled where its message is gone |
 | **Issued** | a request carrying this intent has been sent | Settled on success; Pending on a retryable failure; Reconciling on an unknown outcome |
-| **Reconciling** | the outcome is unknown and the adapter is establishing server state | Settled or Pending |
+| **Reconciling** | the outcome is unknown and the adapter is establishing server state | Settled, Pending or Expired |
 | **Quarantined** | unrecognised, or its gating capability is gone | Settled, when a later build or a restored capability executes it |
-| **Expired** | retried past L-17 without success | terminal until the user acts |
+| **Expired** | not succeeded within L-17 of being enqueued, or of its account's writes last being let go | terminal until the user acts |
 | **Settled** | applied, compensated, or reconciled away | terminal; the row is removed |
 
 **A crash while Issued is the case that had no answer.** NFR-17 requires the adapter to *"reconcile
@@ -468,10 +504,10 @@ account's declared mutation batch size, and the next goes out as soon as the las
 the fire already being taken — so a bulk gesture reaches the server in about as many requests as it has
 batches, rather than one batch per wheel interval. The drain is not a loop of its own: nothing waits
 between batches, every batch takes the same durable Issued marker first, and the drain stops at the
-first batch that sends nothing, fails, or has an intent sent back as transient. A throttle stops it too,
-and returns the throttled batch to Pending, because the server answered and applied none of it; the
-stated delay is a floor under the account's next batch that the first fire at or after it honours
-([D-87](provider-model.md)).
+first batch that neither sends nor settles anything, fails, or has an intent sent back as transient. A
+throttle stops it too, and returns the throttled batch to Pending, because the server answered and
+applied none of it; the stated delay is a floor under the account's next batch that the first fire at or
+after it honours ([D-87](provider-model.md)).
 
 **An undo-group identifier makes FR-17's promise expressible.** *"A bulk operation is one undoable
 unit"* is unimplementable if five hundred intents carry nothing linking them; the group identifier is

@@ -217,16 +217,16 @@ final class RuntimePanel: NSWindowController {
         }
         guard rows.len > 0 else {
             queueTable.string = "The queue is empty."
-            summary.stringValue = "Nothing is waiting to be sent."
+            summary.stringValue = QueueWords.empty
             return
         }
 
         var lines: [String] = ["message                           intent            state       seq  tries"]
-        var pending = 0
+        var states: [String] = []
         for index in 0..<rows.len {
             let row = ptr[index]
             let state = SiftText.string(row.state)
-            if state == "Pending" { pending += 1 }
+            states.append(state)
             lines.append(
                 String(
                     format: "%@  %-16@  %-10@  %3d  %5d",
@@ -235,13 +235,8 @@ final class RuntimePanel: NSWindowController {
         }
         queueTable.string = lines.joined(separator: "\n")
 
-        // The sentence a person opens this window to read. `Pending` means durably recorded
-        // and **not sent** — an intent that has left carries `Issued`, and one whose answer
-        // never came back carries `Reconciling`.
-        summary.stringValue =
-            pending == Int(rows.len)
-            ? "\(rows.len) change(s) recorded, none sent. Every one is still Pending."
-            : "\(rows.len) change(s) recorded, \(Int(rows.len) - pending) of them already sent."
+        // The sentence a person opens this window to read.
+        summary.stringValue = QueueWords.summary(states)
     }
 
     /// Authorize, or withdraw authorization for, writes to the chosen account.
