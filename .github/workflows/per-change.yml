@@ -133,6 +133,9 @@ jobs:
       - uses: jdx/mise-action@v2
       - uses: Swatinem/rust-cache@v2
       - run: mise run macos
+      # #132: the release's DMG window, built from a stub app with no signing credential (D-63),
+      # then mounted and read back.
+      - run: mise run dmg-check
 
   # The floor is a promise, not a preference: "a build failing on the stated floor is a
   # defect rather than an invitation to raise it." Nothing else checks it, so a

@@ -177,6 +177,14 @@ fn is_pkcs7_mime(part: &PartDescriptor) -> bool {
 /// again, and a hostile body of unclosed openers costs one scan per kind rather than one per
 /// opener (NFR-19).
 fn visible_text(html: &str) -> String {
+    visible_text_tallied(html, |_| {})
+}
+
+/// [`visible_text`], telling `searched` how many bytes each search of the body passed over.
+///
+/// The tally is how a test holds the scan to linear work without reading a clock. Every search
+/// that can run past the tag it starts at has to report here, or the test cannot see it.
+fn visible_text_tallied(html: &str, mut searched: impl FnMut(usize)) -> String {
     const HIDDEN: [(&str, &str); 5] = [
         ("<!--", "-->"),
         ("<head", "</head"),
@@ -188,7 +196,11 @@ fn visible_text(html: &str) -> String {
     let mut out = String::with_capacity(html.len());
     let mut unclosed = [false; HIDDEN.len()];
     let mut at = 0;
-    while let Some(offset) = lower[at..].find('<') {
+    let mut tally = |text: &str, found: Option<usize>| {
+        searched(found.unwrap_or(text.len()));
+        found
+    };
+    while let Some(offset) = tally(&lower[at..], lower[at..].find('<')) {
         out.push_str(&html[at..at + offset]);
         let open = at + offset;
         let close = HIDDEN
@@ -205,13 +217,13 @@ fn visible_text(html: &str) -> String {
             })
             .filter(|&kind| !unclosed[kind])
             .and_then(|kind| {
-                let found = lower[open..].find(HIDDEN[kind].1).map(|e| open + e);
+                let found = tally(&lower[open..], lower[open..].find(HIDDEN[kind].1));
                 unclosed[kind] = found.is_none();
-                found
+                found.map(|e| open + e)
             });
         // A hidden element is skipped to its closing tag; every tag ends at its `>`.
         let from = close.unwrap_or(open);
-        at = lower[from..].find('>').map_or(html.len(), |e| from + e + 1);
+        at = tally(&lower[from..], lower[from..].find('>')).map_or(html.len(), |e| from + e + 1);
         out.push('\n');
     }
     out.push_str(&html[at..]);
@@ -536,18 +548,36 @@ mod descriptor_tests {
 
     #[test]
     fn a_body_of_unclosed_hidden_elements_is_read_in_linear_time() {
-        // L-1's 8 MiB of openers with no closer. Each opener rescanning the rest of the body
-        // took seconds at 1 MB and minutes at this size; one scan per kind takes milliseconds.
-        for opener in ["<style>", "<!--", "<script>", "<head>", "<title>"] {
-            let body = opener.repeat(8 * 1024 * 1024 / opener.len());
-            let started = std::time::Instant::now();
+        // Counted in bytes searched, not timed, so a slow or busy machine cannot change the
+        // outcome. Each opener rescanning the rest of the body would search it thousands of
+        // times over, even at this size. At L-1's 8 MiB, one scan per kind takes tens of
+        // milliseconds in a release build and up to about a second in a debug one.
+        //
+        // The comment opener in the list carries a `>`: a bare `<!--` swallows the whole body as
+        // one tag, which leaves no second opener to rescan from. It is read as its own case.
+        const OPENERS: [&str; 5] = ["<style>", "<!-- >", "<script>", "<head>", "<title>"];
+        let every_kind = OPENERS.concat();
+        for opener in OPENERS.into_iter().chain(["<!--", every_kind.as_str()]) {
+            let body = opener.repeat(64 * 1024 / opener.len());
             assert!(is_blank(&body, true), "{opener}");
             assert!(!is_armored_html(&body), "{opener}");
+
+            let mut searched = 0;
+            visible_text_tallied(&body, |bytes| searched += bytes);
+            // One failed search per kind of closer, and one pass finding each tag's two ends.
+            let kinds = if opener == every_kind {
+                OPENERS.len()
+            } else {
+                1
+            };
+            let most = (kinds + 1) * body.len();
             assert!(
-                started.elapsed() < std::time::Duration::from_secs(5),
-                "{opener}: {:?}",
-                started.elapsed()
+                searched <= most,
+                "{opener}: searched {searched} bytes of a {}-byte body, over {most}",
+                body.len()
             );
+            // The tally saw the scan, rather than passing because nothing reported to it.
+            assert!(searched >= body.len(), "{opener}: searched {searched}");
         }
         // Mixed with text: an unclosed opener still hides nothing after it but its own tag.
         assert!(!is_blank(&"<style>x".repeat(100_000), true));

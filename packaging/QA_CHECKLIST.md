@@ -74,7 +74,7 @@ for example `V=0.1.0`.
 |---|---|---|---|---|---|
 | INS-1 | `shasum -a 256 -c Sift-$V.dmg.sha256` | `OK`, and the digest equals the Cask's `sha256` line | D-62 | | |
 | INS-2 | `xcrun stapler validate Sift-$V.dmg` and `spctl -a -t open --context context:primary-signature -vv Sift-$V.dmg` | Validated; `accepted` with `source=Notarized Developer ID` | D-45 | | |
-| INS-3 | Open the DMG | It mounts and shows *Sift* with the app icon, beside an *Applications* link. Dragging one onto the other installs it | D-33, #62 | #132 (no background or layout) | |
+| INS-3 | Open the DMG | A small window opens in icon view with no toolbar and no sidebar: *Sift* with the app icon on the left, an *Applications* folder on the right, level with it, and nothing else. Both icons and both names are whole without scrolling or resizing. Dragging *Sift* onto *Applications* installs it. `mise run dmg-check` asserts the layout's values, so this judges how it looks | D-33, #62 | | |
 | INS-4 | `codesign --verify --deep --strict --verbose=2 /Applications/Sift.app` and `codesign -dv /Applications/Sift.app` | Valid on disk, satisfies its designated requirement, `TeamIdentifier=854G577S2Y`, flags include `runtime` | D-45 | | |
 | INS-5 | `codesign -d --entitlements - /Applications/Sift.app` | `com.apple.security.app-sandbox` is true, and the Keychain access group is `854G577S2Y.net.justinchung.sift`. No `get-task-allow`, `disable-library-validation` or `allow-unsigned-executable-memory` | D-45, NFR-23 | | |
 | INS-6 | `spctl -a -vv -t exec /Applications/Sift.app` and `xcrun stapler validate /Applications/Sift.app` | `accepted`, `source=Notarized Developer ID`; validated | D-45 | | |
@@ -285,7 +285,20 @@ It is not a threshold this run passes or fails.
 | DIAG-6 | Quit Sift. Copy the folder holding `installation.registry` (`~/Library/Containers/net.justinchung.sift/Data/Library/Application Support/net.justinchung.sift`) somewhere safe, then overwrite the original's registry: `printf 'not a registry' > installation.registry`. Launch Sift, quit it, and open `diagnostic.log` in its Diagnostics folder. Then put the copy back and relaunch | The refused launch left a `runtime launch` line followed by `runtime container_refused reason=registry`, and nothing else on that line: no path, no file name, no key. After the copy is back, Sift opens with its accounts | NFR-55, #232 | | |
 | DIAG-7 | Repeat DIAG-6 as far as the launch, with accounts added, and read the alert Sift shows before choosing *OK* | The alert says Sift could not open the file that records your accounts, and that accounts' mail is stored beside it. It offers no way to set the file aside. After the copy is back, Sift opens with its accounts | #231 | | |
 | DIAG-8 | Quit Sift and copy its folder somewhere safe, as in DIAG-6. Move every other file out of the folder so that only `installation.registry` and the `Diagnostics` folder are left, then run `printf 'not a registry' > installation.registry`. Launch Sift and choose *Set Aside and Start*. Then quit, put the copy back, and relaunch | The alert says Sift could not open the file that records your accounts, that no account's mail is stored beside it, and that the file will be renamed and kept. After *Set Aside and Start*, Sift starts with no accounts and offers to add one. The folder holds `installation.registry.unreadable-` followed by digits, containing `not a registry`, beside a new `installation.registry`. Nothing was deleted. After the copy is back, Sift opens with its accounts | #231, D-73 | | |
-| DIAG-4 | `ls ~/Library/Logs/DiagnosticReports/ \| grep -i sift` after DIAG-2 | Record whether macOS wrote its own report. Whether a sandboxed build can turn the platform's collector off is Q-20's open question, so this is an observation | D-35, Q-20 | #13 | |
+| DIAG-4 | `ls ~/Library/Logs/DiagnosticReports/ \| grep -i sift` after DIAG-2 | Record whether macOS wrote its own report. It is expected to: no app can turn that reporter off, and D-35's guarantee does not cover it. The core dump is the collector Sift does turn off. Without a crash of the running app, `/Applications/Sift.app/Contents/MacOS/Sift --probe-crash-report /dev/stdout`, run after `ulimit -Sc unlimited`, ends by the signal it reports and prints `core dumps: disabled`. A run of that probe is recorded [below](#the-crash-probe-on-the-published-013) | D-35, Q-20 | | |
+
+### The crash probe on the published 0.1.3
+
+Run on 2026-12-25 against the app inside the published `Sift-0.1.3.dmg` (build 162), on the
+reference rig (Mac15,7, M3 Pro) under macOS 26.6.1. The installed Sift was not used.
+
+| Observed | Result |
+|---|---|
+| Core-dump limit before launch | Unlimited, soft and hard |
+| Readback in the report | `core dumps: disabled`, from the arm64 slice and from the x86_64 slice under Rosetta |
+| Core file | None in `/cores` |
+| Sandbox in force | Yes: the same probe, given a path outside the container, wrote no report there |
+| macOS's own report | Written for the crashes, with the crashed thread's register state |
 
 ## Uninstall
 
