@@ -35,7 +35,6 @@ dbg_macro = "deny"
 # and hashing a large attachment is under 2% of its transfer time. So the assembly is
 # paying for a property this design does not want.
 blake3 = { version = "1", default-features = false, features = ["std", "pure"] }
-subtle = "2"
 
 # D-75: the AEAD construction, vendored — see page.rs for why AES-256-GCM and not another.
 # On macOS the cipher is CryptoKit's `AES.GCM` (build.rs, platform/cryptokit.swift), so this

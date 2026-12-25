@@ -97,8 +97,17 @@ blob bytes.
 
 ## `subtle`
 
+Transitive, through `aes-gcm` and `universal-hash` beneath the page format, and through
+`rustls`. No Sift crate names it.
+
 Constant-time comparison primitives. `BSD-3-Clause`. No unsafe of consequence, no floor,
 no syscalls.
+
+**Why `sift-crypto` does not depend on it directly.** It compares no key, secret or
+authentication tag of its own. The one such comparison on its path is the page tag's, and it
+belongs to the cipher: `aes-gcm` makes it with this crate, and CryptoKit makes its own on
+macOS. A comparison of secret bytes added to a Sift crate is what would bring the direct
+dependency back.
 
 ---
 
