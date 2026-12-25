@@ -11,6 +11,7 @@
 //! "build it once, use it twice". Method 4 needs a fuzzing harness and the corpus.
 
 use super::*;
+use sift_foundation::limits::L7_DOM_NODES;
 
 fn clean(html: &str) -> Sanitized {
     sanitize(html).expect("within bounds")

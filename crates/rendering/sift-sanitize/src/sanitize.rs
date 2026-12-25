@@ -4,9 +4,7 @@ use crate::allowlist;
 use crate::dom::{Handle, Node, NodeData, SerializableHandle};
 use html5ever::serialize;
 use html5ever::tendril::StrTendril;
-use sift_foundation::limits::{
-    L6_DOM_DEPTH, L7_DOM_NODES, L8_ATTRS_PER_ELEMENT, L35_SANITIZE_PASSES,
-};
+use sift_foundation::limits::{L6_DOM_DEPTH, L8_ATTRS_PER_ELEMENT, L35_SANITIZE_PASSES};
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -26,7 +24,7 @@ pub enum SanitizeError {
     TooDeep,
     /// L-7 — "the cap NFR-41's 30 ms budget is actually a function of".
     TooManyNodes,
-    /// L-8, on a tag as written or on an element of the tree.
+    /// L-8, on a tag as written or on an element of the tree; or L-53, on the tree as a whole.
     TooManyAttributes,
     /// L-35. I8 could not be established: after [`STABILITY_PASSES`] passes the output still
     /// reparsed into a different document. Refused rather than rendered, because the tree the
@@ -170,14 +168,14 @@ fn settle(mut later: Sanitized, earlier: Sanitized) -> Sanitized {
 fn pass(html: &str) -> Result<Sanitized, SanitizeError> {
     // I10: the tree builder consumes bytes under the HTML encoding rules and yields UTF-8
     // regardless of what the document declared, including where declarations contradict.
-    // I7: a tag over L-8 is refused before it is tokenized, not once it is in the tree.
+    // I7: a tag over L-8 is refused before it is tokenized, not once it is in the tree, and a
+    // tree over L-6, L-7 or L-53 while it is built, not once it is finished.
     let dom = tags::parse(html, L8_ATTRS_PER_ELEMENT)?;
 
     let state = RefCell::new(State {
         positions: Vec::new(),
         links: Vec::new(),
         removals: Vec::new(),
-        nodes: 0,
         elements: 0,
     });
 
@@ -210,7 +208,6 @@ struct State {
     positions: Vec<FetchingPosition>,
     links: Vec<String>,
     removals: Vec<Removal>,
-    nodes: u64,
     /// How many elements have been kept, which is the next one's handle.
     elements: usize,
 }
@@ -223,15 +220,10 @@ fn walk(
     in_anchor: bool,
     state: &RefCell<State>,
 ) -> Result<(), SanitizeError> {
+    // The parse has already held the tree to this. It is asked again because this descends once
+    // per level, and running out of stack would end the process (NFR-19).
     if depth > L6_DOM_DEPTH {
         return Err(SanitizeError::TooDeep);
-    }
-    {
-        let mut s = state.borrow_mut();
-        s.nodes += 1;
-        if s.nodes > L7_DOM_NODES {
-            return Err(SanitizeError::TooManyNodes);
-        }
     }
 
     // Comments are dropped entirely. This is what strips legacy word-processor conditional

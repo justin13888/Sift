@@ -137,19 +137,25 @@ pub const ALL: &[Limit] = &[
     Limit {
         id: "L-6",
         magnitude: Count(L6_DOM_DEPTH),
-        bounds: "DOM tree depth after parsing",
+        bounds: "DOM tree depth while the tree is built",
         consequence: RejectToRawView,
     },
     Limit {
         id: "L-7",
         magnitude: Count(L7_DOM_NODES),
-        bounds: "DOM nodes per document",
+        bounds: "DOM nodes built for a document",
         consequence: RejectToRawView,
     },
     Limit {
         id: "L-8",
         magnitude: Count(L8_ATTRS_PER_ELEMENT),
         bounds: "attributes per element",
+        consequence: RejectToRawView,
+    },
+    Limit {
+        id: "L-53",
+        magnitude: Bytes(L53_ATTRIBUTE_BYTES),
+        bounds: "bytes of attributes across a document's tree, every copy counted",
         consequence: RejectToRawView,
     },
     Limit {
