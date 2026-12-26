@@ -142,7 +142,8 @@ is kept with the account and forgets what was remembered, as accepting any weake
 ### What a refusal means
 
 **The reason the server names decides, whenever it names one**: a response code, or SCRAM's own error. It
-decides on every mechanism alike, and whether or not the password had been sent. A server that answers a
+decides on every mechanism alike, whether or not the password had been sent, and whether the server refused
+the command or called it bad, since the protocol lets either answer carry a code. A server that answers a
 user name it does not know with "authentication failed" has refused what was typed, even though no password
 had reached it, and even where the sign-in was to be bound.
 
@@ -150,9 +151,10 @@ had reached it, and even where the sign-in was to be bound.
 a refusal is of that, which is what the protocol says a refusal means. Once the server has proved that it
 knows the password, it is the account that is refused. Before either, nothing is blamed: Sift says that the
 server refused without saying why, and MUST NOT call it a wrong password or a binding problem, because it
-may only be that the server did not know the user name. A command the server calls bad is in that last group
-at any point, because it was not judged, and so is any SCRAM error that is about neither the password, the
-binding nor the server being busy. A response code that names no reason counts as none.
+may only be that the server did not know the user name. A command the server calls bad without naming a
+reason is in that last group at any point, because it was not judged, and so is any SCRAM error that is
+about neither the password, the binding nor the server being busy. A response code that names no reason
+counts as none.
 
 **A dropped connection, a goodbye and a server that says it is unavailable are never a refused password.**
 
@@ -175,7 +177,7 @@ and nobody would tell Sift when they had.
 | The server asked for too little or too much hashing | tries again on the schedule; no proof was sent |
 | The password or token was refused | sends nothing more until there is a new one, as [credentials](../../security/credentials.md) requires |
 | No mechanism on offer can carry this user name and password | sends nothing more until there is a new one |
-| The server refused without saying why, before judging anything | sends nothing more until a person checks the user name and the settings, or asks for another try |
+| The server refused without saying why before judging anything, or called a command bad without saying why | sends nothing more until a person checks the user name and the settings, or asks for another try |
 | The server offers less than it did | sends nothing more until a person accepts it |
 | The account is set to STARTTLS and last signed in over TLS from the first byte | sends nothing more until a person accepts it, or changes it back |
 | The server named the binding as its reason | sends nothing more until a person chooses to sign in without it, or asks for another try |

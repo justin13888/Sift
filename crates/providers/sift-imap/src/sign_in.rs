@@ -539,9 +539,10 @@ impl SignIn {
                 _ if !whole => self.fail(Failure::Unintelligible),
                 _ => self.succeed(auth.mechanism),
             },
-            Status::Bad => self.fail(Failure::Declined),
+            // A command called bad was not judged, so without a reason nothing is blamed.
+            Status::Bad => self.fail(named(code).unwrap_or(Failure::Declined)),
             Status::No => {
-                let failure = refused(auth, whole, code);
+                let failure = named(code).unwrap_or_else(|| unnamed(auth, whole));
                 self.fail(failure)
             }
         }
@@ -578,23 +579,31 @@ impl From<Refusal> for Failure {
     }
 }
 
-/// What a tagged `NO` refused. `whole` is whether the entire command had been sent.
+/// The reason a response code names, or `None` where there is no code or it names none.
 ///
-/// **A response code that names a reason decides, whatever had been sent** (RFC 5530), and on
-/// every mechanism alike. Without one the protocol's own meaning of `NO` stands, "credentials
-/// rejected", but only once a password, a token or a proof was presented.
-fn refused(auth: &Authenticating, whole: bool, code: &Code) -> Failure {
-    let named = match code {
-        Code::Named(name) => name.as_str(),
-        Code::None | Code::Capability(_) => "",
+/// **It decides, whatever had been sent**, on every mechanism alike, and on a tagged `BAD` as on
+/// a `NO`: RFC 9051, section 7.1.3, lets either carry one.
+fn named(code: &Code) -> Option<Failure> {
+    let Code::Named(name) = code else {
+        return None;
     };
-    match named {
-        "UNAVAILABLE" | "SERVERBUG" | "INUSE" | "LIMIT" | "THROTTLED" => Failure::Unavailable,
-        "AUTHORIZATIONFAILED" | "CONTACTADMIN" | "PRIVACYREQUIRED" => Failure::AccessRefused,
-        "AUTHENTICATIONFAILED" | "EXPIRED" => Failure::CredentialRefused,
+    match name.as_str() {
+        "UNAVAILABLE" | "SERVERBUG" | "INUSE" | "LIMIT" | "THROTTLED" => Some(Failure::Unavailable),
+        "AUTHORIZATIONFAILED" | "CONTACTADMIN" | "PRIVACYREQUIRED" => Some(Failure::AccessRefused),
+        "AUTHENTICATIONFAILED" | "EXPIRED" => Some(Failure::CredentialRefused),
+        _ => None,
+    }
+}
+
+/// What a tagged `NO` that names no reason refused. `whole` is whether the entire command had
+/// been sent. The protocol's own meaning of `NO` stands, "credentials rejected", but only once a
+/// password, a token or a proof was presented.
+fn unnamed(auth: &Authenticating, whole: bool) -> Failure {
+    match auth.then {
         // The password was right: both ends had proved it.
-        _ if matches!(auth.then, Then::ScramProven) => Failure::AccessRefused,
-        _ if whole && !matches!(auth.then, Then::ScramFirst(_)) => Failure::CredentialRefused,
+        Then::ScramProven => Failure::AccessRefused,
+        Then::ScramFirst(_) => Failure::Declined,
+        _ if whole => Failure::CredentialRefused,
         _ => Failure::Declined,
     }
 }

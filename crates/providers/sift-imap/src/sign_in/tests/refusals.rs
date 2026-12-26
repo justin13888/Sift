@@ -180,6 +180,38 @@ fn a_code_decides_even_after_the_password_was_proved() {
 }
 
 #[test]
+fn a_command_called_bad_is_decided_by_its_code_and_blames_nothing_without_one() {
+    for (answer, failure) in [
+        ("S1 BAD [UNAVAILABLE] later", Failure::Unavailable),
+        (
+            "S1 BAD [AUTHENTICATIONFAILED] no",
+            Failure::CredentialRefused,
+        ),
+        ("S1 BAD [CONTACTADMIN] no", Failure::AccessRefused),
+        ("S1 BAD what", Failure::Declined),
+        ("S1 BAD [CLIENTBUG] what", Failure::Declined),
+    ] {
+        // Before anything was presented, once the password was, and once it was proved.
+        let mut talks = before_anything_was_presented();
+        talks.push(Talk::over_tls(
+            password("user", "pencil"),
+            None,
+            OFFERS_PLAIN,
+        ));
+        let mut proved = Talk::over_tls(password("user", "pencil"), None, OFFERS_SCRAM);
+        proved.challenged(CHALLENGE);
+        proved.challenged(UNBOUND.1);
+        talks.push(proved);
+        for mut talk in talks {
+            let sent = talk.sent.clone();
+            talk.hears(answer);
+            talk.failed(failure);
+            assert_eq!(talk.sent, sent, "tried something else");
+        }
+    }
+}
+
+#[test]
 fn a_refusal_to_bind_is_one_the_server_names() {
     for reason in [
         "channel-binding-not-supported",
