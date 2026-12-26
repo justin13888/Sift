@@ -306,30 +306,44 @@ fn walk(
 /// is discarded — and the two passes then write different bytes (found by NFR-40's fuzzing).
 /// A leading run of whitespace at the start of the body is collapsed by layout and never
 /// rendered, so trimming it loses nothing I9 protects.
+///
+/// The run is measured before anything is taken out of it, and then taken out in one go: the
+/// sender chooses how many whitespace nodes it holds, and taking each one out on its own
+/// moves every child behind it each time (NFR-41).
 fn drop_leading_whitespace(document: &Handle) {
     let mut children = document.children.borrow_mut();
-    let mut i = 0;
-    while let Some(child) = children.get(i) {
+    let mut run = 0;
+    for child in children.iter() {
         match &child.data {
-            NodeData::Text { contents } if is_html_whitespace(&contents.borrow()) => {
-                children.remove(i);
-            }
-            NodeData::Element { name, .. } if name.local.eq_str_ignore_ascii_case("style") => {
-                i += 1;
-            }
             NodeData::Text { contents } => {
                 let mut text = contents.borrow_mut();
                 let content = text.trim_start_matches(is_html_whitespace_char).len();
                 let prefix = text.len() - content;
-                if prefix > 0 {
-                    // Whole characters, all of them one byte, so the cut is on a boundary.
-                    *text = StrTendril::from_slice(&text[prefix..]);
+                if content > 0 {
+                    if prefix > 0 {
+                        // Whole characters, all of them one byte, so the cut is on a boundary.
+                        *text = StrTendril::from_slice(&text[prefix..]);
+                    }
+                    break;
                 }
-                break;
             }
+            NodeData::Element { name, .. } if name.local.eq_str_ignore_ascii_case("style") => {}
             _ => break,
         }
+        run += 1;
     }
+    remove_text_before(&mut children, run);
+}
+
+/// Remove the text among the first `end` children, moving each child that stays once.
+fn remove_text_before(children: &mut Vec<Handle>, end: usize) {
+    #[cfg(test)]
+    cost::CHILDREN_MOVED.with(|moved| moved.set(moved.get() + children.len()));
+    let mut index = 0;
+    children.retain(|child| {
+        index += 1;
+        index > end || !matches!(child.data, NodeData::Text { .. })
+    });
 }
 
 /// I8 and I9 over the newline the tree builder eats.
@@ -360,11 +374,7 @@ fn restore_leading_newlines(node: &Handle) {
     }
 }
 
-/// Whether `text` is nothing but the tree builder's whitespace: tab, LF, FF, CR and space.
-fn is_html_whitespace(text: &str) -> bool {
-    text.chars().all(is_html_whitespace_char)
-}
-
+/// The tree builder's whitespace: tab, LF, FF, CR and space.
 fn is_html_whitespace_char(c: char) -> bool {
     matches!(c, '\t' | '\n' | '\x0C' | '\r' | ' ')
 }
@@ -726,6 +736,9 @@ pub fn check_parse_stability(html: &str) -> Result<bool, SanitizeError> {
     let twice = sanitize(&once.html)?;
     Ok(once.html == twice.html)
 }
+
+#[cfg(test)]
+mod cost;
 
 #[cfg(test)]
 mod invariants;
