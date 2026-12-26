@@ -104,6 +104,11 @@ pub trait ErasedAdapter: Send {
 
     /// FR-36's bytes on the wire. Not fallible, so not erased.
     fn wire_bytes(&self) -> (u64, u64);
+
+    /// [`Adapter::answers`], and by default none, as it answers. Not fallible, so not erased.
+    fn answers(&self) -> u64 {
+        0
+    }
 }
 
 /// Every adapter is an erased adapter, and the erasure is where `classify` is applied.
@@ -194,6 +199,10 @@ where
 
     fn wire_bytes(&self) -> (u64, u64) {
         Adapter::wire_bytes(self)
+    }
+
+    fn answers(&self) -> u64 {
+        Adapter::answers(self)
     }
 }
 
@@ -305,6 +314,10 @@ impl Adapter for dyn ErasedAdapter + '_ {
         ErasedAdapter::wire_bytes(self)
     }
 
+    fn answers(&self) -> u64 {
+        ErasedAdapter::answers(self)
+    }
+
     /// The identity over what the error already carries.
     ///
     /// Answering anything else here would discard the adapter's own verdict — a permanent
@@ -398,6 +411,10 @@ impl<A: Adapter + ?Sized> Adapter for Box<A> {
 
     fn wire_bytes(&self) -> (u64, u64) {
         (**self).wire_bytes()
+    }
+
+    fn answers(&self) -> u64 {
+        (**self).answers()
     }
 
     fn classify(&self, error: &Self::Error) -> Failure {
@@ -514,6 +531,17 @@ mod tests {
         fn reason(&self, _: &Wire) -> Reason {
             Reason::Method(crate::adapter::MethodError::InvalidArguments)
         }
+        fn answers(&self) -> u64 {
+            7
+        }
+    }
+
+    #[test]
+    fn how_many_exchanges_were_answered_crosses_the_erasure_and_the_box() {
+        // Lost on the way it reads as none, and no answer outside a sync would ever count (#404).
+        let boxed: Box<dyn ErasedAdapter> = Box::new(Failing::new(Failure::Permanent));
+        assert_eq!(ErasedAdapter::answers(boxed.as_ref()), 7);
+        assert_eq!(Adapter::answers(&boxed), 7);
     }
 
     #[test]

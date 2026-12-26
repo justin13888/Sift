@@ -9,6 +9,8 @@ use sift_provider::adapter::{Failure, Reason};
 use sift_provider::transport::Stage;
 use std::sync::{Arc, Mutex};
 
+mod answers;
+
 /// A server that answers with no folders, or fails every exchange as the test says, and counts
 /// how often it was asked.
 #[derive(Clone)]

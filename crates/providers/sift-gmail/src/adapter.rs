@@ -8,7 +8,7 @@ use sift_provider::adapter::{
     WireMutation,
 };
 use sift_provider::capability::Capabilities;
-use sift_provider::transport::{Request, Response, Transport, TransportError};
+use sift_provider::transport::{AnswerCount, Request, Response, Transport, TransportError};
 
 use crate::label::{self, Label};
 use crate::wire::{self, Refusal};
@@ -127,6 +127,7 @@ impl Position {
 /// it produces.
 pub struct Gmail<T: Transport> {
     transport: RefCell<T>,
+    answers: AnswerCount,
     /// The bearer presented on every request. Replaced by the credential broker, which is
     /// the only place D-88's rules exist.
     access_token: RefCell<String>,
@@ -149,6 +150,7 @@ impl<T: Transport> Gmail<T> {
     pub fn new(transport: T, access_token: &str) -> Self {
         Self {
             transport: RefCell::new(transport),
+            answers: AnswerCount::default(),
             access_token: RefCell::new(access_token.to_owned()),
             capabilities: crate::capabilities(),
             labels: RefCell::new(Vec::new()),
@@ -179,7 +181,9 @@ impl<T: Transport> Gmail<T> {
     fn send(&self, request: Request<'_>) -> Result<Response, GmailError> {
         let token = self.access_token.borrow().clone();
         let request = request.header("authorization", &format!("Bearer {token}"));
-        let response = self.transport.borrow_mut().exchange(&request)?;
+        let response = self
+            .answers
+            .heard(self.transport.borrow_mut().exchange(&request))?;
         // The token is stale, or was withdrawn. Either way the request is not answered and
         // the broker decides which — this adapter must not.
         if response.status == 401 {
@@ -573,6 +577,10 @@ impl<T: Transport> Adapter for Gmail<T> {
 
     fn wire_bytes(&self) -> (u64, u64) {
         self.transport.borrow().wire_bytes()
+    }
+
+    fn answers(&self) -> u64 {
+        self.answers.total()
     }
 
     fn classify(&self, error: &Self::Error) -> Failure {

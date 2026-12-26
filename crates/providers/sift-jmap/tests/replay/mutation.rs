@@ -384,6 +384,44 @@ fn a_tag_the_protocol_cannot_carry_is_refused_without_a_request() {
     );
 }
 
+/// #404: a batch and a search the adapter settles from the session and the mailbox list it
+/// already holds are no evidence that the server is there. One that carries anything is.
+#[test]
+fn what_is_settled_without_a_request_is_not_counted_as_answered() {
+    let j = jmap(account(&[SET]));
+    let untaggable = || mutation("m1", Operation::AddTag("two words".into()));
+    let nowhere = [SearchTerm::Location("nowhere".into())];
+    // The first has to read the session and the mailboxes, and the server answers those.
+    j.apply(&[untaggable()]).unwrap();
+    let read = j.answers();
+    assert_eq!(read, asked(&j).len() as u64);
+    assert!(read > 0);
+
+    assert_eq!(
+        j.apply(&[untaggable()]).unwrap(),
+        [MutationOutcome::Refused]
+    );
+    assert!(j.search(&nowhere, 50).unwrap().is_empty());
+    assert_eq!(j.answers(), read);
+
+    // The recorded set, with one intent among it that is settled here.
+    let outcomes = j
+        .apply(&[
+            untaggable(),
+            mutation("eaaaaab", Operation::Archive),
+            mutation("uaaaaaf", Operation::SetRead(true)),
+            mutation("maaaaad", Operation::AddTag("receipts".into())),
+            mutation("qaaaaae", Operation::DeleteToTrash),
+            mutation("zzzzzzz", Operation::SetFlagged(true)),
+        ])
+        .unwrap();
+    assert_eq!(
+        outcomes[..2],
+        [MutationOutcome::Refused, MutationOutcome::Applied]
+    );
+    assert_eq!(j.answers(), read + 1);
+}
+
 #[test]
 fn junk_reporting_sets_the_keywords_and_moves_by_role() {
     let mut update = serde_json::Map::new();

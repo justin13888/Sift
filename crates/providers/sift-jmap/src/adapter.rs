@@ -9,7 +9,7 @@ use sift_provider::adapter::{
     Provenance, Reason, RemoteFolder, RemoteFolderId, RemoteMessageId, SearchTerm, WireMutation,
 };
 use sift_provider::capability::Capabilities;
-use sift_provider::transport::{Request, Response, Transport, TransportError};
+use sift_provider::transport::{AnswerCount, Request, Response, Transport, TransportError};
 
 use crate::wire::{self, Answers, Mailbox, Origin, Refusal, Session};
 
@@ -29,6 +29,7 @@ pub use error::JmapError;
 /// have gone stale.
 pub struct Jmap<T: Transport> {
     transport: RefCell<T>,
+    answers: AnswerCount,
     /// The one origin the credential may be sent to. Taken from the caller.
     origin: Origin,
     username: String,
@@ -62,6 +63,7 @@ impl<T: Transport> Jmap<T> {
     pub fn new(transport: T, origin: Origin, username: &str, password: &str) -> Self {
         Self {
             transport: RefCell::new(transport),
+            answers: AnswerCount::default(),
             origin,
             username: username.to_owned(),
             password: RefCell::new(password.to_owned()),
@@ -97,7 +99,9 @@ impl<T: Transport> Jmap<T> {
             self.password.borrow()
         ));
         let request = request.header("authorization", &format!("Basic {credential}"));
-        let response = self.transport.borrow_mut().exchange(&request)?;
+        let response = self
+            .answers
+            .heard(self.transport.borrow_mut().exchange(&request))?;
         if response.status == 401 {
             return Err(JmapError::CredentialRejected);
         }
@@ -720,6 +724,10 @@ impl<T: Transport> Adapter for Jmap<T> {
 
     fn wire_bytes(&self) -> (u64, u64) {
         self.transport.borrow().wire_bytes()
+    }
+
+    fn answers(&self) -> u64 {
+        self.answers.total()
     }
 
     fn classify(&self, error: &Self::Error) -> Failure {
