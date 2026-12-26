@@ -21,7 +21,8 @@ exception inverts on cellular links and is described in [network conditions](net
 
 **The poll's interval is the tier's; the flush's is not.** An account polls every L-30, and every L-46
 in the Minimal tier, where [D-132](network-conditions.md) also narrows what the poll reads. The flush stays
-at L-30 in both, because mutations flush in Minimal and a flush with nothing queued reaches no network.
+at L-30 in both, because mutations flush in Minimal and a flush with nothing queued reaches no network. One
+nothing answers waits longer in either, under D-137 below.
 L-46 is a whole multiple of L-30, so the poll joins a fire the flush already takes.
 
 **A stream rings the wheel; it is not a loop of its own** (#176). Where a provider declares an event
@@ -62,17 +63,21 @@ rather than raw timers, and MUST respect low-power and metered states. The mecha
 
 **Backoff on failure.** Reconnection after network loss MUST use exponential backoff with the cap
 and jitter of L-24 in [limits](../limits.md). Hot-looping reconnect is the classic "the mail client
-ate my battery on a flaky hotspot" bug and MUST NOT be possible by construction. An account's poll follows
-it under D-137 below, and a change stream under the rule above.
+ate my battery on a flaky hotspot" bug and MUST NOT be possible by construction. An account's poll and
+its flush follow it under D-137 below, and a change stream under the rule above.
 
-## D-137 — A poll nothing answers is made less often
+## D-137 — A poll or a flush nothing answers is made less often
 
 **Chosen:** consecutive polls of one account that end with no answer lengthen the wait before its next one,
 doubling from L-30 to L-24's cap with L-24's jitter. The first failure is not backed off. Any answer to a
 sync ends the wait, and so does a change of network path. A sync a person asks for is never held back.
+**Amended (#404):** the wheel's flush waits by the same curve, in a wait of its own that a new change ends;
+and an answer to a flush, to a read of a message or to a server search ends both waits, as an answer to a
+sync does.
 **Rejected:** polling at the tier's interval whatever happened last; going straight to the cap for a
 handshake or a certificate the two ends will not agree on; counting the wait from
-[L-37](../limits.md)'s failures.
+[L-37](../limits.md)'s failures; one wait for the poll and the flush; letting a new change through once and
+then resuming the old wait.
 
 **Why.** An account whose server refused every connection was asked again every L-30 for as long as the
 application ran (#369). It costs a radio wake and a handshake each time, on both machines, and tells nobody
@@ -118,9 +123,30 @@ last path's.
 **A person's own sync that fails does not lengthen the wait.** Asking repeatedly while a server restarts
 would otherwise put off the poll that finds it back.
 
+**The flush has a wait of its own.** One queued change had a server out of reach dialled every L-30 for as
+long as the change waited (#404). Its attempts are counted apart from the poll's: both often fall in one
+fire, where a shared count would climb twice, and in the Minimal tier a flush each minute would set the
+wait of a poll made every L-46. The fire itself stays at L-30, because other work joins it; a flush that is
+waiting sends nothing from it, and still [expires](../mail/mutations.md) what L-17 has run out for. The
+captive-portal rule and the path-change rule above hold for it too.
+
+**A new change is never held by it.** Making one, trying a stopped one again, and letting held writes go
+each end the flush's wait, so the change goes out at the next fire and the curve starts again from there: a
+person who has just archived a message does not inherit the wait of an older change. Activity therefore
+costs an attempt a minute at most, only while it lasts. A change that only cancels a queued one leaves
+nothing new to send and ends nothing. Sending now goes at once, and like a person's sync does not lengthen
+the wait.
+
+**An answer outside a sync counts.** A flush the server took, a message it served and a search it answered
+each show that it is back, as does its refusal of one, so each ends both waits, and
+[*server unreachable*](failure-model.md) with them. The next poll is then the tier's ordinary one. A
+**refused credential** is the exception: only a sync renews an expired token, and what the sign-in server
+says to that is what counts. Taken as an answer, it would have every flush clear what every sync sets. For
+the wheel's flush it is no answer, and the next sync that is answered ends the wait it begins.
+
 **What it costs:** a server that comes back while nothing else changes is noticed up to L-24's cap, jitter
-included, after it does, unless the person asks. The flush keeps L-30, so a change a person made is still
-tried each time.
+included, after it does, unless the person asks for something or changes something. A change already queued
+when the server went away can wait as long to be sent.
 
 **Contestable because:** a server that is down for ten minutes a week now delays mail by up to twice that,
 and the person sees *server unreachable* for longer than it is true.

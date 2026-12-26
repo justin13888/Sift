@@ -1,7 +1,7 @@
 //! The open accounts, the messages a selection names, and the capabilities D-99 plans that
 //! selection against.
 
-use crate::{App, OpenAccount, rows};
+use crate::{App, OpenAccount, open_account::AnswerWait, rows};
 use sift_foundation::identity::LocalId;
 use sift_mutations::queue::Enqueued;
 use sift_provider::capability::{
@@ -182,6 +182,11 @@ impl App {
             .queue
             .enqueue(intent_id, message, intent.clone(), now);
         debug_assert_eq!(applied, enqueued, "the queue did other than it previewed");
+        // A new change goes out at the next fire, whatever the flushes before it came to
+        // (D-137). One that cancelled an earlier leaves nothing new to send.
+        if !matches!(applied, Enqueued::Annihilated { .. }) {
+            account.flush_wait = AnswerWait::default();
+        }
         // D-38 (#334): acting on a corrected row is looking at it, and a mark left standing
         // would outlive a later change that succeeds, wherever the row then lands.
         account.corrected.remove(&message);

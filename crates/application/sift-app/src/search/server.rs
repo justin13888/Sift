@@ -1,6 +1,7 @@
 //! The server half of a search: which accounts are asked, with which terms, and what comes back.
 
 use super::*;
+use crate::open_account::noted;
 
 /// Whether, and how, one account's server is asked about one query.
 pub(super) enum Plan {
@@ -341,6 +342,7 @@ impl App {
                 None => {
                     reconnected = true;
                     if let Err(unreached) = App::reconnect_held(lock, name)? {
+                        lock.with(|app| app.stopped_at_sign_in(name, unreached.sign_in()));
                         return Ok(Err(failed(&unreached.why)));
                     }
                 }
@@ -351,8 +353,9 @@ impl App {
             Err(note) => return Ok(Err(note)),
         };
 
+        let mut answered = false;
         let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            found(adapter.as_ref(), lock, id, batch, terms)
+            found(adapter.as_ref(), lock, id, batch, terms, &mut answered)
         }));
         // A body request waiting for this account is answered through the conversation already
         // open, before the adapter goes back (#258).
@@ -364,7 +367,12 @@ impl App {
         }
         // The adapter goes back before the result is examined — and before a panic travels on
         // — as it does after a sync, so an account is never left lent to a search that ended.
-        lock.with(|app| app.give_back(id, adapter));
+        lock.with(|app| {
+            app.give_back(id, adapter);
+            if answered {
+                app.answered(id);
+            }
+        });
         match outcome {
             Ok(outcome) => Ok(outcome?
                 .map(|local| (id, local))
@@ -378,6 +386,8 @@ impl App {
 /// the local identity of each — each round trip made with `lock` let go of, and each store
 /// step taken under it, finding the account by identity.
 ///
+/// `answered` says whether the server said anything to the search itself (#404).
+///
 /// The inner error is why the search did not complete, in words: the provider's failure, or
 /// the account removed while the search was out. The outer one is the store's.
 fn found<L: Locked + ?Sized>(
@@ -386,10 +396,11 @@ fn found<L: Locked + ?Sized>(
     id: AccountId,
     batch: usize,
     terms: &[SearchTerm],
+    answered: &mut bool,
 ) -> Result<Result<Vec<LocalId>, String>, String> {
     const REMOVED: &str = "the account was removed";
     let bound = usize::try_from(L32_SERVER_SEARCH_HITS).unwrap_or(usize::MAX);
-    let remote = match ErasedAdapter::search(adapter, terms, bound) {
+    let remote = match noted(answered, ErasedAdapter::search(adapter, terms, bound)) {
         Ok(ids) => ids,
         Err(e) => return Ok(Err(failure_words(e.failure).to_owned())),
     };

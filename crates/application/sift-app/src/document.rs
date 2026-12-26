@@ -29,7 +29,9 @@ mod link;
 pub mod proxied;
 mod select;
 
-pub(crate) use fetch::{BodyTarget, Fetched, fetch_body, fetch_source, fetches_on_demand};
+pub(crate) use fetch::{
+    BodyTarget, Fetched, fetch_body, fetch_body_of, fetch_source, fetches_on_demand, source_text,
+};
 pub use fetch::{Remote, ResourceStream, fetch_resource, index_body};
 use fetch::{declares_verdict_read, source_too_large, stored_origin};
 pub use link::Unsubscribe;

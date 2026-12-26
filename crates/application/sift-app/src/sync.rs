@@ -25,12 +25,13 @@ struct SyncLoan {
     inbox_only: bool,
 }
 
-/// Who a sync is for, which is what the network tier may narrow.
+/// Who a sync or a flush is for: what the network tier may narrow, and D-137 put off.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Asked {
-    /// A person: every watched folder in every tier, as any fetch they ask for is (NFR-31).
+pub(crate) enum Asked {
+    /// A person: every watched folder in every tier, as any fetch they ask for is (NFR-31), and
+    /// never held back.
     ByAPerson,
-    /// The wheel's own poll.
+    /// The wheel's own poll or flush.
     ByTheWheel,
 }
 
@@ -283,7 +284,7 @@ impl App {
                                     {
                                         app.poll_unanswered(id);
                                     }
-                                    SignIn::Granted => app.end_poll_wait(id),
+                                    SignIn::Granted => app.end_waits(id),
                                     SignIn::Failed(_) | SignIn::Unasked => {}
                                 }
                                 app.reached(id, Reached::by_refresh(sign_in));
@@ -424,7 +425,7 @@ impl App {
         };
         hold.lock.with(|app| {
             match answered {
-                Some(true) => app.end_poll_wait(id),
+                Some(true) => app.end_waits(id),
                 // A person asking again and again must not put the wheel's own poll off.
                 Some(false) if asked == Asked::ByTheWheel => app.poll_unanswered(id),
                 Some(false) | None => {}
@@ -683,7 +684,37 @@ impl App {
         Ok((account.id, adapter))
     }
 
-    /// D-49's *server unreachable*, from what one sync came to — L-37.
+    /// `id`'s server answered something that was not a sync: a flush, a message's body, a
+    /// search (#404). It ends *server unreachable* and the account's waits, as an answered sync
+    /// does. It is no sync, so *storage unavailable* and *access refused* are left alone.
+    pub(crate) fn answered(&mut self, id: AccountId) {
+        self.end_waits(id);
+        self.reached(
+            id,
+            Reached::Answered {
+                synced: false,
+                refused: None,
+            },
+        );
+    }
+
+    /// The same where the exchange stopped at `name`'s sign-in server, before the mail server
+    /// was asked: what that server said is read as a sync reads it (#413), except that one out
+    /// of reach is not counted, because L-37 counts syncs.
+    pub(crate) fn stopped_at_sign_in(&mut self, name: &str, sign_in: SignIn) {
+        let Ok(id) = self.account(name).map(|account| account.id) else {
+            return;
+        };
+        if sign_in == SignIn::Granted {
+            self.end_waits(id);
+        }
+        if let answered @ Reached::Answered { .. } = Reached::by_refresh(sign_in) {
+            self.reached(id, answered);
+        }
+    }
+
+    /// D-49's *server unreachable*, from what one sync came to — L-37 — or from an answer
+    /// outside one ([`Self::answered`]).
     ///
     /// **Counted only while the network path is up.** With no path every account fails at
     /// once, and that is offline's, which is the network's and not an account's: such a failure

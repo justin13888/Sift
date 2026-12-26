@@ -3,7 +3,10 @@
 
 use crate::{
     App, Due, Live, Locked, Remote, TickReport, UNREACHABLE, authorize, diagnostics, journal,
-    may_be_one_mailbox, settings,
+    may_be_one_mailbox,
+    open_account::{AnswerWait, SignIn, answers},
+    settings,
+    sync::Asked,
 };
 use sift_foundation::identity::AccountId;
 
@@ -39,6 +42,7 @@ impl App {
             .ok_or_else(|| format!("no account named `{name}`"))?;
         if enabled && !account.writes_enabled {
             account.restart_expiry(now)?;
+            account.flush_wait = AnswerWait::default();
         }
         account.writes_enabled = enabled;
         let id = account.id;
@@ -136,7 +140,9 @@ impl App {
             && self.is_paused(name);
         if resumes {
             let now = self.clock.wall_millis();
-            self.account(name)?.restart_expiry(now)?;
+            let account = self.account(name)?;
+            account.restart_expiry(now)?;
+            account.flush_wait = AnswerWait::default();
         }
         let container = self
             .container
@@ -259,11 +265,14 @@ impl App {
     /// record the answer (held). A person may triage between the first and the last, which
     /// [`sift_mutations::flush::settle`] is written to tolerate.
     ///
+    /// A person asked, so D-137's wait does not hold it, and going unanswered does not lengthen
+    /// that wait.
+    ///
     /// # Errors
     /// As [`App::flush`]; and the account was removed while its batch was out, or is already
     /// talking to its provider, or the application could not be reached.
     pub fn flush_held<L: Locked + ?Sized>(lock: &mut L, name: &str) -> Result<Flushed, String> {
-        Self::flush_step(lock, name).map(|(flushed, _)| flushed)
+        Self::flush_step(lock, name, Asked::ByAPerson).map(|(flushed, _)| flushed)
     }
 
     /// [`App::flush_held`], and whether the provider sent any intent of the batch back to
@@ -271,12 +280,13 @@ impl App {
     pub(crate) fn flush_step<L: Locked + ?Sized>(
         lock: &mut L,
         name: &str,
+        asked: Asked,
     ) -> Result<(Flushed, bool), String> {
         let started = std::time::Instant::now();
         let mut reconnected = false;
         let (id, adapter, issued) = loop {
             match lock
-                .with(|app| app.begin_flush(name, reconnected))
+                .with(|app| app.begin_flush(name, reconnected, asked))
                 .ok_or(UNREACHABLE)??
             {
                 // An account the last run left behind is reconnected with the application let
@@ -284,6 +294,17 @@ impl App {
                 Begun::Reconnect => {
                     reconnected = true;
                     if let Err(unreached) = Self::reconnect_held(lock, name)? {
+                        lock.with(|app| {
+                            let sign_in = unreached.sign_in();
+                            // Neither granted nor denied, as for a poll.
+                            if asked == Asked::ByTheWheel
+                                && matches!(sign_in, SignIn::Failed(kind) if !kind.is_non_transient())
+                                && let Ok(id) = app.account(name).map(|account| account.id)
+                            {
+                                app.flush_unanswered(id);
+                            }
+                            app.stopped_at_sign_in(name, sign_in);
+                        });
                         return Err(unreached.why);
                     }
                 }
@@ -326,7 +347,7 @@ impl App {
         // yet. Anything deferred beyond it, the provider answered as transient.
         let unsent = issued.report().deferred;
         let flushed = lock
-            .with(|app| app.end_flush(id, adapter, issued, answer, started))
+            .with(|app| app.end_flush(id, adapter, issued, answer, (asked, started)))
             .ok_or(UNREACHABLE)??;
         let sent_back = flushed.report.deferred > unsent;
         Ok((flushed, sent_back))
@@ -341,7 +362,12 @@ impl App {
 
     /// The first held step of a flush: the gates, the loan, and the durable `Issued` marker —
     /// or, where the loan needs a reconnect not yet tried, [`Begun::Reconnect`].
-    fn begin_flush(&mut self, name: &str, reconnected: bool) -> Result<Begun, String> {
+    fn begin_flush(
+        &mut self,
+        name: &str,
+        reconnected: bool,
+        asked: Asked,
+    ) -> Result<Begun, String> {
         let started = std::time::Instant::now();
         // A paused account holds its queue for the same reason a watched one does: the user
         // asked it to stop. D-58 makes pause a policy tier everything resolves to, and the
@@ -376,6 +402,7 @@ impl App {
         // D-87: a delay the provider stated is a floor under the next batch, honoured by the
         // first fire at or after it rather than by a wait. Reported with what is left of it.
         let now = self.clock.monotonic();
+        let behind_portal = self.network_tier() == sift_net::tier::Tier::OfflinePortal;
         let account = self.account(name)?;
         if let Some(floor) = account.flush_not_before.filter(|floor| *floor > now) {
             let left = floor.since(now).as_millis();
@@ -392,6 +419,18 @@ impl App {
             }));
         }
         account.flush_not_before = None;
+        // D-137, for the wheel's own flush alone, and after the sweep above, which a wait does
+        // not put off. Behind a captive portal no wait applies: L-28 reattempts every minute.
+        if asked == Asked::ByTheWheel && !behind_portal && account.flush_wait.runs(wall) {
+            return Ok(Begun::Done(Flushed {
+                authorized: true,
+                held: 0,
+                report: sift_mutations::flush::FlushReport::default(),
+                queued: account.queue.len(),
+                error: None,
+                notices: Vec::new(),
+            }));
+        }
         // Reconnect for the same reason `sync` does: an account the last run left behind
         // opens with no adapter, and someone who triaged before the first sync of a session
         // would be told Sift cannot reach an account it can reach. This is already the one
@@ -496,8 +535,21 @@ impl App {
             Vec<sift_provider::adapter::MutationOutcome>,
             sift_mutations::flush::FlushError,
         >,
-        started: std::time::Instant,
+        (asked, started): (Asked, std::time::Instant),
     ) -> Result<Flushed, String> {
+        // Before the settle consumes it: whether the server said anything (D-137, L-37).
+        let answered = match &answer {
+            Ok(_) => true,
+            Err(sift_mutations::flush::FlushError::Provider {
+                failure, reason, ..
+            }) => answers(*failure, *reason),
+            Err(sift_mutations::flush::FlushError::NotYetSynced(_)) => false,
+        };
+        if answered {
+            self.answered(id);
+        } else if asked == Asked::ByTheWheel {
+            self.flush_unanswered(id);
+        }
         let now = self.clock.monotonic();
         // Removed while the batch was out: its queue went with it under FR-4, so the answer
         // has nothing to settle, and the adapter nothing to go back to. One still being removed
@@ -668,7 +720,7 @@ impl App {
     }
 
     /// The label an identity is open under, if it is open at all.
-    fn name_of(&self, id: AccountId) -> Option<String> {
+    pub(crate) fn name_of(&self, id: AccountId) -> Option<String> {
         self.accounts
             .iter()
             .find(|(_, a)| a.id == id)

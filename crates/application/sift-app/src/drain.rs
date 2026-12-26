@@ -1,6 +1,6 @@
 //! The wheel's flush: one account's queue sent in back-to-back batches within one fire (#317).
 
-use crate::{App, Locked};
+use crate::{App, Locked, sync::Asked};
 
 impl App {
     /// Send what is queued for one account, one capability-sized batch after another.
@@ -17,7 +17,8 @@ impl App {
     ///
     /// It stops at the first batch that:
     /// - sends nothing and settles nothing — the queue is empty of anything sendable, writes are
-    ///   withheld, the account is paused, or a stated delay has not run out (D-87);
+    ///   withheld, the account is paused, a stated delay has not run out (D-87), or the wait
+    ///   after earlier flushes nothing answered has not (D-137);
     /// - fails, a throttle included: the batch's own stated delay becomes the floor the next
     ///   fire honours, the throttled batch returns to `Pending`, and everything not yet
     ///   issued stays there;
@@ -29,7 +30,7 @@ impl App {
     pub fn drain_held<L: Locked + ?Sized>(lock: &mut L, name: &str) -> Drained {
         let mut drained = Drained::default();
         loop {
-            let (flushed, sent_back) = match Self::flush_step(lock, name) {
+            let (flushed, sent_back) = match Self::flush_step(lock, name, Asked::ByTheWheel) {
                 Ok(step) => step,
                 Err(why) => {
                     drained.failure = Some(why);

@@ -143,6 +143,19 @@ pub(crate) fn fetch_body(
     let parts = adapter
         .structure(&target.remote)
         .map_err(|e| Failure::of(&e))?;
+    fetch_body_of(adapter, target, parts)
+}
+
+/// [`fetch_body`] once the message's structure has been answered.
+///
+/// # Errors
+/// As [`fetch_body`].
+pub(crate) fn fetch_body_of(
+    adapter: &dyn sift_provider::erased::ErasedAdapter,
+    target: &BodyTarget,
+    parts: Vec<sift_mime::select::PartDescriptor>,
+) -> Result<Fetched, crate::body::Failure> {
+    use crate::body::Failure;
     // The part fetch's own failure is a sentence to `select_or_seal`, which has its own
     // fallbacks; a throttle among them is remembered so the answer can say so.
     let mut throttled = None;
@@ -202,13 +215,21 @@ pub(crate) fn fetch_source(
     adapter: &dyn sift_provider::erased::ErasedAdapter,
     remote: &sift_provider::adapter::RemoteMessageId,
 ) -> Result<String, crate::body::Failure> {
-    use crate::body::Failure;
-    let bytes = adapter
+    let source = adapter
         .fetch_source(remote)
-        .map_err(|e| Failure::of(&e))?
-        .ok_or_else(|| {
-            Failure::Failed("this account's provider offers no message source to show".to_owned())
-        })?;
+        .map_err(|e| crate::body::Failure::of(&e))?;
+    source_text(source)
+}
+
+/// What a provider answered [`fetch_source`] with, as the raw view shows it.
+///
+/// # Errors
+/// The provider offers no whole-message form, or the source is past L-36.
+pub(crate) fn source_text(source: Option<Vec<u8>>) -> Result<String, crate::body::Failure> {
+    use crate::body::Failure;
+    let bytes = source.ok_or_else(|| {
+        Failure::Failed("this account's provider offers no message source to show".to_owned())
+    })?;
     if u64::try_from(bytes.len()).unwrap_or(u64::MAX) > L36_RAW_SOURCE_BYTES {
         return Err(Failure::Failed(source_too_large()));
     }

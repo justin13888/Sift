@@ -54,6 +54,7 @@ use sift_provider::erased::{ErasedAdapter, ProviderError};
 
 use crate::attachment::{Attachment, SavePlan};
 use crate::document::{BodyTarget, Document, Fetched};
+use crate::open_account::noted;
 use crate::{App, Live, Locked};
 
 /// What a request asks for.
@@ -496,7 +497,10 @@ impl App {
                         Ok(Ok(())) => {}
                         Ok(Err(unreached)) => {
                             let answered = lock
-                                .with(|app| app.fail_bodies_of(&owner, &unreached.why))
+                                .with(|app| {
+                                    app.stopped_at_sign_in(&owner, unreached.sign_in());
+                                    app.fail_bodies_of(&owner, &unreached.why)
+                                })
                                 .unwrap_or(0);
                             served += answered;
                             if answered > 0 {
@@ -515,10 +519,11 @@ impl App {
                 Via::Lent(live) => Some(live.as_ref()),
                 Via::InHand => in_hand.map(|(_, adapter)| adapter),
             };
+            let mut heard = false;
             let got = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 adapter.map_or_else(
                     || Err(Failure::Failed("no adapter was in hand".to_owned())),
-                    |adapter| ask_provider(adapter, &ask),
+                    |adapter| ask_provider(adapter, &ask, &mut heard),
                 )
             }));
             // The adapter goes back before the answer is examined, as a sync's does — and a
@@ -533,6 +538,9 @@ impl App {
             lock.with(|app| {
                 if let Via::Lent(live) = via {
                     app.give_back(account, live);
+                }
+                if heard {
+                    app.answered(account);
                 }
                 app.finish_body(request, &ask, got);
             });
@@ -702,24 +710,34 @@ impl App {
 }
 
 /// The unheld middle of a served request: its round trips, and nothing of the application.
-fn ask_provider(adapter: &dyn ErasedAdapter, ask: &Ask) -> Result<Got, Failure> {
+/// `heard` is set where the server answered any of them, with the message or not (#404).
+fn ask_provider(adapter: &dyn ErasedAdapter, ask: &Ask, heard: &mut bool) -> Result<Got, Failure> {
     match ask {
         Ask::Document(target) => {
-            crate::document::fetch_body(adapter, target).map(|f| Got::Document(Box::new(f)))
+            // An open whose structure went unanswered asks nothing more.
+            let parts =
+                noted(heard, adapter.structure(&target.remote)).map_err(|e| Failure::of(&e))?;
+            crate::document::fetch_body_of(adapter, target, parts)
+                .map(|f| Got::Document(Box::new(f)))
         }
         Ask::Source(target) => {
-            crate::document::fetch_source(adapter, &target.remote).map(Got::Source)
+            // An adapter that offers no source says so without asking its server.
+            let source = adapter
+                .fetch_source(&target.remote)
+                .transpose()
+                .map(|source| noted(heard, source))
+                .transpose()
+                .map_err(|e| Failure::of(&e))?;
+            crate::document::source_text(source).map(Got::Source)
         }
-        Ask::Attachments(target) => adapter
-            .structure(&target.remote)
+        Ask::Attachments(target) => noted(heard, adapter.structure(&target.remote))
             .map(Got::Attachments)
             .map_err(|e| Failure::of(&e)),
         // The write is the disk's and not the application's, so it is made here too, with
         // nothing held: a forty-megabyte part written under the hold would be a gesture on the
         // shell's loop waiting for a disk.
         Ask::Save(target, plan) => {
-            let bytes = adapter
-                .fetch_part(&target.remote, &plan.part)
+            let bytes = noted(heard, adapter.fetch_part(&target.remote, &plan.part))
                 .map_err(|e| Failure::of(&e))?;
             crate::attachment::write_fetched(plan, &bytes)
                 .map(|(written, warning)| Got::Saved { written, warning })
@@ -727,7 +745,9 @@ fn ask_provider(adapter: &dyn ErasedAdapter, ask: &Ask) -> Result<Got, Failure> 
         }
         // A read that failed withholds nothing — the document is already on screen — so it is
         // an answer that changes nothing rather than a failure.
-        Ask::Verdict(target) => Ok(Got::Verdict(adapter.opened_headers(&target.remote).ok())),
+        Ask::Verdict(target) => Ok(Got::Verdict(
+            noted(heard, adapter.opened_headers(&target.remote)).ok(),
+        )),
     }
 }
 

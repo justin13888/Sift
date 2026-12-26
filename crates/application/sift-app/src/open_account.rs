@@ -235,6 +235,31 @@ pub(crate) const fn unanswered(reason: sift_provider::adapter::Reason) -> bool {
         )
 }
 
+/// Whether a provider's failure outside a sync is an answer: it ends *server unreachable* and
+/// the account's waits (D-137, L-37).
+///
+/// **A refused credential is not.** A sync renews an expired token and says what came of it
+/// (#413). Nothing outside one does, so counted here it would clear, from every flush, the
+/// condition an unreachable sign-in server has every sync set.
+pub(crate) const fn answers(
+    failure: sift_provider::adapter::Failure,
+    reason: sift_provider::adapter::Reason,
+) -> bool {
+    !unanswered(reason) && !matches!(failure, sift_provider::adapter::Failure::CredentialRefused)
+}
+
+/// `result`, with `answered` set where the provider answered it. Never unset: once a server has
+/// said anything, a later exchange it did not answer does not take that back.
+pub(crate) fn noted<T>(
+    answered: &mut bool,
+    result: Result<T, sift_provider::erased::ProviderError>,
+) -> Result<T, sift_provider::erased::ProviderError> {
+    *answered |= result
+        .as_ref()
+        .map_or_else(|e| answers(e.failure, e.reason), |_| true);
+    result
+}
+
 /// Why an access token refused mid-run was not renewed.
 #[derive(Debug)]
 pub(crate) struct NotRenewed {
@@ -338,8 +363,8 @@ impl AccessRefusal {
     }
 }
 
-/// The wait before an account's next poll, after polls in a row that no server answered — D-137,
-/// L-24.
+/// The wait before an account's next poll, or its next flush by the wheel, after attempts in a
+/// row that no server answered — D-137, L-24. Each has one of its own.
 ///
 /// Kept apart from [`OpenAccount::transport_failures`], which is L-37's: that one counts only
 /// while the path is up, counts a person's syncs, and outlives a path change, because it is
@@ -348,35 +373,35 @@ impl AccessRefusal {
 /// **Counted on the wall clock, in L-30 instants**, as [`OpenAccount::polled`] is: the monotonic
 /// clock stops while the machine sleeps, and a wait that slept through its end is over.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct PollWait {
-    /// Polls in a row that were not answered.
+pub(crate) struct AnswerWait {
+    /// Attempts in a row that were not answered.
     failures: u32,
     /// The L-30 instant the last of them failed in, counted from the wall clock's epoch.
     from: u64,
-    /// How many instants after `from` the next poll is made.
+    /// How many instants after `from` the next attempt is made.
     instants: u64,
 }
 
-impl PollWait {
+impl AnswerWait {
     /// The L-30 instant at or before `wall_millis`.
     fn instant(wall_millis: u64) -> u64 {
         let period = sift_foundation::limits::L30_SYNC_POLL.as_millis().max(1);
         u64::try_from(u128::from(wall_millis) / period).unwrap_or(u64::MAX)
     }
 
-    /// A poll went unanswered at `wall_millis`.
+    /// An attempt went unanswered at `wall_millis`.
     pub(crate) fn failed(&mut self, wall_millis: u64, jitter_source: u64) {
         self.failures = self.failures.saturating_add(1);
         self.from = Self::instant(wall_millis);
         self.instants = sift_scheduler::wheel::poll_wait(self.failures, jitter_source);
     }
 
-    /// Whether the last poll went unanswered.
+    /// Whether the last attempt went unanswered.
     pub(crate) const fn unanswered(&self) -> bool {
         self.failures > 0
     }
 
-    /// Whether the next poll is held back past the ordinary one.
+    /// Whether the next attempt is held back past the ordinary one.
     pub(crate) const fn holds(&self) -> bool {
         self.instants > 1
     }
@@ -389,6 +414,14 @@ impl PollWait {
             return 0;
         }
         (self.from.saturating_add(self.instants)).saturating_sub(now.saturating_add(1))
+    }
+
+    /// Whether an attempt at `wall_millis` is too early. Not where nothing is held back past
+    /// the ordinary fire, whatever part of an instant that fire landed in; and not where the
+    /// wall clock was set back to before the wait began.
+    pub(crate) fn runs(&self, wall_millis: u64) -> bool {
+        let now = Self::instant(wall_millis);
+        self.holds() && now >= self.from && now < self.from.saturating_add(self.instants)
     }
 }
 
@@ -492,7 +525,10 @@ pub struct OpenAccount {
     pub(crate) polled: Option<u64>,
     /// How long the wheel's poll waits after consecutive failures (D-137). Not persisted: a
     /// launch polls at the wheel's next fire.
-    pub(crate) poll_wait: PollWait,
+    pub(crate) poll_wait: AnswerWait,
+    /// How long the wheel's flush waits after consecutive failures (D-137). A person's own
+    /// flush is not held by it, and a change they make ends it. Not persisted, as `poll_wait`.
+    pub(crate) flush_wait: AnswerWait,
     /// The poll the wheel holds for this account, so that a wait beginning or ending moves
     /// this account's poll and nothing else on the wheel.
     pub(crate) poll_timer: Option<sift_scheduler::wheel::TimerId>,

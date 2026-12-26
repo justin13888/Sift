@@ -1,6 +1,6 @@
 //! D-25's one wheel: arming every account's periodic work on it, and the cheap half of a fire.
 
-use crate::{App, NewMail, OpenAccount};
+use crate::{App, NewMail, OpenAccount, open_account::AnswerWait};
 use sift_foundation::identity::AccountId;
 use sift_scheduler::clock::Monotonic;
 use std::collections::BTreeMap;
@@ -21,7 +21,9 @@ impl App {
     ///
     /// **An account whose polls go unanswered is polled later** (D-137): never sooner than the
     /// tier's own poll, and on an instant the flush already fires at. Behind a captive portal it
-    /// is not: L-28 has the account's own operation reattempted every minute there.
+    /// is not: L-28 has the account's own operation reattempted every minute there. A flush that
+    /// goes unanswered waits too, but is armed as ever: its fire is what the rest joins, and
+    /// expires the queue (L-17). [`App::flush_held`]'s first step is what sends nothing.
     ///
     /// Idempotent by construction — it clears what it armed before re-arming, so a caller
     /// that runs it after every account change cannot accumulate duplicate timers, which
@@ -103,11 +105,20 @@ impl App {
         }
     }
 
-    /// `id`'s server answered: its next poll is the ordinary one.
-    pub(crate) fn end_poll_wait(&mut self, id: AccountId) {
-        let held = self
-            .by_id(id)
-            .is_some_and(|a| std::mem::take(&mut a.poll_wait).holds());
+    /// The wheel's flush of `id` was not answered: put the next one off, by the same curve.
+    pub(crate) fn flush_unanswered(&mut self, id: AccountId) {
+        let wall = self.clock.wall_millis();
+        if let Some(account) = self.by_id(id) {
+            account.flush_wait.failed(wall, jitter());
+        }
+    }
+
+    /// `id`'s server answered: its next poll and its next flush are the ordinary ones.
+    pub(crate) fn end_waits(&mut self, id: AccountId) {
+        let held = self.by_id(id).is_some_and(|a| {
+            a.flush_wait = AnswerWait::default();
+            std::mem::take(&mut a.poll_wait).holds()
+        });
         if held {
             self.rearm_poll(id);
         }
@@ -115,15 +126,16 @@ impl App {
 
     /// The network path changed, so how the servers behaved over the last one says nothing
     /// about this one: every account whose last poll went unanswered is polled at the wheel's
-    /// next fire.
+    /// next fire, and none's flush waits.
     ///
     /// In Minimal too, where that poll counted for its L-46 interval: it brought nothing back,
     /// so the interval's poll is still owed. An account whose last poll was answered keeps its
     /// interval, or moving between two metered networks would spend NFR-31's budget.
-    pub(crate) fn end_poll_waits(&mut self) {
+    pub(crate) fn end_all_waits(&mut self) {
         let minimal = self.network.polls_inbox_only();
         let mut moved = Vec::new();
         for account in self.accounts.values_mut() {
+            account.flush_wait = AnswerWait::default();
             let wait = std::mem::take(&mut account.poll_wait);
             if !wait.unanswered() {
                 continue;

@@ -60,7 +60,7 @@ Ordered by precedence: the first that applies is the account's condition.
 | **Storage unavailable** | the credential store or the account database being unreadable, or the credential store refusing to hold a renewed sign-in — see below | the underlying access succeeding, or a sync completing | retry, or unlock the credential store |
 | **Paused by the user** | the always-on surface's pause, FR-22 | the user resuming | resume |
 | **Paused by the data cap** | cumulative usage reaching the FR-36 cap | the accounting period rolling over, or the cap being raised | raise the cap, wait, or switch networks |
-| **Server unreachable** | [L-37](../limits.md) consecutive syncs failing in transport — the name did not resolve, no address answered, the connection was refused or timed out, a secure connection could not be set up, the server's certificate was not trusted, or the server closed the connection before answering — while the network path is up; the condition says which. For an account that has to renew its token before it can sync, the sign-in server is that server | the next exchange the server answers | connect to the VPN or network that reaches the server, check its address, check its certificate or whatever on the network inspects secure connections, or wait for it to come back |
+| **Server unreachable** | [L-37](../limits.md) consecutive syncs failing in transport — the name did not resolve, no address answered, the connection was refused or timed out, a secure connection could not be set up, the server's certificate was not trusted, or the server closed the connection before answering — while the network path is up; the condition says which. For an account that has to renew its token before it can sync, the sign-in server is that server | the next exchange the server answers, in a sync or outside one | connect to the VPN or network that reaches the server, check its address, check its certificate or whatever on the network inspects secure connections, or wait for it to come back |
 | **Access refused** | a sync the server answered with a settled refusal of the whole account, by a machine reason the adapter states — the provider's API turned off for the application Sift signs in as, or a refusal by policy | the next sync that succeeds | turn the API on for the application, or ask whoever sets the policy; nothing in Sift fixes it |
 | **Recovering** | a cursor invalidation under NFR-18, or an initial backfill still running | recovery completing | nothing, and that is the point — it is progress, not a fault |
 | **Degraded** | a probed capability that has gone away, or a server without efficient resynchronization, NFR-29; or an account this build cannot reach at all — no adapter or no OAuth client for its kind, or no server recorded | a probe succeeding, or the account being reached | narrow the watched folder set, accept the cost, or change servers |
@@ -104,6 +104,13 @@ server answers clears it, a refusal included, since a server that refuses has be
 the pauses, because a paused account asks nothing of its server, and above *recovering* and *degraded*,
 because a backfill that cannot reach its server is not progress and nothing syncs at all. Its reason —
 which transport failure it was — travels with it, so a shell can say which.
+
+**An answer outside a sync clears it too.** A flush the server took, a message it served or a search it
+answered shows it was reached as well as a sync does, and so does its refusal of one (#404). Only syncs are
+counted towards the condition: a poll and a flush often fail in one fire, and counting both would set it
+after one dropped minute. A refused credential outside a sync neither counts nor clears, because only a sync
+goes on to renew the token, and the next paragraph is about what comes of that. Such an answer is not a
+sync, so by itself it says nothing about *storage unavailable* or *access refused*.
 
 **A sign-in server out of reach is a server unreachable too.** An account that signs in with a token cannot
 sync until its sign-in server renews that token, at launch or once the mail server has refused the old one.

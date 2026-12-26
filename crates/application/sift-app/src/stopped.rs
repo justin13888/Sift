@@ -1,7 +1,7 @@
 //! What a person can do about an intent that has stopped (#406): try it again, or let it go. And
 //! the one case where nobody has to — its message is gone.
 
-use crate::{App, OpenAccount, Remote, journal};
+use crate::{App, OpenAccount, Remote, journal, open_account::AnswerWait};
 use sift_mutations::flush::{Located, Resolve};
 use sift_mutations::intent::State;
 
@@ -35,6 +35,8 @@ impl App {
         journal::record_retried(&account.store.journal, &again)
             .map_err(|why| format!("the journal refused the retry: {why}"))?;
         account.queue.retry(id, now);
+        // Asked for now, as a new change is: D-137's wait is for what the wheel repeats.
+        account.flush_wait = AnswerWait::default();
         Ok(())
     }
 
