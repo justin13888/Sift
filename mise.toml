@@ -283,6 +283,11 @@ description = "Build the Linux shell with the toolkit (D-61 — Cargo owns this 
 # `cargo test --workspace` works on a machine with no GTK development libraries.
 run = "cargo build --release -p sift-gtk --features toolkit"
 
+[tasks.linux-clippy]
+description = "Lint the Linux shell with the toolkit, which the workspace-wide clippy leaves out"
+depends = ["toolchain"]
+run = "cargo clippy -p sift-gtk --all-targets --features toolkit,public-lists -- -D warnings"
+
 [tasks.linux-run]
 description = "Run the Linux shell with the toolkit"
 run = "cargo run -p sift-gtk --features toolkit"
