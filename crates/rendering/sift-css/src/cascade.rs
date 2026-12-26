@@ -661,21 +661,24 @@ pub fn expand_shorthand(property: &str, value: &str) -> Vec<(String, String)> {
     match property {
         "background" => {
             // The colour component, where the shorthand carries one.
-            if let Some(colour) = value.split_whitespace().find(|t| looks_like_a_colour(t)) {
+            if let Some(colour) =
+                components(value, char::is_whitespace).find(|t| looks_like_a_colour(t))
+            {
                 out.push(("background-color".to_owned(), colour.to_owned()));
             }
         }
         "font" => {
-            if let Some(family) = value
-                .split(',')
+            if let Some(family) = components(value, |c| c == ',')
                 .next()
-                .and_then(|f| f.split_whitespace().last())
+                .and_then(|first| components(first, char::is_whitespace).last())
             {
                 out.push(("font-family".to_owned(), family.to_owned()));
             }
         }
         "border" => {
-            if let Some(colour) = value.split_whitespace().find(|t| looks_like_a_colour(t)) {
+            if let Some(colour) =
+                components(value, char::is_whitespace).find(|t| looks_like_a_colour(t))
+            {
                 out.push(("border-color".to_owned(), colour.to_owned()));
             }
         }
@@ -684,11 +687,42 @@ pub fn expand_shorthand(property: &str, value: &str) -> Vec<(String, String)> {
     out
 }
 
+/// Split a value where `separates` holds, but not inside brackets or a quoted string.
+///
+/// `1px solid rgb(1, 2, 3)` has three components, although it has five spaces.
+fn components(value: &str, separates: impl Fn(char) -> bool) -> impl Iterator<Item = &str> {
+    let mut depth = 0_usize;
+    let mut quote = None;
+    let mut escaped = false;
+    value
+        .split(move |c| {
+            if escaped {
+                escaped = false;
+                return false;
+            }
+            match (c, quote) {
+                ('\\', _) => escaped = true,
+                (_, Some(open)) => {
+                    if c == open {
+                        quote = None;
+                    }
+                }
+                ('"' | '\'', None) => quote = Some(c),
+                ('(' | '[', None) => depth += 1,
+                (')' | ']', None) => depth = depth.saturating_sub(1),
+                _ => return depth == 0 && separates(c),
+            }
+            false
+        })
+        .filter(|component| !component.is_empty())
+}
+
 fn looks_like_a_colour(token: &str) -> bool {
+    let token = token.to_ascii_lowercase();
     token.starts_with('#')
         || token.starts_with("rgb")
         || token.starts_with("hsl")
-        || crate::colour::named(token).is_some()
+        || crate::colour::named(&token).is_some()
 }
 
 #[cfg(test)]

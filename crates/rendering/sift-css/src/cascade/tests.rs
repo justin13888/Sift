@@ -577,6 +577,56 @@ fn nfr19_nested_brackets_do_not_exhaust_a_workers_stack() {
 }
 
 #[test]
+fn a_shorthand_is_split_between_its_components_and_not_inside_them() {
+    for (property, value, longhand, expected) in [
+        (
+            "border",
+            "1px solid rgb(1, 2, 3)",
+            "border-color",
+            "rgb(1, 2, 3)",
+        ),
+        (
+            "border",
+            "hsl(1 2% 3% / 4%) 1px",
+            "border-color",
+            "hsl(1 2% 3% / 4%)",
+        ),
+        (
+            "border",
+            "1px solid RGB(1, 2, 3)",
+            "border-color",
+            "RGB(1, 2, 3)",
+        ),
+        (
+            "background",
+            "no-repeat rgb(1 2 3)",
+            "background-color",
+            "rgb(1 2 3)",
+        ),
+        ("font", "min(1px, 2px) Arial, serif", "font-family", "Arial"),
+        ("font", "12px \"A, (B\", serif", "font-family", "\"A, (B\""),
+    ] {
+        // A style attribute and a stylesheet reach this by different ways.
+        let nodes = [node("p", None), node("p", None)];
+        let c = resolve_css(
+            &format!("p {{ {property}: {value} }}"),
+            &nodes,
+            &[None, Some(format!("{property}: {value}"))],
+        );
+        for style in c {
+            assert_eq!(
+                style.get(longhand).map(String::as_str),
+                Some(expected),
+                "{property}: {value}"
+            );
+        }
+    }
+    // A gradient's stops are not the background's colour.
+    let c = expand_shorthand("background", "linear-gradient(red, #fff)");
+    assert_eq!(c.len(), 1, "{c:?}");
+}
+
+#[test]
 fn a_malformed_rule_is_skipped_and_the_stylesheet_continues() {
     // What an engine does. A stylesheet that stopped at the first bad rule would render
     // differently from the document beside it.

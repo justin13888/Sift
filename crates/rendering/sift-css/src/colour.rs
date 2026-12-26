@@ -11,6 +11,8 @@
 //! compress the lightness" is an operation on the thing a reader actually sees rather than
 //! on a number that correlates with it.
 
+use cssparser::{ParseError, Parser, ParserInput, Token};
+
 /// A colour, in sRGB, with alpha.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Rgb {
@@ -213,21 +215,14 @@ pub fn parse(value: &str) -> Option<Rgb> {
     if let Some(hex) = v.strip_prefix('#') {
         return parse_hex(hex);
     }
-    if let Some(inner) = v.strip_prefix("rgb(").and_then(|s| s.strip_suffix(')')) {
-        return parse_rgb(inner, 1.0);
-    }
-    if let Some(inner) = v.strip_prefix("rgba(").and_then(|s| s.strip_suffix(')')) {
-        let parts: Vec<&str> = inner.split(',').collect();
-        let alpha = parts
-            .get(3)
-            .and_then(|a| a.trim().parse().ok())
-            .unwrap_or(1.0);
-        return parse_rgb(&parts[..parts.len().min(3)].join(","), alpha);
-    }
-    named(&v)
+    named(&v).or_else(|| parse_function(&v))
 }
 
 fn parse_hex(hex: &str) -> Option<Rgb> {
+    // Taken two bytes at a time below, which a character of more than one byte would split.
+    if !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
     let expand = |c: char| u8::from_str_radix(&format!("{c}{c}"), 16).ok();
     let bytes: Vec<u8> = match hex.len() {
         3 | 4 => hex.chars().map(expand).collect::<Option<_>>()?,
@@ -244,23 +239,165 @@ fn parse_hex(hex: &str) -> Option<Rgb> {
     })
 }
 
-fn parse_rgb(inner: &str, alpha: f64) -> Option<Rgb> {
-    let parts: Vec<f64> = inner
-        .split(',')
-        .map(|p| {
-            let p = p.trim();
-            p.strip_suffix('%').map_or_else(
-                || p.parse::<f64>().map(|v| v / 255.0),
-                |pct| pct.parse::<f64>().map(|v| v / 100.0),
-            )
+/// Parse `rgb()` or `hsl()`, each with or without its older `a`, in lower case.
+///
+/// Both are written two ways: `rgb(1, 2, 3, 0.5)` and `rgb(1 2 3 / 50%)`. Anything else in
+/// the arguments, such as a `calc()` or a `var()`, is not a colour this can name.
+fn parse_function(value: &str) -> Option<Rgb> {
+    // The parser would close it. The cascade leaves a function open only where the rest of the
+    // stylesheet ended up inside it.
+    if !value.ends_with(')') {
+        return None;
+    }
+    let mut input = ParserInput::new(value);
+    let mut parser = Parser::new(&mut input);
+    parser
+        .parse_entirely(|p| -> Result<Rgb, ParseError<'_, ()>> {
+            let name = p.expect_function()?.clone();
+            p.parse_nested_block(|p| {
+                match name.as_ref() {
+                    "rgb" | "rgba" => arguments(p).and_then(from_rgb),
+                    "hsl" | "hsla" => arguments(p).and_then(from_hsl),
+                    _ => None,
+                }
+                .ok_or_else(|| p.new_custom_error(()))
+            })
         })
-        .collect::<Result<_, _>>()
-        .ok()?;
+        .ok()
+}
+
+/// One argument of a colour function.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Argument {
+    Number(f64),
+    /// As a fraction: 1 is 100%.
+    Percentage(f64),
+    Degrees(f64),
+    /// `none`, which counts as zero and is allowed only without commas.
+    None,
+}
+
+/// A colour function's arguments: three components, and the alpha.
+struct Arguments {
+    components: [Argument; 3],
+    alpha: f64,
+    commas: bool,
+}
+
+fn arguments(parser: &mut Parser<'_, '_>) -> Option<Arguments> {
+    let first = argument(parser)?;
+    let commas = parser.try_parse(Parser::expect_comma).is_ok();
+    let second = argument(parser)?;
+    if commas {
+        parser.expect_comma().ok()?;
+    }
+    let third = argument(parser)?;
+    let components = [first, second, third];
+    if commas && components.contains(&Argument::None) {
+        return None;
+    }
+    let alpha = if parser.is_exhausted() {
+        1.0
+    } else {
+        if commas {
+            parser.expect_comma().ok()?;
+        } else {
+            parser.expect_delim('/').ok()?;
+        }
+        match argument(parser)? {
+            Argument::Number(a) | Argument::Percentage(a) => {
+                // The tokenizer's numbers are single precision. Rounded, 0.3 is written back
+                // as 0.3 rather than as the nearest such number.
+                (a.clamp(0.0, 1.0) * 1e6).round() / 1e6
+            }
+            Argument::None if !commas => 0.0,
+            _ => return None,
+        }
+    };
+    parser.is_exhausted().then_some(Arguments {
+        components,
+        alpha,
+        commas,
+    })
+}
+
+fn argument(parser: &mut Parser<'_, '_>) -> Option<Argument> {
+    let argument = match parser.next().ok()? {
+        Token::Number { value, .. } => Argument::Number(f64::from(*value)),
+        Token::Percentage { unit_value, .. } => Argument::Percentage(f64::from(*unit_value)),
+        Token::Dimension { value, unit, .. } => {
+            let value = f64::from(*value);
+            Argument::Degrees(match unit.as_ref() {
+                "deg" => value,
+                "grad" => value * 0.9,
+                "rad" => value.to_degrees(),
+                "turn" => value * 360.0,
+                _ => return None,
+            })
+        }
+        Token::Ident(name) if name.as_ref() == "none" => Argument::None,
+        _ => return None,
+    };
+    Some(argument)
+}
+
+fn from_rgb(arguments: Arguments) -> Option<Rgb> {
+    let [r, g, b] = arguments.components;
+    // With commas the three are all numbers or all percentages.
+    if arguments.commas
+        && (std::mem::discriminant(&r) != std::mem::discriminant(&g)
+            || std::mem::discriminant(&g) != std::mem::discriminant(&b))
+    {
+        return None;
+    }
+    let component = |argument| {
+        let value = match argument {
+            Argument::Number(n) => n / 255.0,
+            Argument::Percentage(p) => p,
+            Argument::None => 0.0,
+            Argument::Degrees(_) => return None,
+        };
+        Some(value.clamp(0.0, 1.0))
+    };
     Some(Rgb {
-        r: (*parts.first()?).clamp(0.0, 1.0),
-        g: (*parts.get(1)?).clamp(0.0, 1.0),
-        b: (*parts.get(2)?).clamp(0.0, 1.0),
-        a: alpha,
+        r: component(r)?,
+        g: component(g)?,
+        b: component(b)?,
+        a: arguments.alpha,
+    })
+}
+
+fn from_hsl(arguments: Arguments) -> Option<Rgb> {
+    let [hue, saturation, lightness] = arguments.components;
+    let hue = match hue {
+        Argument::Number(h) | Argument::Degrees(h) if h.is_finite() => h.rem_euclid(360.0),
+        Argument::None => 0.0,
+        _ => return None,
+    };
+    let fraction = |argument| {
+        let value = match argument {
+            Argument::Percentage(p) => p,
+            // A number is a percentage without its sign, where there are no commas.
+            Argument::Number(n) if !arguments.commas => n / 100.0,
+            Argument::None => 0.0,
+            _ => return None,
+        };
+        Some(value.clamp(0.0, 1.0))
+    };
+    let (saturation, lightness) = (fraction(saturation)?, fraction(lightness)?);
+
+    // CSS Color 4's conversion: each channel is the lightness, moved by how far its own hue is
+    // from this one.
+    let reach = saturation * lightness.min(1.0 - lightness);
+    let channel = |offset: f64| {
+        let k = (offset + hue / 30.0) % 12.0;
+        lightness - reach * (k - 3.0).min(9.0 - k).clamp(-1.0, 1.0)
+    };
+    Some(Rgb {
+        r: channel(0.0),
+        g: channel(8.0),
+        b: channel(4.0),
+        a: arguments.alpha,
     })
 }
 
@@ -538,6 +675,62 @@ mod tests {
         assert!((translucent.a - 0.5).abs() < f64::EPSILON);
     }
 
+    /// Whether `written` is the colour given, to the byte a screen shows.
+    fn reads_as(written: &str, expected: (u8, u8, u8), alpha: f64) {
+        let colour = parse(written).unwrap_or_else(|| panic!("{written} did not parse"));
+        let (r, g, b) = expected;
+        assert_eq!(hex(colour), format!("#{r:02x}{g:02x}{b:02x}"), "{written}");
+        assert!((colour.a - alpha).abs() < f64::EPSILON, "{written}");
+    }
+
+    #[test]
+    fn rgb_parses_with_commas_or_spaces() {
+        for (written, alpha) in [
+            ("rgb(51, 102, 255)", 1.0),
+            ("rgb(51,102,255,0.3)", 0.3),
+            ("RGBA( 51 , 102 , 255 , 30% )", 0.3),
+            ("rgb(20%, 40%, 100%)", 1.0),
+            ("rgb(51 102 255)", 1.0),
+            ("rgb(51 102 255 / 0.3)", 0.3),
+            ("rgba(51 102 255/30%)", 0.3),
+            ("rgb(20% 102 300)", 1.0),
+            ("rgb(51 102 255 / none)", 0.0),
+            ("rgb(51 102 255 / 7)", 1.0),
+            ("rgb(51,/* a comment */102,255)", 1.0),
+        ] {
+            reads_as(written, (51, 102, 255), alpha);
+        }
+        assert_eq!(
+            parse("rgb(1 2 3 / 0.3)").map(Rgb::to_css).as_deref(),
+            Some("rgba(1,2,3,0.3)")
+        );
+    }
+
+    #[test]
+    fn hsl_parses_to_the_colour_it_names() {
+        for (written, expected) in [
+            ("hsl(0, 100%, 50%)", (255, 0, 0)),
+            ("hsl(60, 100%, 50%)", (255, 255, 0)),
+            ("hsl(120, 100%, 25%)", (0, 128, 0)),
+            ("hsl(180, 100%, 50%)", (0, 255, 255)),
+            ("hsl(240, 100%, 50%)", (0, 0, 255)),
+            ("hsl(300, 100%, 50%)", (255, 0, 255)),
+            ("hsl(210, 50%, 40%)", (51, 102, 153)),
+            ("hsl(77, 0%, 20%)", (51, 51, 51)),
+            ("hsl(-150deg 50% 40%)", (51, 102, 153)),
+            ("hsl(570 50 40)", (51, 102, 153)),
+            ("hsl(0.5turn 100% 50%)", (0, 255, 255)),
+            ("hsl(200grad 100% 50%)", (0, 255, 255)),
+            ("hsl(3.14159265rad 100% 50%)", (0, 255, 255)),
+            ("hsl(none none 100%)", (255, 255, 255)),
+            ("hsl(0 200% 50%)", (255, 0, 0)),
+        ] {
+            reads_as(written, expected, 1.0);
+        }
+        reads_as("hsla(210, 50%, 40%, 0.5)", (51, 102, 153), 0.5);
+        reads_as("hsl(210 50% 40% / 50%)", (51, 102, 153), 0.5);
+    }
+
     #[test]
     fn an_unrecognised_colour_does_not_parse() {
         // The transform then leaves that declaration alone, which is the right failure: an
@@ -549,6 +742,30 @@ mod tests {
             "notacolour",
             "color-mix(in oklab, red, blue)",
             "var(--brand)",
+            // Six bytes that no two-byte step divides.
+            "#a\u{e9}aaa",
+            "#+f+f+f",
+            "rgb()",
+            "rgb",
+            "rgb(1, 2)",
+            "rgb(1, 2, 3",
+            "rgb(1, 2, 3, 4, 5)",
+            "rgb(1, 2 3)",
+            "rgb(1 2, 3)",
+            "rgb(1 2 3 0.5)",
+            "rgb(1, 2, 3 / 0.5)",
+            "rgb(1, 2%, 3)",
+            "rgb(1, 2, none)",
+            "rgb(1deg 2 3)",
+            "rgb(nan, 2, 3)",
+            "rgb(calc(1) 2 3)",
+            "rgb(from red r g b)",
+            "rgb(var(--r), 2, 3)",
+            "rgb(1, 2, 3) x",
+            "hsl(120, 100, 50)",
+            "hsl(120px 100% 50%)",
+            "hsl(50% 100% 50%)",
+            "hsl(1e99 100% 50%)",
         ] {
             assert_eq!(parse(v), None, "{v} parsed");
         }
