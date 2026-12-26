@@ -22,14 +22,17 @@
 //!
 //! Feeding a construct at a time also means the parse can stop between any two. The tree
 //! counts its depth, nodes and attributes as the builder adds to it ([`crate::dom`]), and the
-//! first piece that takes it past L-6, L-7, L-8 or L-53 is the last one fed. The builder walks
-//! its open elements for most tags, so stopping there is what keeps the cost of a refused
-//! document to the bounds rather than to the square of its size.
+//! builder's own steps as it takes them ([`crate::dom::work`]). The first piece that goes past
+//! L-6, L-7, L-8, L-53 or L-57 is the last one fed. Long text is fed in pieces too, so that
+//! no run of it is one step between two checks.
+//!
+//! The builder walks its open elements for most tags, so stopping there is what keeps the cost
+//! of a refused document to the bounds rather than to the square of its size.
 //!
 //! The reading here is linear: every byte is searched or counted once and fed once.
 
 use super::SanitizeError;
-use crate::dom::{Dom, Handle};
+use crate::dom::{Dom, Handle, work};
 use html5ever::driver::ParseOpts;
 use html5ever::interface::tree_builder::TreeSink;
 use html5ever::tendril::StrTendril;
@@ -37,6 +40,8 @@ use html5ever::tokenizer::{
     BufferQueue, Token, TokenSink, TokenSinkResult, Tokenizer, TokenizerOpts,
 };
 use html5ever::tree_builder::TreeBuilder;
+#[cfg(test)]
+use sift_foundation::limits::L8_ATTRS_PER_ELEMENT;
 use std::cell::Cell;
 
 /// Parse a document, refusing it at the first tag that writes more than `limit` attributes,
@@ -51,6 +56,17 @@ pub(super) fn parse(html: &str, limit: u64) -> Result<Dom, SanitizeError> {
     let mut feeder = Feeder::new(html);
     feeder.feed_all(limit)?;
     feeder.finish()
+}
+
+/// The most that is fed between one check of the bounds and the next.
+const PIECE: usize = 4096;
+
+/// The steps the builder takes over a document that is within every bound.
+#[cfg(test)]
+pub(super) fn steps(html: &str) -> u64 {
+    parse(html, L8_ATTRS_PER_ELEMENT)
+        .expect("within bounds")
+        .steps()
 }
 
 /// What the tokenizer is reading between constructs, as the tree builder last set it.
@@ -94,6 +110,9 @@ impl TokenSink for Watch {
         };
         self.seen.set(seen);
         let is_tag = matches!(token, Token::TagToken(_));
+        if let Token::TagToken(tag) = &token {
+            work::count_formatting(&self.builder, tag);
+        }
         let result = self.builder.process_token(token, line_number);
         if is_tag {
             // The tokenizer leaves a tag for the data state unless the answer says otherwise.
@@ -168,21 +187,32 @@ impl<'a> Feeder<'a> {
     /// that takes the tree past a bound.
     fn feed_to(&mut self, end: usize) -> Result<Seen, SanitizeError> {
         self.tokenizer.sink.seen.set(Seen::Nothing);
-        if end > self.fed {
+        while end > self.fed {
+            let to = self.piece_end(end);
             // L-1 bounds a body at 8 MB, far inside the 32 bits a tendril addresses.
             let piece = self
                 .input
-                .subtendril(self.fed as u32, (end - self.fed) as u32);
+                .subtendril(self.fed as u32, (to - self.fed) as u32);
             self.queue.push_back(piece);
             // It takes in everything it is fed, but pauses at a script or an encoding
             // declaration, so it is resumed until nothing is left.
             while !self.queue.is_empty() {
                 let _ = self.tokenizer.feed(&self.queue);
             }
-            self.fed = end;
+            self.fed = to;
+            self.tokenizer.sink.builder.sink.within_bounds()?;
         }
-        self.tokenizer.sink.builder.sink.within_bounds()?;
         Ok(self.tokenizer.sink.seen.get())
+    }
+
+    /// Where the next piece ends on the way to `end`: at most [`PIECE`] bytes on, so that the
+    /// bounds are asked about within a long run of text and not only after it.
+    fn piece_end(&self, end: usize) -> usize {
+        let mut to = end.min(self.fed + PIECE);
+        while !self.html.is_char_boundary(to) {
+            to -= 1;
+        }
+        to
     }
 
     fn finish(self) -> Result<Dom, SanitizeError> {
@@ -330,7 +360,6 @@ fn find(html: &str, from: usize, what: &str) -> Option<usize> {
 mod tests {
     use super::*;
     use crate::dom::SerializableHandle;
-    use sift_foundation::limits::L8_ATTRS_PER_ELEMENT;
 
     /// html5ever on its own, fed the document whole, counting what it is given.
     struct Reference {
@@ -672,6 +701,34 @@ mod tests {
         let (fed, refusal) = fed_before_refusal(&html);
         assert_eq!(refusal, SanitizeError::TooManyAttributes);
         assert!(fed < 103_000, "{fed}");
+    }
+
+    #[test]
+    fn where_a_piece_ends_changes_nothing() {
+        // Whatever the end of the first piece falls inside or beside.
+        for unit in [
+            "\r\n",
+            "日本",
+            "&notin;",
+            "&#x1F600;",
+            "\0 ",
+            " \u{feff}",
+            "<b title='a&amp;b'>",
+            "</p >",
+            "<!-- - -->",
+            "<![CDATA[]]>",
+            "<style></b></style>",
+        ] {
+            for before in ["", "<pre>", "<table>", "<svg>", "<frameset>", "<textarea>"] {
+                let short = PIECE - before.len() - unit.len();
+                for text in ["x", " "] {
+                    for start in short..=PIECE - before.len() {
+                        let html = format!("{before}{}{unit}y {unit}", text.repeat(start));
+                        assert!(!agrees(&html, 1), "refused {unit:?} at {start}");
+                    }
+                }
+            }
+        }
     }
 
     #[test]
