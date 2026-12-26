@@ -213,7 +213,9 @@ operate independently of filter-list coverage, and every heuristic block MUST lo
 
 **Tracking pixels.** Declared or intrinsic dimensions of two pixels or fewer; images hidden by display,
 visibility, or zero opacity; URLs whose path carries a high-entropy per-recipient token; images with no
-alternative text inside a zero-height container.
+alternative text inside a zero-height container. An inline style is read by the tokens an engine reads,
+and any hiding declaration in it counts even where a later one shows the image, because which one wins
+depends on which values an engine drops.
 
 **CSS-vector tracking.** Background images, font sources, list-style images, cursors, border images, mask
 images, and reflection properties are all fetching positions. Every one MUST route through the broker, and
