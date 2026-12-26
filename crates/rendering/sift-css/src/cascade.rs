@@ -40,8 +40,10 @@
 //! [`Viewport::width`] is therefore a constant of the render rather than a live value, and
 //! `nothing recomputes` stays true.
 
-use crate::selector::{Combinator, Element, Selector, Specificity, cascade_order};
-use cssparser::{Parser, ParserInput, Token};
+use crate::selector::{
+    Combinator, Compound, Element, Selector, Specificity, cascade_order, parse_list,
+};
+use cssparser::{Delimiter, Parser, ParserInput, Token};
 use sift_foundation::limits::L9_CSS_DECLARATIONS;
 use std::collections::BTreeMap;
 
@@ -164,76 +166,108 @@ fn parse_rules<T: FnMut(Work)>(parser: &mut Parser<'_, '_>, state: &mut State<T>
     if depth > 8 || state.declarations_seen > L9_CSS_DECLARATIONS as usize {
         return;
     }
-    let mut prelude = String::new();
+    loop {
+        let start = parser.state();
+        let Ok(token) = parser.next_including_whitespace().cloned() else {
+            return;
+        };
+        match token {
+            Token::WhiteSpace(_) => (state.tally)(Work::Token),
+            // An HTML comment's marks, which CSS ignores between rules and nowhere else.
+            Token::CDO | Token::CDC if depth == 0 => (state.tally)(Work::Token),
+            Token::AtKeyword(name) => {
+                (state.tally)(Work::Token);
+                parse_at_rule(&name, parser, state, depth);
+            }
+            _ => {
+                parser.reset(&start);
+                parse_style_rule(parser, state);
+            }
+        }
+    }
+}
 
+/// Read an at-rule after its name, and the rules inside it where they apply.
+fn parse_at_rule<T: FnMut(Work)>(
+    name: &str,
+    parser: &mut Parser<'_, '_>,
+    state: &mut State<T>,
+    depth: u32,
+) {
+    let mut query = name.to_owned();
     while let Ok(token) = parser.next_including_whitespace().cloned() {
         (state.tally)(Work::Token);
         match token {
             Token::CurlyBracketBlock => {
-                let selector_text = prelude.trim().to_owned();
-                prelude.clear();
-
-                if let Some(query) = selector_text.strip_prefix('@') {
-                    // D-27 resolves media queries rather than ignoring them, which is what
-                    // makes the resolved cascade correct at *a* width — and is the whole of
-                    // Q-15's problem.
-                    let enter = if query.starts_with("media") {
-                        media_applies(query, state.viewport)
-                    } else {
-                        // @supports is entered; @font-face, @keyframes and @import are not.
-                        // @import in particular is a fetching position, and the sanitizer has
-                        // already refused the element that could have carried one.
-                        query.starts_with("supports")
-                    };
-                    let _ = parser.parse_nested_block(
-                        |p| -> Result<(), cssparser::ParseError<'_, ()>> {
-                            if enter {
-                                parse_rules(p, state, depth + 1);
-                            }
-                            Ok(())
-                        },
-                    );
-                    continue;
-                }
-
-                let order = state.rules.len();
-                let mut declarations = Vec::new();
-                let mut seen = state.declarations_seen;
+                // D-27 resolves media queries rather than ignoring them, which is what
+                // makes the resolved cascade correct at *a* width — and is the whole of
+                // Q-15's problem.
+                let enter = if query.starts_with("media") {
+                    media_applies(query.trim(), state.viewport)
+                } else {
+                    // @supports is entered; @font-face, @keyframes and @import are not.
+                    // @import in particular is a fetching position, and the sanitizer has
+                    // already refused the element that could have carried one.
+                    query.starts_with("supports")
+                };
                 let _ =
                     parser.parse_nested_block(|p| -> Result<(), cssparser::ParseError<'_, ()>> {
-                        declarations = parse_declarations(p, &mut seen, &mut state.tally);
+                        if enter {
+                            parse_rules(p, state, depth + 1);
+                        }
                         Ok(())
                     });
-                state.declarations_seen = seen;
-
-                if !selector_text.is_empty() && !declarations.is_empty() {
-                    state.rules.push(Rule {
-                        selectors: selector_text.split(',').map(Selector::parse).collect(),
-                        declarations,
-                        order,
-                    });
-                }
+                return;
             }
-            Token::Semicolon => prelude.clear(),
+            Token::Semicolon => return,
             // A parenthesised block is where a media condition lives, and a block token has
             // to be entered explicitly — skipping it silently drops the condition and makes
             // every query apply, which is the opposite of resolving them.
             Token::ParenthesisBlock => {
-                prelude.push('(');
-                let mut inner = String::new();
+                query.push('(');
                 let _ =
                     parser.parse_nested_block(|p| -> Result<(), cssparser::ParseError<'_, ()>> {
                         while let Ok(t) = p.next_including_whitespace().cloned() {
                             (state.tally)(Work::Token);
-                            append(&mut inner, &t);
+                            append(&mut query, &t);
                         }
                         Ok(())
                     });
-                prelude.push_str(&inner);
-                prelude.push(')');
+                query.push(')');
             }
-            ref other => append(&mut prelude, other),
+            ref other => append(&mut query, other),
         }
+    }
+}
+
+/// Read a rule: its selectors, and the block of declarations after them.
+///
+/// Everything up to the block is the selectors. Something there that belongs in no selector,
+/// a stray `;` or `}` included, costs the rule rather than being passed over: what is left
+/// without it would match elements an engine leaves alone.
+fn parse_style_rule<T: FnMut(Work)>(parser: &mut Parser<'_, '_>, state: &mut State<T>) {
+    let selectors = parser.parse_until_before(Delimiter::CurlyBracketBlock, |p| {
+        parse_list(p, &mut || (state.tally)(Work::Token))
+    });
+    // Where there is no block, what was read is not a rule.
+    let Ok(Token::CurlyBracketBlock) = parser.next_including_whitespace() else {
+        return;
+    };
+    (state.tally)(Work::Token);
+
+    let mut declarations = Vec::new();
+    let _ = parser.parse_nested_block(|p| -> Result<(), cssparser::ParseError<'_, ()>> {
+        declarations = parse_declarations(p, &mut state.declarations_seen, &mut state.tally);
+        Ok(())
+    });
+    if let Ok(selectors) = selectors
+        && !declarations.is_empty()
+    {
+        state.rules.push(Rule {
+            selectors,
+            declarations,
+            order: state.rules.len(),
+        });
     }
 }
 
@@ -262,6 +296,20 @@ fn parse_declarations(
                     parser.parse_nested_block(|_| -> Result<(), cssparser::ParseError<'_, ()>> {
                         Ok(())
                     });
+            }
+            // A function or bracket is kept as the sender wrote it, to its closing bracket. The
+            // skip keeps its own list of what is open: a call per level would let a value
+            // nested to L-1 exhaust the stack. A bracket the sender never closed takes
+            // everything after it, as it does in an engine, and none is added here.
+            Token::Function(_) | Token::ParenthesisBlock | Token::SquareBracketBlock => {
+                let text = if in_value { &mut value } else { &mut property };
+                append(text, &token);
+                let inside = parser.position();
+                let _ =
+                    parser.parse_nested_block(|_| -> Result<(), cssparser::ParseError<'_, ()>> {
+                        Ok(())
+                    });
+                text.push_str(parser.slice_from(inside));
             }
             ref other => {
                 if in_value {
@@ -309,9 +357,6 @@ fn finish_declaration(property: &mut String, value: &mut String, out: &mut Vec<D
 fn append(out: &mut String, token: &Token<'_>) {
     match token {
         Token::Ident(s) => out.push_str(s),
-        // The sigil is part of the token's identity, not decoration: without it an at-rule
-        // prelude is indistinguishable from a type selector, and `@media` becomes a rule
-        // matching an element called "media".
         Token::AtKeyword(s) => {
             out.push('@');
             out.push_str(s);
@@ -455,7 +500,7 @@ fn resolve_tallied<E: Element>(
         let mut candidates: Vec<(bool, Specificity, usize, &Declaration)> = Vec::new();
 
         for rule in &sheet.rules {
-            let Some(specificity) = best_match(rule, element, elements, index) else {
+            let Some(specificity) = best_match(rule, elements, index) else {
                 continue;
             };
             for d in &rule.declarations {
@@ -518,54 +563,69 @@ fn resolve_tallied<E: Element>(
 }
 
 /// The highest specificity with which any of a rule's selectors matches.
-fn best_match<E: Element>(
-    rule: &Rule,
-    element: &E,
-    elements: &[E],
-    index: usize,
-) -> Option<Specificity> {
+fn best_match<E: Element>(rule: &Rule, elements: &[E], index: usize) -> Option<Specificity> {
     rule.selectors
         .iter()
-        .filter(|s| s.is_understood() && matches_selector(s, element, elements, index))
+        .filter(|s| s.is_understood() && matches_selector(s, elements, index))
         .map(Selector::specificity)
         .max()
 }
 
 /// Match right to left, which is how a selector is evaluated and why it is cheap.
-fn matches_selector<E: Element>(
-    selector: &Selector,
-    element: &E,
-    elements: &[E],
-    index: usize,
-) -> bool {
-    let Some((_, subject)) = selector.parts.last() else {
+///
+/// The selector is taken as chains of compounds joined by `>`, with a descendant combinator
+/// between one chain and the next. The last chain ends at the element itself; each chain
+/// before it is tried from the nearest ancestor upwards until it fits. **The nearest fit is
+/// always enough**: a chain's length is fixed, so the nearest one leaves the most ancestors to
+/// the chains before it. No choice is ever revisited, which bounds the work at the
+/// element's depth times the selector's length.
+fn matches_selector<E: Element>(selector: &Selector, elements: &[E], index: usize) -> bool {
+    let (mut parts, subject) = selector.parts.split_at(last_chain(&selector.parts));
+    if subject.is_empty() {
+        return false;
+    }
+    let Some(mut top) = chain_top(subject, elements, index) else {
         return false;
     };
-    if !subject.matches(element) {
-        return false;
-    }
-    let mut current = elements[index].parent();
-    for window in selector.parts.windows(2).rev() {
-        let (combinator, _) = window[1];
-        let (_, ancestor) = &window[0];
-        match combinator {
-            Combinator::Child => {
-                let Some(p) = current else { return false };
-                if !ancestor.matches(&elements[p]) {
-                    return false;
-                }
-                current = elements[p].parent();
+    while !parts.is_empty() {
+        let (rest, chain) = parts.split_at(last_chain(parts));
+        let mut bottom = elements[top].parent();
+        top = loop {
+            let Some(at) = bottom else { return false };
+            if let Some(top) = chain_top(chain, elements, at) {
+                break top;
             }
-            Combinator::Descendant | Combinator::Root => loop {
-                let Some(p) = current else { return false };
-                current = elements[p].parent();
-                if ancestor.matches(&elements[p]) {
-                    break;
-                }
-            },
-        }
+            bottom = elements[at].parent();
+        };
+        parts = rest;
     }
     true
+}
+
+/// Where a selector's last run of compounds joined by `>` begins.
+fn last_chain(parts: &[(Combinator, Compound)]) -> usize {
+    parts
+        .iter()
+        .rposition(|(combinator, _)| *combinator != Combinator::Child)
+        .unwrap_or(0)
+}
+
+/// Where the first compound of `chain` matches, if its last one matches at `at` and each one
+/// before that matches the parent of the one after it.
+fn chain_top<E: Element>(
+    chain: &[(Combinator, Compound)],
+    elements: &[E],
+    mut at: usize,
+) -> Option<usize> {
+    for (step, (_, compound)) in chain.iter().rev().enumerate() {
+        if step > 0 {
+            at = elements[at].parent()?;
+        }
+        if !compound.matches(&elements[at]) {
+            return None;
+        }
+    }
+    Some(at)
 }
 
 fn parse_inline(style: &str) -> Vec<Declaration> {
@@ -601,21 +661,24 @@ pub fn expand_shorthand(property: &str, value: &str) -> Vec<(String, String)> {
     match property {
         "background" => {
             // The colour component, where the shorthand carries one.
-            if let Some(colour) = value.split_whitespace().find(|t| looks_like_a_colour(t)) {
+            if let Some(colour) =
+                components(value, char::is_whitespace).find(|t| looks_like_a_colour(t))
+            {
                 out.push(("background-color".to_owned(), colour.to_owned()));
             }
         }
         "font" => {
-            if let Some(family) = value
-                .split(',')
+            if let Some(family) = components(value, |c| c == ',')
                 .next()
-                .and_then(|f| f.split_whitespace().last())
+                .and_then(|first| components(first, char::is_whitespace).last())
             {
                 out.push(("font-family".to_owned(), family.to_owned()));
             }
         }
         "border" => {
-            if let Some(colour) = value.split_whitespace().find(|t| looks_like_a_colour(t)) {
+            if let Some(colour) =
+                components(value, char::is_whitespace).find(|t| looks_like_a_colour(t))
+            {
                 out.push(("border-color".to_owned(), colour.to_owned()));
             }
         }
@@ -624,11 +687,42 @@ pub fn expand_shorthand(property: &str, value: &str) -> Vec<(String, String)> {
     out
 }
 
+/// Split a value where `separates` holds, but not inside brackets or a quoted string.
+///
+/// `1px solid rgb(1, 2, 3)` has three components, although it has five spaces.
+fn components(value: &str, separates: impl Fn(char) -> bool) -> impl Iterator<Item = &str> {
+    let mut depth = 0_usize;
+    let mut quote = None;
+    let mut escaped = false;
+    value
+        .split(move |c| {
+            if escaped {
+                escaped = false;
+                return false;
+            }
+            match (c, quote) {
+                ('\\', _) => escaped = true,
+                (_, Some(open)) => {
+                    if c == open {
+                        quote = None;
+                    }
+                }
+                ('"' | '\'', None) => quote = Some(c),
+                ('(' | '[', None) => depth += 1,
+                (')' | ']', None) => depth = depth.saturating_sub(1),
+                _ => return depth == 0 && separates(c),
+            }
+            false
+        })
+        .filter(|component| !component.is_empty())
+}
+
 fn looks_like_a_colour(token: &str) -> bool {
+    let token = token.to_ascii_lowercase();
     token.starts_with('#')
         || token.starts_with("rgb")
         || token.starts_with("hsl")
-        || crate::colour::named(token).is_some()
+        || crate::colour::named(&token).is_some()
 }
 
 #[cfg(test)]

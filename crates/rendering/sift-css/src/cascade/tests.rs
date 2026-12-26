@@ -158,6 +158,135 @@ fn a_child_selector_does_not_match_a_grandchild() {
 }
 
 #[test]
+fn a_descendant_step_tries_every_ancestor() {
+    // The nearest `p` is not a child of `.a`, and the outer one is.
+    let nodes = [
+        with_class("div", "a", None),
+        node("p", Some(0)),
+        node("div", Some(1)),
+        node("p", Some(2)),
+        node("span", Some(3)),
+    ];
+    let c = resolve_css(".a > p span { color: red }", &nodes, &[]);
+    assert_eq!(c[4].get("color").map(String::as_str), Some("red"));
+}
+
+fn selector(text: &str) -> Selector {
+    let mut input = ParserInput::new(text);
+    let mut list = parse_list(&mut Parser::new(&mut input), &mut || {}).expect("valid");
+    assert_eq!(list.len(), 1);
+    list.remove(0)
+}
+
+/// Whether a selector matches, by trying every choice of ancestors.
+fn matches_by_trying_everything(
+    parts: &[(Combinator, Compound)],
+    nodes: &[Node],
+    at: usize,
+) -> bool {
+    let Some(((combinator, compound), before)) = parts.split_last() else {
+        return true;
+    };
+    if !compound.matches(&nodes[at]) {
+        return false;
+    }
+    let mut parent = nodes[at].parent;
+    match combinator {
+        Combinator::Root => true,
+        Combinator::Child => parent.is_some_and(|p| matches_by_trying_everything(before, nodes, p)),
+        Combinator::Descendant => {
+            while let Some(p) = parent {
+                if matches_by_trying_everything(before, nodes, p) {
+                    return true;
+                }
+                parent = nodes[p].parent;
+            }
+            false
+        }
+    }
+}
+
+#[test]
+fn matching_agrees_with_trying_every_choice_of_ancestors() {
+    // Every line of up to six elements from two tags, against every selector of up to four
+    // compounds. Only an element's ancestors can matter, so a line is every tree.
+    let mut selectors = vec![String::new()];
+    let mut all = Vec::new();
+    for _ in 0..4 {
+        selectors = selectors
+            .iter()
+            .flat_map(|before| {
+                ["a", "b", "*"].into_iter().flat_map(move |tag| {
+                    let joins: &[&str] = if before.is_empty() {
+                        &[""]
+                    } else {
+                        &[" ", " > "]
+                    };
+                    joins.iter().map(move |join| format!("{before}{join}{tag}"))
+                })
+            })
+            .collect();
+        all.extend(selectors.iter().map(|s| (s.clone(), selector(s))));
+    }
+    assert_eq!(all.len(), 3 + 18 + 108 + 648);
+
+    let mut matched = 0;
+    for depth in 1..=6_usize {
+        for shape in 0..1_u32 << depth {
+            let nodes: Vec<Node> = (0..depth)
+                .map(|i| {
+                    let tag = if shape >> i & 1 == 0 { "a" } else { "b" };
+                    node(tag, i.checked_sub(1))
+                })
+                .collect();
+            for (text, selector) in &all {
+                let expected = matches_by_trying_everything(&selector.parts, &nodes, depth - 1);
+                assert_eq!(
+                    matches_selector(selector, &nodes, depth - 1),
+                    expected,
+                    "{text} against {depth} elements, shape {shape:b}"
+                );
+                matched += usize::from(expected);
+            }
+        }
+    }
+    assert!(matched > 0);
+}
+
+#[test]
+fn matching_reads_no_more_than_depth_times_length() {
+    // The shapes that make a matcher try again: every chain but the first fits everywhere, and
+    // the first fits nowhere. Trying each choice of ancestors would never finish.
+    const DEPTH: usize = 512;
+    let nodes: Vec<Node> = (0..DEPTH).map(|i| node("div", i.checked_sub(1))).collect();
+    let reads = Cell::new(0);
+    let watched: Vec<Watched<'_>> = nodes
+        .iter()
+        .map(|node| Watched {
+            node,
+            reads: &reads,
+        })
+        .collect();
+    for steps in [1, 8, 64] {
+        for unit in [" div", " > div", " > div div", " > div > div > div div"] {
+            for first in ["p", "p > div"] {
+                let text = first.to_owned() + &unit.repeat(steps);
+                let selector = selector(&text);
+                reads.set(0);
+                assert!(!matches_selector(&selector, &watched, DEPTH - 1));
+                // A compound tried at an element reads its tag and then its parent.
+                let bound = 2 * DEPTH * selector.parts.len();
+                assert!(
+                    (1..=bound).contains(&reads.get()),
+                    "{} reads for {first} then {steps} of `{unit}`, past {bound}",
+                    reads.get()
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn a_selector_this_does_not_model_fails_to_match() {
     // An honest non-match. Matching approximately would apply declarations the engine
     // beside us will not, and the two documents would then differ.
@@ -169,6 +298,150 @@ fn a_selector_this_does_not_model_fails_to_match() {
     ] {
         let c = resolve_css(css, &nodes, &[None, None]);
         assert!(!c[1].contains_key("color"), "{css} matched approximately");
+    }
+}
+
+/// Whether `selector` matches a `<td>` that has the attributes given and sits in a `<div>`.
+fn matches_a_cell(selector: &str, attrs: &[(&str, &str)]) -> bool {
+    let attribute = |name: &str| {
+        let found = attrs.iter().find(|(n, _)| *n == name)?;
+        Some(found.1.to_owned())
+    };
+    let cell = Node {
+        id: attribute("id"),
+        classes: attribute("class")
+            .map(|c| c.split_whitespace().map(str::to_owned).collect())
+            .unwrap_or_default(),
+        attrs: attrs
+            .iter()
+            .map(|(n, v)| ((*n).to_owned(), (*v).to_owned()))
+            .collect(),
+        ..node("td", Some(0))
+    };
+    let c = resolve_css(
+        &format!("{selector} {{ color: red }}"),
+        &[node("div", None), cell],
+        &[],
+    );
+    c[1].contains_key("color")
+}
+
+#[test]
+fn an_attribute_selector_matches_only_what_it_names() {
+    let attrs = [
+        ("class", "a b"),
+        ("lang", "en-GB"),
+        ("align", "CENTER"),
+        ("title", "One two"),
+        ("name", ""),
+    ];
+    for (selector, expected) in [
+        ("[title]", true),
+        ("td[title]", true),
+        ("[TITLE]", true),
+        ("[href]", false),
+        ("p[title]", false),
+        ("td[title][href]", false),
+        ("div [title] ", true),
+        ("[title=\"One two\"]", true),
+        ("[ title = 'One two' ]", true),
+        ("[title=\"one two\"]", false),
+        ("[title=\"one two\" i]", true),
+        ("[title=One]", false),
+        ("[title=\"\"]", false),
+        ("[name=\"\"]", true),
+        ("[class=\"a b\"]", true),
+        ("[class=a]", false),
+        ("[title~=two]", true),
+        ("[title~=tw]", false),
+        ("[title~=\"One two\"]", false),
+        ("[lang|=en]", true),
+        ("[lang|=e]", false),
+        ("[title^=One]", true),
+        ("[title^=two]", false),
+        ("[title$=two]", true),
+        ("[title$=One]", false),
+        ("[title*=\"e t\"]", true),
+        ("[title*=x]", false),
+        // CSS has these match nothing, although every string contains the empty one.
+        ("[title~=\"\"]", false),
+        ("[title^=\"\"]", false),
+        ("[title$=\"\"]", false),
+        ("[title*=\"\"]", false),
+        // HTML names the attributes whose values ignore case.
+        ("[align=center]", true),
+        ("[align=center s]", false),
+    ] {
+        assert_eq!(matches_a_cell(selector, &attrs), expected, "{selector}");
+    }
+}
+
+#[test]
+fn an_attribute_selector_counts_as_a_class_does() {
+    let nodes = [Node {
+        attrs: vec![("title".into(), "x".into())],
+        ..node("p", None)
+    }];
+    let c = resolve_css("[title=x] { color: blue } p { color: red }", &nodes, &[]);
+    assert_eq!(c[0].get("color").map(String::as_str), Some("blue"));
+}
+
+#[test]
+fn a_selector_never_matches_more_than_it_says() {
+    // Each of these holds something beside what the cell has. Passed over, it would leave a
+    // selector that matches the cell.
+    let attrs = [("class", "x"), ("id", "i"), ("title", "t")];
+    for selector in [
+        "td", "*", ".x", "#i", "td.x#i", "div > td", "td/**/.x", "--> td",
+    ] {
+        assert!(matches_a_cell(selector, &attrs), "{selector}");
+    }
+    for selector in [
+        "td:hover",
+        ":not(td)",
+        "td:is(td)",
+        "td::before",
+        "td + td",
+        "div ~ td",
+        "svg|td",
+        "*|td",
+        "&",
+        "[svg|title]",
+        "[*|title]",
+        "[|title]",
+        "#other#i",
+        // Not CSS, so an engine drops the rule.
+        "td:",
+        "td::",
+        "td: hover",
+        "td.",
+        "td. x",
+        "td#",
+        "td)",
+        "td]",
+        "}td",
+        "td;",
+        "a; td",
+        "td!",
+        "td\"t\"",
+        "td(x)",
+        "td 5",
+        "td >",
+        "> td",
+        "div > > td",
+        "*td",
+        "t/**/d",
+        "td[]",
+        "td[title=]",
+        "td[title=5]",
+        "td[title t]",
+        "td[title=t x]",
+        "td,",
+        ",td",
+        "td,,td",
+        "td, p:",
+    ] {
+        assert!(!matches_a_cell(selector, &attrs), "{selector}");
     }
 }
 
@@ -238,12 +511,129 @@ fn a_shorthand_sets_the_longhand_the_transform_reads() {
 }
 
 #[test]
+fn a_function_value_keeps_its_arguments() {
+    let nodes = [node("p", None)];
+    let c = resolve_css(
+        "p { color: rgb(1, 2, 3) !important; width: calc(1px + (2px * min(3, 4))); \
+         grid-area: [a] / b; height: 2px } p { color: red }",
+        &nodes,
+        &[None],
+    );
+    let value = |property: &str| c[0].get(property).map(String::as_str);
+    assert_eq!(value("color"), Some("rgb(1, 2, 3)"));
+    assert_eq!(value("width"), Some("calc(1px + (2px * min(3, 4)))"));
+    assert_eq!(value("grid-area"), Some("[a] / b"));
+    // What follows a function is still read, and so is a semicolon inside one.
+    assert_eq!(value("height"), Some("2px"));
+    let c = resolve_css("p { width: f(a;b:c); height: 1px }", &nodes, &[None]);
+    assert_eq!(c[0].get("width").map(String::as_str), Some("f(a;b:c)"));
+    assert_eq!(c[0].len(), 2);
+}
+
+#[test]
+fn an_unclosed_function_takes_the_rest_of_the_stylesheet() {
+    // What an engine does, so the colour is invalid there and must not become valid here.
+    let nodes = [node("p", None)];
+    let c = resolve_css("p { color: rgb(1, 2, 3 } p { color: red }", &nodes, &[None]);
+    assert_eq!(
+        c[0].get("color").map(String::as_str),
+        Some("rgb(1, 2, 3 } p { color: red }")
+    );
+}
+
+#[test]
+fn nfr19_nested_brackets_do_not_exhaust_a_workers_stack() {
+    // An overflow aborts the test binary, so returning at all is the assertion that there was
+    // none. L-1 admits eight times this, but at this size a call per level already has less
+    // than twenty bytes of stack, which no call fits in.
+    const BYTES: usize = 1024 * 1024;
+    for (before, open, close) in [
+        ("p{color:", "f(", ")"),
+        ("p{color:", "(", ")"),
+        ("p{color:", "[", "]"),
+        ("p{", "f(", ")"),
+        ("p", "[", "]"),
+        ("p:is", "(", ")"),
+        ("p", ":is(", ")"),
+        ("@media ", "(", ")"),
+    ] {
+        let unclosed = before.to_owned() + &open.repeat((BYTES - before.len()) / open.len());
+        let depth = (BYTES - before.len()) / (open.len() + close.len());
+        let closed = before.to_owned() + &open.repeat(depth) + &close.repeat(depth);
+        for css in [unclosed, closed] {
+            std::thread::Builder::new()
+                .stack_size(2 * 1024 * 1024)
+                .spawn(move || {
+                    let computed = resolve_css(&css, &[node("p", None)], &[None]);
+                    if let Some(colour) = computed[0].get("color") {
+                        assert_eq!(crate::colour::parse(colour), None);
+                    }
+                })
+                .expect("a thread")
+                .join()
+                .expect("no panic");
+        }
+    }
+}
+
+#[test]
+fn a_shorthand_is_split_between_its_components_and_not_inside_them() {
+    for (property, value, longhand, expected) in [
+        (
+            "border",
+            "1px solid rgb(1, 2, 3)",
+            "border-color",
+            "rgb(1, 2, 3)",
+        ),
+        (
+            "border",
+            "hsl(1 2% 3% / 4%) 1px",
+            "border-color",
+            "hsl(1 2% 3% / 4%)",
+        ),
+        (
+            "border",
+            "1px solid RGB(1, 2, 3)",
+            "border-color",
+            "RGB(1, 2, 3)",
+        ),
+        (
+            "background",
+            "no-repeat rgb(1 2 3)",
+            "background-color",
+            "rgb(1 2 3)",
+        ),
+        ("font", "min(1px, 2px) Arial, serif", "font-family", "Arial"),
+        ("font", "12px \"A, (B\", serif", "font-family", "\"A, (B\""),
+    ] {
+        // A style attribute and a stylesheet reach this by different ways.
+        let nodes = [node("p", None), node("p", None)];
+        let c = resolve_css(
+            &format!("p {{ {property}: {value} }}"),
+            &nodes,
+            &[None, Some(format!("{property}: {value}"))],
+        );
+        for style in c {
+            assert_eq!(
+                style.get(longhand).map(String::as_str),
+                Some(expected),
+                "{property}: {value}"
+            );
+        }
+    }
+    // A gradient's stops are not the background's colour.
+    let c = expand_shorthand("background", "linear-gradient(red, #fff)");
+    assert_eq!(c.len(), 1, "{c:?}");
+}
+
+#[test]
 fn a_malformed_rule_is_skipped_and_the_stylesheet_continues() {
     // What an engine does. A stylesheet that stopped at the first bad rule would render
     // differently from the document beside it.
-    let nodes = [node("p", None)];
-    let c = resolve_css("@ ; } p { color: red }", &nodes, &[None]);
+    let nodes = [node("p", None), node("b", Some(0))];
+    let c = resolve_css("@ ; } b { color: blue } p { color: red }", &nodes, &[]);
     assert_eq!(c[0].get("color").map(String::as_str), Some("red"));
+    assert_eq!(c[1].get("color").map(String::as_str), Some("red"));
 }
 
 #[test]

@@ -286,11 +286,12 @@ mod tests {
         }
         assert_eq!(worker.submit(1), Submitted::Queued);
 
-        // The first job is still running and blocked; close must return regardless.
-        let before = Instant::now();
+        // The first job is held until it is released below, or until `BOUND` frees it from a
+        // close that waits. So a close that returned first left it unfinished, however long
+        // the machine took over it.
         worker.close();
         assert!(
-            before.elapsed() < Duration::from_secs(1),
+            ran_rx.try_recv().is_err(),
             "close waited on a running job, which D-70 forbids"
         );
         assert_eq!(worker.submit(2), Submitted::Closed);
