@@ -57,7 +57,7 @@ Ordered by precedence: the first that applies is the account's condition.
 | Condition | Set by | Cleared by | What the user can do |
 |---|---|---|---|
 | **Needs authentication** | a token refresh that failed non-transiently, FR-2; or an account whose stored credentials are absent, so no refresh or sign-in can be attempted; or a sync the provider refused because the grant does not cover mail — a permission declined at its consent screen | a successful interactive re-authentication | re-authenticate; this is the one condition that MUST reach them with no window open |
-| **Storage unavailable** | the credential store or the account database being unreadable — see below | the underlying access succeeding | retry, or unlock the credential store |
+| **Storage unavailable** | the credential store or the account database being unreadable, or the credential store refusing to hold a renewed sign-in — see below | the underlying access succeeding, or a sync completing | retry, or unlock the credential store |
 | **Paused by the user** | the always-on surface's pause, FR-22 | the user resuming | resume |
 | **Paused by the data cap** | cumulative usage reaching the FR-36 cap | the accounting period rolling over, or the cap being raised | raise the cap, wait, or switch networks |
 | **Server unreachable** | [L-37](../limits.md) consecutive syncs failing in transport — the name did not resolve, no address answered, the connection was refused or timed out, a secure connection could not be set up, the server's certificate was not trusted, or the server closed the connection before answering — while the network path is up; the condition says which. For an account that has to renew its token before it can sync, the sign-in server is that server | the next exchange the server answers | connect to the VPN or network that reaches the server, check its address, check its certificate or whatever on the network inspects secure connections, or wait for it to come back |
@@ -74,6 +74,16 @@ the condition in the table above that it implies. An account nothing can sync MU
 A reason that passes on its own — a refresh that failed transiently, an adapter already busy — is logged
 and changes no condition by itself. A refresh that failed in transport counts towards *server unreachable*,
 as below, because one that repeats on every poll does not pass.
+
+**Nor is one that cannot renew its sign-in while Sift runs.** The same reasons set the same conditions when
+a token expires after a launch: a credential store that will not hand over the stored tokens, or will not
+hold the new ones it was granted, is *storage unavailable*, and one that holds none for the account is *needs
+authentication*. Before, only a launch said so, and the account read *healthy* for as long as the store
+stayed locked. *Storage unavailable* ends once an attempt gets past the store, whatever the sign-in server
+then says, so that a server out of reach is not hidden behind a store that has opened; and it ends when a
+sync completes. A store that hands over the old tokens and refuses the new ones has not opened, so the
+condition stands throughout. Every poll tries again, with nothing for the person to do but unlock the store
+and no wakeup of its own.
 
 **The three pauses are three conditions, not one flag.** A user pause, a cap pause, and
 [offline](network-conditions.md)'s absence of a path are distinguishable, they clear differently, and only

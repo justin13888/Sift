@@ -3,6 +3,7 @@
 
 use super::*;
 
+mod credential_store;
 mod sign_in_server;
 
 /// An adapter whose provider honours exactly one access token, the way a provider honours
