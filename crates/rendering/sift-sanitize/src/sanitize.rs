@@ -26,7 +26,7 @@ pub enum SanitizeError {
     TooManyNodes,
     /// L-8, on a tag as written or on an element of the tree; or L-53, on the tree as a whole.
     TooManyAttributes,
-    /// L-57. Too many of the message's tags cost the tree builder too many steps.
+    /// L-57. The message's tags, or the names in them, cost the parser too many steps.
     TooMuchWork,
     /// L-35. I8 could not be established: after [`STABILITY_PASSES`] passes the output still
     /// reparsed into a different document. Refused rather than rendered, because the tree the

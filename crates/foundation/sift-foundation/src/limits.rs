@@ -105,11 +105,12 @@ pub const L8_ATTRS_PER_ELEMENT: u64 = 256;
 /// all, into every later paragraph, so L-1, L-7 and L-8 together still admit gigabytes.
 pub const L53_ATTRIBUTE_BYTES: u64 = 32 * MIB;
 
-/// L-57 · Steps of the tree builder's own work, in each parse of a document — D-149.
+/// L-57 · Steps of the parser's own work, in each parse of a document — D-149.
 ///
 /// A step is one look at an open element or at formatting still open. One tag can take
-/// hundreds, so L-1, L-6 and L-7 together still admit billions. Counted, never timed, so a
-/// message is refused on every machine or on none.
+/// hundreds, so L-1, L-6 and L-7 together still admit billions. Searching the parser's table
+/// of names is charged in the same steps. Counted, never timed, so a message is refused on every
+/// machine or on none.
 pub const L57_TREE_STEPS: u64 = 250_000_000;
 
 /// L-9 · CSS declarations resolved across all stylesheets and style attributes.

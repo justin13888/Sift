@@ -1,4 +1,4 @@
-//! L-57: what the tree builder's own lists cost, counted as it uses them.
+//! L-57: what the parser's own lists cost, counted as it uses them.
 //!
 //! The builder keeps two lists, the open elements and the formatting that is still in effect,
 //! and searches one or both for most tags. A search reads nothing the message grows by, so
@@ -20,14 +20,34 @@
 //! makes an element with its attributes, which L-7 and L-53 count, or removes the entry. A tag's
 //! own attributes are gone through a fixed number of times. In foreign content an end tag's
 //! name is compared by its bytes, but with at most L-6 names no longer than it is.
+//!
+//! # Names
+//!
+//! The tokenizer has a list of its own to search, before the builder sees a tag. It keeps each
+//! name in use in one table for the whole process, which files them in 4,096 lists and goes
+//! through one of them each time a name is written and again when the last use of it ends.
+//! [`Dom::count_name`] charges for that, before the tag is fed.
+//!
+//! **The charge takes every name to be in one list.** A name's list follows from its text by a
+//! hash whose key is fixed and public, so a sender can choose names that do share one, and then
+//! 1 MB of them costs what 7 MB of ordinary names does.
 
 use html5ever::interface::tree_builder::Tracer;
 use html5ever::tokenizer::{Tag, TagKind};
 use html5ever::tree_builder::TreeBuilder;
-use html5ever::{Attribute, QualName, ns};
+use html5ever::{Attribute, LocalName, QualName, ns};
 use std::cell::Cell;
 
 use super::{Dom, Handle, NodeData};
+
+/// The steps one name in the table is worth, each time a name is written.
+///
+/// It can be passed twice, once to add the name and once to remove it. The weight is measured as
+/// [`comparing`]'s are, on names that share a list.
+const NAME_STEPS: u64 = 4;
+
+/// The longest name the parser holds in place rather than in its table.
+const IN_PLACE: usize = 7;
 
 /// The markers that may be in the builder's list of formatting.
 ///
@@ -48,9 +68,39 @@ impl Dom {
         self.steps.get()
     }
 
+    /// The names counted so far, until the parse is finished.
+    #[cfg(test)]
+    pub(crate) fn names(&self) -> std::collections::BTreeSet<Box<str>> {
+        self.names.borrow().clone()
+    }
+
     /// Count steps towards L-57. Whoever feeds the builder asks for the verdict.
     pub(super) fn took(&self, steps: u64) {
         self.steps.set(self.steps.get().saturating_add(steps));
+    }
+
+    /// Count what a tag's or an attribute's name, as `written`, is about to cost in the parser's
+    /// table of names.
+    ///
+    /// Every time it is written counts, because each one searches the table, for a name already
+    /// there as for a new one. A short name is not kept in the table, nor is one the parser was
+    /// built knowing.
+    pub(crate) fn count_name(&self, written: &str) {
+        let has_nul = written.contains('\0');
+        if written.len() <= IN_PLACE && !has_nul {
+            return;
+        }
+        // As the tokenizer reads it.
+        let mut name = written.to_ascii_lowercase();
+        if has_nul {
+            name = name.replace('\0', "\u{fffd}");
+        }
+        if name.len() <= IN_PLACE || LocalName::try_static(&name).is_some() {
+            return;
+        }
+        let mut names = self.names.borrow_mut();
+        names.insert(name.into_boxed_str());
+        self.took(NAME_STEPS * names.len() as u64);
     }
 
     /// Count the marker an element called `name` brings, and what the builder's searches for

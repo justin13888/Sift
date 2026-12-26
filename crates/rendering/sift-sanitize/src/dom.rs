@@ -203,8 +203,11 @@ pub(crate) struct Dom {
     nodes: Cell<u64>,
     /// The bytes every element's attributes come to, as L-53 counts them.
     attribute_bytes: Cell<u64>,
-    /// The steps the builder has taken, as L-57 counts them: see [`work`].
+    /// The steps the parser has taken, as L-57 counts them: see [`work`].
     steps: Cell<u64>,
+    /// The different names written so far that the parser keeps in its table: see [`work`].
+    /// Ordered rather than hashed for the reason `gathered` is.
+    names: RefCell<BTreeSet<Box<str>>>,
     /// The markers that may be in the builder's list of formatting: see [`work`].
     markers: work::Markers,
     /// The first bound the tree passed. Nothing is measured after it.
@@ -226,6 +229,7 @@ impl Default for Dom {
             nodes: Cell::new(1),
             attribute_bytes: Cell::new(0),
             steps: Cell::new(0),
+            names: RefCell::new(BTreeSet::new()),
             markers: work::Markers::default(),
             passed: Cell::new(None),
             #[cfg(test)]
@@ -392,9 +396,10 @@ impl TreeSink for Dom {
         Self: 'a;
 
     fn finish(self) -> Self {
-        // Nothing adds attributes after the parse, and the tree's nodes should have the tree
-        // as their only owner.
+        // Nothing adds attributes or names after the parse, and the tree's nodes should have the
+        // tree as their only owner.
         self.gathered.borrow_mut().clear();
+        self.names.borrow_mut().clear();
         self
     }
 
