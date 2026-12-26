@@ -5,13 +5,21 @@
 //! no limit on its size, depth or nodes bounds how many there are.
 //!
 //! Each look at an entry asks the sink for the element's name or whether it is a given one,
-//! so [`Dom`] counts nearly all of the work exactly, by counting those questions. Two things
-//! the builder does without asking are added here:
+//! so [`Dom`] counts nearly all of the work exactly, by counting those questions. What the
+//! builder does without asking, and nothing else bounds, is added here:
 //!
 //! - **It compares tags.** A formatting tag is compared with each entry of the list by name,
 //!   and a start tag with each of the same name by every attribute, sorted for the purpose.
+//! - **It copies tags.** Closing a formatting element starts with a copy of its entry, all of
+//!   its attributes included, before anything is asked about it. Where the element turns out to
+//!   be out of scope the entry stays, and the next end tag copies it again.
 //! - **It steps over markers.** The list holds one for each cell, caption or embedded object,
 //!   and they are never shown to the sink.
+//!
+//! The rest is left out because it cannot be repeated for nothing. Every other copy of an entry
+//! makes an element with its attributes, which L-7 and L-53 count, or removes the entry. A tag's
+//! own attributes are gone through a fixed number of times. In foreign content an end tag's
+//! name is compared by its bytes, but with at most L-6 names no longer than it is.
 
 use html5ever::interface::tree_builder::Tracer;
 use html5ever::tokenizer::{Tag, TagKind};
@@ -69,7 +77,12 @@ impl Dom {
     }
 }
 
-/// Count what `tag` is about to cost the builder in comparisons with its list of formatting.
+/// Count what `tag` is about to cost the builder in comparisons with its list of formatting,
+/// and in a copy of the entry it closes.
+///
+/// Every end tag here may close one, and so may the start tags of `a` and `nobr`, which close
+/// an open element of their own name first. The entry that is copied is the last of that name.
+/// The builder does not say which entry it is, so the one with the most attributes is charged.
 ///
 /// The builder shows its lists only together, so an entry whose element is also open is
 /// counted twice, and an open element of another kind as an entry of another name.
@@ -92,12 +105,27 @@ pub(crate) fn count_formatting(builder: &TreeBuilder<Handle, Dom>, tag: &Tag) {
     ) {
         return;
     }
-    builder.sink.pass_markers();
-    builder.trace_handles(&Entries {
+    let starts = tag.kind == TagKind::StartTag;
+    let entries = Entries {
         dom: &builder.sink,
         tag,
-        own: (tag.kind == TagKind::StartTag).then(|| comparing(&tag.attrs)),
-    });
+        own: starts.then(|| comparing(&tag.attrs)),
+        most: Cell::new(0),
+    };
+    builder.sink.pass_markers();
+    builder.trace_handles(&entries);
+    if !starts || matches!(&*tag.name, "a" | "nobr") {
+        builder.sink.took(copying(entries.most.get()));
+    }
+}
+
+/// The steps a copy of a tag with `count` attributes is worth.
+///
+/// What a value holds is shared rather than copied, so only how many there are counts. The
+/// weight is measured as [`comparing`]'s are, on the attributes that cost the most: names and
+/// values too long to be held in place, whose owners are counted.
+fn copying(count: u64) -> u64 {
+    8 * count
 }
 
 /// The steps one side of a comparison between two tags' attributes is worth.
@@ -116,6 +144,8 @@ struct Entries<'a> {
     tag: &'a Tag,
     /// The start tag's own side of each comparison. An end tag compares names alone.
     own: Option<u64>,
+    /// The most attributes on an entry of the same name.
+    most: Cell<u64>,
 }
 
 impl Tracer for Entries<'_> {
@@ -123,11 +153,14 @@ impl Tracer for Entries<'_> {
 
     fn trace_handle(&self, entry: &Handle) {
         self.dom.took(1);
-        if let Some(own) = self.own
-            && let NodeData::Element { name, attrs, .. } = &entry.data
+        if let NodeData::Element { name, attrs, .. } = &entry.data
             && name.local == self.tag.name
         {
-            self.dom.took(own + comparing(&attrs.borrow()));
+            let attrs = attrs.borrow();
+            self.most.set(self.most.get().max(attrs.len() as u64));
+            if let Some(own) = self.own {
+                self.dom.took(own + comparing(&attrs));
+            }
         }
     }
 }

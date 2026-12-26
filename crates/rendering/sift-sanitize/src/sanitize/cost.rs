@@ -59,6 +59,11 @@ fn a_document_whose_tags_cost_too_many_steps_is_refused() {
                 "<b></b>".repeat(20_000)
             ),
         ),
+        // The table keeps the `b` out of scope, so it stays open, and each end tag copies it.
+        (
+            "end tags",
+            format!("<b{attributes}><table>{}", "</b>".repeat(150_000)),
+        ),
     ] {
         assert_eq!(sanitize(&html), Err(SanitizeError::TooMuchWork), "{name}");
     }
@@ -105,6 +110,33 @@ fn a_formatting_tag_costs_steps_for_each_entry_it_is_compared_with() {
     // An end tag is compared by name alone, which the open elements above it do not show.
     let closed = format!("<div>{}</div>", list("b", 100));
     assert!(added(&format!("{closed}<p>"), "</u>") >= 100);
+}
+
+#[test]
+fn a_tag_that_copies_an_entry_costs_steps_for_each_of_its_attributes() {
+    let added = |open: &str, tag: &str| steps(&format!("{open}{tag}")) - steps(open);
+    let attributes: String = (0..200).map(|i| format!(" a{i}")).collect();
+    let copied = |open: &str, tag: &str| {
+        added(&format!("<{open}{attributes}><table>"), tag)
+            - added(&format!("<{open}><table>"), tag)
+    };
+    // The entry is copied before the builder looks at whether it is in scope, and an end tag
+    // that finds it is not leaves everything as it was, for the next one to copy again.
+    for (open, tag) in [("b", "</b>"), ("a", "</a>"), ("nobr", "</nobr>")] {
+        assert!(copied(open, tag) >= 8 * 200, "{tag}");
+        assert_eq!(copied(open, tag), copied(open, &tag.repeat(2)) / 2, "{tag}");
+    }
+    // Two start tags close an open element of their own name in the same way. Each is also
+    // compared with the entry, as every formatting start tag is, `b` among them.
+    for name in ["a", "nobr"] {
+        let start = format!("<{name}>");
+        assert!(
+            copied(name, &start) >= copied("b", "<b>") + 8 * 200,
+            "{start}"
+        );
+    }
+    // An entry of another name is not copied.
+    assert_eq!(copied("b", "</i>"), 0);
 }
 
 #[test]

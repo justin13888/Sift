@@ -88,8 +88,9 @@ So L-8 is also held over **each tag as written**, before the tokenizer reads it:
   message goes to the raw view.
 
 This bounds what a tag's attribute count can cost the tokenizer, and nothing else about the tag. It covers
-every element, including the ones the policy drops or unwraps. The root and the body are the two elements that gather attributes from more than one tag, one for each
-repeat of theirs, so **what they gather is held to L-8 as well**, and the parse stops where it is passed.
+every element, including the ones the policy drops or unwraps. The root and the body are the two elements that
+gather attributes from more than one tag, one for each repeat of theirs, so **what they gather is held to L-8
+as well**, and the parse stops where it is passed.
 
 **Depth and node count are held while the tree is built**, because the finished tree is too late for them
 too. The tree builder walks its open elements for most tags, so a deeply nested tree costs time in
@@ -129,21 +130,26 @@ product is what is bounded.
 
 - **A step is one look at one entry of a list.** The builder asks the tree about nearly every entry it looks
   at, so the count is taken where the questions arrive and is not an estimate.
-- **Two things it does without asking are added.** Comparing two formatting tags is charged by how many
-  attributes they hold, at a weight measured against an ordinary step. Markers that some unclosed elements
-  leave in the formatting list are charged for every search that could step over them.
+- **What it does without asking is added, wherever no other limit bounds it.** Comparing two formatting tags
+  is charged by how many attributes they hold, and so is copying one. The builder copies an entry before it
+  looks at whether the element can be closed, so an end tag that closes nothing can still copy 256 attributes,
+  and 8 MB of those took nearly three seconds. Both weights are measured against an ordinary step. Markers
+  that some unclosed elements leave in the formatting list are charged for every search that could step over
+  them.
 - **It is not a clock.** A time limit would show one message in full on one day and as source on the next, and
   no test could say which.
 
 **Contestable because:** the bound is on hostile mail and does not reach NFR-41. A parse at L-57 takes about
-half a second, and a message can spend it in more than one pass, so the slowest found takes about a second,
-where it was a minute. L-57 stands four times above the heaviest ordinary shape measured, and lowering it trades one for the
-other. The two added charges also describe how the builder works today, so taking a new version of it means
-measuring them again.
+half a second, and a message can spend it in more than one pass, so the slowest found takes about a second and
+a half, where it was a minute. L-57 stands four times above the heaviest ordinary shape measured, and lowering
+it trades one for the other. The added charges also describe how the builder works today, so taking a new
+version of it means measuring them again.
 
 **What the limits still admit.** Time in proportion to the size of the message, up to L-1 and L-7: an ordinary
 8 MB message takes half a second. [NFR-41](../requirements.md)'s 30 ms is for 200 KB, and the limits do not
-make it hold for hostile mail of that size.
+make it hold for hostile mail of that size. One cost is known to grow faster than the message: the parser keeps
+every name in use in a table that slows as it fills, so megabytes of attribute names that are all different
+take many seconds, before the tree builder sees any of them (#448).
 
 ## I9 says what its name says
 
