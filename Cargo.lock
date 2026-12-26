@@ -1801,6 +1801,7 @@ name = "sift-block"
 version = "0.1.0"
 dependencies = [
  "adblock",
+ "cssparser",
  "serde_json",
  "sift-alloc",
  "sift-foundation",

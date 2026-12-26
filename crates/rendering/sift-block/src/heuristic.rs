@@ -7,6 +7,7 @@
 //! heuristic from a rule when something they wanted did not load.
 
 use crate::origin::Origin;
+use cssparser::{Parser, ParserInput, Token};
 
 /// What a heuristic concluded, and why.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -79,7 +80,7 @@ pub fn examine(candidate: &Candidate<'_>, origin: &Origin) -> Vec<Finding> {
     if let Some(marker) = candidate.style.and_then(hiding_declaration) {
         findings.push(Finding {
             reason: Reason::HiddenByStyle,
-            evidence: marker,
+            evidence: marker.to_owned(),
         });
     }
 
@@ -107,28 +108,91 @@ pub fn examine(candidate: &Candidate<'_>, origin: &Origin) -> Vec<Finding> {
 
 /// The first declaration in an inline style that hides the element, as `property:value`.
 ///
-/// Matched per declaration on the whole value rather than by substring, because the style is
-/// the sender's: a substring `opacity:0` would also match `opacity:0.5`, withholding a
-/// half-transparent image after consent as hidden. Opacity counts only when its value is zero
-/// in any spelling (`0`, `0.0`, `0%`).
-fn hiding_declaration(style: &str) -> Option<String> {
-    style.split(';').find_map(|declaration| {
-        let (property, value) = declaration.split_once(':')?;
-        let property = property.trim().to_ascii_lowercase();
-        let value = value.trim().to_ascii_lowercase();
-        let value = value.strip_suffix("!important").unwrap_or(&value).trim();
-        let hides = match property.as_str() {
-            "display" => value == "none",
-            "visibility" => value == "hidden",
-            "opacity" => value
-                .strip_suffix('%')
-                .unwrap_or(value)
-                .parse::<f64>()
-                .is_ok_and(|v| v == 0.0),
-            _ => false,
-        };
-        hides.then(|| format!("{property}:{value}"))
-    })
+/// Read as tokens rather than as text, because the style is the sender's and CSS allows a
+/// comment between any two tokens and an escape in any name. The whole value is matched, so
+/// `opacity:0.5` is not `opacity:0`. A later declaration that shows the element does not undo
+/// one that hides it: which of them wins depends on which values an engine drops.
+///
+/// Only the top level is walked. The parser passes over what is inside a bracket in one
+/// iterative scan, so nesting costs no stack.
+fn hiding_declaration(style: &str) -> Option<&'static str> {
+    let mut input = ParserInput::new(style);
+    let mut parser = Parser::new(&mut input);
+    let mut read = Read::Nothing;
+    loop {
+        match parser.next_including_whitespace_and_comments() {
+            Ok(Token::WhiteSpace(_) | Token::Comment(_)) => {}
+            Ok(Token::Semicolon) => {
+                if let Some(hiding) = read.hiding() {
+                    return Some(hiding);
+                }
+                read = Read::Nothing;
+            }
+            Ok(token) => read = read.then(token),
+            Err(_) => return read.hiding(),
+        }
+    }
+}
+
+/// What has been read of one declaration.
+#[derive(Clone, Copy)]
+enum Read {
+    Nothing,
+    /// The name of a property that can hide an element.
+    Property(&'static str),
+    /// That name and its colon.
+    Colon(&'static str),
+    /// A whole declaration that hides the element.
+    Hiding(&'static str),
+    /// That, and the `!` of `!important`.
+    Bang(&'static str),
+    /// That, and `important`.
+    Important(&'static str),
+    /// An at-rule, which its block ends as well as a `;`.
+    AtRule,
+    /// Anything else, up to the next `;`.
+    Other,
+}
+
+impl Read {
+    fn then(self, token: &Token<'_>) -> Self {
+        match (self, token) {
+            (Self::Nothing, Token::AtKeyword(_)) => Self::AtRule,
+            (Self::Nothing, Token::Ident(name)) => ["display", "visibility", "opacity"]
+                .into_iter()
+                .find(|property| name.eq_ignore_ascii_case(property))
+                .map_or(Self::Other, Self::Property),
+            (Self::Property(property), Token::Colon) => Self::Colon(property),
+            (Self::Colon(property), value) => match (property, value) {
+                ("display", Token::Ident(v)) if v.eq_ignore_ascii_case("none") => {
+                    Self::Hiding("display:none")
+                }
+                ("visibility", Token::Ident(v)) if v.eq_ignore_ascii_case("hidden") => {
+                    Self::Hiding("visibility:hidden")
+                }
+                (
+                    "opacity",
+                    Token::Number { value: v, .. } | Token::Percentage { unit_value: v, .. },
+                ) if *v == 0.0 => Self::Hiding("opacity:0"),
+                _ => Self::Other,
+            },
+            (Self::Hiding(hiding), Token::Delim('!')) => Self::Bang(hiding),
+            (Self::Bang(hiding), Token::Ident(v)) if v.eq_ignore_ascii_case("important") => {
+                Self::Important(hiding)
+            }
+            (Self::AtRule, Token::CurlyBracketBlock) => Self::Nothing,
+            (Self::AtRule, _) => Self::AtRule,
+            _ => Self::Other,
+        }
+    }
+
+    /// The declaration as evidence, if it is a whole one that hides the element.
+    const fn hiding(self) -> Option<&'static str> {
+        match self {
+            Self::Hiding(hiding) | Self::Important(hiding) => Some(hiding),
+            _ => None,
+        }
+    }
 }
 
 /// The first path segment that looks like an opaque per-recipient identifier.
@@ -252,6 +316,109 @@ mod tests {
                 "{style} was flagged: {f:?}"
             );
         }
+    }
+
+    /// The evidence for `HiddenByStyle` on an image with this style and no other signal.
+    fn hidden_by(style: &str) -> Option<String> {
+        let c = Candidate {
+            url: "https://t.test/x",
+            style: Some(style),
+            ..Candidate::default()
+        };
+        examine(&c, &Origin::Null)
+            .into_iter()
+            .find(|f| f.reason == Reason::HiddenByStyle)
+            .map(|f| f.evidence)
+    }
+
+    #[test]
+    fn a_hiding_style_is_caught_however_it_is_spelled() {
+        for (style, evidence) in [
+            ("display:/**/none", "display:none"),
+            ("/**/display:none", "display:none"),
+            ("display/**/:none/**/", "display:none"),
+            ("display:n\\6fne", "display:none"),
+            ("d\\69 splay:NONE", "display:none"),
+            ("display:none ! important", "display:none"),
+            ("display:none!/**/IMPORT\\41NT", "display:none"),
+            ("visibility:/**/hidden", "visibility:hidden"),
+            ("/**/visibility:hidden", "visibility:hidden"),
+            ("visibility:h\\69 dden", "visibility:hidden"),
+            ("visibility:hidden ! important", "visibility:hidden"),
+            ("opacity:/**/0", "opacity:0"),
+            ("/**/opacity:0.0", "opacity:0"),
+            ("op\\61 city:0%", "opacity:0"),
+            ("opacity:-0 ! important", "opacity:0"),
+            // Neither a broken declaration nor an at-rule takes the next one with it.
+            ("display:none none;opacity:0", "opacity:0"),
+            ("color:rgb(0;0);display:none", "display:none"),
+            ("@x{;}display:none", "display:none"),
+            ("@x y;display:none", "display:none"),
+        ] {
+            assert_eq!(hidden_by(style).as_deref(), Some(evidence), "{style}");
+        }
+    }
+
+    #[test]
+    fn text_that_only_looks_like_a_hiding_declaration_is_not_one() {
+        for style in [
+            "",
+            "display",
+            "display:",
+            "/*display:none*/",
+            "/*;display:none;*/color:red",
+            "content:\"x;display:none\"",
+            "x:f(;display:none)",
+            "x:{;display:none}",
+            "@x{display:none}",
+            "@x display:none",
+            "display:none none",
+            "display:none!",
+            "display:none important",
+            "display:none ! important x",
+            "display:\"none\"",
+            "display::none",
+            "display none",
+            "x display:none",
+            "--display:none",
+            "opacity:0px",
+            "opacity:0 0",
+        ] {
+            assert_eq!(hidden_by(style), None, "{style}");
+        }
+    }
+
+    #[test]
+    fn a_hiding_declaration_counts_even_when_a_later_one_shows_the_image() {
+        // Which declaration wins turns on which values an engine drops, and this does not know.
+        for style in [
+            "display:none;display:block",
+            "display:none;display:nonsense",
+            "display:block;display:none",
+        ] {
+            assert_eq!(hidden_by(style).as_deref(), Some("display:none"), "{style}");
+        }
+    }
+
+    #[test]
+    fn a_hostile_style_is_read_without_recursing() {
+        const LENGTH: usize = 1 << 20;
+        std::thread::Builder::new()
+            .stack_size(2 << 20)
+            .spawn(|| {
+                for unit in ["(", "{[", "/*", "\\"] {
+                    let hostile = unit.repeat(LENGTH / unit.len());
+                    assert_eq!(hidden_by(&hostile), None, "{unit}");
+                    assert_eq!(
+                        hidden_by(&format!("display:none;{hostile}")).as_deref(),
+                        Some("display:none"),
+                        "{unit}"
+                    );
+                }
+            })
+            .expect("the thread starts")
+            .join()
+            .expect("every style is read to its end");
     }
 
     #[test]

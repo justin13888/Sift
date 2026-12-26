@@ -22,6 +22,9 @@ adblock = { version = "0.13", default-features = false, features = ["content-blo
 # The compiled rules are held as the content-rule JSON the web engine consumes, which is a
 # fraction of their parsed size (NFR-42). Already in the tree beneath the filter engine.
 serde_json = "1"
+# FR-29 judges an image's inline style by what an engine reads, so by the tokenizer sift-css
+# and sift-sanitize already use.
+cssparser = "0.37"
 
 [dev-dependencies]
 # NFR-42's budget test counts the engine's live bytes through D-24's allocator, installed as

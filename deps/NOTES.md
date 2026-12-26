@@ -223,10 +223,10 @@ syntax.
 
 ## `cssparser`
 
-**Reached by:** `sift-css`, and `sift-sanitize`, whose stylesheet filter reads the sender's CSS
-with it. The same argument D-26 makes for the HTML tree builder, applied to CSS — this is
-attacker-controlled input, and the tokenizer has to be the specification's rather than a
-reading of it.
+**Reached by:** `sift-css`; `sift-sanitize`, whose stylesheet filter reads the sender's CSS
+with it; and `sift-block`, whose hidden-image check reads an image's inline style. The same
+argument D-26 makes for the HTML tree builder, applied to CSS — this is attacker-controlled
+input, and the tokenizer has to be the specification's rather than a reading of it.
 
 - **Why a dependency, given D-27.** D-27 commits to *resolving the cascade* — selector
   matching, specificity, importance, shorthand expansion, media-query evaluation,
