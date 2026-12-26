@@ -2,6 +2,7 @@
 //! application through — D-122.
 
 use crate::{App, container, diagnostics, takes_password};
+use sift_credentials::{oauth::AuthError, refresh::FailureKind};
 use sift_foundation::identity::{AccountId, LocalId, LocalIdGenerator};
 use sift_mutations::queue::Queue;
 use sift_provider::capability::Capabilities;
@@ -170,6 +171,113 @@ impl OutOfReach {
     }
 }
 
+/// What one sync came to, as D-49's *server unreachable* reads it.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum Reached {
+    /// The server answered — with the mail, or with a refusal of its own, which is the
+    /// account-level refusal D-49's *access refused* reads where it is one.
+    Answered {
+        synced: bool,
+        refused: Option<AccessRefusal>,
+    },
+    /// It could not be reached, and how.
+    Not(OutOfReach),
+    /// The sync ended for a reason that says nothing about the server.
+    Unknown,
+}
+
+/// What the token endpoint did for a sync that stopped at it (#413).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SignIn {
+    /// It was never asked.
+    Unasked,
+    /// The refresh failed, and how.
+    Failed(FailureKind),
+    /// It granted a pair, and what stopped the sync came after: the credential store would not
+    /// hold the pair, or no adapter could be built with it.
+    Granted,
+}
+
+impl Reached {
+    /// The same for a sync that stopped at the token endpoint, from what that did (#413).
+    ///
+    /// Counted only where the transport names a cause. An endpoint that answered — a grant, a
+    /// server error, a throttle, a page that does not parse, a denial — was reached, though
+    /// nothing synced. One that was never asked, a refresh already out included, says nothing.
+    pub(crate) const fn by_refresh(sign_in: SignIn) -> Self {
+        match sign_in {
+            SignIn::Failed(FailureKind::Transport(reason)) if unanswered(reason) => {
+                match OutOfReach::of(reason) {
+                    Some(why) => Self::Not(why),
+                    None => Self::Unknown,
+                }
+            }
+            SignIn::Unasked | SignIn::Failed(FailureKind::AlreadyRunning) => Self::Unknown,
+            SignIn::Failed(_) | SignIn::Granted => Self::Answered {
+                synced: false,
+                refused: None,
+            },
+        }
+    }
+}
+
+/// Whether a failed exchange ended with no answer from the server, which is what puts an
+/// account's next poll off (D-137).
+///
+/// Wider than [`OutOfReach`]: a transport that could not be set up is not L-37's *server
+/// unreachable*, and nothing answered there either.
+pub(crate) const fn unanswered(reason: sift_provider::adapter::Reason) -> bool {
+    use sift_provider::adapter::Reason;
+    OutOfReach::of(reason).is_some()
+        || matches!(
+            reason,
+            Reason::TransportRefused | Reason::AddressRefused | Reason::Retryable
+        )
+}
+
+/// Why an access token refused mid-run was not renewed.
+#[derive(Debug)]
+pub(crate) struct NotRenewed {
+    pub(crate) sign_in: SignIn,
+    pub(crate) why: String,
+}
+
+impl NotRenewed {
+    /// One that ended before the token endpoint was asked anything.
+    pub(crate) fn unasked(why: impl Into<String>) -> Self {
+        Self {
+            sign_in: SignIn::Unasked,
+            why: why.into(),
+        }
+    }
+
+    /// One the credential store ended after the token endpoint had granted a pair.
+    pub(crate) fn not_stored(error: &AuthError) -> Self {
+        Self {
+            sign_in: SignIn::Granted,
+            why: error.to_string(),
+        }
+    }
+
+    /// Whether the token endpoint was asked, and neither granted nor denied.
+    pub(crate) fn undecided(&self) -> bool {
+        matches!(self.sign_in, SignIn::Failed(kind)
+            if !kind.is_non_transient() && kind != FailureKind::AlreadyRunning)
+    }
+}
+
+impl From<AuthError> for NotRenewed {
+    fn from(error: AuthError) -> Self {
+        Self {
+            sign_in: match &error {
+                AuthError::Failed(kind) => SignIn::Failed(*kind),
+                _ => SignIn::Unasked,
+            },
+            why: error.to_string(),
+        }
+    }
+}
+
 /// Why an account's server, having answered, refused it access for a reason that holds for
 /// the whole account — D-49's *access refused*, or for a grant that does not cover mail, its
 /// *needs authentication*.
@@ -304,7 +412,8 @@ pub struct OpenAccount {
     /// D-49's *server unreachable* — which transport failure the server's last
     /// [`L37_UNREACHABLE_AFTER`](sift_foundation::limits::L37_UNREACHABLE_AFTER) syncs ended in,
     /// once that many in a row have, while the network path was up. Cleared by any exchange
-    /// the server answers.
+    /// the server answers. A sync that stopped at the account's sign-in server is counted by
+    /// what became of that exchange (#413).
     pub server_unreachable: Option<OutOfReach>,
     /// Consecutive syncs that failed in transport while the network path was up — what
     /// `server_unreachable` counts towards. Reset by any exchange the server answers.
@@ -508,6 +617,37 @@ pub(crate) const UNREACHABLE: &str = "the application could not be reached";
 pub(crate) struct Unreached {
     pub(crate) skip: diagnostics::Skip,
     pub(crate) why: String,
+    /// Whether the token endpoint had granted this attempt a pair before it ended.
+    pub(crate) granted: bool,
+}
+
+impl Unreached {
+    /// One that ended with nothing granted.
+    pub(crate) const fn new(skip: diagnostics::Skip, why: String) -> Self {
+        Self {
+            skip,
+            why,
+            granted: false,
+        }
+    }
+
+    /// The same, after the token endpoint had granted a pair.
+    pub(crate) const fn after_grant(skip: diagnostics::Skip, why: String) -> Self {
+        Self {
+            skip,
+            why,
+            granted: true,
+        }
+    }
+
+    /// What the token endpoint did for this attempt.
+    pub(crate) const fn sign_in(&self) -> SignIn {
+        match self.skip {
+            diagnostics::Skip::Refresh(kind) => SignIn::Failed(kind),
+            _ if self.granted => SignIn::Granted,
+            _ => SignIn::Unasked,
+        }
+    }
 }
 
 impl From<Unreached> for String {

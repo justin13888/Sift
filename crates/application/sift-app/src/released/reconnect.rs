@@ -55,7 +55,7 @@ impl Reconnecting {
     pub(crate) fn reach(self) -> Reconnected {
         use diagnostics::Skip;
         assert_off("a reconnect");
-        let unreached = |skip: Skip, why: String| Unreached { skip, why };
+        let unreached = Unreached::new;
         let id = self.id;
         let name = self.name;
         match self.how {
@@ -141,21 +141,21 @@ impl Reconnecting {
                         id,
                         claimed: true,
                         adapter: bearer(descriptor, &pair.access)
-                            .map_err(|why| unreached(Skip::Connect, why)),
+                            .map_err(|why| Unreached::after_grant(Skip::Connect, why)),
                         refresh: None,
                         renewed: true,
                     },
                     Err(error) => {
-                        let skip = match &error {
-                            AuthError::Store(sift_credentials::store::StoreError::Unavailable(
-                                _,
-                            )) => Skip::CredentialStore,
-                            _ => Skip::Refresh(diagnostics::refresh_outcome(&error)),
+                        // Granted, and not stored: the only failure that is not the refresh's.
+                        let why = error.to_string();
+                        let unreached = match &error {
+                            AuthError::Failed(kind) => unreached(Skip::Refresh(*kind), why),
+                            _ => Unreached::after_grant(Skip::CredentialStore, why),
                         };
                         Reconnected {
                             id,
                             claimed: true,
-                            adapter: Err(unreached(skip, error.to_string())),
+                            adapter: Err(unreached),
                             refresh: Some(error),
                             renewed: false,
                         }
@@ -186,7 +186,7 @@ impl App {
     #[allow(clippy::too_many_lines)]
     pub(crate) fn begin_reconnect(&mut self, name: &str) -> Result<Reconnect, Unreached> {
         use diagnostics::Skip;
-        let unreached = |skip: Skip, why: String| Unreached { skip, why };
+        let unreached = Unreached::new;
         let gone = |why: String| unreached(Skip::NotAProvider, why);
         let account = self.account(name).map_err(gone)?;
         if account.lent {
@@ -239,7 +239,7 @@ impl App {
         server: Option<container::Server>,
     ) -> Result<Planned, Unreached> {
         use diagnostics::Skip;
-        let unreached = |skip: Skip, why: String| Unreached { skip, why };
+        let unreached = Unreached::new;
         // **Not a `match` over provider names.** The registry column holds the register's
         // opaque kind, and this asks the questions it can answer about it instead. Is it the
         // recorded corpus? Is it one of the capability shapes the planner tests use? Every
@@ -318,13 +318,11 @@ impl App {
         // than sent, as `Broker::begin_refresh` refuses it.
         if !self.broker.claim_refresh(id) {
             let error = sift_credentials::oauth::AuthError::Failed(
-                sift_credentials::refresh::FailureKind::Transport,
+                sift_credentials::refresh::FailureKind::AlreadyRunning,
             );
             self.diagnose(&diagnostics::refresh_event(id.as_u128(), &error));
-            return Err(unreached(
-                Skip::Refresh(diagnostics::refresh_outcome(&error)),
-                error.to_string(),
-            ));
+            // Busy, as a lent account is: this attempt asked the token endpoint nothing.
+            return Err(unreached(Skip::Busy, error.to_string()));
         }
         Ok(Planned::Off(How::Token {
             descriptor,
@@ -387,10 +385,10 @@ impl App {
             // Removed while the credential store or the token endpoint was asked: FR-4 has
             // erased its credentials, a pair granted since was not stored (#437), and the
             // adapter is dropped with nothing to return to.
-            return Err(Unreached {
-                skip: diagnostics::Skip::NotAProvider,
-                why: "the account was removed while it was being reconnected".to_owned(),
-            });
+            return Err(Unreached::new(
+                diagnostics::Skip::NotAProvider,
+                "the account was removed while it was being reconnected".to_owned(),
+            ));
         };
         account.lent = false;
         match adapter {

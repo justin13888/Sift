@@ -81,7 +81,8 @@ anything after the second.
 **What counts as no answer** is every way an exchange ends before the server says anything about the
 account: the name did not resolve, nothing accepted a connection, no secure connection could be agreed, the
 certificate was not trusted, or the connection was lost first. A token endpoint that neither grants nor
-denies is one too, for an account that has to ask it before it can sync. A refusal, a throttle and a server
+denies is one too, for an account that has to ask it before it can sync: at a launch, or once the mail
+server has refused an expired token, whose refusal is then not the answer that counts. Any other refusal, a throttle and a server
 error are answers, and end the wait. L-37 decides separately what the person is told.
 
 **One curve for all of them.** A refused handshake or an untrusted certificate is unlikely to clear in a

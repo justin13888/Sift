@@ -60,7 +60,7 @@ Ordered by precedence: the first that applies is the account's condition.
 | **Storage unavailable** | the credential store or the account database being unreadable — see below | the underlying access succeeding | retry, or unlock the credential store |
 | **Paused by the user** | the always-on surface's pause, FR-22 | the user resuming | resume |
 | **Paused by the data cap** | cumulative usage reaching the FR-36 cap | the accounting period rolling over, or the cap being raised | raise the cap, wait, or switch networks |
-| **Server unreachable** | [L-37](../limits.md) consecutive syncs failing in transport — the name did not resolve, no address answered, the connection was refused or timed out, a secure connection could not be set up, the server's certificate was not trusted, or the server closed the connection before answering — while the network path is up; the condition says which | the next exchange the server answers | connect to the VPN or network that reaches the server, check its address, check its certificate or whatever on the network inspects secure connections, or wait for it to come back |
+| **Server unreachable** | [L-37](../limits.md) consecutive syncs failing in transport — the name did not resolve, no address answered, the connection was refused or timed out, a secure connection could not be set up, the server's certificate was not trusted, or the server closed the connection before answering — while the network path is up; the condition says which. For an account that has to renew its token before it can sync, the sign-in server is that server | the next exchange the server answers | connect to the VPN or network that reaches the server, check its address, check its certificate or whatever on the network inspects secure connections, or wait for it to come back |
 | **Access refused** | a sync the server answered with a settled refusal of the whole account, by a machine reason the adapter states — the provider's API turned off for the application Sift signs in as, or a refusal by policy | the next sync that succeeds | turn the API on for the application, or ask whoever sets the policy; nothing in Sift fixes it |
 | **Recovering** | a cursor invalidation under NFR-18, or an initial backfill still running | recovery completing | nothing, and that is the point — it is progress, not a fault |
 | **Degraded** | a probed capability that has gone away, or a server without efficient resynchronization, NFR-29; or an account this build cannot reach at all — no adapter or no OAuth client for its kind, or no server recorded | a probe succeeding, or the account being reached | narrow the watched folder set, accept the cost, or change servers |
@@ -72,7 +72,8 @@ until its first sync makes one, and every way that can stop — no stored creden
 that refused, a kind or client this build lacks — is both a line in NFR-55's log, by a fixed reason, and
 the condition in the table above that it implies. An account nothing can sync MUST NOT read *healthy*.
 A reason that passes on its own — a refresh that failed transiently, an adapter already busy — is logged
-and changes no condition.
+and changes no condition by itself. A refresh that failed in transport counts towards *server unreachable*,
+as below, because one that repeats on every poll does not pass.
 
 **The three pauses are three conditions, not one flag.** A user pause, a cap pause, and
 [offline](network-conditions.md)'s absence of a path are distinguishable, they clear differently, and only
@@ -93,6 +94,20 @@ server answers clears it, a refusal included, since a server that refuses has be
 the pauses, because a paused account asks nothing of its server, and above *recovering* and *degraded*,
 because a backfill that cannot reach its server is not progress and nothing syncs at all. Its reason —
 which transport failure it was — travels with it, so a shell can say which.
+
+**A sign-in server out of reach is a server unreachable too.** An account that signs in with a token cannot
+sync until its sign-in server renews that token, at launch or once the mail server has refused the old one.
+Where that exchange fails in transport the sync counts under L-37 with the transport's cause, although the
+mail server may have answered a moment before: its refusal of a spent token is not progress, and taken for
+an answer it kept such an account *healthy* for as long as nothing synced. A sign-in server that answers
+unhelpfully — a server error, a throttle, a page that does not parse — was reached, so it clears the
+condition as the same answer from a mail server does, and MUST NOT be called unreachable. So was one that
+granted a token nothing could then use, because the credential store would not hold it or no connection to
+the mail server could be prepared: that clears the condition and the count too, and is not a completed
+sync. A renewal that never reached the point of asking, because one is already out or no connection could
+be prepared, or that failed in a way with no cause to name, neither counts nor clears. The condition does
+not say which of an account's two servers it was: what the person can do is the same, and the log tells
+them apart.
 
 **An untrusted certificate is a server that was not reached.** Something answered, but nothing showed it
 to be the account's server, so nothing was sent and it does not count as an answer. A certificate can stop

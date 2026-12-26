@@ -3,12 +3,16 @@
 
 use super::*;
 
+mod sign_in_server;
+
 /// An adapter whose provider honours exactly one access token, the way a provider honours
 /// the one it issued last: any other is refused as expired.
 struct Bearer {
     capabilities: Capabilities,
     presented: std::sync::Mutex<String>,
     honoured: &'static str,
+    /// What the provider says of any other.
+    refusal: sift_provider::adapter::Reason,
     asked: std::sync::Arc<std::sync::atomic::AtomicUsize>,
 }
 
@@ -87,7 +91,7 @@ impl sift_provider::adapter::Adapter for Bearer {
         sift_provider::adapter::Failure::CredentialRefused
     }
     fn reason(&self, _: &Expired) -> sift_provider::adapter::Reason {
-        sift_provider::adapter::Reason::CredentialRejected
+        self.refusal
     }
     fn present_credential(&self, secret: &str) {
         secret.clone_into(&mut self.presented.lock().expect("presented"));
@@ -105,6 +109,16 @@ struct Expiry {
 /// the adapter still presents that access token, and the provider no longer honours it.
 /// The token endpoint answers a refresh with `status` and `body`.
 fn an_hour_after_sign_in(status: u16, body: &'static str) -> Expiry {
+    let expired = sift_provider::adapter::Reason::CredentialRejected;
+    refused_an_hour_after_sign_in(expired, status, body)
+}
+
+/// The same, where the provider gives `refusal` as its reason.
+fn refused_an_hour_after_sign_in(
+    refusal: sift_provider::adapter::Reason,
+    status: u16,
+    body: &'static str,
+) -> Expiry {
     let kind = authorize::offered(|_| true)
         .next()
         .expect("the register has a kind added through a browser")
@@ -128,6 +142,7 @@ fn an_hour_after_sign_in(status: u16, body: &'static str) -> Expiry {
         capabilities: authorize::replayed().capabilities().clone(),
         presented: std::sync::Mutex::new("expired-at".to_owned()),
         honoured: "fresh-at",
+        refusal,
         asked: polls.clone(),
     };
     let id = app
