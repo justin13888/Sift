@@ -1943,8 +1943,13 @@ dependencies = [
 name = "sift-imap"
 version = "0.1.0"
 dependencies = [
+ "base64",
+ "getrandom 0.4.3",
+ "sha2",
  "sift-foundation",
  "sift-provider",
+ "subtle",
+ "zeroize",
 ]
 
 [[package]]
