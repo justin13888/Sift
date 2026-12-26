@@ -177,19 +177,24 @@ pub fn revoke<T: Transport>(
 /// The pair to present, read from `store` — [`Broker::usable`] for a caller holding the
 /// store and not the broker (#271).
 ///
+/// A superseded token stands in only for one that is **gone**. For one the store refused to
+/// read (#445) it would be presented as though it were current, and a provider that rotates has
+/// already spent it.
+///
 /// # Errors
 /// See [`AuthError`].
 pub fn usable<S: CredentialStore + ?Sized>(
     store: &S,
     account: AccountId,
 ) -> Result<Pair, AuthError> {
-    let access = store
-        .read(account, Item::Access)
-        .or_else(|_| store.read(account, Item::SupersededAccess))?;
-    let refresh = store
-        .read(account, Item::Refresh)
-        .or_else(|_| store.read(account, Item::SupersededRefresh))?;
-    Ok(Pair { access, refresh })
+    let read = |current, superseded| match store.read(account, current) {
+        Err(StoreError::NotFound) => store.read(account, superseded),
+        answered => answered,
+    };
+    Ok(Pair {
+        access: read(Item::Access, Item::SupersededAccess)?,
+        refresh: read(Item::Refresh, Item::SupersededRefresh)?,
+    })
 }
 
 /// D-88's fourth point: **the write precedes the use, and the previous pair is kept.**
@@ -200,17 +205,25 @@ pub fn usable<S: CredentialStore + ?Sized>(
 /// being to re-add the account.
 ///
 /// # Errors
-/// [`AuthError::Store`] where the credential store refused.
+/// [`AuthError::Store`] where the credential store refused — the previous pair's reading too,
+/// because a pair that cannot be read cannot be kept. Nothing is written then.
 pub fn store_pair<S: CredentialStore + ?Sized>(
     store: &S,
     account: AccountId,
     pair: &Pair,
 ) -> Result<(), AuthError> {
-    if let Ok(previous) = store.read(account, Item::Access) {
-        store.write(account, Item::SupersededAccess, &previous)?;
+    let previous = |item| match store.read(account, item) {
+        Ok(token) => Ok(Some(token)),
+        Err(StoreError::NotFound) => Ok(None),
+        Err(refused) => Err(refused),
+    };
+    let access = previous(Item::Access)?;
+    let refresh = previous(Item::Refresh)?;
+    if let Some(access) = access {
+        store.write(account, Item::SupersededAccess, &access)?;
     }
-    if let Ok(previous) = store.read(account, Item::Refresh) {
-        store.write(account, Item::SupersededRefresh, &previous)?;
+    if let Some(refresh) = refresh {
+        store.write(account, Item::SupersededRefresh, &refresh)?;
     }
     store.write(account, Item::Access, &pair.access)?;
     store.write(account, Item::Refresh, &pair.refresh)?;

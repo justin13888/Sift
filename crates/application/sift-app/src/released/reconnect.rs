@@ -1,6 +1,7 @@
 //! A reconnect.
 
 use super::*;
+use crate::open_account::said;
 
 /// How a restored account's adapter is rebuilt, decided under the hold — the first held
 /// step's answer. The account is marked lent until the last step, so no other job reconnects
@@ -28,7 +29,7 @@ enum How {
         registration: Box<sift_credentials::oauth::Registration>,
         transport: Box<dyn sift_provider::transport::Transport + Send>,
         tokens: Credentials,
-        /// Where the pair goes if the account is being removed when it is granted (#437).
+        /// Where the pair goes if it cannot be stored when it is granted (#437, #445).
         grants: Grants,
         bearer: BearerConnect,
     },
@@ -81,7 +82,7 @@ impl Reconnecting {
                              its password again."
                         ),
                     )),
-                    Err(e) => Err(unreached(Skip::CredentialStore, e.to_string())),
+                    Err(e) => Err(unreached(Skip::CredentialStore, said(&e.into()))),
                 };
                 Reconnected {
                     id,
@@ -104,11 +105,7 @@ impl Reconnecting {
                 // account as a provider. It has no credentials, and reading them first is what
                 // turns that into a sentence naming the account rather than a store error
                 // naming an item.
-                let refreshing = match sift_credentials::oauth::Refreshing::prepare(
-                    &tokens,
-                    &registration,
-                    id,
-                ) {
+                let refreshing = match grants.prepare(&tokens, &registration, id) {
                     Ok(refreshing) => refreshing,
                     Err(AuthError::Store(sift_credentials::store::StoreError::NotFound)) => {
                         return Reconnected {
@@ -126,10 +123,15 @@ impl Reconnecting {
                         };
                     }
                     Err(e) => {
+                        // It is being removed, with a pair that waits on how that ends (#437).
+                        let skip = match e {
+                            AuthError::Failed(_) => Skip::Busy,
+                            _ => Skip::CredentialStore,
+                        };
                         return Reconnected {
                             id,
                             claimed: true,
-                            adapter: Err(unreached(Skip::CredentialStore, e.to_string())),
+                            adapter: Err(unreached(skip, said(&e))),
                             refresh: None,
                             renewed: false,
                         };
@@ -147,7 +149,7 @@ impl Reconnecting {
                     },
                     Err(error) => {
                         // Granted, and not stored: the only failure that is not the refresh's.
-                        let why = error.to_string();
+                        let why = said(&error);
                         let unreached = match &error {
                             AuthError::Failed(kind) => unreached(Skip::Refresh(*kind), why),
                             _ => Unreached::after_grant(Skip::CredentialStore, why),
@@ -341,8 +343,13 @@ impl App {
             return;
         };
         match unreached.skip {
-            Skip::NoCredentials => account.needs_authentication = true,
+            Skip::NoCredentials => {
+                account.needs_authentication = true;
+                account.credentials_unavailable = false;
+            }
             Skip::CredentialStore => account.credentials_unavailable = true,
+            // Both come after the credential store has given what it was asked for.
+            Skip::Connect | Skip::Refresh(_) => account.credentials_unavailable = false,
             Skip::NoClient | Skip::UnknownKind | Skip::NoServer => {
                 account.unreachable = true;
             }
@@ -369,15 +376,8 @@ impl App {
         if let Some(error) = &refresh {
             // NFR-55: by kind, before anything else is decided about it.
             self.diagnose(&diagnostics::refresh_event(id.as_u128(), error));
-            // **Only a well-formed denial latches.** D-88 makes every other outcome transient,
-            // and NFR-34's cascade is what that rule defends: a captive portal answering with a
-            // login page is unparseable, not a denial, and treating it as one would ask a
-            // person to sign in to every account at once because they joined a hotel network.
-            if matches!(error, sift_credentials::oauth::AuthError::Failed(kind)
-                if kind.is_non_transient())
-                && let Some(account) = self.by_id(id)
-            {
-                account.needs_authentication = true;
+            if let Some(account) = self.by_id(id) {
+                account.refresh_ended(Some(error));
             }
         }
         // One still being removed too: a refusal puts it back (D-147).
