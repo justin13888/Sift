@@ -98,16 +98,25 @@ blob bytes.
 ## `subtle`
 
 Transitive, through `aes-gcm` and `universal-hash` beneath the page format, and through
-`rustls`. No Sift crate names it.
+`rustls`. `sift-imap` names it directly.
 
 Constant-time comparison primitives. `BSD-3-Clause`. No unsafe of consequence, no floor,
 no syscalls.
 
-**Why `sift-crypto` does not depend on it directly.** It compares no key, secret or
-authentication tag of its own. The one such comparison on its path is the page tag's, and it
-belongs to the cipher: `aes-gcm` makes it with this crate, and CryptoKit makes its own on
-macOS. A comparison of secret bytes added to a Sift crate is what would bring the direct
-dependency back.
+**Why `sift-imap` depends on it directly.** D-148 has the client check the server's SCRAM
+signature, a value derived from the password, against the one it computed. It is the one
+comparison of secret bytes a Sift crate makes, and an ordinary one stops at the first
+difference, which the server can time.
+
+**Why `sift-crypto` does not.** It compares no key, secret or authentication tag of its own.
+The one such comparison on its path is the page tag's, and it belongs to the cipher:
+`aes-gcm` makes it with this crate, and CryptoKit makes its own on macOS.
+
+## `zeroize`
+
+Transitive, through `rustls`. `sift-imap` names it directly, to wipe the password, the token
+and what is derived from them during a sign-in (D-148). `Apache-2.0 OR MIT`. Its unsafe is the
+volatile write that is the crate's purpose. No thread, timer or socket.
 
 ---
 
@@ -361,7 +370,7 @@ NFR-39's ceiling.** So `sift-http` caps the decompressed output at L-13 as well 
 transferred bytes, and there is a test that builds a 4 MB bomb under 64 KB and watches the
 cap refuse it.
 
-## `sha2` and `getrandom` — PKCE, and nothing else
+## `sha2` and `getrandom` — PKCE, and a sign-in to an IMAP server
 
 The S256 challenge names its hash in the parameter sent to the provider, so the algorithm is
 not a choice. RustCrypto is the family `aes-gcm` already brought in under D-76, so this adds
@@ -371,6 +380,11 @@ RFC 7636's own worked example rather than against itself.
 `getrandom` generates the verifier and D-36's state parameter. Where it fails, the flow
 **refuses** rather than substituting anything: D-71 makes an absent security guarantee a
 refusal, and a predictable verifier is a PKCE exchange that proves nothing.
+
+`sift-imap` uses both for SCRAM-SHA-256 (D-148): the hash for the mechanism, and the
+randomness for its nonce, with the same refusal. HMAC and PBKDF2 are written over the hash
+there rather than vendored. Each is a few lines, and RFC 7677's printed exchange and RFC
+4231's vectors check them against something other than themselves.
 
 ## `serde_json` and `base64` — the Gmail wire format
 

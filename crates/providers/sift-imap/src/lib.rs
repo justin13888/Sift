@@ -27,6 +27,8 @@
 //! contestable reading — start from a crate and replace it incrementally — is legitimate and
 //! recorded.
 
+pub mod sign_in;
+
 use sift_provider::capability::{
     ArchiveSemantics, AttachmentPresence, AuthenticationVerdict, Capabilities, DeltaMechanism,
     IdStability, JunkReporting, LocationCardinality, Magnitude, MagnitudeSource, Probed,

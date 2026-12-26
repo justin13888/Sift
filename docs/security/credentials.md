@@ -28,7 +28,10 @@ nowhere else, and FR-4's erasure destroys it by the same enumeration as every ot
 HTTPS only, verified through the OS trust store (D-30): a plain `http` address is refused rather than
 upgraded. A connection may be made to it on the person's own machine or network, because the person typed
 it rather than a sender choosing it ([D-123](../mail/providers/jmap.md)); the only other such address is
-the image proxy's ([D-135](../architecture/resource-broker.md)).
+the image proxy's ([D-135](../architecture/resource-broker.md)). An IMAP server's address is a host and a
+port rather than a URL, and it is held to the same rule: TLS always, and the password only after the
+certificate is verified. [D-148](../mail/providers/imap.md) says how the password is proved or sent, and
+which refusals are about the password at all.
 
 **Adding such an account asks the server first, and saves nothing until it answers yes.** What was typed
 is read and refused where it cannot be used; then, off the main thread, Sift discovers the server's session
@@ -43,7 +46,7 @@ starts read-only like every other (D-110).
 **Where a provider offers OAuth over IMAP, Sift uses it rather than a password.**
 [D-7](../mail/providers/gmail.md)'s Gmail design needs exactly this — it holds an IMAP connection as a
 doorbell beside an API delta, and that connection authenticates with the same OAuth grant rather than a
-second credential. The bearer mechanism is the provider's standard SASL one; what matters here is that
+second credential. The bearer mechanism is the one [D-148](../mail/providers/imap.md) names; what matters here is that
 **one account has one grant**, so a refresh under D-88 re-authenticates both paths and a revocation
 removes both.
 
