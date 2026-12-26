@@ -158,6 +158,132 @@ fn a_child_selector_does_not_match_a_grandchild() {
 }
 
 #[test]
+fn a_descendant_step_tries_every_ancestor() {
+    // The nearest `p` is not a child of `.a`, and the outer one is.
+    let nodes = [
+        with_class("div", "a", None),
+        node("p", Some(0)),
+        node("div", Some(1)),
+        node("p", Some(2)),
+        node("span", Some(3)),
+    ];
+    let c = resolve_css(".a > p span { color: red }", &nodes, &[]);
+    assert_eq!(c[4].get("color").map(String::as_str), Some("red"));
+}
+
+fn selector(text: &str) -> Selector {
+    Selector::parse(text)
+}
+
+/// Whether a selector matches, by trying every choice of ancestors.
+fn matches_by_trying_everything(
+    parts: &[(Combinator, Compound)],
+    nodes: &[Node],
+    at: usize,
+) -> bool {
+    let Some(((combinator, compound), before)) = parts.split_last() else {
+        return true;
+    };
+    if !compound.matches(&nodes[at]) {
+        return false;
+    }
+    let mut parent = nodes[at].parent;
+    match combinator {
+        Combinator::Root => true,
+        Combinator::Child => parent.is_some_and(|p| matches_by_trying_everything(before, nodes, p)),
+        Combinator::Descendant => {
+            while let Some(p) = parent {
+                if matches_by_trying_everything(before, nodes, p) {
+                    return true;
+                }
+                parent = nodes[p].parent;
+            }
+            false
+        }
+    }
+}
+
+#[test]
+fn matching_agrees_with_trying_every_choice_of_ancestors() {
+    // Every line of up to six elements from two tags, against every selector of up to four
+    // compounds. Only an element's ancestors can matter, so a line is every tree.
+    let mut selectors = vec![String::new()];
+    let mut all = Vec::new();
+    for _ in 0..4 {
+        selectors = selectors
+            .iter()
+            .flat_map(|before| {
+                ["a", "b", "*"].into_iter().flat_map(move |tag| {
+                    let joins: &[&str] = if before.is_empty() {
+                        &[""]
+                    } else {
+                        &[" ", " > "]
+                    };
+                    joins.iter().map(move |join| format!("{before}{join}{tag}"))
+                })
+            })
+            .collect();
+        all.extend(selectors.iter().map(|s| (s.clone(), selector(s))));
+    }
+    assert_eq!(all.len(), 3 + 18 + 108 + 648);
+
+    let mut matched = 0;
+    for depth in 1..=6_usize {
+        for shape in 0..1_u32 << depth {
+            let nodes: Vec<Node> = (0..depth)
+                .map(|i| {
+                    let tag = if shape >> i & 1 == 0 { "a" } else { "b" };
+                    node(tag, i.checked_sub(1))
+                })
+                .collect();
+            for (text, selector) in &all {
+                let expected = matches_by_trying_everything(&selector.parts, &nodes, depth - 1);
+                assert_eq!(
+                    matches_selector(selector, &nodes, depth - 1),
+                    expected,
+                    "{text} against {depth} elements, shape {shape:b}"
+                );
+                matched += usize::from(expected);
+            }
+        }
+    }
+    assert!(matched > 0);
+}
+
+#[test]
+fn matching_reads_no_more_than_depth_times_length() {
+    // The shapes that make a matcher try again: every chain but the first fits everywhere, and
+    // the first fits nowhere. Trying each choice of ancestors would never finish.
+    const DEPTH: usize = 512;
+    let nodes: Vec<Node> = (0..DEPTH).map(|i| node("div", i.checked_sub(1))).collect();
+    let reads = Cell::new(0);
+    let watched: Vec<Watched<'_>> = nodes
+        .iter()
+        .map(|node| Watched {
+            node,
+            reads: &reads,
+        })
+        .collect();
+    for steps in [1, 8, 64] {
+        for unit in [" div", " > div", " > div div", " > div > div > div div"] {
+            for first in ["p", "p > div"] {
+                let text = first.to_owned() + &unit.repeat(steps);
+                let selector = selector(&text);
+                reads.set(0);
+                assert!(!matches_selector(&selector, &watched, DEPTH - 1));
+                // A compound tried at an element reads its tag and then its parent.
+                let bound = 2 * DEPTH * selector.parts.len();
+                assert!(
+                    (1..=bound).contains(&reads.get()),
+                    "{} reads for {first} then {steps} of `{unit}`, past {bound}",
+                    reads.get()
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn a_selector_this_does_not_model_fails_to_match() {
     // An honest non-match. Matching approximately would apply declarations the engine
     // beside us will not, and the two documents would then differ.

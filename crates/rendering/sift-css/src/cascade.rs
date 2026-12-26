@@ -40,7 +40,7 @@
 //! [`Viewport::width`] is therefore a constant of the render rather than a live value, and
 //! `nothing recomputes` stays true.
 
-use crate::selector::{Combinator, Element, Selector, Specificity, cascade_order};
+use crate::selector::{Combinator, Compound, Element, Selector, Specificity, cascade_order};
 use cssparser::{Parser, ParserInput, Token};
 use sift_foundation::limits::L9_CSS_DECLARATIONS;
 use std::collections::BTreeMap;
@@ -469,7 +469,7 @@ fn resolve_tallied<E: Element>(
         let mut candidates: Vec<(bool, Specificity, usize, &Declaration)> = Vec::new();
 
         for rule in &sheet.rules {
-            let Some(specificity) = best_match(rule, element, elements, index) else {
+            let Some(specificity) = best_match(rule, elements, index) else {
                 continue;
             };
             for d in &rule.declarations {
@@ -532,54 +532,69 @@ fn resolve_tallied<E: Element>(
 }
 
 /// The highest specificity with which any of a rule's selectors matches.
-fn best_match<E: Element>(
-    rule: &Rule,
-    element: &E,
-    elements: &[E],
-    index: usize,
-) -> Option<Specificity> {
+fn best_match<E: Element>(rule: &Rule, elements: &[E], index: usize) -> Option<Specificity> {
     rule.selectors
         .iter()
-        .filter(|s| s.is_understood() && matches_selector(s, element, elements, index))
+        .filter(|s| s.is_understood() && matches_selector(s, elements, index))
         .map(Selector::specificity)
         .max()
 }
 
 /// Match right to left, which is how a selector is evaluated and why it is cheap.
-fn matches_selector<E: Element>(
-    selector: &Selector,
-    element: &E,
-    elements: &[E],
-    index: usize,
-) -> bool {
-    let Some((_, subject)) = selector.parts.last() else {
+///
+/// The selector is taken as chains of compounds joined by `>`, with a descendant combinator
+/// between one chain and the next. The last chain ends at the element itself; each chain
+/// before it is tried from the nearest ancestor upwards until it fits. **The nearest fit is
+/// always enough**: a chain's length is fixed, so the nearest one leaves the most ancestors to
+/// the chains before it. No choice is ever revisited, which bounds the work at the
+/// element's depth times the selector's length.
+fn matches_selector<E: Element>(selector: &Selector, elements: &[E], index: usize) -> bool {
+    let (mut parts, subject) = selector.parts.split_at(last_chain(&selector.parts));
+    if subject.is_empty() {
+        return false;
+    }
+    let Some(mut top) = chain_top(subject, elements, index) else {
         return false;
     };
-    if !subject.matches(element) {
-        return false;
-    }
-    let mut current = elements[index].parent();
-    for window in selector.parts.windows(2).rev() {
-        let (combinator, _) = window[1];
-        let (_, ancestor) = &window[0];
-        match combinator {
-            Combinator::Child => {
-                let Some(p) = current else { return false };
-                if !ancestor.matches(&elements[p]) {
-                    return false;
-                }
-                current = elements[p].parent();
+    while !parts.is_empty() {
+        let (rest, chain) = parts.split_at(last_chain(parts));
+        let mut bottom = elements[top].parent();
+        top = loop {
+            let Some(at) = bottom else { return false };
+            if let Some(top) = chain_top(chain, elements, at) {
+                break top;
             }
-            Combinator::Descendant | Combinator::Root => loop {
-                let Some(p) = current else { return false };
-                current = elements[p].parent();
-                if ancestor.matches(&elements[p]) {
-                    break;
-                }
-            },
-        }
+            bottom = elements[at].parent();
+        };
+        parts = rest;
     }
     true
+}
+
+/// Where a selector's last run of compounds joined by `>` begins.
+fn last_chain(parts: &[(Combinator, Compound)]) -> usize {
+    parts
+        .iter()
+        .rposition(|(combinator, _)| *combinator != Combinator::Child)
+        .unwrap_or(0)
+}
+
+/// Where the first compound of `chain` matches, if its last one matches at `at` and each one
+/// before that matches the parent of the one after it.
+fn chain_top<E: Element>(
+    chain: &[(Combinator, Compound)],
+    elements: &[E],
+    mut at: usize,
+) -> Option<usize> {
+    for (step, (_, compound)) in chain.iter().rev().enumerate() {
+        if step > 0 {
+            at = elements[at].parent()?;
+        }
+        if !compound.matches(&elements[at]) {
+            return None;
+        }
+    }
+    Some(at)
 }
 
 fn parse_inline(style: &str) -> Vec<Declaration> {
