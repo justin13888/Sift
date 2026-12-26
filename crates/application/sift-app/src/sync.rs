@@ -3,26 +3,13 @@
 
 use crate::{
     AccessRefusal, App, Live, Locked, OpenAccount, OutOfReach, REPLAYED_KIND, UNREACHABLE,
-    Unreached, authorize, diagnostics, prefetch, takes_password,
+    Unreached, authorize, diagnostics,
+    open_account::{NotRenewed, Reached, unanswered},
+    prefetch, takes_password,
 };
 use sift_foundation::identity::{AccountId, LocalId, LocalIdGenerator};
 use sift_provider::erased::ErasedAdapter;
 use sift_store::account::Account;
-
-/// What one sync came to, as D-49's *server unreachable* reads it.
-#[derive(Debug, Clone, Copy)]
-enum Reached {
-    /// The server answered — with the mail, or with a refusal of its own, which is the
-    /// account-level refusal D-49's *access refused* reads where it is one.
-    Answered {
-        synced: bool,
-        refused: Option<AccessRefusal>,
-    },
-    /// It could not be reached, and how.
-    Not(OutOfReach),
-    /// The sync ended for a reason that says nothing about the server.
-    Unknown,
-}
 
 /// A sync's loan of one account, and what was read with it.
 struct SyncLoan {
@@ -36,20 +23,6 @@ struct SyncLoan {
     catch_up: bool,
     /// Whether the walk is the inbox alone.
     inbox_only: bool,
-}
-
-/// Whether a failed exchange ended with no answer from the server, which is what puts an
-/// account's next poll off (D-137).
-///
-/// Wider than [`OutOfReach`]: a transport that could not be set up is not L-37's *server
-/// unreachable*, and nothing answered there either.
-const fn unanswered(reason: sift_provider::adapter::Reason) -> bool {
-    use sift_provider::adapter::Reason;
-    OutOfReach::of(reason).is_some()
-        || matches!(
-            reason,
-            Reason::TransportRefused | Reason::AddressRefused | Reason::Retryable
-        )
 }
 
 /// Who a sync is for, which is what the network tier may narrow.
@@ -162,7 +135,8 @@ impl App {
     ///   reconnect succeeds.
     ///
     /// A refresh the provider refused latches as it always has — only a well-formed denial
-    /// (D-88) — and anything transient changes no condition.
+    /// (D-88) — and anything transient changes no condition here. A sync counts one that never
+    /// reached the token endpoint towards L-37 (#413).
     fn reconnect_classified(&mut self, name: &str) -> Result<(), Unreached> {
         // Rebuilt, not kept: this is the call that asks for a fresh adapter. A lent one is left
         // with its job, and the reconnect answers busy.
@@ -300,16 +274,15 @@ impl App {
                     if let Err(unreached) = Self::reconnect_held(lock, name)? {
                         lock.with(|app| {
                             app.diagnose_not_begun(name, unreached.skip);
-                            // The token endpoint neither granted nor denied: the account's
-                            // provider was no more reached than by a poll nothing answered.
-                            if asked == Asked::ByTheWheel
-                                && unreached.skip
-                                    == diagnostics::Skip::Refresh(
-                                        sift_observe::log::Outcome::Transient,
-                                    )
+                            if let diagnostics::Skip::Refresh(kind) = unreached.skip
                                 && let Ok(id) = app.account(name).map(|account| account.id)
                             {
-                                app.poll_unanswered(id);
+                                // Neither granted nor denied: the account's provider was no
+                                // more reached than by a poll nothing answered.
+                                if asked == Asked::ByTheWheel && !kind.is_non_transient() {
+                                    app.poll_unanswered(id);
+                                }
+                                app.reached(id, Reached::by_refresh(Some(kind)));
                             }
                         });
                         return Err(unreached.why);
@@ -422,8 +395,23 @@ impl App {
             // A store refusal or a panic says nothing about the server.
             Ok(Err(_)) | Err(_) => Reached::Unknown,
         };
+        // The refused token was the mail server's answer, and the sync went on to the sign-in
+        // server: what came of *that* is what the sync came to (#413). Unless the refusal said
+        // why, for the whole account, which no new token changes.
+        let renewal = not_renewed.as_ref().filter(|_| {
+            !matches!(
+                reached,
+                Reached::Answered {
+                    refused: Some(_),
+                    ..
+                }
+            )
+        });
+        let reached = renewal.map_or(reached, |not| Reached::by_refresh(not.kind));
         // D-137: whether anything answered at all, which is wider than what L-37 counts.
         let answered = match &outcome {
+            // A sign-in server that was asked and neither granted nor denied, as at a launch.
+            _ if renewal.is_some_and(NotRenewed::undecided) => Some(false),
             Ok(Ok(_)) => Some(true),
             Ok(Err(sift_sync::run::RunError::Provider { reason, .. })) => {
                 Some(!unanswered(*reason))
@@ -499,7 +487,7 @@ impl App {
         });
         match outcome {
             Ok(outcome) => outcome.map_err(|e| match not_renewed {
-                Some(why) => format!(
+                Some(NotRenewed { why, .. }) => format!(
                     "the provider refused the access token, and it could not be renewed: {why}"
                 ),
                 None => e.to_string(),
@@ -523,16 +511,16 @@ impl App {
     pub(crate) fn refresh_held<L: Locked + ?Sized>(
         lock: &mut L,
         id: AccountId,
-    ) -> Result<Option<String>, String> {
+    ) -> Result<Option<String>, NotRenewed> {
         let Some((refreshing, mut transport)) = lock
             .with(|app| app.begin_token_refresh(id))
-            .ok_or(UNREACHABLE)??
+            .ok_or_else(|| NotRenewed::unasked(UNREACHABLE))??
         else {
             return Ok(None);
         };
         let answer = refreshing.exchange(&mut *transport);
         lock.with(|app| app.finish_token_refresh(id, refreshing, answer))
-            .ok_or(UNREACHABLE)?
+            .ok_or_else(|| NotRenewed::unasked(UNREACHABLE))?
             .map(Some)
     }
 
@@ -546,7 +534,7 @@ impl App {
             sift_credentials::oauth::Refreshing,
             Box<dyn sift_provider::transport::Transport + Send>,
         )>,
-        String,
+        NotRenewed,
     > {
         let Some(account) = self.by_id(id) else {
             return Ok(None);
@@ -563,30 +551,28 @@ impl App {
         // The account's own kind's client, never the first one registered — as `reconnect`.
         let client = self
             .oauth_client(descriptor.kind.as_str())
-            .ok_or(
-                "this build has no OAuth client configured for this account's provider, so \
-                 its access token cannot be renewed",
-            )?
+            .ok_or_else(|| {
+                NotRenewed::unasked(
+                    "this build has no OAuth client configured for this account's provider, so \
+                     its access token cannot be renewed",
+                )
+            })?
             .to_owned();
-        let registration = authorize::registration(descriptor.kind, &client)?;
+        let registration =
+            authorize::registration(descriptor.kind, &client).map_err(NotRenewed::unasked)?;
         let refreshing = match self.broker.begin_refresh(&registration, id) {
             Ok(refreshing) => refreshing,
             Err(error) => {
                 self.diagnose(&diagnostics::refresh_event(id.as_u128(), &error));
-                return Err(error.to_string());
+                return Err(error.into());
             }
         };
         match (self.token_transport)(refreshing.host()) {
             Ok(transport) => Ok(Some((refreshing, transport))),
             Err(why) => {
                 // The slot goes back with nothing sent and nothing stored.
-                let _ = self.broker.finish_refresh(
-                    refreshing,
-                    Err(sift_credentials::oauth::AuthError::Failed(
-                        sift_credentials::refresh::FailureKind::Transport,
-                    )),
-                );
-                Err(why)
+                self.broker.release_refresh(id);
+                Err(NotRenewed::unasked(why))
             }
         }
     }
@@ -599,14 +585,16 @@ impl App {
         id: AccountId,
         refreshing: sift_credentials::oauth::Refreshing,
         answer: Result<sift_provider::oauth::TokenAnswer, sift_credentials::oauth::AuthError>,
-    ) -> Result<String, String> {
+    ) -> Result<String, NotRenewed> {
         use sift_credentials::oauth::AuthError;
         let settled = self
             .grants
             .settle(self.broker.store(), id, refreshing, answer);
         self.broker.release_refresh(id);
         if self.by_id(id).is_none() {
-            return Err("the account was removed while its token was being renewed".to_owned());
+            return Err(NotRenewed::unasked(
+                "the account was removed while its token was being renewed",
+            ));
         }
         match settled {
             Ok(pair) => {
@@ -622,7 +610,7 @@ impl App {
                 {
                     account.needs_authentication = true;
                 }
-                Err(error.to_string())
+                Err(error.into())
             }
         }
     }
@@ -691,6 +679,7 @@ impl App {
     /// **Counted only while the network path is up.** With no path every account fails at
     /// once, and that is offline's, which is the network's and not an account's: such a failure
     /// neither counts nor clears. Any answer from the server — a refusal is one — clears it.
+    /// For a sync that had to renew its token first, the server is the sign-in server (#413).
     fn reached(&mut self, id: AccountId, reached: Reached) {
         let up = self.network_up();
         let Some(account) = self.by_id(id) else {

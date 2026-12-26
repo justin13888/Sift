@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::store::Unconfirmed;
+use sift_provider::adapter::Reason;
 use sift_provider::oauth::Endpoint;
 use sift_provider::transport::{Replay, Response, Stage};
 use std::cell::RefCell;
@@ -268,7 +269,7 @@ fn a_refresh_split_around_its_round_trip_stays_single_flight() {
     );
     assert_eq!(
         b.begin_refresh(&registration(), account()).unwrap_err(),
-        AuthError::Failed(FailureKind::Transport),
+        AuthError::Failed(FailureKind::AlreadyRunning),
         "a second refresh began while one was out"
     );
 
@@ -286,7 +287,7 @@ fn a_refresh_split_around_its_round_trip_stays_single_flight() {
 
     // Finished, whatever the answer, so the next one may begin.
     let again = b.begin_refresh(&registration(), account()).unwrap();
-    b.finish_refresh(again, Err(AuthError::Failed(FailureKind::Timeout)))
+    b.finish_refresh(again, Err(AuthError::Failed(FailureKind::Throttled)))
         .unwrap_err();
     assert!(b.begin_refresh(&registration(), account()).is_ok());
 }
@@ -408,6 +409,54 @@ fn a_throttled_refresh_goes_to_the_scheduler_rather_than_to_the_user() {
         Err(AuthError::Failed(FailureKind::Throttled))
     );
     assert!(!FailureKind::Throttled.is_non_transient());
+}
+
+#[test]
+fn a_refresh_lost_in_transport_keeps_the_transports_own_reason() {
+    for (error, kind) in [
+        (
+            TransportError::Unresolved,
+            FailureKind::Transport(Reason::NameUnresolved),
+        ),
+        (
+            TransportError::Unreachable,
+            FailureKind::Transport(Reason::Unreachable),
+        ),
+        (
+            TransportError::Untrusted,
+            FailureKind::Transport(Reason::CertificateUntrusted),
+        ),
+        (
+            TransportError::Unknown(Stage::Tls),
+            FailureKind::Transport(Reason::NoAnswer(Stage::Tls)),
+        ),
+        (
+            TransportError::Unknown(Stage::FirstByte),
+            FailureKind::Transport(Reason::NoAnswer(Stage::FirstByte)),
+        ),
+        (
+            TransportError::ServerError { status: 502 },
+            FailureKind::ServerError,
+        ),
+    ] {
+        let mut b = broker();
+        b.store_pair(
+            account(),
+            &Pair {
+                access: "at".into(),
+                refresh: "rt".into(),
+            },
+        )
+        .unwrap();
+        let mut t = Replay::new();
+        t.on("POST", "/token", b"{}")
+            .fail_nth("POST", "/token", 0, error);
+        assert_eq!(
+            b.refresh(&mut t, &registration(), account()),
+            Err(AuthError::Failed(kind))
+        );
+        assert!(!kind.is_non_transient());
+    }
 }
 
 #[test]

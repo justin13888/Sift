@@ -1,5 +1,6 @@
 //! D-88 — the parts of the flow that decide whether an account survives it.
 
+use sift_provider::adapter::Reason;
 use std::collections::BTreeSet;
 
 /// Why a refresh failed.
@@ -9,12 +10,18 @@ use std::collections::BTreeSet;
 /// the alternative is worse in a way users experience directly.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FailureKind {
-    /// The transport failed. Says nothing about the grant.
-    Transport,
+    /// The exchange ended in the transport, for the reason it carries. Says nothing about the
+    /// grant.
+    ///
+    /// The transport's own reason, whole: which failure it was is what D-49's *server
+    /// unreachable* tells the person (#413), and it is a name from a closed table, never text
+    /// the far end sent.
+    Transport(Reason),
+    /// A refresh of this account is already out, so nothing was sent — D-88's third point. Says
+    /// nothing about the grant, or about the token endpoint.
+    AlreadyRunning,
     /// A server error. Says nothing about the grant.
     ServerError,
-    /// A timeout.
-    Timeout,
     /// Throttled. D-87 puts the stated delay on the wheel rather than sleeping.
     Throttled,
     /// **A response that does not parse as the provider's own error document.**
@@ -163,9 +170,9 @@ mod tests {
     fn only_a_well_formed_denial_is_non_transient() {
         assert!(FailureKind::ProviderDeniedTheGrant.is_non_transient());
         for k in [
-            FailureKind::Transport,
+            FailureKind::Transport(Reason::NameUnresolved),
+            FailureKind::AlreadyRunning,
             FailureKind::ServerError,
-            FailureKind::Timeout,
             FailureKind::Throttled,
             FailureKind::Unparseable,
         ] {

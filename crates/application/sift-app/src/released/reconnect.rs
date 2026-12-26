@@ -146,11 +146,10 @@ impl Reconnecting {
                         renewed: true,
                     },
                     Err(error) => {
+                        // Granted, and not stored: the only failure that is not the refresh's.
                         let skip = match &error {
-                            AuthError::Store(sift_credentials::store::StoreError::Unavailable(
-                                _,
-                            )) => Skip::CredentialStore,
-                            _ => Skip::Refresh(diagnostics::refresh_outcome(&error)),
+                            AuthError::Failed(kind) => Skip::Refresh(*kind),
+                            _ => Skip::CredentialStore,
                         };
                         Reconnected {
                             id,
@@ -318,13 +317,11 @@ impl App {
         // than sent, as `Broker::begin_refresh` refuses it.
         if !self.broker.claim_refresh(id) {
             let error = sift_credentials::oauth::AuthError::Failed(
-                sift_credentials::refresh::FailureKind::Transport,
+                sift_credentials::refresh::FailureKind::AlreadyRunning,
             );
             self.diagnose(&diagnostics::refresh_event(id.as_u128(), &error));
-            return Err(unreached(
-                Skip::Refresh(diagnostics::refresh_outcome(&error)),
-                error.to_string(),
-            ));
+            // Busy, as a lent account is: this attempt asked the token endpoint nothing.
+            return Err(unreached(Skip::Busy, error.to_string()));
         }
         Ok(Planned::Off(How::Token {
             descriptor,

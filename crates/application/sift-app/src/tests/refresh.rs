@@ -3,6 +3,8 @@
 
 use super::*;
 
+mod sign_in_server;
+
 /// An adapter whose provider honours exactly one access token, the way a provider honours
 /// the one it issued last: any other is refused as expired.
 struct Bearer {

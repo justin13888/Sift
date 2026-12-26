@@ -180,8 +180,7 @@ impl<S: CredentialStore> Broker<S> {
     /// point, which a rotating provider punishes by invalidating the grant.
     ///
     /// # Errors
-    /// [`AuthError::Failed`] with a transient kind where a refresh of this account is already
-    /// out; and anything reading the held pair can answer.
+    /// [`FailureKind::AlreadyRunning`] where a refresh of this account is already out; and anything reading the held pair can answer.
     pub fn begin_refresh(
         &mut self,
         registration: &Registration,
@@ -192,7 +191,7 @@ impl<S: CredentialStore> Broker<S> {
         // invalidated. "The uncoordinated implementation logs the user out by trying too
         // hard."
         if !self.claim_refresh(account) {
-            return Err(AuthError::Failed(FailureKind::Transport));
+            return Err(AuthError::Failed(FailureKind::AlreadyRunning));
         }
         match Refreshing::prepare(&self.store, registration, account) {
             Ok(refreshing) => Ok(refreshing),

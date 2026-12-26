@@ -28,6 +28,7 @@
 
 use crate::App;
 use crate::container::OpenRefusal;
+use sift_credentials::refresh::FailureKind;
 use sift_foundation::condition::AccountCondition;
 use sift_observe::log::{Event, Log, Outcome, Value, Word};
 use sift_provider::adapter::{Failure, Reason};
@@ -100,7 +101,8 @@ pub(crate) enum Skip {
     /// D-95: the person paused it. Not a failure, and written so a silent account in the log
     /// can be told from a paused one.
     Paused,
-    /// D-122: its adapter is already lent to another conversation.
+    /// D-122: its adapter is already lent to another conversation, or D-88's refresh of its
+    /// token is already out.
     Busy,
     /// D-88: its password was refused, and nothing is sent until a new one is entered.
     PasswordRefused,
@@ -116,10 +118,11 @@ pub(crate) enum Skip {
     NoServer,
     /// A capability shape — a planner fixture with no provider behind it.
     NotAProvider,
-    /// D-88's refresh at reconnect failed; its own `refresh` line says how, and this carries
-    /// its class.
-    Refresh(Outcome),
-    /// The token endpoint could not be reached from here at all.
+    /// D-88's refresh at reconnect failed, as this carries; its own `refresh` line says how, and
+    /// a sync's writes its class.
+    Refresh(FailureKind),
+    /// No transport to the token endpoint could be made, so it was asked nothing: L-37 does not
+    /// count it.
     TokenTransport,
     /// The adapter could not be built.
     Connect,
@@ -155,7 +158,7 @@ impl Skip {
             | Self::UnknownKind
             | Self::NoServer
             | Self::NotAProvider => Outcome::NonTransient.word(),
-            Self::Refresh(outcome) => outcome.word(),
+            Self::Refresh(kind) => refresh_outcome(kind).word(),
             Self::CredentialStore | Self::TokenTransport | Self::Connect => {
                 Outcome::Transient.word()
             }
@@ -282,39 +285,38 @@ pub(crate) fn flush_event(account: u128, ended: Ended, issued: usize, elapsed: D
 /// kind is written — never the provider's error document, which can quote the account back.
 pub(crate) fn refresh_event(account: u128, error: &sift_credentials::oauth::AuthError) -> Event {
     use sift_credentials::oauth::AuthError;
-    use sift_credentials::refresh::FailureKind;
-    let (outcome, reason) = match error {
+    let none = [None, None];
+    let ((reason, detail), outcome) = match error {
         AuthError::Failed(kind) => (
-            if kind.is_non_transient() {
-                Outcome::NonTransient
-            } else {
-                Outcome::Transient
-            },
             match kind {
-                FailureKind::Transport => "transport",
-                FailureKind::ServerError => "server_error",
-                FailureKind::Timeout => "timeout",
-                FailureKind::Throttled => "throttled",
-                FailureKind::Unparseable => "unparseable",
-                FailureKind::ProviderDeniedTheGrant => "grant_denied",
+                // The transport's own reason, as a sync's failure is written (#413).
+                FailureKind::Transport(reason) => reason_fields(*reason),
+                FailureKind::AlreadyRunning => (Word::new("already_running"), none),
+                FailureKind::ServerError => (Word::new("server_error"), none),
+                FailureKind::Throttled => (Word::new("throttled"), none),
+                FailureKind::Unparseable => (Word::new("unparseable"), none),
+                FailureKind::ProviderDeniedTheGrant => (Word::new("grant_denied"), none),
             },
+            refresh_outcome(*kind),
         ),
-        AuthError::Store(_) => (Outcome::Transient, "credential_store"),
-        _ => (Outcome::Transient, "other"),
+        AuthError::Store(_) => ((Word::new("credential_store"), none), Outcome::Transient),
+        _ => ((Word::new("other"), none), Outcome::Transient),
     };
-    Event::new(Subsystem::Credentials, Word::new("refresh"))
-        .account(account)
-        .field(Word::new("outcome"), Value::Word(outcome.word()))
-        .field(Word::new("reason"), Value::Word(Word::new(reason)))
+    detail.into_iter().flatten().fold(
+        Event::new(Subsystem::Credentials, Word::new("refresh"))
+            .account(account)
+            .field(Word::new("outcome"), Value::Word(outcome.word()))
+            .field(Word::new("reason"), Value::Word(reason)),
+        |event, (key, value)| event.field(key, value),
+    )
 }
 
-/// The class a failed refresh is logged under — the same one [`refresh_event`] writes.
-pub(crate) fn refresh_outcome(error: &sift_credentials::oauth::AuthError) -> Outcome {
-    match error {
-        sift_credentials::oauth::AuthError::Failed(kind) if kind.is_non_transient() => {
-            Outcome::NonTransient
-        }
-        _ => Outcome::Transient,
+/// The class a failed refresh is logged under: only a well-formed denial is non-transient.
+const fn refresh_outcome(kind: FailureKind) -> Outcome {
+    if kind.is_non_transient() {
+        Outcome::NonTransient
+    } else {
+        Outcome::Transient
     }
 }
 
@@ -629,7 +631,6 @@ mod tests {
     #[test]
     fn a_failed_refresh_names_its_kind_and_only_a_denial_is_non_transient() {
         use sift_credentials::oauth::AuthError;
-        use sift_credentials::refresh::FailureKind;
         let denied = line(&refresh_event(
             7,
             &AuthError::Failed(FailureKind::ProviderDeniedTheGrant),
@@ -640,9 +641,19 @@ mod tests {
         );
         for (error, reason) in [
             (AuthError::Failed(FailureKind::Unparseable), "unparseable"),
-            (AuthError::Failed(FailureKind::Transport), "transport"),
+            (
+                AuthError::Failed(FailureKind::Transport(Reason::CertificateUntrusted)),
+                "certificate_untrusted",
+            ),
+            (
+                AuthError::Failed(FailureKind::Transport(Reason::NoAnswer(Stage::FirstByte))),
+                "no_answer stage=first_byte",
+            ),
+            (
+                AuthError::Failed(FailureKind::AlreadyRunning),
+                "already_running",
+            ),
             (AuthError::Failed(FailureKind::ServerError), "server_error"),
-            (AuthError::Failed(FailureKind::Timeout), "timeout"),
             (AuthError::Failed(FailureKind::Throttled), "throttled"),
             (AuthError::NoSuchFlow, "other"),
         ] {
