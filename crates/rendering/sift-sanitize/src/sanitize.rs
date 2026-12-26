@@ -1,8 +1,8 @@
 //! The policy pass.
 
 use crate::allowlist;
-use crate::dom::{Handle, Node, NodeData, SerializableHandle};
-use html5ever::serialize;
+use crate::dom::{Handle, Node, NodeData};
+use crate::serialize::serialize;
 use html5ever::tendril::StrTendril;
 use sift_foundation::limits::{L6_DOM_DEPTH, L8_ATTRS_PER_ELEMENT, L35_SANITIZE_PASSES};
 use std::cell::RefCell;
@@ -183,21 +183,10 @@ fn pass(html: &str) -> Result<Sanitized, SanitizeError> {
     drop_leading_whitespace(&dom.document);
     restore_leading_newlines(&dom.document);
 
-    let mut serialized = Vec::new();
-    let handle: SerializableHandle = dom.document.clone().into();
-    // Serialization failure would mean the tree contains something unrepresentable, which
-    // after the walk it cannot. Treated as an empty document rather than a panic, because
-    // NFR-19 admits no crash on any input.
-    let _ = serialize(
-        &mut serialized,
-        &handle,
-        serialize::SerializeOpts::default(),
-    );
-
     let state = state.into_inner();
     Ok(Sanitized {
         // I10: valid UTF-8 out, for any input bytes and any declared charset.
-        html: String::from_utf8_lossy(&serialized).into_owned(),
+        html: serialize(&dom.document),
         positions: state.positions,
         links: state.links,
         removals: state.removals,
