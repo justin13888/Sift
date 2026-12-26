@@ -193,6 +193,19 @@ marked superseded — until the new one has completed one request. Providers com
 token briefly, which is exactly the window this exploits, and retaining it costs one extra credential
 item for seconds.
 
+**A pair the credential store refuses to hold is kept in memory until it is stored, and is not used before.**
+The provider may have retired the old refresh token already, so dropping the new pair would lock the account
+out over a store that was only locked. The account enters *storage unavailable*, and the kept pair is written
+before the stored one is next read, at a reconnect as much as at a refresh. While the store still refuses it
+nothing is sent, so the retired token is never presented. If the stored pair is no longer the one the kept
+pair replaces, the account was signed in to again meanwhile, and the kept pair is dropped instead: it MUST
+NOT overwrite a newer one. **Quitting before the store takes it loses it**, and where the provider had retired
+the old token the person signs in again. There is nowhere else it could be written, under NFR-23.
+
+**A token the store refuses to read is not a token that is gone.** The superseded token stands in only for one
+that is gone. Presenting it because the current one could not be read would present a retired token as current,
+and calling the pair absent would ask for a sign-in the account does not need.
+
 **A refresh failure is non-transient only when the provider says so.**
 [Failure model](../runtime/failure-model.md) enters *needs authentication* on a refresh *"that failed
 non-transitively"* and never defined the term. The classification is narrow deliberately: only a
@@ -560,7 +573,8 @@ sent. What its provider was found to support is written down only once it is lis
 **A token pair granted once the erasure has begun is held in memory, and stored only if the account comes
 back.** Storing it at once could leave it in the credential store after the account has gone. Discarding it at
 once could lock out an account whose removal was then refused, because a provider that rotates refresh tokens
-has already retired the one it replaces.
+has already retired the one it replaces. A pair kept because the credential store had refused it is treated the
+same way: it goes with the account, or comes back with it.
 
 **What it costs.** A person who changes their mind after the record is made cannot keep the account. Revocation
 reads the grant before the sign-in is erased, so a removal that finishes on a later attempt may have no grant

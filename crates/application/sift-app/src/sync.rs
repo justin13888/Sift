@@ -130,7 +130,7 @@ impl App {
     ///
     /// - no stored token pair or password: *needs authentication* — a person signing in again
     ///   is the only thing that ends it;
-    /// - the credential store refused: *storage unavailable*, until a read succeeds;
+    /// - the credential store refused: *storage unavailable*, until it does not;
     /// - no client, no adapter, or no server for it in this build: *degraded*, until a
     ///   reconnect succeeds.
     ///
@@ -511,7 +511,8 @@ impl App {
     ///
     /// # Errors
     /// The refresh could not be made, or the provider did not grant it. A well-formed denial
-    /// has latched FR-2's *needs authentication* by the time this returns; nothing else does.
+    /// has latched FR-2's *needs authentication* by the time this returns, as an absent pair
+    /// has, and a credential store that refused has set *storage unavailable*.
     pub(crate) fn refresh_held<L: Locked + ?Sized>(
         lock: &mut L,
         id: AccountId,
@@ -564,10 +565,11 @@ impl App {
             .to_owned();
         let registration =
             authorize::registration(descriptor.kind, &client).map_err(NotRenewed::unasked)?;
-        let refreshing = match self.broker.begin_refresh(&registration, id) {
+        let refreshing = match self.grants.begin(&mut self.broker, &registration, id) {
             Ok(refreshing) => refreshing,
             Err(error) => {
                 self.diagnose(&diagnostics::refresh_event(id.as_u128(), &error));
+                self.refresh_ended(id, Some(&error));
                 return Err(error.into());
             }
         };
@@ -576,6 +578,7 @@ impl App {
             Err(why) => {
                 // The slot goes back with nothing sent and nothing stored.
                 self.broker.release_refresh(id);
+                self.refresh_ended(id, None);
                 Err(NotRenewed::unasked(why))
             }
         }
@@ -583,7 +586,7 @@ impl App {
 
     /// The last held step of [`Self::refresh_held`]: store what was granted — or, for an
     /// account removed while the request was out, what [`crate::released::Grants`] says — and
-    /// latch a denial.
+    /// set the condition it leaves.
     fn finish_token_refresh(
         &mut self,
         id: AccountId,
@@ -600,6 +603,7 @@ impl App {
                 "the account was removed while its token was being renewed",
             ));
         }
+        self.refresh_ended(id, settled.as_ref().err());
         match settled {
             Ok(pair) => {
                 self.diagnose(&diagnostics::refresh_renewed_event(id.as_u128()));
@@ -607,19 +611,22 @@ impl App {
             }
             Err(error) => {
                 self.diagnose(&diagnostics::refresh_event(id.as_u128(), &error));
-                // **Only a well-formed denial latches**, as at `reconnect`: NFR-34's cascade is
-                // what every other outcome being transient defends.
-                if matches!(&error, AuthError::Failed(kind) if kind.is_non_transient())
-                    && let Some(account) = self.by_id(id)
-                {
-                    account.needs_authentication = true;
-                }
                 Err(match &error {
                     // Granted, and not stored: the sign-in server answered.
                     AuthError::Store(_) => NotRenewed::not_stored(&error),
                     _ => error.into(),
                 })
             }
+        }
+    }
+
+    fn refresh_ended(
+        &mut self,
+        id: AccountId,
+        failed: Option<&sift_credentials::oauth::AuthError>,
+    ) {
+        if let Some(account) = self.by_id(id) {
+            account.refresh_ended(failed);
         }
     }
 
@@ -694,6 +701,7 @@ impl App {
                 if synced {
                     account.last_synced = Some(std::time::SystemTime::now());
                     account.access_refused = None;
+                    account.credentials_unavailable = false;
                 }
                 // D-49's *access refused*: a settled refusal of the whole account. Any other
                 // failure leaves it as it was — a server error says nothing about whether the

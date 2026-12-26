@@ -29,6 +29,13 @@ impl Refreshing {
         &self.profile.token.host
     }
 
+    /// The refresh token this presents, which is what a caller keeping the granted pair has to
+    /// know it replaces (#445).
+    #[must_use]
+    pub fn presented(&self) -> &str {
+        &self.held_refresh
+    }
+
     /// The middle step, and the only one that reaches the network: present the refresh token
     /// to the token endpoint. Needs nothing from the broker, so nothing need be held across it.
     ///

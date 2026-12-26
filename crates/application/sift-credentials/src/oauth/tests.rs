@@ -611,3 +611,67 @@ fn erasing_one_account_leaves_another_alone() {
     b.erase(account()).unwrap();
     assert_eq!(b.store().remaining(other).unwrap().len(), 2);
 }
+
+/// A broker over a store that holds a pair, and refuses the reads `refuses` names.
+fn refusing(refuses: fn(Item) -> bool) -> Broker<Refusing> {
+    let items = InMemory::default();
+    let pair = Pair {
+        access: "at".into(),
+        refresh: "rt".into(),
+    };
+    store_pair(&items, account(), &pair).unwrap();
+    Broker::new(Refusing { items, refuses })
+}
+
+#[test]
+fn a_token_the_store_will_not_read_is_unavailable_and_not_absent() {
+    // D-88: *not there* asks for a sign-in, and a store that refused has not said that. There is
+    // no superseded pair, so falling back to one answered *not there*.
+    for refuses in [(|i| i == Item::Access) as fn(Item) -> bool, |i| {
+        i == Item::Refresh
+    }] {
+        assert_eq!(
+            refusing(refuses).usable(account()),
+            Err(AuthError::Store(StoreError::Unavailable("locked".into())))
+        );
+    }
+}
+
+#[test]
+fn a_superseded_token_stands_in_for_one_that_is_gone_and_not_for_one_refused() {
+    // A provider that rotates has spent the superseded token, and presenting it can end the
+    // grant.
+    let b = refusing(|i| i == Item::Refresh);
+    b.store()
+        .write(account(), Item::SupersededRefresh, "spent-rt")
+        .unwrap();
+    assert!(matches!(
+        b.usable(account()),
+        Err(AuthError::Store(StoreError::Unavailable(_)))
+    ));
+
+    let b = refusing(|_| false);
+    b.store()
+        .write(account(), Item::SupersededRefresh, "previous-rt")
+        .unwrap();
+    b.store().delete(account(), Item::Refresh).unwrap();
+    assert_eq!(b.usable(account()).unwrap().refresh, "previous-rt");
+}
+
+#[test]
+fn a_pair_the_store_will_not_read_is_not_replaced() {
+    // D-88's fourth point: the previous pair is kept, which takes reading it.
+    let b = refusing(|i| i == Item::Refresh);
+    let next = Pair {
+        access: "new-at".into(),
+        refresh: "new-rt".into(),
+    };
+    assert!(matches!(
+        b.store_pair(account(), &next),
+        Err(AuthError::Store(StoreError::Unavailable(_)))
+    ));
+    assert_eq!(
+        b.store().items.read(account(), Item::Refresh).unwrap(),
+        "rt"
+    );
+}

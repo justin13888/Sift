@@ -2,7 +2,7 @@
 //! application through — D-122.
 
 use crate::{App, container, diagnostics, takes_password};
-use sift_credentials::{oauth::AuthError, refresh::FailureKind};
+use sift_credentials::{oauth::AuthError, refresh::FailureKind, store::StoreError};
 use sift_foundation::identity::{AccountId, LocalId, LocalIdGenerator};
 use sift_mutations::queue::Queue;
 use sift_provider::capability::Capabilities;
@@ -255,7 +255,7 @@ impl NotRenewed {
     pub(crate) fn not_stored(error: &AuthError) -> Self {
         Self {
             sign_in: SignIn::Granted,
-            why: error.to_string(),
+            why: said(error),
         }
     }
 
@@ -273,8 +273,19 @@ impl From<AuthError> for NotRenewed {
                 AuthError::Failed(kind) => SignIn::Failed(*kind),
                 _ => SignIn::Unasked,
             },
-            why: error.to_string(),
+            why: said(&error),
         }
+    }
+}
+
+/// `error` as a sentence, with nothing of the credential store's own words: it says what it
+/// likes, and a caller may print this or keep it.
+pub(crate) fn said(error: &AuthError) -> String {
+    match error {
+        AuthError::Store(StoreError::Unavailable(_)) => {
+            "the credential store is unavailable".to_owned()
+        }
+        _ => error.to_string(),
     }
 }
 
@@ -426,8 +437,10 @@ pub struct OpenAccount {
     /// When the last sync that succeeded ended, by the wall clock — what a shell says as
     /// *synced N minutes ago*. Not persisted: a launch has not synced yet.
     pub last_synced: Option<std::time::SystemTime>,
-    /// D-49's *storage unavailable*, for an account whose credential store refused to answer —
-    /// locked, or before first unlock. Cleared by the next reconnect that reads it.
+    /// D-49's *storage unavailable*, for an account whose credential store refused it — locked,
+    /// or before first unlock: to read what a reconnect or a refresh needs, or to hold the pair
+    /// one was granted (#445). Cleared once an attempt gets past the store, and by a completed
+    /// sync.
     pub credentials_unavailable: bool,
     pub capabilities: Capabilities,
     pub store: Account,
@@ -519,6 +532,36 @@ pub struct OpenAccount {
 }
 
 impl OpenAccount {
+    /// D-49's conditions from what a token refresh came to, at a reconnect or mid-run (#445).
+    /// `None` is one the credential store let through: the pair was read, and a granted one held.
+    ///
+    /// **Called once a refresh is over, and not as its pair is read**: a store that hands over
+    /// one pair and refuses to hold the next never stopped being unavailable.
+    ///
+    /// Only a well-formed denial asks a person to sign in. D-88 makes every other failure of
+    /// the exchange transient, and NFR-34's cascade is what that defends: a captive portal's
+    /// login page taken for a denial would ask it of every account at once.
+    pub(crate) fn refresh_ended(&mut self, failed: Option<&AuthError>) {
+        match failed {
+            Some(AuthError::Store(StoreError::Unavailable(_))) => {
+                self.credentials_unavailable = true;
+            }
+            // Nothing was asked of the store or of the token endpoint.
+            Some(AuthError::Failed(FailureKind::AlreadyRunning)) => {}
+            // Nothing stored to present, as at a launch.
+            Some(AuthError::Store(StoreError::NotFound)) => {
+                self.credentials_unavailable = false;
+                self.needs_authentication = true;
+            }
+            Some(AuthError::Failed(kind)) => {
+                self.credentials_unavailable = false;
+                self.needs_authentication |= kind.is_non_transient();
+            }
+            None => self.credentials_unavailable = false,
+            Some(_) => {}
+        }
+    }
+
     /// D-127: plan against what this account's adapter declares, and keep it for the next launch —
     /// #275.
     ///
