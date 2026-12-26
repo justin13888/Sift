@@ -114,6 +114,8 @@ fn filter_stylesheet(css: &str) -> Option<(String, Vec<Removal>)> {
         let is_group = matches!(prelude.at_rule.as_deref(), Some("media" | "supports"));
         // A rule is dropped for an at-keyword it may not hold, wherever in its prelude that is.
         let refused = match (prelude.at_rule, prelude.stray) {
+            // Of the two, the one that fetches is the reason, whichever came first.
+            (Some(name), Some(_)) if fetches(&name) => Some(name),
             (_, Some(stray)) => Some(stray),
             (Some(name), None) if !is_group || prelude.stop != Stop::Block => Some(name),
             _ => None,
@@ -121,7 +123,7 @@ fn filter_stylesheet(css: &str) -> Option<(String, Vec<Removal>)> {
         let is_refused = refused.is_some();
         if let Some(name) = refused {
             dropped.push(Removal {
-                rule: if matches!(name.as_str(), "import" | "font-face") {
+                rule: if fetches(&name) {
                     "I2 no implicit egress — CSS fetching position"
                 } else {
                     AT_RULE
@@ -171,6 +173,11 @@ fn filter_stylesheet(css: &str) -> Option<(String, Vec<Removal>)> {
         close(&group, &mut out);
     }
     Some((out, dropped))
+}
+
+/// Whether an at-rule of this name is a fetching position.
+fn fetches(at_rule: &str) -> bool {
+    matches!(at_rule, "import" | "font-face")
 }
 
 /// End a group: close its block, or take back its prelude if nothing inside it survived.

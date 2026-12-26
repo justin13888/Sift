@@ -722,6 +722,22 @@ fn a_stylesheet_cannot_carry_a_fetching_position() {
 }
 
 #[test]
+fn i2_a_dropped_rule_is_recorded_by_the_name_that_fetches() {
+    for (css, what) in [
+        ("@import 'x' @y;", "@import"),
+        ("p @import 'x' {color:red}", "@import"),
+        ("@font-face @y {src:url(x)}", "@font-face"),
+    ] {
+        let out = clean(&format!("<style>{css}</style>"));
+        let [removal] = &out.removals[..] else {
+            panic!("{css}: {:?}", out.removals)
+        };
+        assert_eq!(removal.what, what, "{css}");
+        assert!(removal.rule.starts_with("I2 "), "{css}: {}", removal.rule);
+    }
+}
+
+#[test]
 fn a_media_query_survives_because_the_cascade_evaluates_it() {
     let out = clean("<style>@media (max-width: 600px) { p { color: red } }</style>");
     assert!(out.html.contains("@media"), "{}", out.html);
