@@ -400,7 +400,9 @@ fn found<L: Locked + ?Sized>(
 ) -> Result<Result<Vec<LocalId>, String>, String> {
     const REMOVED: &str = "the account was removed";
     let bound = usize::try_from(L32_SERVER_SEARCH_HITS).unwrap_or(usize::MAX);
-    let remote = match noted(answered, ErasedAdapter::search(adapter, terms, bound)) {
+    let remote = match noted(answered, adapter, |a| {
+        ErasedAdapter::search(a, terms, bound)
+    }) {
         Ok(ids) => ids,
         Err(e) => return Ok(Err(failure_words(e.failure).to_owned())),
     };

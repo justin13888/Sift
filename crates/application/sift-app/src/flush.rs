@@ -89,10 +89,13 @@ impl App {
             }
         };
         let answer = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            sift_mutations::flush::send(adapter.as_ref(), &issued)
+            // An adapter can settle a whole batch without a request (#404).
+            let before = adapter.answers();
+            let answer = sift_mutations::flush::send(adapter.as_ref(), &issued);
+            (answer, adapter.answers() > before)
         }));
-        let answer = match answer {
-            Ok(answer) => answer,
+        let (answer, heard) = match answer {
+            Ok(sent) => sent,
             Err(panic) => {
                 // Returned before the panic travels on, for the reason a sync returns it. The
                 // batch stays `Issued`, which is exactly what a crash in the same place leaves
@@ -119,7 +122,7 @@ impl App {
         // yet. Anything deferred beyond it, the provider answered as transient.
         let unsent = issued.report().deferred;
         let flushed = lock
-            .with(|app| app.end_flush(id, adapter, issued, answer, (asked, started)))
+            .with(|app| app.end_flush(id, adapter, issued, answer, (asked, heard, started)))
             .ok_or(UNREACHABLE)??;
         let sent_back = flushed.report.deferred > unsent;
         Ok((flushed, sent_back))
@@ -307,9 +310,10 @@ impl App {
             Vec<sift_provider::adapter::MutationOutcome>,
             sift_mutations::flush::FlushError,
         >,
-        (asked, started): (Asked, std::time::Instant),
+        (asked, heard, started): (Asked, bool, std::time::Instant),
     ) -> Result<Flushed, String> {
-        // Before the settle consumes it: whether the server said anything (D-137, L-37).
+        // Before the settle consumes it: whether the server said anything (D-137, L-37). What the
+        // adapter settled with no exchange `heard` says nothing of the server either way.
         let answered = match &answer {
             Ok(_) => true,
             Err(sift_mutations::flush::FlushError::Provider {
@@ -317,9 +321,9 @@ impl App {
             }) => answers(*failure, *reason),
             Err(sift_mutations::flush::FlushError::NotYetSynced(_)) => false,
         };
-        if answered {
+        if answered && heard {
             self.answered(id);
-        } else if asked == Asked::ByTheWheel {
+        } else if !answered && asked == Asked::ByTheWheel {
             self.flush_unanswered(id);
         }
         let now = self.clock.monotonic();

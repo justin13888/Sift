@@ -715,29 +715,24 @@ fn ask_provider(adapter: &dyn ErasedAdapter, ask: &Ask, heard: &mut bool) -> Res
     match ask {
         Ask::Document(target) => {
             // An open whose structure went unanswered asks nothing more.
-            let parts =
-                noted(heard, adapter.structure(&target.remote)).map_err(|e| Failure::of(&e))?;
+            let parts = noted(heard, adapter, |a| a.structure(&target.remote))
+                .map_err(|e| Failure::of(&e))?;
             crate::document::fetch_body_of(adapter, target, parts)
                 .map(|f| Got::Document(Box::new(f)))
         }
         Ask::Source(target) => {
-            // An adapter that offers no source says so without asking its server.
-            let source = adapter
-                .fetch_source(&target.remote)
-                .transpose()
-                .map(|source| noted(heard, source))
-                .transpose()
+            let source = noted(heard, adapter, |a| a.fetch_source(&target.remote))
                 .map_err(|e| Failure::of(&e))?;
             crate::document::source_text(source).map(Got::Source)
         }
-        Ask::Attachments(target) => noted(heard, adapter.structure(&target.remote))
+        Ask::Attachments(target) => noted(heard, adapter, |a| a.structure(&target.remote))
             .map(Got::Attachments)
             .map_err(|e| Failure::of(&e)),
         // The write is the disk's and not the application's, so it is made here too, with
         // nothing held: a forty-megabyte part written under the hold would be a gesture on the
         // shell's loop waiting for a disk.
         Ask::Save(target, plan) => {
-            let bytes = noted(heard, adapter.fetch_part(&target.remote, &plan.part))
+            let bytes = noted(heard, adapter, |a| a.fetch_part(&target.remote, &plan.part))
                 .map_err(|e| Failure::of(&e))?;
             crate::attachment::write_fetched(plan, &bytes)
                 .map(|(written, warning)| Got::Saved { written, warning })
@@ -746,7 +741,7 @@ fn ask_provider(adapter: &dyn ErasedAdapter, ask: &Ask, heard: &mut bool) -> Res
         // A read that failed withholds nothing — the document is already on screen — so it is
         // an answer that changes nothing rather than a failure.
         Ask::Verdict(target) => Ok(Got::Verdict(
-            noted(heard, adapter.opened_headers(&target.remote)).ok(),
+            noted(heard, adapter, |a| a.opened_headers(&target.remote)).ok(),
         )),
     }
 }

@@ -283,6 +283,16 @@ pub trait Adapter {
     fn wire_bytes(&self) -> (u64, u64) {
         (0, 0)
     }
+
+    /// How many exchanges a server has answered since this adapter was built, a refusal among
+    /// them ([`AnswerCount`](crate::transport::AnswerCount)).
+    ///
+    /// A call may return without asking a server anything, so a caller that needs to know
+    /// whether one was reached compares this before and after (#404). The default never moves:
+    /// an adapter that does not count is one whose answers are missed, never invented.
+    fn answers(&self) -> u64 {
+        0
+    }
 }
 
 /// One of FR-20's terms, as a provider is asked to evaluate it — FR-21.

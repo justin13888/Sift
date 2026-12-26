@@ -110,7 +110,8 @@ answered shows it was reached as well as a sync does, and so does its refusal of
 counted towards the condition: a poll and a flush often fail in one fire, and counting both would set it
 after one dropped minute. A refused credential outside a sync neither counts nor clears, because only a sync
 goes on to renew the token, and the next paragraph is about what comes of that. Such an answer is not a
-sync, so by itself it says nothing about *storage unavailable* or *access refused*.
+sync, so by itself it says nothing about *storage unavailable* or *access refused*. What was settled without
+asking the server is no answer, however it ended.
 
 **A sign-in server out of reach is a server unreachable too.** An account that signs in with a token cannot
 sync until its sign-in server renews that token, at launch or once the mail server has refused the old one.

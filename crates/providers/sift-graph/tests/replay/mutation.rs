@@ -245,6 +245,25 @@ fn a_tag_name_past_l15_is_refused_without_asking() {
     assert!(g.transport().performed.is_empty());
 }
 
+/// #404: what is settled or refused here is no evidence that the server is there. A batch that
+/// carries anything besides is.
+#[test]
+fn what_is_settled_without_a_request_is_not_counted_as_answered() {
+    let mut r = Replay::new();
+    all(&mut r, 1, 200);
+    let g = graph(r);
+    let long = || mutation("m1", Operation::AddTag("x".repeat(10_000)));
+    g.apply(&[long(), mutation("m2", Operation::ReportJunk)])
+        .unwrap();
+    g.search(&[SearchTerm::Word("--".into())], 50).unwrap();
+    g.fetch_part(&id("m1"), "no-such-part").unwrap_err();
+    assert_eq!(g.answers(), 0);
+
+    g.apply(&[long(), mutation("m2", Operation::Archive)])
+        .unwrap();
+    assert_eq!(g.answers(), 1);
+}
+
 #[test]
 fn a_batch_that_half_succeeds_is_resolved_per_element() {
     let mut r = Replay::new();

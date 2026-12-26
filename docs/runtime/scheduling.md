@@ -144,6 +144,11 @@ each show that it is back, as does its refusal of one, so each ends both waits, 
 says to that is what counts. Taken as an answer, it would have every flush clear what every sync sets. For
 the wheel's flush it is no answer, and the next sync that is answered ends the wait it begins.
 
+**What was settled here is not an answer.** An adapter can settle a change or a search from what it already
+holds, or refuse one its provider could not take, and send nothing. That says nothing about the server, so it
+ends no wait and begins none. Whether an exchange was answered is counted where the exchange is made, not
+read from the result it led to.
+
 **What it costs:** a server that comes back while nothing else changes is noticed up to L-24's cap, jitter
 included, after it does, unless the person asks for something or changes something. A change already queued
 when the server went away can wait as long to be sent.

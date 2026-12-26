@@ -235,6 +235,30 @@ fn removing_a_tag_the_message_never_had_succeeds_without_asking_the_server() {
     assert!(posts.is_empty(), "a label change went out: {posts:?}");
 }
 
+/// #404: once the labels are held, that success is no evidence that the server is there. A
+/// batch that carries anything besides is.
+#[test]
+fn what_is_settled_without_a_request_is_not_counted_as_answered() {
+    let g = gmail(modifying());
+    let absent = || mutation("m1", Operation::RemoveTag("Nonexistent".into()));
+    g.apply(&[absent()]).unwrap();
+    let read = g.answers();
+    assert_eq!(read, wire_log(&g).len() as u64);
+    assert!(read > 0);
+
+    g.apply(&[absent(), mutation("m2", Operation::PermanentlyDelete)])
+        .unwrap();
+    // A term this provider cannot evaluate is refused before anything is asked.
+    let elsewhere = [SearchTerm::Location("nowhere".into())];
+    let _ = g.search(&elsewhere, 50);
+    assert_eq!(g.answers(), wire_log(&g).len() as u64);
+    assert_eq!(g.answers(), read);
+
+    g.apply(&[absent(), mutation("m2", Operation::Archive)])
+        .unwrap();
+    assert_eq!(g.answers(), read + 1);
+}
+
 #[test]
 fn a_mutation_against_a_message_that_is_gone_is_settled_rather_than_retried_forever() {
     let mut r = account();

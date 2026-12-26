@@ -3,11 +3,16 @@
 
 use super::*;
 use crate::body::{Kind, Request};
+use crate::reach::AnswerWait;
 use sift_foundation::limits::{L17_INTENT_EXPIRY, L37_UNREACHABLE_AFTER};
 use sift_mutations::intent::{Intent, State};
 
 /// The recorded corpus, whose server takes every change, or fails every exchange as the test
-/// says. Counts the changes it was sent and the polls it was asked for.
+/// says. Counts the batches it was given, the polls it was asked for, and the exchanges its
+/// server answered.
+///
+/// It settles a batch that only removes [`ABSENT`] without asking its server, as an adapter
+/// does with what it already holds, and everything while it is `alone`.
 #[derive(Clone)]
 struct Recorded {
     inner: Arc<Mutex<Live>>,
@@ -15,10 +20,17 @@ struct Recorded {
     failing: Arc<Mutex<Option<(Failure, Reason)>>>,
     sent: Arc<Mutex<usize>>,
     polled: Arc<Mutex<usize>>,
+    answered: Arc<Mutex<u64>>,
+    alone: Arc<Mutex<bool>>,
 }
 
+/// A tag no message has.
+const ABSENT: &str = "absent";
+/// The part a save asks for.
+const SAVED: &str = "saved";
+
 mod recorded {
-    use super::{Live, Recorded};
+    use super::{ABSENT, Live, Reason, Recorded, SAVED};
     use sift_provider::adapter as wire;
     use sift_provider::adapter::Adapter;
     use sift_provider::erased::ProviderError;
@@ -28,7 +40,12 @@ mod recorded {
             &self,
             ask: impl FnOnce(&Live) -> Result<T, ProviderError>,
         ) -> Result<T, ProviderError> {
-            match *self.failing.lock().expect("failing") {
+            let failing = *self.failing.lock().expect("failing");
+            let lost = matches!(failing, Some((_, Reason::Unreachable)));
+            if !lost && !*self.alone.lock().expect("alone") {
+                *self.answered.lock().expect("answered") += 1;
+            }
+            match failing {
                 Some((failure, reason)) => Err(ProviderError {
                     failure,
                     reason,
@@ -73,7 +90,16 @@ mod recorded {
             id: &wire::RemoteMessageId,
             part: &str,
         ) -> Result<Vec<u8>, Self::Error> {
-            self.answer(|inner| Adapter::fetch_part(inner, id, part))
+            self.answer(|inner| match part {
+                SAVED => Ok(b"saved".to_vec()),
+                _ => Adapter::fetch_part(inner, id, part),
+            })
+        }
+        fn opened_headers(
+            &self,
+            _: &wire::RemoteMessageId,
+        ) -> Result<wire::OpenedHeaders, Self::Error> {
+            self.answer(|_| Ok(wire::AuthenticationReport::Reported(None).into()))
         }
         fn fetch_source(&self, _: &wire::RemoteMessageId) -> Result<Option<Vec<u8>>, Self::Error> {
             self.answer(|_| Ok(Some(b"Subject: hello\r\n\r\nhello".to_vec())))
@@ -83,6 +109,10 @@ mod recorded {
             batch: &[wire::WireMutation],
         ) -> Result<Vec<wire::MutationOutcome>, Self::Error> {
             *self.sent.lock().expect("sent") += 1;
+            let absent = wire::Operation::RemoveTag(ABSENT.to_owned());
+            if batch.iter().all(|m| m.operation == absent) {
+                return Ok(vec![wire::MutationOutcome::Applied; batch.len()]);
+            }
             self.answer(|_| Ok(vec![wire::MutationOutcome::Applied; batch.len()]))
         }
         fn watch(&self, _: &[wire::RemoteFolderId]) -> Result<(), Self::Error> {
@@ -94,6 +124,9 @@ mod recorded {
             limit: usize,
         ) -> Result<Vec<wire::RemoteMessageId>, Self::Error> {
             self.answer(|inner| Adapter::search(inner, terms, limit))
+        }
+        fn answers(&self) -> u64 {
+            *self.answered.lock().expect("answered")
         }
         fn classify(&self, error: &Self::Error) -> wire::Failure {
             error.failure
@@ -109,6 +142,10 @@ const NOT_REACHED: (Failure, Reason) = (Failure::Transient, Reason::Unreachable)
 impl Recorded {
     fn fails(&self, how: Option<(Failure, Reason)>) {
         *self.failing.lock().expect("failing") = how;
+    }
+
+    fn alone(&self) {
+        *self.alone.lock().expect("alone") = true;
     }
 
     fn sent(&self) -> usize {
@@ -130,11 +167,19 @@ struct Mailbox {
 impl Mailbox {
     /// `mail`, synced and allowed to write, on the wheel at an aligned instant.
     fn new() -> Self {
+        Self::new_in(None)
+    }
+
+    /// The same, in a container under `root` where there is one.
+    fn new_in(root: Option<&std::path::Path>) -> Self {
         let hand = Hand::default();
         // Past L-17, so a change can be dated from before the test began.
         hand.advance(L46_MINIMAL_POLL * 1000);
         let mut app = App::with_clock(Box::new(hand.clone()));
         app.credentials = Credentials(Arc::new(Keys::default()));
+        if let Some(root) = root {
+            app.open_container(root).expect("container");
+        }
         let inner = authorize::replayed();
         let server = Recorded {
             capabilities: inner.capabilities().clone(),
@@ -142,6 +187,8 @@ impl Mailbox {
             failing: Arc::default(),
             sent: Arc::default(),
             polled: Arc::default(),
+            answered: Arc::default(),
+            alone: Arc::default(),
         };
         app.add_account_of_kind("mail", Box::new(server.clone()), REPLAYED_KIND)
             .expect("added");
@@ -223,6 +270,26 @@ impl Mailbox {
         );
     }
 
+    /// What an answer would change.
+    fn standing(&mut self) -> (Option<OutOfReach>, u64, AnswerWait, AnswerWait) {
+        let account = self.account();
+        (
+            account.server_unreachable,
+            account.transport_failures,
+            account.poll_wait,
+            account.flush_wait,
+        )
+    }
+
+    /// Put the wheel's next flush off, as unanswered ones do.
+    fn put_flush_off(&mut self) {
+        let now = self.now();
+        for _ in 0..5 {
+            self.account().flush_wait.failed(now, 1000);
+        }
+        assert!(self.account().flush_wait.holds());
+    }
+
     fn ask(&mut self, kind: Kind) {
         let request = Request {
             ticket: 1,
@@ -230,6 +297,10 @@ impl Mailbox {
             kind,
         };
         assert!(self.app.request_body(request), "nothing asked the server");
+        self.serve();
+    }
+
+    fn serve(&mut self) {
         App::serve_bodies_held(&mut self.app, None);
         assert_eq!(self.app.take_answered().len(), 1);
     }
@@ -249,6 +320,43 @@ impl Mailbox {
         self.ask(Kind::Attachments);
     }
 
+    fn save_attachment(&mut self) {
+        static SAVES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let directory = Scratch(std::env::temp_dir().join(format!(
+            "sift-app-answers-save-{}-{}",
+            std::process::id(),
+            SAVES.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        )));
+        std::fs::create_dir_all(&directory.0).expect("scratch");
+        let plan = crate::attachment::SavePlan {
+            message: self.messages[0],
+            part: SAVED.to_owned(),
+            media_type: "text/plain".to_owned(),
+            file_name: "a.txt".to_owned(),
+            final_path: directory.0.join("a.txt"),
+            renamed: false,
+            declared_size: 5,
+        };
+        assert!(self.app.request_save(1, plan), "nothing asked the server");
+        self.serve();
+    }
+
+    /// From an adapter that reads a message's verdict apart from its envelope, of a message
+    /// whose verdict has not been read.
+    fn read_verdict(&mut self) {
+        let mut server = self.server.clone();
+        server.capabilities.authentication_verdict =
+            sift_provider::capability::AuthenticationVerdict::PerMessage;
+        let account = self.account();
+        account.adapter = Some(Box::new(server));
+        account
+            .store
+            .store
+            .execute_batch("DELETE FROM authentication_result; DELETE FROM unsubscribe_destination")
+            .expect("cleared");
+        self.ask(Kind::Verdict);
+    }
+
     fn search(&mut self) {
         let _ = self
             .app
@@ -264,12 +372,15 @@ impl Mailbox {
 /// One exchange with an account's server, and what to call it.
 type Exchange = (&'static str, fn(&mut Mailbox));
 
-/// Everything outside a sync that asks an account's server something.
-const EXCHANGES: [Exchange; 5] = [
+/// Each thing the application asks an account's server for outside a sync once it is signed
+/// in: a flush, every kind of [`Request`], and a server search.
+const EXCHANGES: [Exchange; 7] = [
     ("flush", Mailbox::send_now),
     ("body", Mailbox::open),
     ("source", Mailbox::show_source),
     ("attachments", Mailbox::list_attachments),
+    ("save", Mailbox::save_attachment),
+    ("verdict", Mailbox::read_verdict),
     ("search", Mailbox::search),
 ];
 
@@ -382,6 +493,60 @@ fn a_refusal_is_an_answer_and_a_refused_credential_or_a_lost_exchange_is_not() {
             );
         }
     }
+}
+
+#[test]
+fn what_is_settled_without_asking_the_server_changes_nothing() {
+    for (what, exchange) in EXCHANGES {
+        for how in [None, Some((Failure::Permanent, Reason::Unsupported))] {
+            let mut it = Mailbox::backed_off();
+            let before = it.standing();
+            it.server.alone();
+            it.server.fails(how);
+            exchange(&mut it);
+            it.waits(true, what);
+            assert_eq!(it.standing(), before, "{what}: {how:?}");
+        }
+    }
+}
+
+#[test]
+fn a_flush_settled_without_a_request_is_no_answer_and_one_that_carries_anything_is() {
+    let absent = Intent::RemoveTag {
+        name: ABSENT.to_owned(),
+    };
+    let mut it = Mailbox::new();
+    it.server.fails(Some(NOT_REACHED));
+    for _ in 0..4 {
+        fire(&mut it.app, &it.hand);
+    }
+    it.change(0, &absent);
+    it.put_flush_off();
+    it.waits(true, "polls unanswered, the flush put off");
+
+    // A person's, which nothing holds back.
+    let before = it.standing();
+    it.send_now();
+    assert_eq!((it.server.sent(), it.account().queue.len()), (1, 0));
+    assert_eq!(it.standing(), before, "a person's flush");
+
+    // The wheel's own, once its wait is over: neither an answer nor a failure to get one.
+    it.change(0, &absent);
+    it.put_flush_off();
+    let held = it.account().flush_wait;
+    it.fires_until_sent();
+    assert_eq!(it.account().queue.len(), 0);
+    assert_eq!(it.account().flush_wait, held, "the wheel's flush");
+    it.waits(true, "the wheel's flush");
+
+    // The same change beside one that has to be sent.
+    it.change(0, &absent);
+    it.change(1, &Intent::Flag);
+    it.put_flush_off();
+    it.server.fails(None);
+    it.send_now();
+    assert_eq!(it.account().queue.len(), 0);
+    it.waits(false, "a batch the server took part of");
 }
 
 #[test]
@@ -534,22 +699,35 @@ fn a_change_tried_again_and_writes_let_go_each_end_the_flushs_wait() {
     let stopped = &it.account().queue.entries()[0];
     assert_eq!(stopped.state, State::Expired);
     let stopped = stopped.id;
-    let now = it.now();
-    let put_off = |it: &mut Mailbox| {
-        for _ in 0..5 {
-            it.account().flush_wait.failed(now, 1000);
-        }
-        assert!(it.account().flush_wait.holds());
-    };
 
-    put_off(&mut it);
+    it.put_flush_off();
     it.app
         .retry_intent("mail", stopped, false)
         .expect("tried again");
     assert!(!it.account().flush_wait.holds());
 
-    put_off(&mut it);
+    it.put_flush_off();
     it.app.set_writes_enabled("mail", false).expect("withdrawn");
     it.app.set_writes_enabled("mail", true).expect("authorized");
     assert!(!it.account().flush_wait.holds());
+}
+
+#[test]
+fn resuming_a_paused_account_ends_the_flushs_wait() {
+    let scratch = Scratch(
+        std::env::temp_dir().join(format!("sift-app-answers-resume-{}", std::process::id())),
+    );
+    let _ = std::fs::remove_dir_all(&scratch.0);
+    let mut it = Mailbox::new_in(Some(&scratch.0));
+    it.change(0, &Intent::Flag);
+    it.put_flush_off();
+    it.app
+        .set_account_setting("mail", "sync.paused", "true")
+        .expect("paused");
+    assert!(it.account().flush_wait.holds(), "pausing ended it");
+    it.app
+        .set_account_setting("mail", "sync.paused", "false")
+        .expect("resumed");
+    assert!(!it.account().flush_wait.holds());
+    assert_eq!(it.fires_until_sent(), 1, "what the pause held waited");
 }

@@ -6,6 +6,7 @@ use sift_credentials::oauth::AuthError;
 use sift_credentials::refresh::FailureKind;
 use sift_credentials::store::StoreError;
 use sift_foundation::identity::AccountId;
+use sift_provider::erased::{ErasedAdapter, ProviderError};
 
 impl App {
     /// `id`'s server answered something that was not a sync: a flush, a message's body, a
@@ -186,15 +187,21 @@ pub(crate) const fn answers(
     !unanswered(reason) && !matches!(failure, sift_provider::adapter::Failure::CredentialRefused)
 }
 
-/// `result`, with `answered` set where the provider answered it. Never unset: once a server has
-/// said anything, a later exchange it did not answer does not take that back.
+/// What `ask` came to, with `answered` set where the server answered it: `adapter` counted an
+/// exchange, since a result alone may have been settled without one (#404), and what it came to
+/// [`answers`]. Never unset: once a server has said anything, a later exchange it did not
+/// answer does not take that back.
 pub(crate) fn noted<T>(
     answered: &mut bool,
-    result: Result<T, sift_provider::erased::ProviderError>,
-) -> Result<T, sift_provider::erased::ProviderError> {
-    *answered |= result
-        .as_ref()
-        .map_or_else(|e| answers(e.failure, e.reason), |_| true);
+    adapter: &dyn ErasedAdapter,
+    ask: impl FnOnce(&dyn ErasedAdapter) -> Result<T, ProviderError>,
+) -> Result<T, ProviderError> {
+    let before = adapter.answers();
+    let result = ask(adapter);
+    *answered |= adapter.answers() > before
+        && result
+            .as_ref()
+            .map_or_else(|e| answers(e.failure, e.reason), |_| true);
     result
 }
 

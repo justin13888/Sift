@@ -250,6 +250,18 @@ pub enum TransportError {
 }
 
 impl TransportError {
+    /// Whether the server answered, and this is what became of its answer.
+    ///
+    /// A [`Self::Refused`] is not taken for one: it is also a connection that could not be set
+    /// up, and missing an answer costs less than inventing one.
+    #[must_use]
+    pub const fn is_answer(&self) -> bool {
+        matches!(
+            self,
+            Self::Throttled { .. } | Self::ServerError { .. } | Self::TooLarge { .. }
+        )
+    }
+
     /// The failure's kind, for NFR-55's log. The text a variant carries is not consulted.
     #[must_use]
     pub const fn reason(&self) -> crate::adapter::Reason {
@@ -289,6 +301,38 @@ pub trait Transport {
     /// is not on anybody's data plan.
     fn wire_bytes(&self) -> (u64, u64) {
         (0, 0)
+    }
+}
+
+/// How many exchanges a server has answered, counted by the adapter where each one ends.
+///
+/// An adapter can settle what it was asked from what it already holds, or refuse it, without a
+/// request, so its result alone does not say a server was reached (#404). This does.
+#[derive(Debug, Default)]
+pub struct AnswerCount(core::cell::Cell<u64>);
+
+impl AnswerCount {
+    /// `exchanged`, counted if the server answered it.
+    ///
+    /// # Errors
+    /// `exchanged`'s own.
+    pub fn heard(
+        &self,
+        exchanged: Result<Response, TransportError>,
+    ) -> Result<Response, TransportError> {
+        if exchanged
+            .as_ref()
+            .map_or_else(TransportError::is_answer, |_| true)
+        {
+            self.0.set(self.0.get().saturating_add(1));
+        }
+        exchanged
+    }
+
+    /// How many there have been.
+    #[must_use]
+    pub const fn total(&self) -> u64 {
+        self.0.get()
     }
 }
 
@@ -513,6 +557,38 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn only_an_exchange_the_server_answered_is_counted() {
+        let answers = AnswerCount::default();
+        for lost in [
+            TransportError::Transient,
+            TransportError::Unresolved,
+            TransportError::Unreachable,
+            TransportError::Untrusted,
+            TransportError::Inadmissible("a private address".into()),
+            TransportError::Refused("no handshake".into()),
+            TransportError::Unknown(Stage::FirstByte),
+            TransportError::NoFixture(Exchange::new("GET", "/x")),
+        ] {
+            assert!(answers.heard(Err(lost)).is_err());
+        }
+        assert_eq!(answers.total(), 0);
+        for (n, answered) in [
+            Ok(Response::ok(b"")),
+            Err(TransportError::ServerError { status: 500 }),
+            Err(TransportError::Throttled {
+                retry_after_millis: 0,
+            }),
+            Err(TransportError::TooLarge { limit_bytes: 1 }),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            assert_eq!(answers.heard(answered.clone()), answered);
+            assert_eq!(answers.total(), n as u64 + 1);
+        }
+    }
 
     #[test]
     fn only_a_read_or_a_request_declared_harmless_may_be_reissued() {
