@@ -112,12 +112,14 @@ are added up as the tree is built, each copy counted as though it shared nothing
 
 ## D-149 — A parse is refused for the work it makes, counted and never timed
 
-**Chosen:** the steps the tree builder takes over its own lists are counted as it takes them, and a parse
-that takes more than [L-57](../limits.md) is refused to the raw view. Each pass of
+**Chosen:** the steps the parser takes over its own lists are counted as it takes them, the tree builder's
+over its lists and the tokenizer's over its table of names, and a parse that takes more than
+[L-57](../limits.md) is refused to the raw view. Each pass of
 [D-121](#d-121--i8-holds-by-construction-the-sanitizer-passes-its-own-output-until-it-settles) is held to it on
 its own.
-**Rejected:** a lower L-6 or L-7; a time limit; estimating the cost from the tags as written; bounding only
-the passes over Sift's own output.
+**Rejected:** a lower L-6 or L-7; a time limit; estimating the tree builder's cost from the tags as written;
+bounding only the passes over Sift's own output; a separate limit on how many different names a message
+uses; dropping attributes before the parser reads them.
 
 **Why.** L-6 bounds what one search of the open elements costs and nothing bounded how many there are. An end
 tag that matches nothing looks at every open element and leaves no node, so only L-1 limited it, and 8 MB of
@@ -136,20 +138,43 @@ product is what is bounded.
   and 8 MB of those took nearly three seconds. Both weights are measured against an ordinary step. Markers
   that some unclosed elements leave in the formatting list are charged for every search that could step over
   them.
+- **Names are charged before the parser reads them.** It keeps each long name it was not built knowing in a
+  table, and searches part of that table whenever such a name is written and when its last use ends. A message
+  of names that are all different therefore took time in proportion to the square of their number, 7 MB of
+  them many seconds, before the tree builder saw a tag. So each long tag or attribute name costs steps for
+  every different one written so far, itself included, at a weight measured like the others. Repeats are
+  charged, because finding a name costs what adding one does.
+- **The charge assumes the worst table.** Names are spread over the table by a function with no secret in it, so
+  a sender can choose names that all land in one place, and then 1 MB of them costs what 7 MB did. Counting as
+  though every name landed there needs no knowledge of the table, and overcharges ordinary names by far.
+- **That refuses a message in two ways.** Past about 11,000 different long names it is refused whatever else it
+  holds. With fewer that are used over and over, it is refused once the number of different names multiplied by
+  how many times long names are written passes about 62 million. With 400 different names that is about 156,000
+  writings: just under 4 MB where every short line of text carries ten of them, and more than L-1 allows where
+  each carries one. At 1 MB and ten to a line it takes about 1,500 different names.
+- **The second refuses some messages that would have been cheap.** Names that are not chosen to share a place
+  cost a small part of what they are charged. Uncharged, 8 MB of the ten-to-a-line message takes about 0.3
+  seconds, less than L-57 lets other messages take, yet it is refused at half that size. That is accepted: the
+  message can still be read as source, no ordinary mail is known to come near it, and charging only for the
+  names that do share a place would tie L-57 to how one version of the parser divides its table.
 - **It is not a clock.** A time limit would show one message in full on one day and as source on the next, and
   no test could say which.
+
+A limit on different names alone was rejected because it is their product with how often they are written
+that costs, and the two would need the same trade made twice. Dropping attributes first would need a second
+reader of tags that agrees with the parser everywhere, and would not cover the names of elements.
 
 **Contestable because:** the bound is on hostile mail and does not reach NFR-41. A parse at L-57 takes about
 half a second, and a message can spend it in more than one pass, so the slowest found takes about a second and
 a half, where it was a minute. L-57 stands four times above the heaviest ordinary shape measured, and lowering
-it trades one for the other. The added charges also describe how the builder works today, so taking a new
-version of it means measuring them again.
+it trades one for the other. The table of names is also shared by the whole process, so parses that run at the
+same time lengthen each other's searches, and each is charged for its own names only. What one can add is
+bounded by the same 11,000 names, and is gone when it ends. The added charges also describe how the parser
+works today, so taking a new version of it means measuring them again.
 
 **What the limits still admit.** Time in proportion to the size of the message, up to L-1 and L-7: an ordinary
 8 MB message takes half a second. [NFR-41](../requirements.md)'s 30 ms is for 200 KB, and the limits do not
-make it hold for hostile mail of that size. One cost is known to grow faster than the message: the parser keeps
-every name in use in a table that slows as it fills, so megabytes of attribute names that are all different
-take many seconds, before the tree builder sees any of them (#448).
+make it hold for hostile mail of that size.
 
 ## I9 says what its name says
 

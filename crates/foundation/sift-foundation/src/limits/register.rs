@@ -161,7 +161,7 @@ pub const ALL: &[Limit] = &[
     Limit {
         id: "L-57",
         magnitude: Count(L57_TREE_STEPS),
-        bounds: "steps the tree builder takes over its own lists in one parse of a document",
+        bounds: "steps the parser takes over its own lists in one parse of a document",
         consequence: RejectToRawView,
     },
     Limit {

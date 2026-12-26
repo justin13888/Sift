@@ -1,6 +1,6 @@
 //! I7 as a bound on time: what sanitizing costs, counted rather than timed.
 
-use super::tags::steps;
+use super::tags::{fed_before_refusal, steps};
 use super::*;
 use sift_foundation::limits::{L1_BODY_PART_BYTES, L57_TREE_STEPS};
 use std::cell::Cell;
@@ -137,6 +137,100 @@ fn a_tag_that_copies_an_entry_costs_steps_for_each_of_its_attributes() {
     }
     // An entry of another name is not copied.
     assert_eq!(copied("b", "</i>"), 0);
+}
+
+#[test]
+fn many_different_names_are_refused_long_before_the_message_ends() {
+    let numbered = |count: usize, tag: &str| -> String {
+        (0..count)
+            .map(|i| tag.replace('N', &format!("z{i:07}")))
+            .collect()
+    };
+    let tags = 250_000;
+    let attributes: String = (0..3_200)
+        .map(|t| {
+            let names = (0..256).map(|i| format!(" z{:07}", t * 256 + i));
+            format!("<p{}>", names.collect::<String>())
+        })
+        .collect();
+    // The parse stops where the sum of the names so far passes the bound: about 11,180 of them.
+    for (name, html, most) in [
+        ("attributes", attributes, 11_300 * 10),
+        ("start tags", numbered(tags, "<N></N>"), 8_000 * 21),
+        ("end tags", numbered(tags, "</N>"), 11_300 * 11),
+        ("end tags' own", numbered(tags, "</p N>"), 11_300 * 14),
+    ] {
+        let (fed, refusal) = fed_before_refusal(&html);
+        assert_eq!(refusal, SanitizeError::TooMuchWork, "{name}");
+        assert!(fed < most, "{fed} bytes of {name}");
+    }
+}
+
+#[test]
+fn a_long_name_costs_steps_for_each_different_one_whenever_it_is_written() {
+    let names = |count: usize| -> String {
+        (0..count)
+            .map(|i| format!("<p long-name-{i}></p>"))
+            .collect()
+    };
+    let added = |open: &str, tag: &str| steps(&format!("{open}{tag}")) - steps(open);
+    let extra = |count: usize, tag: &str| {
+        added(&names(count), &format!("<p {tag}></p>")) - added(&names(count), "<p></p>")
+    };
+    for count in [10, 1_000] {
+        // One that is there already, the first of all included, costs as much as the rest.
+        for old in ["long-name-0", "LONG-NAME-0=x", "long-name-9"] {
+            assert_eq!(extra(count, old), 4 * count as u64, "{old}");
+        }
+        assert_eq!(extra(count, "long-name-x"), 4 * (count as u64 + 1));
+        // Held in place, or known to the parser from the start.
+        for free in ["short-n", "cellpadding", "title='long-name-0'"] {
+            assert_eq!(extra(count, free), 0, "{free}");
+        }
+    }
+    // Three bytes each once read, so this one is too long to be held in place.
+    assert_eq!(extra(10, "\0\0\0"), 4 * 11);
+}
+
+#[test]
+fn mail_with_many_names_of_its_own_stays_well_inside() {
+    // Fifty names no parser knows, one in every tag: more of both than templates write.
+    let html: String = (0..3_000)
+        .map(|i| {
+            let name = i % 50;
+            format!("<p data-template-{name}=\"{i}\">a line of text to go with it</p>\n")
+        })
+        .collect();
+    let most = steps(&html) * L1_BODY_PART_BYTES / html.len() as u64;
+    assert!(most < L57_TREE_STEPS / 3, "{most}");
+}
+
+#[test]
+fn large_mail_with_hundreds_of_names_of_its_own_is_accepted() {
+    // A megabyte, as a page builder writes it: each component's own name on every element
+    // in it, or a field's on every row.
+    let lines = |line: &dyn Fn(usize) -> String| -> String {
+        let mut html = String::new();
+        let mut written = 0;
+        while html.len() < 1_000_000 {
+            html.push_str(&line(written));
+            written += 1;
+        }
+        html
+    };
+    for names in [200, 400, 800] {
+        let scoped = lines(&|i| {
+            let scope = 1_000_000_000 + i % names;
+            format!("<p _nghost-ng-c{scope} _ngcontent-ng-c{scope}>a line of text</p>\n")
+        });
+        let data = lines(&|i| {
+            let fields = (0..10).map(|k| format!(" data-field-{}=\"{i}\"", (i * 10 + k) % names));
+            format!("<p{}>a line of text</p>\n", fields.collect::<String>())
+        });
+        for (shape, html) in [("scoped", scoped), ("data", data)] {
+            assert!(sanitize(&html).is_ok(), "{names} {shape}");
+        }
+    }
 }
 
 #[test]

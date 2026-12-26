@@ -24,7 +24,8 @@
 //! counts its depth, nodes and attributes as the builder adds to it ([`crate::dom`]), and the
 //! builder's own steps as it takes them ([`crate::dom::work`]). The first piece that goes past
 //! L-6, L-7, L-8, L-53 or L-57 is the last one fed. Long text is fed in pieces too, so that
-//! no run of it is one step between two checks.
+//! no run of it is one step between two checks. What a tag's names cost the tokenizer is
+//! counted towards L-57 before the tag is fed, for the reason its attributes are.
 //!
 //! The builder walks its open elements for most tags, so stopping there is what keeps the cost
 //! of a refused document to the bounds rather than to the square of its size.
@@ -50,9 +51,6 @@ use std::cell::Cell;
 /// Every attribute written counts, a duplicate included: the tree builder drops a duplicate,
 /// but only after comparing it with the rest. A tag the input ends inside counts too.
 pub(super) fn parse(html: &str, limit: u64) -> Result<Dom, SanitizeError> {
-    // The tokenizer would drop a byte order mark at the start of *every* piece it is fed,
-    // so it is told to drop none and the document's own is dropped here.
-    let html = html.strip_prefix('\u{feff}').unwrap_or(html);
     let mut feeder = Feeder::new(html);
     feeder.feed_all(limit)?;
     feeder.finish()
@@ -67,6 +65,14 @@ pub(super) fn steps(html: &str) -> u64 {
     parse(html, L8_ATTRS_PER_ELEMENT)
         .expect("within bounds")
         .steps()
+}
+
+/// How much of a document is fed before it is refused, and with what.
+#[cfg(test)]
+pub(super) fn fed_before_refusal(html: &str) -> (usize, SanitizeError) {
+    let mut feeder = Feeder::new(html);
+    let refusal = feeder.feed_all(L8_ATTRS_PER_ELEMENT);
+    (feeder.fed, refusal.expect_err("past a bound"))
 }
 
 /// What the tokenizer is reading between constructs, as the tree builder last set it.
@@ -148,6 +154,9 @@ struct Feeder<'a> {
 
 impl<'a> Feeder<'a> {
     fn new(html: &'a str) -> Self {
+        // The tokenizer would drop a byte order mark at the start of *every* piece it is fed,
+        // so it is told to drop none and the document's own is dropped here.
+        let html = html.strip_prefix('\u{feff}').unwrap_or(html);
         let watch = Watch {
             builder: TreeBuilder::new(Dom::default(), ParseOpts::default().tree_builder),
             seen: Cell::new(Seen::Nothing),
@@ -240,7 +249,10 @@ impl<'a> Feeder<'a> {
 
     /// The tokenizer is inside a tag at `at`, in its name or straight after it.
     fn tag(&mut self, at: usize, limit: u64) -> Result<Option<usize>, SanitizeError> {
-        let Some(end) = tag_end(self.html.as_bytes(), at, limit)? else {
+        let dom = &self.tokenizer.sink.builder.sink;
+        let end = tag_end(self.html, at, limit, |name| dom.count_name(name))?;
+        dom.within_bounds()?;
+        let Some(end) = end else {
             return Ok(None);
         };
         if self.feed_to(end)? != Seen::Tag {
@@ -304,9 +316,16 @@ impl<'a> Feeder<'a> {
 
 /// Where the tag being read at `at` ends, past its `>`; `None` where the input ends first.
 ///
-/// `at` is in the tag's name or on the byte after it. These are the HTML tokenizer's states
-/// from the tag name on, less what does not change where an attribute starts.
-fn tag_end(bytes: &[u8], at: usize, limit: u64) -> Result<Option<usize>, SanitizeError> {
+/// `at` is at the start of the tag's name or on the byte after it. These are the HTML
+/// tokenizer's states from the tag name on, less what does not change where a name starts or
+/// ends. `named` is given each name as it ends, the tag's and then its attributes'; the tag's is
+/// empty where `at` is past it.
+fn tag_end(
+    html: &str,
+    at: usize,
+    limit: u64,
+    mut named: impl FnMut(&str),
+) -> Result<Option<usize>, SanitizeError> {
     enum In {
         TagName,
         BeforeName,
@@ -318,7 +337,16 @@ fn tag_end(bytes: &[u8], at: usize, limit: u64) -> Result<Option<usize>, Sanitiz
     }
     let mut state = In::TagName;
     let mut count = 0;
-    for (i, &b) in bytes.iter().enumerate().skip(at) {
+    let mut name = at;
+    for (i, &b) in html.as_bytes().iter().enumerate().skip(at) {
+        let ends_a_name = match state {
+            In::TagName => is_space(b) || matches!(b, b'/' | b'>'),
+            In::Name => is_space(b) || matches!(b, b'/' | b'>' | b'='),
+            _ => false,
+        };
+        if ends_a_name {
+            named(&html[name..i]);
+        }
         if b == b'>' && !matches!(state, In::Quoted(_)) {
             return Ok(Some(i + 1));
         }
@@ -337,6 +365,7 @@ fn tag_end(bytes: &[u8], at: usize, limit: u64) -> Result<Option<usize>, Sanitiz
                 if count > limit {
                     return Err(SanitizeError::TooManyAttributes);
                 }
+                name = i;
                 In::Name
             }
             In::BeforeValue if matches!(b, b'"' | b'\'') => In::Quoted(b),
@@ -360,6 +389,8 @@ fn find(html: &str, from: usize, what: &str) -> Option<usize> {
 mod tests {
     use super::*;
     use crate::dom::SerializableHandle;
+    use std::cell::RefCell;
+    use std::collections::BTreeSet;
 
     /// html5ever on its own, fed the document whole, counting what it is given.
     struct Reference {
@@ -369,6 +400,8 @@ mod tests {
         /// The most attributes any one tag wrote.
         most: Cell<u64>,
         ended_in_a_tag: Cell<bool>,
+        /// The names given that are in the parser's table.
+        names: RefCell<BTreeSet<Box<str>>>,
     }
 
     impl TokenSink for Reference {
@@ -379,6 +412,9 @@ mod tests {
                 Token::TagToken(tag) => {
                     let written = tag.attrs.len() as u64 + self.duplicates.take();
                     self.most.set(self.most.get().max(written));
+                    let names = tag.attrs.iter().map(|a| &a.name.local).chain([&tag.name]);
+                    let kept = names.filter(|n| n.is_dynamic()).map(|n| Box::from(&**n));
+                    self.names.borrow_mut().extend(kept);
                 }
                 Token::ParseError(e) if e == "Duplicate attribute" => {
                     self.duplicates.set(self.duplicates.get() + 1);
@@ -409,8 +445,9 @@ mod tests {
         String::from_utf8(out).expect("UTF-8")
     }
 
-    /// Hold `parse` to html5ever at `limit`: the same tree where every tag is within it, and
-    /// a refusal exactly where one is not. Returns whether it was refused.
+    /// Hold `parse` to html5ever at `limit`: the same tree and the same names in the table where
+    /// every tag is within it, and a refusal exactly where one is not. Returns whether it was
+    /// refused.
     fn agrees(html: &str, limit: u64) -> bool {
         let reference = Tokenizer::new(
             Reference {
@@ -418,6 +455,7 @@ mod tests {
                 duplicates: Cell::new(0),
                 most: Cell::new(0),
                 ended_in_a_tag: Cell::new(false),
+                names: RefCell::default(),
             },
             TokenizerOpts::default(),
         );
@@ -429,8 +467,15 @@ mod tests {
         reference.end();
         let reference = reference.sink;
 
-        match parse(html, limit) {
-            Ok(dom) => {
+        let mut feeder = Feeder::new(html);
+        match feeder.feed_all(limit) {
+            Ok(()) => {
+                let counted = feeder.tokenizer.sink.builder.sink.names();
+                let given = reference.names.take();
+                // The names of a tag the input ends inside are made, and never reported.
+                let unreported = reference.ended_in_a_tag.get() && counted.is_superset(&given);
+                assert!(counted == given || unreported, "{counted:?} in {html:?}");
+                let dom = feeder.finish().expect("within bounds");
                 assert!(reference.most.get() <= limit, "missed a tag in {html:?}");
                 assert_eq!(
                     written(&dom),
@@ -486,6 +531,9 @@ mod tests {
             "<script><!-- </script a b c>",
             "a < b <p a b c>",
             "<p a b c",
+            "<Unknown-Tag Long-Name=1 long-name \0\0\0>",
+            "</unknown-tag/=long-name\rcellpadding\nééééé='long-value'>",
+            "<title></title long-name Long-Nam\0=x>long-text</title a b c>",
         ] {
             assert!(agrees(html, 2), "accepted {html:?}");
             assert!(!agrees(html, 3), "refused {html:?}");
@@ -546,6 +594,8 @@ mod tests {
             "b",
             "é",
             "a=1 ",
+            "LongName",
+            "long\0r ",
             "b='",
             "c=\"",
             "<!--",
@@ -630,13 +680,6 @@ mod tests {
         for line in read(format!("{fixtures}/mxss/vectors.txt").as_ref()).lines() {
             assert!(!agrees(line, L8_ATTRS_PER_ELEMENT), "refused {line:?}");
         }
-    }
-
-    /// How much of a document is fed before it is refused, and with what.
-    fn fed_before_refusal(html: &str) -> (usize, SanitizeError) {
-        let mut feeder = Feeder::new(html);
-        let refusal = feeder.feed_all(L8_ATTRS_PER_ELEMENT);
-        (feeder.fed, refusal.expect_err("past a bound"))
     }
 
     #[test]
