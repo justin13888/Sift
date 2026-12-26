@@ -1,7 +1,7 @@
 //! The server half of a search: which accounts are asked, with which terms, and what comes back.
 
 use super::*;
-use crate::open_account::noted;
+use crate::reach::noted;
 
 /// Whether, and how, one account's server is asked about one query.
 pub(super) enum Plan {

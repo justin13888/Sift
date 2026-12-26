@@ -41,11 +41,13 @@ pub mod signin;
 mod accounts;
 mod announce;
 mod drain;
+mod flush;
 mod journal;
 mod network;
 mod open_account;
 mod pressure;
 mod push;
+mod reach;
 mod schedule;
 mod selection;
 mod stopped;
@@ -54,11 +56,12 @@ mod writes;
 
 pub use announce::NewMail;
 pub use drain::Drained;
+pub use flush::Flushed;
 pub use open_account::{
-    AccessRefusal, Live, Locked, OpenAccount, OutOfReach, PROVIDER_KIND, REPLAYED_KIND, Remote,
-    insert_message, list_messages,
+    Live, Locked, OpenAccount, PROVIDER_KIND, REPLAYED_KIND, Remote, insert_message, list_messages,
 };
 pub use push::{Opening, Rang};
+pub use reach::{AccessRefusal, OutOfReach};
 pub use released::{Completion, Exchanged, Forgetting, PasswordChange};
 pub use schedule::{Due, TickReport};
 pub use selection::takes_password;
@@ -66,7 +69,7 @@ pub use selection::takes_password;
 /// here so the ABI layer reads it without an edge to the adapter contract.
 pub use sift_provider::transport::Stage;
 pub use sync::SyncReport;
-pub use writes::{Flushed, Forgotten, Revocation};
+pub use writes::{Forgotten, Revocation};
 
 use open_account::{UNREACHABLE, Unreached};
 use selection::{may_be_one_mailbox, shape_named, stored_capabilities};

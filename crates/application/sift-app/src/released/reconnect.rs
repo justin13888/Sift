@@ -1,7 +1,7 @@
 //! A reconnect.
 
 use super::*;
-use crate::open_account::said;
+use crate::reach::said;
 
 /// How a restored account's adapter is rebuilt, decided under the hold — the first held
 /// step's answer. The account is marked lent until the last step, so no other job reconnects

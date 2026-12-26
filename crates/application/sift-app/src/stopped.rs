@@ -1,7 +1,7 @@
 //! What a person can do about an intent that has stopped (#406): try it again, or let it go. And
 //! the one case where nobody has to — its message is gone.
 
-use crate::{App, OpenAccount, Remote, journal, open_account::AnswerWait};
+use crate::{App, OpenAccount, Remote, journal, reach::AnswerWait};
 use sift_mutations::flush::{Located, Resolve};
 use sift_mutations::intent::State;
 
