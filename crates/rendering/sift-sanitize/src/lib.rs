@@ -33,6 +33,7 @@
 
 pub mod allowlist;
 pub mod audit;
+mod css;
 pub mod document;
 mod dom;
 pub mod sanitize;

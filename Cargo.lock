@@ -2075,6 +2075,7 @@ dependencies = [
 name = "sift-sanitize"
 version = "0.1.0"
 dependencies = [
+ "cssparser",
  "html5ever",
  "sift-foundation",
 ]
