@@ -179,6 +179,11 @@ fn pass(html: &str) -> Result<Sanitized, SanitizeError> {
         links: Vec::new(),
         removals: Vec::new(),
         elements: 0,
+        handle: html5ever::QualName::new(
+            None,
+            html5ever::ns!(),
+            html5ever::LocalName::from(ELEMENT_HANDLE),
+        ),
     });
 
     walk(&dom.document, 0, false, &state)?;
@@ -201,6 +206,10 @@ struct State {
     removals: Vec<Removal>,
     /// How many elements have been kept, which is the next one's handle.
     elements: usize,
+    /// [`ELEMENT_HANDLE`] as the tree holds it. Made once in a pass and copied for each element,
+    /// because making it searches the parser's table of names, which the sender fills
+    /// ([`crate::dom::work`]).
+    handle: html5ever::QualName,
 }
 
 /// `in_anchor` is whether a kept `a` encloses `node` — the one piece of ancestry the policy
@@ -679,19 +688,15 @@ fn stamp(tag: &str, attrs: &RefCell<Vec<html5ever::Attribute>>, state: &RefCell<
     if tag == "style" {
         return;
     }
-    let index = {
+    let (index, name) = {
         let mut s = state.borrow_mut();
         s.elements += 1;
-        s.elements - 1
+        (s.elements - 1, s.handle.clone())
     };
     let mut attrs = attrs.borrow_mut();
     attrs.retain(|a| a.name.local.to_string() != ELEMENT_HANDLE);
     attrs.push(html5ever::Attribute {
-        name: html5ever::QualName::new(
-            None,
-            html5ever::ns!(),
-            html5ever::LocalName::from(ELEMENT_HANDLE),
-        ),
+        name,
         value: index.to_string().into(),
     });
 }
