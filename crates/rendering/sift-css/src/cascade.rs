@@ -40,8 +40,10 @@
 //! [`Viewport::width`] is therefore a constant of the render rather than a live value, and
 //! `nothing recomputes` stays true.
 
-use crate::selector::{Combinator, Compound, Element, Selector, Specificity, cascade_order};
-use cssparser::{Parser, ParserInput, Token};
+use crate::selector::{
+    Combinator, Compound, Element, Selector, Specificity, cascade_order, parse_list,
+};
+use cssparser::{Delimiter, Parser, ParserInput, Token};
 use sift_foundation::limits::L9_CSS_DECLARATIONS;
 use std::collections::BTreeMap;
 
@@ -164,76 +166,108 @@ fn parse_rules<T: FnMut(Work)>(parser: &mut Parser<'_, '_>, state: &mut State<T>
     if depth > 8 || state.declarations_seen > L9_CSS_DECLARATIONS as usize {
         return;
     }
-    let mut prelude = String::new();
+    loop {
+        let start = parser.state();
+        let Ok(token) = parser.next_including_whitespace().cloned() else {
+            return;
+        };
+        match token {
+            Token::WhiteSpace(_) => (state.tally)(Work::Token),
+            // An HTML comment's marks, which CSS ignores between rules and nowhere else.
+            Token::CDO | Token::CDC if depth == 0 => (state.tally)(Work::Token),
+            Token::AtKeyword(name) => {
+                (state.tally)(Work::Token);
+                parse_at_rule(&name, parser, state, depth);
+            }
+            _ => {
+                parser.reset(&start);
+                parse_style_rule(parser, state);
+            }
+        }
+    }
+}
 
+/// Read an at-rule after its name, and the rules inside it where they apply.
+fn parse_at_rule<T: FnMut(Work)>(
+    name: &str,
+    parser: &mut Parser<'_, '_>,
+    state: &mut State<T>,
+    depth: u32,
+) {
+    let mut query = name.to_owned();
     while let Ok(token) = parser.next_including_whitespace().cloned() {
         (state.tally)(Work::Token);
         match token {
             Token::CurlyBracketBlock => {
-                let selector_text = prelude.trim().to_owned();
-                prelude.clear();
-
-                if let Some(query) = selector_text.strip_prefix('@') {
-                    // D-27 resolves media queries rather than ignoring them, which is what
-                    // makes the resolved cascade correct at *a* width — and is the whole of
-                    // Q-15's problem.
-                    let enter = if query.starts_with("media") {
-                        media_applies(query, state.viewport)
-                    } else {
-                        // @supports is entered; @font-face, @keyframes and @import are not.
-                        // @import in particular is a fetching position, and the sanitizer has
-                        // already refused the element that could have carried one.
-                        query.starts_with("supports")
-                    };
-                    let _ = parser.parse_nested_block(
-                        |p| -> Result<(), cssparser::ParseError<'_, ()>> {
-                            if enter {
-                                parse_rules(p, state, depth + 1);
-                            }
-                            Ok(())
-                        },
-                    );
-                    continue;
-                }
-
-                let order = state.rules.len();
-                let mut declarations = Vec::new();
-                let mut seen = state.declarations_seen;
+                // D-27 resolves media queries rather than ignoring them, which is what
+                // makes the resolved cascade correct at *a* width — and is the whole of
+                // Q-15's problem.
+                let enter = if query.starts_with("media") {
+                    media_applies(query.trim(), state.viewport)
+                } else {
+                    // @supports is entered; @font-face, @keyframes and @import are not.
+                    // @import in particular is a fetching position, and the sanitizer has
+                    // already refused the element that could have carried one.
+                    query.starts_with("supports")
+                };
                 let _ =
                     parser.parse_nested_block(|p| -> Result<(), cssparser::ParseError<'_, ()>> {
-                        declarations = parse_declarations(p, &mut seen, &mut state.tally);
+                        if enter {
+                            parse_rules(p, state, depth + 1);
+                        }
                         Ok(())
                     });
-                state.declarations_seen = seen;
-
-                if !selector_text.is_empty() && !declarations.is_empty() {
-                    state.rules.push(Rule {
-                        selectors: selector_text.split(',').map(Selector::parse).collect(),
-                        declarations,
-                        order,
-                    });
-                }
+                return;
             }
-            Token::Semicolon => prelude.clear(),
+            Token::Semicolon => return,
             // A parenthesised block is where a media condition lives, and a block token has
             // to be entered explicitly — skipping it silently drops the condition and makes
             // every query apply, which is the opposite of resolving them.
             Token::ParenthesisBlock => {
-                prelude.push('(');
-                let mut inner = String::new();
+                query.push('(');
                 let _ =
                     parser.parse_nested_block(|p| -> Result<(), cssparser::ParseError<'_, ()>> {
                         while let Ok(t) = p.next_including_whitespace().cloned() {
                             (state.tally)(Work::Token);
-                            append(&mut inner, &t);
+                            append(&mut query, &t);
                         }
                         Ok(())
                     });
-                prelude.push_str(&inner);
-                prelude.push(')');
+                query.push(')');
             }
-            ref other => append(&mut prelude, other),
+            ref other => append(&mut query, other),
         }
+    }
+}
+
+/// Read a rule: its selectors, and the block of declarations after them.
+///
+/// Everything up to the block is the selectors. Something there that belongs in no selector,
+/// a stray `;` or `}` included, costs the rule rather than being passed over: what is left
+/// without it would match elements an engine leaves alone.
+fn parse_style_rule<T: FnMut(Work)>(parser: &mut Parser<'_, '_>, state: &mut State<T>) {
+    let selectors = parser.parse_until_before(Delimiter::CurlyBracketBlock, |p| {
+        parse_list(p, &mut || (state.tally)(Work::Token))
+    });
+    // Where there is no block, what was read is not a rule.
+    let Ok(Token::CurlyBracketBlock) = parser.next_including_whitespace() else {
+        return;
+    };
+    (state.tally)(Work::Token);
+
+    let mut declarations = Vec::new();
+    let _ = parser.parse_nested_block(|p| -> Result<(), cssparser::ParseError<'_, ()>> {
+        declarations = parse_declarations(p, &mut state.declarations_seen, &mut state.tally);
+        Ok(())
+    });
+    if let Ok(selectors) = selectors
+        && !declarations.is_empty()
+    {
+        state.rules.push(Rule {
+            selectors,
+            declarations,
+            order: state.rules.len(),
+        });
     }
 }
 
@@ -323,9 +357,6 @@ fn finish_declaration(property: &mut String, value: &mut String, out: &mut Vec<D
 fn append(out: &mut String, token: &Token<'_>) {
     match token {
         Token::Ident(s) => out.push_str(s),
-        // The sigil is part of the token's identity, not decoration: without it an at-rule
-        // prelude is indistinguishable from a type selector, and `@media` becomes a rule
-        // matching an element called "media".
         Token::AtKeyword(s) => {
             out.push('@');
             out.push_str(s);

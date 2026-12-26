@@ -172,7 +172,10 @@ fn a_descendant_step_tries_every_ancestor() {
 }
 
 fn selector(text: &str) -> Selector {
-    Selector::parse(text)
+    let mut input = ParserInput::new(text);
+    let mut list = parse_list(&mut Parser::new(&mut input), &mut || {}).expect("valid");
+    assert_eq!(list.len(), 1);
+    list.remove(0)
 }
 
 /// Whether a selector matches, by trying every choice of ancestors.
@@ -295,6 +298,150 @@ fn a_selector_this_does_not_model_fails_to_match() {
     ] {
         let c = resolve_css(css, &nodes, &[None, None]);
         assert!(!c[1].contains_key("color"), "{css} matched approximately");
+    }
+}
+
+/// Whether `selector` matches a `<td>` that has the attributes given and sits in a `<div>`.
+fn matches_a_cell(selector: &str, attrs: &[(&str, &str)]) -> bool {
+    let attribute = |name: &str| {
+        let found = attrs.iter().find(|(n, _)| *n == name)?;
+        Some(found.1.to_owned())
+    };
+    let cell = Node {
+        id: attribute("id"),
+        classes: attribute("class")
+            .map(|c| c.split_whitespace().map(str::to_owned).collect())
+            .unwrap_or_default(),
+        attrs: attrs
+            .iter()
+            .map(|(n, v)| ((*n).to_owned(), (*v).to_owned()))
+            .collect(),
+        ..node("td", Some(0))
+    };
+    let c = resolve_css(
+        &format!("{selector} {{ color: red }}"),
+        &[node("div", None), cell],
+        &[],
+    );
+    c[1].contains_key("color")
+}
+
+#[test]
+fn an_attribute_selector_matches_only_what_it_names() {
+    let attrs = [
+        ("class", "a b"),
+        ("lang", "en-GB"),
+        ("align", "CENTER"),
+        ("title", "One two"),
+        ("name", ""),
+    ];
+    for (selector, expected) in [
+        ("[title]", true),
+        ("td[title]", true),
+        ("[TITLE]", true),
+        ("[href]", false),
+        ("p[title]", false),
+        ("td[title][href]", false),
+        ("div [title] ", true),
+        ("[title=\"One two\"]", true),
+        ("[ title = 'One two' ]", true),
+        ("[title=\"one two\"]", false),
+        ("[title=\"one two\" i]", true),
+        ("[title=One]", false),
+        ("[title=\"\"]", false),
+        ("[name=\"\"]", true),
+        ("[class=\"a b\"]", true),
+        ("[class=a]", false),
+        ("[title~=two]", true),
+        ("[title~=tw]", false),
+        ("[title~=\"One two\"]", false),
+        ("[lang|=en]", true),
+        ("[lang|=e]", false),
+        ("[title^=One]", true),
+        ("[title^=two]", false),
+        ("[title$=two]", true),
+        ("[title$=One]", false),
+        ("[title*=\"e t\"]", true),
+        ("[title*=x]", false),
+        // CSS has these match nothing, although every string contains the empty one.
+        ("[title~=\"\"]", false),
+        ("[title^=\"\"]", false),
+        ("[title$=\"\"]", false),
+        ("[title*=\"\"]", false),
+        // HTML names the attributes whose values ignore case.
+        ("[align=center]", true),
+        ("[align=center s]", false),
+    ] {
+        assert_eq!(matches_a_cell(selector, &attrs), expected, "{selector}");
+    }
+}
+
+#[test]
+fn an_attribute_selector_counts_as_a_class_does() {
+    let nodes = [Node {
+        attrs: vec![("title".into(), "x".into())],
+        ..node("p", None)
+    }];
+    let c = resolve_css("[title=x] { color: blue } p { color: red }", &nodes, &[]);
+    assert_eq!(c[0].get("color").map(String::as_str), Some("blue"));
+}
+
+#[test]
+fn a_selector_never_matches_more_than_it_says() {
+    // Each of these holds something beside what the cell has. Passed over, it would leave a
+    // selector that matches the cell.
+    let attrs = [("class", "x"), ("id", "i"), ("title", "t")];
+    for selector in [
+        "td", "*", ".x", "#i", "td.x#i", "div > td", "td/**/.x", "--> td",
+    ] {
+        assert!(matches_a_cell(selector, &attrs), "{selector}");
+    }
+    for selector in [
+        "td:hover",
+        ":not(td)",
+        "td:is(td)",
+        "td::before",
+        "td + td",
+        "div ~ td",
+        "svg|td",
+        "*|td",
+        "&",
+        "[svg|title]",
+        "[*|title]",
+        "[|title]",
+        "#other#i",
+        // Not CSS, so an engine drops the rule.
+        "td:",
+        "td::",
+        "td: hover",
+        "td.",
+        "td. x",
+        "td#",
+        "td)",
+        "td]",
+        "}td",
+        "td;",
+        "a; td",
+        "td!",
+        "td\"t\"",
+        "td(x)",
+        "td 5",
+        "td >",
+        "> td",
+        "div > > td",
+        "*td",
+        "t/**/d",
+        "td[]",
+        "td[title=]",
+        "td[title=5]",
+        "td[title t]",
+        "td[title=t x]",
+        "td,",
+        ",td",
+        "td,,td",
+        "td, p:",
+    ] {
+        assert!(!matches_a_cell(selector, &attrs), "{selector}");
     }
 }
 
@@ -433,9 +580,10 @@ fn nfr19_nested_brackets_do_not_exhaust_a_workers_stack() {
 fn a_malformed_rule_is_skipped_and_the_stylesheet_continues() {
     // What an engine does. A stylesheet that stopped at the first bad rule would render
     // differently from the document beside it.
-    let nodes = [node("p", None)];
-    let c = resolve_css("@ ; } p { color: red }", &nodes, &[None]);
+    let nodes = [node("p", None), node("b", Some(0))];
+    let c = resolve_css("@ ; } b { color: blue } p { color: red }", &nodes, &[]);
     assert_eq!(c[0].get("color").map(String::as_str), Some("red"));
+    assert_eq!(c[1].get("color").map(String::as_str), Some("red"));
 }
 
 #[test]
