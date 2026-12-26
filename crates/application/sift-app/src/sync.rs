@@ -4,7 +4,7 @@
 use crate::{
     AccessRefusal, App, Live, Locked, OpenAccount, OutOfReach, REPLAYED_KIND, UNREACHABLE,
     Unreached, authorize, diagnostics,
-    open_account::{NotRenewed, Reached, unanswered},
+    open_account::{NotRenewed, Reached, SignIn, unanswered},
     prefetch, takes_password,
 };
 use sift_foundation::identity::{AccountId, LocalId, LocalIdGenerator};
@@ -145,10 +145,8 @@ impl App {
         {
             account.adapter = None;
         }
-        Self::reconnect_held(self, name).map_err(|why| Unreached {
-            skip: diagnostics::Skip::NotAProvider,
-            why: why.to_owned(),
-        })?
+        Self::reconnect_held(self, name)
+            .map_err(|why| Unreached::new(diagnostics::Skip::NotAProvider, why.to_owned()))?
     }
 
     /// Discover folders and walk the delta, in that order.
@@ -274,15 +272,21 @@ impl App {
                     if let Err(unreached) = Self::reconnect_held(lock, name)? {
                         lock.with(|app| {
                             app.diagnose_not_begun(name, unreached.skip);
-                            if let diagnostics::Skip::Refresh(kind) = unreached.skip
-                                && let Ok(id) = app.account(name).map(|account| account.id)
-                            {
-                                // Neither granted nor denied: the account's provider was no
-                                // more reached than by a poll nothing answered.
-                                if asked == Asked::ByTheWheel && !kind.is_non_transient() {
-                                    app.poll_unanswered(id);
+                            let sign_in = unreached.sign_in();
+                            if let Ok(id) = app.account(name).map(|account| account.id) {
+                                match sign_in {
+                                    // Neither granted nor denied: the account's provider was no
+                                    // more reached than by a poll nothing answered.
+                                    SignIn::Failed(kind)
+                                        if asked == Asked::ByTheWheel
+                                            && !kind.is_non_transient() =>
+                                    {
+                                        app.poll_unanswered(id);
+                                    }
+                                    SignIn::Granted => app.end_poll_wait(id),
+                                    SignIn::Failed(_) | SignIn::Unasked => {}
                                 }
-                                app.reached(id, Reached::by_refresh(Some(kind)));
+                                app.reached(id, Reached::by_refresh(sign_in));
                             }
                         });
                         return Err(unreached.why);
@@ -407,7 +411,7 @@ impl App {
                 }
             )
         });
-        let reached = renewal.map_or(reached, |not| Reached::by_refresh(not.kind));
+        let reached = renewal.map_or(reached, |not| Reached::by_refresh(not.sign_in));
         // D-137: whether anything answered at all, which is wider than what L-37 counts.
         let answered = match &outcome {
             // A sign-in server that was asked and neither granted nor denied, as at a launch.
@@ -610,7 +614,11 @@ impl App {
                 {
                     account.needs_authentication = true;
                 }
-                Err(error.into())
+                Err(match &error {
+                    // Granted, and not stored: the sign-in server answered.
+                    AuthError::Store(_) => NotRenewed::not_stored(&error),
+                    _ => error.into(),
+                })
             }
         }
     }
@@ -647,29 +655,23 @@ impl App {
     /// account at a time.
     pub(crate) fn lend(&mut self, name: &str) -> Result<(AccountId, Live), Unreached> {
         use diagnostics::Skip;
-        let gone = |why: String| Unreached {
-            skip: Skip::NotAProvider,
-            why,
-        };
+        let gone = |why: String| Unreached::new(Skip::NotAProvider, why);
         if self.account(name).map_err(gone)?.lent {
-            return Err(Unreached {
-                skip: Skip::Busy,
-                why: format!("`{name}` is already talking to its provider"),
-            });
+            return Err(Unreached::new(
+                Skip::Busy,
+                format!("`{name}` is already talking to its provider"),
+            ));
         }
         // Not once a minute with a password the server has already refused.
         self.account(name)
             .map_err(gone)?
             .may_send(name)
-            .map_err(|why| Unreached {
-                skip: Skip::PasswordRefused,
-                why,
-            })?;
+            .map_err(|why| Unreached::new(Skip::PasswordRefused, why))?;
         let account = self.account(name).map_err(gone)?;
-        let adapter = account.adapter.take().ok_or_else(|| Unreached {
-            skip: Skip::NotAProvider,
-            why: "this account has no provider behind it".to_owned(),
-        })?;
+        let adapter = account
+            .adapter
+            .take()
+            .ok_or_else(|| gone("this account has no provider behind it".to_owned()))?;
         account.lent = true;
         Ok((account.id, adapter))
     }

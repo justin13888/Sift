@@ -186,23 +186,34 @@ pub(crate) enum Reached {
     Unknown,
 }
 
+/// What the token endpoint did for a sync that stopped at it (#413).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SignIn {
+    /// It was never asked.
+    Unasked,
+    /// The refresh failed, and how.
+    Failed(FailureKind),
+    /// It granted a pair, and what stopped the sync came after: the credential store would not
+    /// hold the pair, or no adapter could be built with it.
+    Granted,
+}
+
 impl Reached {
-    /// The same for a sync that stopped at the token endpoint, from how its refresh failed
-    /// (#413).
+    /// The same for a sync that stopped at the token endpoint, from what that did (#413).
     ///
-    /// Counted only where the transport names a cause. An endpoint that answered — a server
-    /// error, a throttle, a page that does not parse, a denial — was reached. One that was
-    /// never asked, `None` or a refresh already out, says nothing.
-    pub(crate) const fn by_refresh(kind: Option<FailureKind>) -> Self {
-        match kind {
-            Some(FailureKind::Transport(reason)) if unanswered(reason) => {
+    /// Counted only where the transport names a cause. An endpoint that answered — a grant, a
+    /// server error, a throttle, a page that does not parse, a denial — was reached, though
+    /// nothing synced. One that was never asked, a refresh already out included, says nothing.
+    pub(crate) const fn by_refresh(sign_in: SignIn) -> Self {
+        match sign_in {
+            SignIn::Failed(FailureKind::Transport(reason)) if unanswered(reason) => {
                 match OutOfReach::of(reason) {
                     Some(why) => Self::Not(why),
                     None => Self::Unknown,
                 }
             }
-            None | Some(FailureKind::AlreadyRunning) => Self::Unknown,
-            Some(_) => Self::Answered {
+            SignIn::Unasked | SignIn::Failed(FailureKind::AlreadyRunning) => Self::Unknown,
+            SignIn::Failed(_) | SignIn::Granted => Self::Answered {
                 synced: false,
                 refused: None,
             },
@@ -227,9 +238,7 @@ pub(crate) const fn unanswered(reason: sift_provider::adapter::Reason) -> bool {
 /// Why an access token refused mid-run was not renewed.
 #[derive(Debug)]
 pub(crate) struct NotRenewed {
-    /// How the refresh failed. `None` where the token endpoint was never asked, or granted a
-    /// pair the credential store would not hold.
-    pub(crate) kind: Option<FailureKind>,
+    pub(crate) sign_in: SignIn,
     pub(crate) why: String,
 }
 
@@ -237,24 +246,32 @@ impl NotRenewed {
     /// One that ended before the token endpoint was asked anything.
     pub(crate) fn unasked(why: impl Into<String>) -> Self {
         Self {
-            kind: None,
+            sign_in: SignIn::Unasked,
             why: why.into(),
+        }
+    }
+
+    /// One the credential store ended after the token endpoint had granted a pair.
+    pub(crate) fn not_stored(error: &AuthError) -> Self {
+        Self {
+            sign_in: SignIn::Granted,
+            why: error.to_string(),
         }
     }
 
     /// Whether the token endpoint was asked, and neither granted nor denied.
     pub(crate) fn undecided(&self) -> bool {
-        self.kind
-            .is_some_and(|kind| !kind.is_non_transient() && kind != FailureKind::AlreadyRunning)
+        matches!(self.sign_in, SignIn::Failed(kind)
+            if !kind.is_non_transient() && kind != FailureKind::AlreadyRunning)
     }
 }
 
 impl From<AuthError> for NotRenewed {
     fn from(error: AuthError) -> Self {
         Self {
-            kind: match &error {
-                AuthError::Failed(kind) => Some(*kind),
-                _ => None,
+            sign_in: match &error {
+                AuthError::Failed(kind) => SignIn::Failed(*kind),
+                _ => SignIn::Unasked,
             },
             why: error.to_string(),
         }
@@ -600,6 +617,37 @@ pub(crate) const UNREACHABLE: &str = "the application could not be reached";
 pub(crate) struct Unreached {
     pub(crate) skip: diagnostics::Skip,
     pub(crate) why: String,
+    /// Whether the token endpoint had granted this attempt a pair before it ended.
+    pub(crate) granted: bool,
+}
+
+impl Unreached {
+    /// One that ended with nothing granted.
+    pub(crate) const fn new(skip: diagnostics::Skip, why: String) -> Self {
+        Self {
+            skip,
+            why,
+            granted: false,
+        }
+    }
+
+    /// The same, after the token endpoint had granted a pair.
+    pub(crate) const fn after_grant(skip: diagnostics::Skip, why: String) -> Self {
+        Self {
+            skip,
+            why,
+            granted: true,
+        }
+    }
+
+    /// What the token endpoint did for this attempt.
+    pub(crate) const fn sign_in(&self) -> SignIn {
+        match self.skip {
+            diagnostics::Skip::Refresh(kind) => SignIn::Failed(kind),
+            _ if self.granted => SignIn::Granted,
+            _ => SignIn::Unasked,
+        }
+    }
 }
 
 impl From<Unreached> for String {

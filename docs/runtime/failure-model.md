@@ -101,10 +101,13 @@ Where that exchange fails in transport the sync counts under L-37 with the trans
 mail server may have answered a moment before: its refusal of a spent token is not progress, and taken for
 an answer it kept such an account *healthy* for as long as nothing synced. A sign-in server that answers
 unhelpfully — a server error, a throttle, a page that does not parse — was reached, so it clears the
-condition as the same answer from a mail server does, and MUST NOT be called unreachable. A renewal that
-never reached the point of asking, because one is already out or no connection could be prepared, or that
-failed in a way with no cause to name, neither counts nor clears. The condition does not say which of an
-account's two servers it was: what the person can do is the same, and the log tells them apart.
+condition as the same answer from a mail server does, and MUST NOT be called unreachable. So was one that
+granted a token nothing could then use, because the credential store would not hold it or no connection to
+the mail server could be prepared: that clears the condition and the count too, and is not a completed
+sync. A renewal that never reached the point of asking, because one is already out or no connection could
+be prepared, or that failed in a way with no cause to name, neither counts nor clears. The condition does
+not say which of an account's two servers it was: what the person can do is the same, and the log tells
+them apart.
 
 **An untrusted certificate is a server that was not reached.** Something answered, but nothing showed it
 to be the account's server, so nothing was sent and it does not count as an answer. A certificate can stop

@@ -307,3 +307,121 @@ fn an_expired_token_nothing_renews_puts_the_wheels_poll_off() {
         assert!(!e.app.account("work").expect("open").poll_wait.holds());
     }
 }
+
+/// A credential store that reads and will not write, over the one `app` had.
+struct WontHold(Credentials);
+
+impl sift_credentials::store::CredentialStore for WontHold {
+    fn write(
+        &self,
+        _: AccountId,
+        _: sift_credentials::store::Item,
+        _: &str,
+    ) -> Result<(), sift_credentials::store::StoreError> {
+        Err(sift_credentials::store::StoreError::Unavailable(
+            "interaction is not allowed".into(),
+        ))
+    }
+
+    fn read(
+        &self,
+        account: AccountId,
+        item: sift_credentials::store::Item,
+    ) -> Result<String, sift_credentials::store::StoreError> {
+        self.0.read(account, item)
+    }
+
+    fn delete(
+        &self,
+        account: AccountId,
+        item: sift_credentials::store::Item,
+    ) -> Result<(), sift_credentials::store::StoreError> {
+        self.0.delete(account, item)
+    }
+}
+
+fn hold_no_new_pair(app: &mut App) {
+    let held = app.broker.store().clone();
+    app.broker =
+        sift_credentials::oauth::Broker::new(Credentials(std::sync::Arc::new(WontHold(held))));
+}
+
+/// Put `name` in *server unreachable* with its poll put off, then have the sign-in server grant
+/// a pair the caller has arranged for nothing to use. The grant is an answer, and not a sync.
+fn a_grant_nothing_uses_clears(app: &mut App, name: &str, spoil: fn(&mut App)) {
+    let id = app.account(name).expect("open").id;
+    let server = SignInServer::of(app);
+    server.does(Err(TransportError::Unresolved));
+    let mut report = TickReport::default();
+    for _ in 0..3 {
+        App::perform_held(app, &Due::Sync(id), &mut report);
+    }
+    let account = app.account(name).expect("open");
+    assert_eq!(
+        account.server_unreachable,
+        Some(OutOfReach::NameUnresolved),
+        "{name}"
+    );
+    assert!(
+        account.poll_wait.holds(),
+        "{name}: the poll was not put off"
+    );
+
+    spoil(app);
+    server.does(Ok((200, GRANTED)));
+    App::perform_held(app, &Due::Sync(id), &mut report);
+    assert!(report.synced.is_empty(), "{name}: synced");
+    let account = app.account(name).expect("open");
+    assert_eq!(
+        (account.server_unreachable, account.transport_failures),
+        (None, 0),
+        "{name}: the sign-in server answered"
+    );
+    assert!(!account.poll_wait.holds(), "{name}: still put off");
+    assert_eq!(account.last_synced, None, "{name}: a grant is not a sync");
+}
+
+#[test]
+fn a_grant_the_credential_store_will_not_hold_is_an_answer() {
+    let mut e = an_hour_after_sign_in(200, GRANTED);
+    a_grant_nothing_uses_clears(&mut e.app, "work", hold_no_new_pair);
+
+    let i = Installation::new("sign-in-not-stored");
+    i.sign_in();
+    let mut app = i.launch(&i.configured(), 200, GRANTED);
+    a_grant_nothing_uses_clears(&mut app, "Work", hold_no_new_pair);
+    assert_eq!(
+        app.condition_of("Work").expect("open"),
+        AccountCondition::StorageUnavailable
+    );
+}
+
+#[test]
+fn a_grant_no_adapter_can_be_built_with_is_an_answer() {
+    let i = Installation::new("sign-in-not-connected");
+    i.sign_in();
+    let mut app = i.launch(&i.configured(), 200, GRANTED);
+    a_grant_nothing_uses_clears(&mut app, "Work", |app| {
+        app.bearer = std::sync::Arc::new(|_, _| Err("no trust store".to_owned()));
+    });
+}
+
+/// D-49: a mail server that says why it refuses the whole account has said what stands, and a
+/// sign-in server out of reach a moment later does not take it back.
+#[test]
+fn a_stated_account_refusal_stands_though_the_sign_in_server_is_out_of_reach() {
+    let denied = sift_provider::adapter::Reason::Denied {
+        status: 401,
+        denial: sift_provider::adapter::Denial::Other,
+    };
+    let mut e = refused_an_hour_after_sign_in(denied, 200, GRANTED);
+    let server = SignInServer::of(&mut e.app);
+    server.does(Err(TransportError::Unresolved));
+    for _ in 0..=L37_UNREACHABLE_AFTER {
+        e.app.sync("work", 1).expect_err("refused");
+        assert_eq!(
+            stands(&mut e.app, "work"),
+            (AccountCondition::AccessRefused, None, 0)
+        );
+    }
+}
