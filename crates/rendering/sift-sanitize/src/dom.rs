@@ -22,6 +22,7 @@
 //!   for most tags and copies unclosed formatting into every later paragraph, so a tree
 //!   measured once it is finished has already cost what the bounds are there to prevent. The
 //!   sink measures as it goes and says when to stop; [`Dom::within_bounds`] is the answer.
+//!   What the building itself costs is counted with them: see [`work`].
 //!
 //! `selectedcontent` cloning is left at the interface's no-op default, which is what the
 //! previous tree did in practice: its search for the element never matched.
@@ -38,7 +39,7 @@ use html5ever::serialize::{Serialize, Serializer, TraversalScope};
 use html5ever::tendril::StrTendril;
 use html5ever::{Attribute, ExpandedName, LocalName, QualName, ns};
 use sift_foundation::limits::{
-    L6_DOM_DEPTH, L7_DOM_NODES, L8_ATTRS_PER_ELEMENT, L53_ATTRIBUTE_BYTES,
+    L6_DOM_DEPTH, L7_DOM_NODES, L8_ATTRS_PER_ELEMENT, L53_ATTRIBUTE_BYTES, L57_TREE_STEPS,
 };
 
 use crate::sanitize::SanitizeError;
@@ -202,6 +203,13 @@ pub(crate) struct Dom {
     nodes: Cell<u64>,
     /// The bytes every element's attributes come to, as L-53 counts them.
     attribute_bytes: Cell<u64>,
+    /// The steps the parser has taken, as L-57 counts them: see [`work`].
+    steps: Cell<u64>,
+    /// The different names written so far that the parser keeps in its table: see [`work`].
+    /// Ordered rather than hashed for the reason `gathered` is.
+    names: RefCell<BTreeSet<Box<str>>>,
+    /// The markers that may be in the builder's list of formatting: see [`work`].
+    markers: work::Markers,
     /// The first bound the tree passed. Nothing is measured after it.
     passed: Cell<Option<SanitizeError>>,
     /// How many names [`Dom::name_of`] has read.
@@ -220,6 +228,9 @@ impl Default for Dom {
             gathered: RefCell::new(Vec::new()),
             nodes: Cell::new(1),
             attribute_bytes: Cell::new(0),
+            steps: Cell::new(0),
+            names: RefCell::new(BTreeSet::new()),
+            markers: work::Markers::default(),
             passed: Cell::new(None),
             #[cfg(test)]
             names_read: Cell::new(0),
@@ -230,12 +241,15 @@ impl Default for Dom {
 }
 
 impl Dom {
-    /// Whether the tree has stayed within L-6, L-7, L-8 and L-53 so far.
+    /// Whether the tree has stayed within L-6, L-7, L-8, L-53 and L-57 so far.
     ///
     /// The builder has no way to stop, so whoever feeds it asks this between one piece of the
     /// input and the next. One piece can add no more than a copy of each formatting element
     /// still open, which L-6 bounds.
     pub(crate) fn within_bounds(&self) -> Result<(), SanitizeError> {
+        if self.steps.get() > L57_TREE_STEPS {
+            self.pass_bound(SanitizeError::TooMuchWork);
+        }
         self.passed.get().map_or(Ok(()), Err)
     }
 
@@ -302,6 +316,7 @@ impl Dom {
                 _ => None,
             };
             let recorded = node.depth.get();
+            self.took(children.len() as u64);
             for below in children.iter().chain(&contents) {
                 if below.depth.get() <= recorded {
                     below.depth.set(self.depth_below(&node));
@@ -319,6 +334,7 @@ impl Dom {
             return depth;
         }
         let depth = measure_depth(parent) + 1;
+        self.took(depth);
         if depth > L6_DOM_DEPTH {
             self.pass_bound(SanitizeError::TooDeep);
         }
@@ -380,9 +396,10 @@ impl TreeSink for Dom {
         Self: 'a;
 
     fn finish(self) -> Self {
-        // Nothing adds attributes after the parse, and the tree's nodes should have the tree
-        // as their only owner.
+        // Nothing adds attributes or names after the parse, and the tree's nodes should have the
+        // tree as their only owner.
         self.gathered.borrow_mut().clear();
+        self.names.borrow_mut().clear();
         self
     }
 
@@ -393,6 +410,7 @@ impl TreeSink for Dom {
     }
 
     fn elem_name<'a>(&'a self, target: &'a Handle) -> ExpandedName<'a> {
+        self.took(1);
         match &target.data {
             NodeData::Element { name, .. } => name.expanded(),
             _ => self.placeholder.expanded(),
@@ -401,6 +419,7 @@ impl TreeSink for Dom {
 
     fn create_element(&self, name: QualName, attrs: Vec<Attribute>, flags: ElementFlags) -> Handle {
         self.count_attributes(&attrs);
+        self.count_markers(&name);
         let contents = flags.template.then(|| self.node(NodeData::Document));
         let element = self.node(NodeData::Element {
             name,
@@ -484,6 +503,7 @@ impl TreeSink for Dom {
     }
 
     fn same_node(&self, x: &Handle, y: &Handle) -> bool {
+        self.took(1);
         Rc::ptr_eq(x, y)
     }
 
@@ -557,6 +577,7 @@ impl TreeSink for Dom {
             return;
         }
         let moved = core::mem::take(&mut *node.children.borrow_mut());
+        self.took(moved.len() as u64);
         for child in &moved {
             if child.depth.get() > new_parent.depth.get() {
                 child.parent.set(Some(Rc::downgrade(new_parent)));
@@ -647,6 +668,8 @@ impl Serialize for SerializableHandle {
         Ok(())
     }
 }
+
+pub(crate) mod work;
 
 #[cfg(test)]
 mod bounds;

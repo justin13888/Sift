@@ -159,6 +159,12 @@ pub const ALL: &[Limit] = &[
         consequence: RejectToRawView,
     },
     Limit {
+        id: "L-57",
+        magnitude: Count(L57_TREE_STEPS),
+        bounds: "steps the parser takes over its own lists in one parse of a document",
+        consequence: RejectToRawView,
+    },
+    Limit {
         id: "L-9",
         magnitude: Count(L9_CSS_DECLARATIONS),
         bounds: "CSS declarations resolved across all stylesheets and style attributes",

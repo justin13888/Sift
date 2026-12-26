@@ -1,8 +1,8 @@
 //! The policy pass.
 
 use crate::allowlist;
-use crate::dom::{Handle, Node, NodeData, SerializableHandle};
-use html5ever::serialize;
+use crate::dom::{Handle, Node, NodeData};
+use crate::serialize::serialize;
 use html5ever::tendril::StrTendril;
 use sift_foundation::limits::{L6_DOM_DEPTH, L8_ATTRS_PER_ELEMENT, L35_SANITIZE_PASSES};
 use std::cell::RefCell;
@@ -26,6 +26,8 @@ pub enum SanitizeError {
     TooManyNodes,
     /// L-8, on a tag as written or on an element of the tree; or L-53, on the tree as a whole.
     TooManyAttributes,
+    /// L-57. The message's tags, or the names in them, cost the parser too many steps.
+    TooMuchWork,
     /// L-35. I8 could not be established: after [`STABILITY_PASSES`] passes the output still
     /// reparsed into a different document. Refused rather than rendered, because the tree the
     /// engine would build is then one the policy never inspected.
@@ -177,27 +179,21 @@ fn pass(html: &str) -> Result<Sanitized, SanitizeError> {
         links: Vec::new(),
         removals: Vec::new(),
         elements: 0,
+        handle: html5ever::QualName::new(
+            None,
+            html5ever::ns!(),
+            html5ever::LocalName::from(ELEMENT_HANDLE),
+        ),
     });
 
     walk(&dom.document, 0, false, &state)?;
     drop_leading_whitespace(&dom.document);
     restore_leading_newlines(&dom.document);
 
-    let mut serialized = Vec::new();
-    let handle: SerializableHandle = dom.document.clone().into();
-    // Serialization failure would mean the tree contains something unrepresentable, which
-    // after the walk it cannot. Treated as an empty document rather than a panic, because
-    // NFR-19 admits no crash on any input.
-    let _ = serialize(
-        &mut serialized,
-        &handle,
-        serialize::SerializeOpts::default(),
-    );
-
     let state = state.into_inner();
     Ok(Sanitized {
         // I10: valid UTF-8 out, for any input bytes and any declared charset.
-        html: String::from_utf8_lossy(&serialized).into_owned(),
+        html: serialize(&dom.document),
         positions: state.positions,
         links: state.links,
         removals: state.removals,
@@ -210,6 +206,10 @@ struct State {
     removals: Vec<Removal>,
     /// How many elements have been kept, which is the next one's handle.
     elements: usize,
+    /// [`ELEMENT_HANDLE`] as the tree holds it. Made once in a pass and copied for each element,
+    /// because making it searches the parser's table of names, which the sender fills
+    /// ([`crate::dom::work`]).
+    handle: html5ever::QualName,
 }
 
 /// `in_anchor` is whether a kept `a` encloses `node` — the one piece of ancestry the policy
@@ -306,30 +306,44 @@ fn walk(
 /// is discarded — and the two passes then write different bytes (found by NFR-40's fuzzing).
 /// A leading run of whitespace at the start of the body is collapsed by layout and never
 /// rendered, so trimming it loses nothing I9 protects.
+///
+/// The run is measured before anything is taken out of it, and then taken out in one go: the
+/// sender chooses how many whitespace nodes it holds, and taking each one out on its own
+/// moves every child behind it each time (NFR-41).
 fn drop_leading_whitespace(document: &Handle) {
     let mut children = document.children.borrow_mut();
-    let mut i = 0;
-    while let Some(child) = children.get(i) {
+    let mut run = 0;
+    for child in children.iter() {
         match &child.data {
-            NodeData::Text { contents } if is_html_whitespace(&contents.borrow()) => {
-                children.remove(i);
-            }
-            NodeData::Element { name, .. } if name.local.eq_str_ignore_ascii_case("style") => {
-                i += 1;
-            }
             NodeData::Text { contents } => {
                 let mut text = contents.borrow_mut();
                 let content = text.trim_start_matches(is_html_whitespace_char).len();
                 let prefix = text.len() - content;
-                if prefix > 0 {
-                    // Whole characters, all of them one byte, so the cut is on a boundary.
-                    *text = StrTendril::from_slice(&text[prefix..]);
+                if content > 0 {
+                    if prefix > 0 {
+                        // Whole characters, all of them one byte, so the cut is on a boundary.
+                        *text = StrTendril::from_slice(&text[prefix..]);
+                    }
+                    break;
                 }
-                break;
             }
+            NodeData::Element { name, .. } if name.local.eq_str_ignore_ascii_case("style") => {}
             _ => break,
         }
+        run += 1;
     }
+    remove_text_before(&mut children, run);
+}
+
+/// Remove the text among the first `end` children, moving each child that stays once.
+fn remove_text_before(children: &mut Vec<Handle>, end: usize) {
+    #[cfg(test)]
+    cost::CHILDREN_MOVED.with(|moved| moved.set(moved.get() + children.len()));
+    let mut index = 0;
+    children.retain(|child| {
+        index += 1;
+        index > end || !matches!(child.data, NodeData::Text { .. })
+    });
 }
 
 /// I8 and I9 over the newline the tree builder eats.
@@ -360,11 +374,7 @@ fn restore_leading_newlines(node: &Handle) {
     }
 }
 
-/// Whether `text` is nothing but the tree builder's whitespace: tab, LF, FF, CR and space.
-fn is_html_whitespace(text: &str) -> bool {
-    text.chars().all(is_html_whitespace_char)
-}
-
+/// The tree builder's whitespace: tab, LF, FF, CR and space.
 fn is_html_whitespace_char(c: char) -> bool {
     matches!(c, '\t' | '\n' | '\x0C' | '\r' | ' ')
 }
@@ -678,19 +688,15 @@ fn stamp(tag: &str, attrs: &RefCell<Vec<html5ever::Attribute>>, state: &RefCell<
     if tag == "style" {
         return;
     }
-    let index = {
+    let (index, name) = {
         let mut s = state.borrow_mut();
         s.elements += 1;
-        s.elements - 1
+        (s.elements - 1, s.handle.clone())
     };
     let mut attrs = attrs.borrow_mut();
     attrs.retain(|a| a.name.local.to_string() != ELEMENT_HANDLE);
     attrs.push(html5ever::Attribute {
-        name: html5ever::QualName::new(
-            None,
-            html5ever::ns!(),
-            html5ever::LocalName::from(ELEMENT_HANDLE),
-        ),
+        name,
         value: index.to_string().into(),
     });
 }
@@ -726,6 +732,9 @@ pub fn check_parse_stability(html: &str) -> Result<bool, SanitizeError> {
     let twice = sanitize(&once.html)?;
     Ok(once.html == twice.html)
 }
+
+#[cfg(test)]
+mod cost;
 
 #[cfg(test)]
 mod invariants;
