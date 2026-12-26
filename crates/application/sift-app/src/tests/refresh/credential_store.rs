@@ -172,6 +172,27 @@ impl Account {
         [Self::running(), Self::restored(tag)]
     }
 
+    /// A server account whose password is stored and whose adapter is yet to be built.
+    fn password() -> Self {
+        let kind = authorize::password_kinds()
+            .next()
+            .expect("the register has a kind added by password")
+            .kind;
+        let mut app = App::new();
+        app.broker = Broker::new(Credentials(Arc::new(Keys::default())));
+        app.connect_servers_with(Arc::new(|d, _, _, _| Ok(d.replayed())));
+        let id = app
+            .add_password_account("home", kind, "mail.example.test", "someone", "a-password")
+            .expect("added");
+        app.account("home").expect("open").adapter = None;
+        let a = Self::new(app, id, "home");
+        a.door
+            .behind
+            .write(id, Item::Password, "a-password")
+            .expect("stored");
+        a
+    }
+
     /// The wheel's poll of the account: whether it synced.
     fn poll(&mut self) -> bool {
         let mut report = TickReport::default();
@@ -196,6 +217,17 @@ impl Account {
 
     fn stored(&self, item: Item) -> Option<String> {
         self.door.behind.read(self.id, item).ok()
+    }
+
+    /// Left *storage unavailable* by one poll, and the store then opened.
+    fn refused_a_read(&mut self) {
+        self.door.refuse(Refuses {
+            reads: |_| true,
+            ..NOTHING
+        });
+        assert!(!self.poll(), "{}: synced", self.name);
+        assert!(self.unavailable(), "{}: never unavailable", self.name);
+        self.door.refuse(NOTHING);
     }
 
     /// Granted a pair the store refuses to hold.
@@ -258,8 +290,10 @@ fn a_store_that_will_not_hand_over_the_pair_is_storage_unavailable_until_it_does
 }
 
 #[test]
-fn an_account_with_no_stored_pair_needs_authentication() {
-    for mut a in Account::both("store-empty") {
+fn an_account_with_nothing_stored_needs_authentication_and_its_store_is_available() {
+    let [running, restored] = Account::both("store-empty");
+    for mut a in [running, restored, Account::password()] {
+        a.refused_a_read();
         a.door.behind.erase(a.id).expect("erased");
         assert!(!a.poll());
         assert_eq!(
@@ -391,6 +425,31 @@ fn a_store_that_opens_again_leaves_what_is_wrong_with_the_server_to_be_said() {
             "{}",
             a.name
         );
+    }
+}
+
+#[test]
+fn a_store_that_opens_again_is_not_blamed_for_what_this_machine_cannot_build() {
+    let [mut running, mut restored] = Account::both("store-unbuilt");
+    let mut password = Account::password();
+    for a in [&mut running, &mut restored, &mut password] {
+        a.refused_a_read();
+    }
+    // Each fails once the store has handed over what it was asked for: before the sign-in
+    // server is asked, after it has granted, and with no sign-in server at all.
+    let why = "no trust store";
+    running.app.token_transport = Arc::new(move |_| Err(why.to_owned()));
+    restored.app.bearer = Arc::new(move |_, _| Err(why.to_owned()));
+    password
+        .app
+        .connect_servers_with(Arc::new(move |_, _, _, _| Err(why.to_owned())));
+
+    for (mut a, presented) in [(running, 0), (restored, 1), (password, 0)] {
+        let said = a.app.sync(a.name, 1).expect_err("nothing to sync with");
+        assert!(said.contains(why), "{}: {said}", a.name);
+        assert_eq!(a.presented().len(), presented, "{}", a.name);
+        assert!(!a.unavailable(), "{}: the store answered", a.name);
+        assert_eq!(a.condition(), AccountCondition::Healthy, "{}", a.name);
     }
 }
 
