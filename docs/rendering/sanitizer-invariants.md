@@ -196,6 +196,22 @@ from property-value pairs that each passed the same allowlist a `style` attribut
 text refused outright if it contains a `<` at all. Nothing the sender wrote is copied through, so there is
 no path by which `</style>` reaches the serializer.
 
+**It is judged as an engine reads it, not as text.** CSS lets a comment stand between any two tokens and
+an escape stand inside any name, so a check on the text can be walked past: `/**/@import` does not begin
+with an at-sign, and an escaped `url(` does not contain one. The stylesheet and the `style` attribute are
+therefore read as tokens, by a tokenizer that implements the CSS specification, for the reason D-26 gives
+for the tree builder. Two rules follow:
+
+- **No at-rule keyword reaches the output except the two that open a conditional group**, wherever it
+  stands, including where an engine would ignore it. I2 then does not depend on Sift and the engine
+  agreeing about where a rule ends.
+- **A value that its own text does not close is dropped.** An open bracket or string would take in whatever
+  the rebuild writes after it.
+
+I5's viewport units are every unit measured against the viewport, the small, large and dynamic ones
+included. The container-query units are among them, because an engine measures them against the viewport
+where there is no container, and no allowed property makes one.
+
 **Its nesting is bounded separately.** Conditional groups nest inside one text node, where I7's cap on tree
 depth does not see them, and a stage that descends once per group can exhaust its stack. That ends the
 process, so nothing is left to show the raw view NFR-19 requires. The rebuild therefore does not descend: it

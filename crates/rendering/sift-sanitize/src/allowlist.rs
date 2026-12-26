@@ -300,7 +300,22 @@ pub const NAVIGATION_SCHEMES: &[&str] = &["http", "https", "mailto", "tel"];
 /// Fixed positioning leaves the document's flow, and viewport units are measured against
 /// the *viewport* rather than the body view's box — both let a message draw outside the
 /// area the reader gave it, which is the containment I5 asserts.
+///
+/// These are looked for anywhere in a value's text, so a name goes here only if no ordinary
+/// value contains it. `vi` is in `visible`; the whole list of units is [`VIEWPORT_UNITS`].
 pub const CONTAINMENT_ESCAPES: &[&str] = &["fixed", "sticky", "vw", "vh", "vmin", "vmax"];
+
+/// Every CSS unit measured against the viewport, compared with a whole unit.
+///
+/// The `cq` units are measured against a query container, and against the small viewport where
+/// there is none. There never is one: no property that makes a container is allowed.
+pub const VIEWPORT_UNITS: &[&str] = &[
+    "vw", "vh", "vi", "vb", "vmin", "vmax", //
+    "svw", "svh", "svi", "svb", "svmin", "svmax", //
+    "lvw", "lvh", "lvi", "lvb", "lvmin", "lvmax", //
+    "dvw", "dvh", "dvi", "dvb", "dvmin", "dvmax", //
+    "cqw", "cqh", "cqi", "cqb", "cqmin", "cqmax",
+];
 
 #[must_use]
 pub fn element_allowed(name: &str) -> bool {
@@ -331,4 +346,13 @@ pub fn css_property_allowed(property: &str) -> bool {
 #[must_use]
 pub fn css_property_fetches(property: &str) -> bool {
     CSS_FETCHING_PROPERTIES.contains(&property)
+}
+
+/// Whether a name or a unit, unescaped, is one that escapes containment under I5.
+#[must_use]
+pub fn css_name_escapes_containment(name: &str) -> bool {
+    CONTAINMENT_ESCAPES
+        .iter()
+        .chain(VIEWPORT_UNITS)
+        .any(|escape| name.eq_ignore_ascii_case(escape))
 }

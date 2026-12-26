@@ -20,6 +20,7 @@
 //! that is not in the tree cannot execute, whatever the bytes look like.
 
 use crate::allowlist;
+use crate::css::Lexer;
 use crate::dom::{Dom, Handle, NodeData};
 use html5ever::driver::ParseOpts;
 use html5ever::parse_document;
@@ -56,6 +57,26 @@ fn inspect(node: &Handle, found: &mut Vec<Violation>) {
                 invariant: invariant_for_element(&tag),
                 what: format!("<{tag}>"),
             });
+        }
+
+        // I2: an at-rule that fetches. Any such keyword counts, wherever it stands. To ask
+        // whether an engine would act on it there is to trust the reading of rules the
+        // sanitizer has already made.
+        if tag == "style" {
+            let mut css = String::new();
+            for child in node.children.borrow().iter() {
+                if let NodeData::Text { contents } = &child.data {
+                    css.push_str(&contents.borrow());
+                }
+            }
+            for name in Lexer::new(&css).filter_map(|lexeme| lexeme.at_keyword()) {
+                if matches!(name.as_str(), "import" | "font-face") {
+                    found.push(Violation {
+                        invariant: "I2 no implicit egress",
+                        what: format!("{tag}: @{name}"),
+                    });
+                }
+            }
         }
 
         for attr in attrs.borrow().iter() {
@@ -106,5 +127,34 @@ fn invariant_for_element(tag: &str) -> &'static str {
         | "button" | "select" | "option" | "textarea" => "I3 no frames, plugins, or forms",
         "base" | "meta" | "link" | "title" | "style" => "I4 no document control",
         _ => "not on the element allowlist",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::audit;
+
+    #[test]
+    fn i2_an_at_rule_that_fetches_is_reported() {
+        // Unsanitized, so this holds whatever the filter does.
+        for css in [
+            "@import url(https://e.test/x.css);p{color:red}",
+            "/**/@import url(https://e.test/x.css);p{color:red}",
+            "-->@import 'https://e.test/x.css';p{color:red}",
+            "@\\69mport 'https://e.test/x.css'",
+            "@media screen;@IMPORT url(https://e.test/x.css);@media all{p{color:red}}",
+            "@media all{@font-face{src:url(https://e.test/f.woff)}}",
+        ] {
+            let found = audit(&format!("<style>{css}</style>"));
+            assert_eq!(found.len(), 1, "{css}: {found:?}");
+            assert_eq!(found[0].invariant, "I2 no implicit egress");
+        }
+        for css in [
+            "@media print{p{color:red}}",
+            "/*@import*/p{font-family:'@import'}",
+        ] {
+            let found = audit(&format!("<style>{css}</style>"));
+            assert!(found.is_empty(), "{css}: {found:?}");
+        }
     }
 }
