@@ -146,9 +146,17 @@ product is what is bounded.
   charged, because finding a name costs what adding one does.
 - **The charge assumes the worst table.** Names are spread over the table by a function with no secret in it, so
   a sender can choose names that all land in one place, and then 1 MB of them costs what 7 MB did. Counting as
-  though every name landed there needs no knowledge of the table. It overcharges ordinary names by far and
-  refuses no ordinary mail, which uses few: past about 11,000 different ones a message is refused whatever else
-  it holds.
+  though every name landed there needs no knowledge of the table, and overcharges ordinary names by far.
+- **That refuses a message in two ways.** Past about 11,000 different long names it is refused whatever else it
+  holds. With fewer that are used over and over, it is refused once the number of different names multiplied by
+  how many times long names are written passes about 62 million. With 400 different names that is about 156,000
+  writings: just under 4 MB where every short line of text carries ten of them, and more than L-1 allows where
+  each carries one. At 1 MB and ten to a line it takes about 1,500 different names.
+- **The second refuses some messages that would have been cheap.** Names that are not chosen to share a place
+  cost a small part of what they are charged. Uncharged, 8 MB of the ten-to-a-line message takes about 0.3
+  seconds, less than L-57 lets other messages take, yet it is refused at half that size. That is accepted: the
+  message can still be read as source, no ordinary mail is known to come near it, and charging only for the
+  names that do share a place would tie L-57 to how one version of the parser divides its table.
 - **It is not a clock.** A time limit would show one message in full on one day and as source on the next, and
   no test could say which.
 

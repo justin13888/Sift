@@ -206,6 +206,34 @@ fn mail_with_many_names_of_its_own_stays_well_inside() {
 }
 
 #[test]
+fn large_mail_with_hundreds_of_names_of_its_own_is_accepted() {
+    // A megabyte, as a page builder writes it: each component's own name on every element
+    // in it, or a field's on every row.
+    let lines = |line: &dyn Fn(usize) -> String| -> String {
+        let mut html = String::new();
+        let mut written = 0;
+        while html.len() < 1_000_000 {
+            html.push_str(&line(written));
+            written += 1;
+        }
+        html
+    };
+    for names in [200, 400, 800] {
+        let scoped = lines(&|i| {
+            let scope = 1_000_000_000 + i % names;
+            format!("<p _nghost-ng-c{scope} _ngcontent-ng-c{scope}>a line of text</p>\n")
+        });
+        let data = lines(&|i| {
+            let fields = (0..10).map(|k| format!(" data-field-{}=\"{i}\"", (i * 10 + k) % names));
+            format!("<p{}>a line of text</p>\n", fields.collect::<String>())
+        });
+        for (shape, html) in [("scoped", scoped), ("data", data)] {
+            assert!(sanitize(&html).is_ok(), "{names} {shape}");
+        }
+    }
+}
+
+#[test]
 fn mail_deeper_than_a_real_chain_stays_well_inside() {
     // Everything below 120 quotes of two elements each: of the shapes measured for D-149, the
     // one that costs the most. The steps grow with the length, so a short message says what
