@@ -1,6 +1,6 @@
 # Sanitizer invariants
 
-**Owns:** D-26, D-121, I1–I10, NFR-40.
+**Owns:** D-26, D-121, D-149, I1–I10, NFR-40.
 
 The sanitizer is asserted, not assumed. These invariants are testable claims, and they are tested — see
 NFR-40 below.
@@ -17,7 +17,7 @@ Notation: *S* is the sanitizer, *P* the parser, *W* the serializer.
 | **I4** | **No document control.** No base element, no equivalent-header meta, no link element, no title element |
 | **I5** | **Containment.** Structural, because the body renders in its own document; additionally, fixed positioning and viewport-unit escapes are rejected |
 | **I6** | **Idempotence.** *S(S(x))* is equivalent to *S(x)* |
-| **I7** | **Bounded.** *S* terminates within a time bound and produces bounded output for all inputs. Nesting depth, node count, and attribute count are capped — the caps are L-6 through L-8 and L-53 in [limits](../limits.md), held over the tree as it is built, and exceeding one rejects the message to the raw view rather than truncating it |
+| **I7** | **Bounded.** *S* terminates within a time bound and produces bounded output for all inputs. Nesting depth, node count, and attribute count are capped — the caps are L-6 through L-8 and L-53 in [limits](../limits.md), held over the tree as it is built, with L-57 over the work of building it, and exceeding one rejects the message to the raw view rather than truncating it |
 | **I8** | **Parse stability.** *P(W(S(x)))* is DOM-isomorphic to *S(x)* |
 | **I9** | **No content invention.** *S* introduces no visible text that was not present in *x*. Removal is permitted; addition is not |
 | **I10** | **Encoding determinism.** Output is well-formed UTF-8 for any input bytes and any declared charset, including malformed and mutually contradictory declarations |
@@ -87,10 +87,10 @@ So L-8 is also held over **each tag as written**, before the tokenizer reads it:
   follows the parser through the document and takes its state from it. Where the two disagree even so, the
   message goes to the raw view.
 
-This bounds what a tag's attribute count can cost, and nothing else about the tag: one long attribute value
-can still be slow to serialize. It covers every element, including the ones the policy drops or unwraps.
-The root and the body are the two elements that gather attributes from more than one tag, one for each
-repeat of theirs, so **what they gather is held to L-8 as well**, and the parse stops where it is passed.
+This bounds what a tag's attribute count can cost the tokenizer, and nothing else about the tag. It covers
+every element, including the ones the policy drops or unwraps. The root and the body are the two elements that
+gather attributes from more than one tag, one for each repeat of theirs, so **what they gather is held to L-8
+as well**, and the parse stops where it is passed.
 
 **Depth and node count are held while the tree is built**, because the finished tree is too late for them
 too. The tree builder walks its open elements for most tags, so a deeply nested tree costs time in
@@ -110,10 +110,46 @@ carries all of its attributes. L-8 allows 256 on each and L-7 allows 250,000 cop
 gigabytes, and one long value is written into the output once per copy. So the attributes of every element
 are added up as the tree is built, each copy counted as though it shared nothing.
 
-**What the limits still admit.** Most tags cost up to L-6 steps, and a message inside every limit can be made
-of tags that each cost that much. A 6 KB message of about 310 unclosed formatting elements and short
-paragraphs builds 235,000 nodes and takes seconds. L-7 is a hypothesis, and this is the evidence that
-[NFR-41](../requirements.md)'s 30 ms does not hold at it.
+## D-149 — A parse is refused for the work it makes, counted and never timed
+
+**Chosen:** the steps the tree builder takes over its own lists are counted as it takes them, and a parse
+that takes more than [L-57](../limits.md) is refused to the raw view. Each pass of
+[D-121](#d-121--i8-holds-by-construction-the-sanitizer-passes-its-own-output-until-it-settles) is held to it on
+its own.
+**Rejected:** a lower L-6 or L-7; a time limit; estimating the cost from the tags as written; bounding only
+the passes over Sift's own output.
+
+**Why.** L-6 bounds what one search of the open elements costs and nothing bounded how many there are. An end
+tag that matches nothing looks at every open element and leaves no node, so only L-1 limited it, and 8 MB of
+them took seconds. A formatting tag is also compared, attributes and all, with each formatting element still in
+effect: a 6 KB message grew into 235,000 such tags in its own output, and a 4 MB one took a minute.
+
+The two causes multiply, so no limit on either is enough unless it is low enough to refuse mail that people
+send: long reply chains are deep, and long newsletters have many nodes. Their product is what costs, so their
+product is what is bounded.
+
+- **A step is one look at one entry of a list.** The builder asks the tree about nearly every entry it looks
+  at, so the count is taken where the questions arrive and is not an estimate.
+- **What it does without asking is added, wherever no other limit bounds it.** Comparing two formatting tags
+  is charged by how many attributes they hold, and so is copying one. The builder copies an entry before it
+  looks at whether the element can be closed, so an end tag that closes nothing can still copy 256 attributes,
+  and 8 MB of those took nearly three seconds. Both weights are measured against an ordinary step. Markers
+  that some unclosed elements leave in the formatting list are charged for every search that could step over
+  them.
+- **It is not a clock.** A time limit would show one message in full on one day and as source on the next, and
+  no test could say which.
+
+**Contestable because:** the bound is on hostile mail and does not reach NFR-41. A parse at L-57 takes about
+half a second, and a message can spend it in more than one pass, so the slowest found takes about a second and
+a half, where it was a minute. L-57 stands four times above the heaviest ordinary shape measured, and lowering
+it trades one for the other. The added charges also describe how the builder works today, so taking a new
+version of it means measuring them again.
+
+**What the limits still admit.** Time in proportion to the size of the message, up to L-1 and L-7: an ordinary
+8 MB message takes half a second. [NFR-41](../requirements.md)'s 30 ms is for 200 KB, and the limits do not
+make it hold for hostile mail of that size. One cost is known to grow faster than the message: the parser keeps
+every name in use in a table that slows as it fills, so megabytes of attribute names that are all different
+take many seconds, before the tree builder sees any of them (#448).
 
 ## I9 says what its name says
 

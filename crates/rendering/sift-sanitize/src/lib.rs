@@ -37,6 +37,7 @@ mod css;
 pub mod document;
 mod dom;
 pub mod sanitize;
+mod serialize;
 
 pub use sanitize::{SanitizeError, Sanitized, sanitize};
 
