@@ -261,8 +261,11 @@ impl Mailbox {
     }
 }
 
+/// One exchange with an account's server, and what to call it.
+type Exchange = (&'static str, fn(&mut Mailbox));
+
 /// Everything outside a sync that asks an account's server something.
-const EXCHANGES: [(&str, fn(&mut Mailbox)); 5] = [
+const EXCHANGES: [Exchange; 5] = [
     ("flush", Mailbox::send_now),
     ("body", Mailbox::open),
     ("source", Mailbox::show_source),
