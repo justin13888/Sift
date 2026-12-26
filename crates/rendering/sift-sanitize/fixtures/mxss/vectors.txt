@@ -239,3 +239,15 @@
 
 @ mx-071 | clean | NFR-40 method 4 fuzzing, minimized: a meta content value ending in a bare charset token indexed past its end in the 0.39 tree builder, a panic rather than a render (NFR-19)
 <meta http-equiv="Content-Type"content="charset">
+
+@ mx-072 | clean | variant of mx-064: a comment before the at-rule, which CSS ignores (I2)
+<style>/**/@import url(https://evil.example.test/x.css);p{color:red}</style><p>x</p>
+
+@ mx-073 | clean | variant of mx-064: a `-->` before the at-rule, which CSS ignores between rules (I2)
+<style>-->@import 'https://evil.example.test/x.css';p{color:red}</style><p>x</p>
+
+@ mx-074 | clean | variant of mx-064: an escape in the at-rule's name (I2)
+<style>@\69mport 'https://evil.example.test/x.css';p{color:red}</style><p>x</p>
+
+@ mx-075 | clean | variant of mx-064: the at-rule after an allowed one that has no block (I2)
+<style>@media screen;@import url(https://evil.example.test/x.css);@media all{p{color:red}}</style><p>x</p>
