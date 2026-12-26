@@ -225,6 +225,48 @@ fn a_server_without_initial_responses_asks_for_the_credential() {
 }
 
 #[test]
+fn a_proof_waits_to_be_asked_where_there_are_no_initial_responses() {
+    let mut talk = Talk::over_tls(
+        password("user", "pencil"),
+        None,
+        "* OK [CAPABILITY IMAP4rev1 AUTH=SCRAM-SHA-256] hello",
+    );
+    talk.said("S1 AUTHENTICATE SCRAM-SHA-256");
+    talk.hears("+ ");
+    talk.said(&b64("n,,n=user,r=rOprNGfwEbeRWgbNEkqO"));
+    talk.challenged(CHALLENGE);
+    talk.said(&b64(UNBOUND.0));
+    talk.challenged(UNBOUND.1);
+    talk.said("");
+    talk.hears("S1 OK done");
+    talk.signed_in(Mechanism::ScramSha256);
+}
+
+#[test]
+fn a_server_that_will_not_say_what_it_can_do_is_sent_no_credential() {
+    for answer in [
+        "S1 NO no",
+        "S1 BAD what",
+        "S1 OK done",
+        "S1 OK [ALERT] done",
+    ] {
+        let mut talk = Talk::over_tls(password("user", "pencil"), None, "* OK hello");
+        talk.said("S1 CAPABILITY");
+        talk.hears(answer);
+        talk.failed(Failure::Unintelligible);
+        assert_eq!(talk.sent, "S1 CAPABILITY\r\n");
+    }
+    // A list the server then took back is not a list.
+    for answer in ["S1 NO no", "S1 BAD what"] {
+        let mut talk = Talk::over_tls(password("user", "pencil"), None, "* OK hello");
+        talk.hears("* CAPABILITY IMAP4rev1 AUTH=PLAIN");
+        talk.hears(answer);
+        talk.failed(Failure::Unintelligible);
+        assert_eq!(talk.sent, "S1 CAPABILITY\r\n");
+    }
+}
+
+#[test]
 fn login_is_for_a_server_that_offers_nothing_else() {
     let mut talk = Talk::over_tls(password("me", "a\"b\\c d"), None, "* OK hello");
     talk.said("S1 CAPABILITY");
@@ -512,7 +554,6 @@ fn a_refused_password_asks_for_a_new_one() {
         let mut talk = Talk::over_tls(password("user", "wrong"), None, OFFERS_PLAIN);
         talk.hears(answer);
         talk.failed(Failure::CredentialRefused);
-        assert_eq!(Failure::CredentialRefused.next(), Next::NewCredential);
         // It stays the reason once the connection is closed for it, and nothing more is sent.
         assert_eq!(talk.sign_in.closed(), Failure::CredentialRefused);
     }
@@ -538,7 +579,6 @@ fn a_server_that_cannot_answer_now_has_refused_no_password() {
         talk.hears(&format!("S1 NO [{code}] later"));
         talk.failed(Failure::Unavailable);
     }
-    assert_eq!(Failure::Unavailable.next(), Next::Later);
 }
 
 #[test]
@@ -556,7 +596,6 @@ fn a_connection_that_drops_has_refused_no_password() {
     let mut talk = Talk::over_tls(password("user", "pencil"), None, OFFERS_SCRAM);
     talk.challenged(CHALLENGE);
     assert_eq!(talk.sign_in.closed(), Failure::Dropped);
-    assert_eq!(Failure::Dropped.next(), Next::Later);
 }
 
 #[test]
@@ -591,15 +630,143 @@ fn a_command_refused_before_the_password_was_sent_is_not_a_wrong_password() {
 }
 
 #[test]
-fn a_refusal_to_bind_is_not_a_wrong_password() {
+fn a_scram_error_about_something_else_blames_nothing() {
+    for reason in [
+        "other-error",
+        "invalid-encoding",
+        "extensions-not-supported",
+    ] {
+        let mut talk = Talk::over_tls(password("user", "pencil"), None, OFFERS_SCRAM);
+        talk.challenged(CHALLENGE);
+        talk.challenged(&format!("e={reason}"));
+        talk.failed(Failure::Declined);
+    }
+}
+
+/// Every point at which a server can answer before a password, a token or a proof was sent.
+fn before_anything_was_presented() -> Vec<Talk> {
+    let bare = |offer: &str| format!("* OK [CAPABILITY IMAP4rev1 {offer}] hello");
+    let user = || password("user", "pencil");
+    let talks = vec![
+        Talk::over_tls(user(), EXPORTED, OFFERS_ALL),
+        Talk::over_tls(user(), None, OFFERS_SCRAM),
+        Talk::over_tls(user(), None, &bare("AUTH=SCRAM-SHA-256")),
+        Talk::over_tls(user(), None, &bare("AUTH=PLAIN")),
+        Talk::over_tls(password("user", "pässword"), None, &bare("")),
+        Talk::over_tls(bearer("token"), None, &bare("AUTH=OAUTHBEARER")),
+        Talk::over_tls(bearer("token"), None, &bare("AUTH=XOAUTH2")),
+    ];
+    let begun = [
+        "AUTHENTICATE SCRAM-SHA-256-PLUS ",
+        "AUTHENTICATE SCRAM-SHA-256 ",
+        "AUTHENTICATE SCRAM-SHA-256\r\n",
+        "AUTHENTICATE PLAIN\r\n",
+        "LOGIN \"user\" {9}\r\n",
+        "AUTHENTICATE OAUTHBEARER\r\n",
+        "AUTHENTICATE XOAUTH2\r\n",
+    ];
+    assert_eq!(talks.len(), begun.len());
+    for (talk, begun) in talks.iter().zip(begun) {
+        assert!(talk.sent.starts_with(&format!("S1 {begun}")), "{begun}");
+    }
+    talks
+}
+
+#[test]
+fn a_code_decides_even_before_anything_was_presented() {
+    for (code, failure) in [
+        // A mistyped user name, on a bound sign-in like on any other.
+        ("AUTHENTICATIONFAILED", Failure::CredentialRefused),
+        ("EXPIRED", Failure::CredentialRefused),
+        ("AUTHORIZATIONFAILED", Failure::AccessRefused),
+        ("CONTACTADMIN", Failure::AccessRefused),
+        ("PRIVACYREQUIRED", Failure::AccessRefused),
+        ("UNAVAILABLE", Failure::Unavailable),
+    ] {
+        for mut talk in before_anything_was_presented() {
+            talk.hears(&format!("S1 NO [{code}] no"));
+            talk.failed(failure);
+        }
+    }
+}
+
+#[test]
+fn a_refusal_that_names_no_reason_before_anything_was_presented_blames_nothing() {
+    // Neither the password nor the binding: the server may not have known the user name.
+    for answer in ["S1 NO no", "S1 NO [ALERT] no", "S1 BAD no"] {
+        for mut talk in before_anything_was_presented() {
+            let sent = talk.sent.clone();
+            talk.hears(answer);
+            talk.failed(Failure::Declined);
+            assert_eq!(talk.sent, sent, "tried something else");
+        }
+    }
+}
+
+#[test]
+fn a_code_decides_even_after_the_password_was_proved() {
+    for (code, failure) in [
+        ("EXPIRED", Failure::CredentialRefused),
+        ("AUTHENTICATIONFAILED", Failure::CredentialRefused),
+        ("CONTACTADMIN", Failure::AccessRefused),
+        ("INUSE", Failure::Unavailable),
+    ] {
+        let mut talk = Talk::over_tls(password("user", "pencil"), None, OFFERS_SCRAM);
+        talk.challenged(CHALLENGE);
+        talk.challenged(UNBOUND.1);
+        talk.hears(&format!("S1 NO [{code}] no"));
+        talk.failed(failure);
+    }
+}
+
+#[test]
+fn a_refusal_to_bind_is_one_the_server_names() {
+    for reason in [
+        "channel-binding-not-supported",
+        "unsupported-channel-binding-type",
+    ] {
+        let mut talk = Talk::over_tls(password("user", "pencil"), EXPORTED, OFFERS_ALL);
+        talk.challenged(&format!("e={reason}"));
+        talk.failed(Failure::BindingRefused);
+    }
     let mut talk = Talk::over_tls(password("user", "pencil"), EXPORTED, OFFERS_ALL);
-    talk.hears("S1 NO [AUTHENTICATIONFAILED] unknown binding");
-    talk.failed(Failure::BindingRefused);
+    talk.challenged("e=unknown-user");
+    talk.failed(Failure::CredentialRefused);
     let mut talk = Talk::over_tls(password("user", "pencil"), EXPORTED, OFFERS_ALL);
     talk.challenged(CHALLENGE);
     talk.challenged("e=channel-bindings-dont-match");
     talk.failed(Failure::BindingRefused);
-    assert_eq!(Failure::BindingRefused.next(), Next::Person);
+}
+
+#[test]
+fn what_happens_next_is_the_table_in_the_document() {
+    // D-148, row by row.
+    let weaker = Failure::Weaker {
+        remembered: Strength::Bound,
+        offered: Strength::Proven,
+    };
+    for (failure, next) in [
+        (Failure::Dropped, Next::Later),
+        (Failure::Unavailable, Next::Later),
+        (Failure::Untrusted, Next::Later),
+        (Failure::TlsFailed, Next::Later),
+        (Failure::StartTlsMissing, Next::Later),
+        (Failure::StartTlsRefused, Next::Later),
+        (Failure::Unintelligible, Next::Later),
+        (Failure::Preauthenticated, Next::Later),
+        (Failure::AccessRefused, Next::Later),
+        (Failure::NoMechanism, Next::Later),
+        (Failure::IterationCount, Next::Later),
+        (Failure::CredentialRefused, Next::NewCredential),
+        (Failure::CredentialUnusable, Next::NewCredential),
+        (Failure::Declined, Next::Person),
+        (weaker, Next::Person),
+        (Failure::WeakerSecurity, Next::Person),
+        (Failure::BindingRefused, Next::Person),
+        (Failure::ServerUnproven, Next::Person),
+    ] {
+        assert_eq!(failure.next(), next, "{failure:?}");
+    }
 }
 
 // ── A server that is not the account's ──────────────────────────────────────────────────────
@@ -675,7 +842,6 @@ fn what_is_not_the_protocol_ends_the_sign_in_and_says_nothing_about_the_password
     let mut talk = Talk::over_tls(password("user", "pencil"), None, OFFERS_PLAIN);
     talk.hears_raw(b"S1 OK done\n");
     talk.failed(Failure::Unintelligible);
-    assert_eq!(Failure::Unintelligible.next(), Next::Later);
 }
 
 #[test]

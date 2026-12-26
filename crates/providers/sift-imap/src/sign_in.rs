@@ -163,9 +163,11 @@ pub enum Failure {
     CredentialRefused,
     /// No mechanism the server offers can carry this user name and credential.
     CredentialUnusable,
-    /// The credential was accepted, or was not in question, and the server still refuses.
+    /// The credential was accepted, or was not in question, and the server still refuses the
+    /// account (D-49's *access refused*).
     AccessRefused,
-    /// The server refused the command, before a credential was sent or without judging it.
+    /// The server refused and did not say what. The user name, or the binding, may be why, and
+    /// nothing here can tell which: **never a reason to suggest signing in unbound.**
     Declined,
     /// The server offers no mechanism Sift has.
     NoMechanism,
@@ -176,7 +178,8 @@ pub enum Failure {
     },
     /// The account is set to STARTTLS and last signed in over implicit TLS. Nothing was sent.
     WeakerSecurity,
-    /// The server and Sift do not see the same TLS connection, or the server cannot say.
+    /// The server named the binding as its reason: the two ends do not see the same TLS
+    /// connection, or the server cannot bind to it this way.
     BindingRefused,
     /// The server asked for too little or too much password hashing. No proof was sent.
     IterationCount,
@@ -193,11 +196,15 @@ pub enum Next {
     Later,
     /// A new password or a new grant. Nothing more is sent until there is one.
     NewCredential,
-    /// A person has to look, and no new password is asked for. Nothing more is sent until then.
+    /// A person has to decide something, and no new password is asked for. Nothing more is sent
+    /// until then.
     Person,
 }
 
 impl Failure {
+    /// The table in D-148. An account stops only where what ends the failure is a person's
+    /// choice in Sift, or where trying again would hand a proof to a server that failed to show
+    /// it is the account's.
     #[must_use]
     pub const fn next(self) -> Next {
         match self {
@@ -207,17 +214,17 @@ impl Failure {
             | Self::TlsFailed
             | Self::StartTlsMissing
             | Self::StartTlsRefused
-            | Self::Unintelligible => Next::Later,
-            Self::CredentialRefused | Self::CredentialUnusable => Next::NewCredential,
-            Self::AccessRefused
-            | Self::Declined
+            | Self::Unintelligible
+            | Self::Preauthenticated
+            | Self::AccessRefused
             | Self::NoMechanism
+            | Self::IterationCount => Next::Later,
+            Self::CredentialRefused | Self::CredentialUnusable => Next::NewCredential,
+            Self::Declined
             | Self::Weaker { .. }
             | Self::WeakerSecurity
             | Self::BindingRefused
-            | Self::IterationCount
-            | Self::ServerUnproven
-            | Self::Preauthenticated => Next::Person,
+            | Self::ServerUnproven => Next::Person,
         }
     }
 }
@@ -573,23 +580,21 @@ impl From<Refusal> for Failure {
 
 /// What a tagged `NO` refused. `whole` is whether the entire command had been sent.
 ///
-/// The response code decides where there is one (RFC 5530). Without one the protocol's own
-/// meaning of `NO` stands, "credentials rejected", but only once a credential was presented.
+/// **A response code that names a reason decides, whatever had been sent** (RFC 5530), and on
+/// every mechanism alike. Without one the protocol's own meaning of `NO` stands, "credentials
+/// rejected", but only once a password, a token or a proof was presented.
 fn refused(auth: &Authenticating, whole: bool, code: &Code) -> Failure {
     let named = match code {
         Code::Named(name) => name.as_str(),
         Code::None | Code::Capability(_) => "",
     };
-    let presented = whole && !matches!(auth.then, Then::ScramFirst(_));
     match named {
         "UNAVAILABLE" | "SERVERBUG" | "INUSE" | "LIMIT" | "THROTTLED" => Failure::Unavailable,
         "AUTHORIZATIONFAILED" | "CONTACTADMIN" | "PRIVACYREQUIRED" => Failure::AccessRefused,
+        "AUTHENTICATIONFAILED" | "EXPIRED" => Failure::CredentialRefused,
         // The password was right: both ends had proved it.
         _ if matches!(auth.then, Then::ScramProven) => Failure::AccessRefused,
-        // Refused on seeing the binding alone, before any proof.
-        _ if !presented && auth.mechanism == Mechanism::ScramSha256Plus => Failure::BindingRefused,
-        "AUTHENTICATIONFAILED" | "EXPIRED" => Failure::CredentialRefused,
-        _ if presented => Failure::CredentialRefused,
+        _ if whole && !matches!(auth.then, Then::ScramFirst(_)) => Failure::CredentialRefused,
         _ => Failure::Declined,
     }
 }

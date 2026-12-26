@@ -135,17 +135,55 @@ do it, and neither does time or a restart. The choice is told apart from a wrong
 **A sign-in without binding is a person's choice too.** A network that inspects TLS with a certificate the
 machine trusts, which D-30 allows for, puts two connections where there was one, and a bound sign-in
 through it fails. So does a server that offers binding and does not know this kind. Neither is retried
-unbound by itself, because an attacker would want precisely that. The choice is kept with the account and
-forgets what was remembered, as accepting any weaker sign-in does.
+unbound by itself, because an attacker would want precisely that. **It is suggested only where the server
+named the binding as its reason**, so nobody is led to a weaker sign-in by a mistyped user name. The choice
+is kept with the account and forgets what was remembered, as accepting any weaker sign-in does.
 
 ### What a refusal means
 
-**A refused password stops the account asking**, as [credentials](../../security/credentials.md) requires. It
-is refused when the server says so by its response code, or rejects the command with no code once the
-password or proof has been sent. **None of these is a refused password:** a connection that dropped, a
-goodbye, a server that says it is unavailable, a refusal before the password was sent, a refusal to bind, or
-an account the server recognises and will not let in.
-Which [condition](../../runtime/failure-model.md) each reason sets is for the client that carries this out.
+**The reason the server names decides, whenever it names one**: a response code, or SCRAM's own error. It
+decides on every mechanism alike, and whether or not the password had been sent. A server that answers a
+user name it does not know with "authentication failed" has refused what was typed, even though no password
+had reached it, and even where the sign-in was to be bound.
+
+**With no reason named, what had been sent decides.** Once the password, the token or a proof has been sent,
+a refusal is of that, which is what the protocol says a refusal means. Once the server has proved that it
+knows the password, it is the account that is refused. Before either, nothing is blamed: Sift says that the
+server refused without saying why, and MUST NOT call it a wrong password or a binding problem, because it
+may only be that the server did not know the user name. A command the server calls bad is in that last group
+at any point, because it was not judged, and so is any SCRAM error that is about neither the password, the
+binding nor the server being busy. A response code that names no reason counts as none.
+
+**A dropped connection, a goodbye and a server that says it is unavailable are never a refused password.**
+
+**Each reason either is tried again on the schedule or stops the account asking.** It stops where the way
+out is a person's choice in Sift, or where trying again would hand a proof to a server that failed to show
+it is the account's. Everything else is tried again, because only the server or the network can change it
+and nobody would tell Sift when they had.
+
+| Why the sign-in ended | What Sift does next |
+|---|---|
+| The connection dropped, or the server said goodbye | tries again on the schedule |
+| The server said it is unavailable, busy or limiting | tries again on the schedule |
+| The certificate is not trusted | tries again on the schedule; no credential was sent |
+| TLS could not be agreed | tries again on the schedule; no credential was sent |
+| STARTTLS was chosen and is not offered, or is refused | tries again on the schedule; anybody on the path can cause it, and stopping would let them switch the account off |
+| What answered did not speak the protocol, or passed a limit | tries again on the schedule |
+| The server greeted Sift as already signed in | tries again on the schedule, for the reason STARTTLS gives |
+| The server knows the account and refuses it access | tries again on the schedule, as *access refused* does under [D-49](../../runtime/failure-model.md), which only a sync that succeeds clears |
+| The server offers no mechanism Sift has | tries again on the schedule; no credential was sent |
+| The server asked for too little or too much hashing | tries again on the schedule; no proof was sent |
+| The password or token was refused | sends nothing more until there is a new one, as [credentials](../../security/credentials.md) requires |
+| No mechanism on offer can carry this user name and password | sends nothing more until there is a new one |
+| The server refused without saying why, before judging anything | sends nothing more until a person checks the user name and the settings, or asks for another try |
+| The server offers less than it did | sends nothing more until a person accepts it |
+| The account is set to STARTTLS and last signed in over TLS from the first byte | sends nothing more until a person accepts it, or changes it back |
+| The server named the binding as its reason | sends nothing more until a person chooses to sign in without it, or asks for another try |
+| The server claimed success and did not prove it knows the password | sends nothing more until a person looks, and asks for another try |
+
+The schedule is every account's, so [D-137](../../runtime/scheduling.md) lengthens the wait where nothing
+answered. Which [condition](../../runtime/failure-model.md) each reason sets is for the client that carries
+this out.
 
 **No second mechanism is tried in the same sign-in.** A refusal that led to a weaker attempt would be a
 downgrade the server, or somebody in front of it, could ask for.
@@ -168,9 +206,10 @@ exchange reaches a log either.
 
 **What it costs.** An account whose server was honestly reconfigured stops until somebody looks at it. SCRAM
 asks a client to prepare a password that is not plain ASCII or refuse it, and Sift refuses: such a password
-goes by PLAIN, or not at all where the server has no PLAIN or the account has done better before. Behind a
-network that inspects TLS, a server that refuses a bound sign-in without saying why looks like a wrong
-password.
+goes by PLAIN, or not at all where the server has no PLAIN or the account has done better before. A
+server that cannot bind the way Sift does, or sits behind a network that inspects TLS, and does not say that
+binding was the reason, is reported as a wrong password or as a refusal without a reason. Sift does not
+guess at the binding there, so the person has to know to choose signing in without it.
 
 **Contestable because:** the protection falls mostly on accounts that need it least. An attacker who can
 remove a server's offer has already passed certificate verification, so what is being guarded against is an
