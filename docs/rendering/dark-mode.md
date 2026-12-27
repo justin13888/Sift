@@ -1,6 +1,6 @@
 # Dark mode
 
-**Owns:** D-27, FR-31, FR-32, NFR-47.
+**Owns:** D-27, D-150, FR-31, FR-32, NFR-47.
 
 The application shell follows the system light or dark appearance natively — free in both toolkits, no
 decision needed. **Message bodies are the hard part**, and this document is about them.
@@ -29,7 +29,7 @@ the transform, under the rule below.
 ### The canvas
 
 **A body that declares no background of its own is shown on a light page** — white ground, black ink,
-light scheme — whenever the transform did not run: not requested, or its styles refused. That is the page
+light scheme — whenever the transform did not run: not requested, or [refused](#d-150--darkening-is-refused-for-the-work-it-takes-and-the-message-is-shown-light). That is the page
 most mail was written for, so it is the sender's appearance shown faithfully rather than an adaptation.
 The page is stated by the pipeline's render stage, **ahead of** the sender's own styles and at no greater
 weight, so a sender who did declare a page background keeps it.
@@ -137,6 +137,75 @@ the same one.
 declarations-only with inheritance approximated for a fixed property list would serve the transform
 poorly, procedural filters not at all, and would be a visibly worse product rather than a slower one. A
 reader who thinks the budget is unachievable should say so before the cascade is written, not after.
+
+## D-150 — Darkening is refused for the work it takes, and the message is shown light
+
+**Chosen:** every step the cascade and the transform take over a message is counted against one budget,
+[L-58](../limits.md), from the first token of its styles to the last colour repaired. A message past it, or
+past L-9, is shown whole on the light page with none of the transform applied. Selectors are filed by what an
+element must have to match them, so that ordinary mail takes few of the steps.
+**Rejected:** a limit on the number of selectors; a time limit; filing the selectors and no limit; the raw
+source view, which is what every other parse limit leads to; applying the part of the transform that fit.
+
+**Why.** Every selector may have to be tested against every element. L-9 bounds declarations, but one
+declaration can have any number of selectors, and nothing bounded the product. A 253 KB stylesheet over 20,000
+paragraphs took 41 seconds. Hostile mail was not the only kind to suffer: a 2 MB thread, each of whose 40
+replies quotes its sender's stylesheet, took two minutes, and NFR-41 has 30 ms for a tenth of that.
+
+- **Filing the selectors is what serves ordinary mail.** An element is tested only against the selectors that
+  end in its own identifier, class or tag, or in none. Of those, one that could no longer win is passed over,
+  and so is one that asks for a name no element above has. None of it changes what a message computes to.
+- **It bounds nothing**, because a sender can write every rule for a tag that every element has. So the steps
+  are counted as well.
+- **A step is one look at one part of a selector for one element**, a few nanoseconds. Everything else is
+  weighed against it: a token, an attribute's value by its length, a lightness tried while repairing contrast.
+  Two weights are for memory rather than time. A piece of a selector takes two bytes to write and over a
+  hundred to hold, and a colour an element ends up with becomes a declaration that is held until the message
+  is shown.
+- **It is not a clock**, for [D-149](sanitizer-invariants.md)'s reason: a message that is dark on one day and
+  light on the next has no explanation a reader could find.
+- **It ends in the light page and not in the source.** The sanitizer has already accepted the message, and it
+  is as readable as it is with dark mode off. **L-9 is amended to match.** Its place among the parse limits said
+  the raw view, and the application has always shown the light page.
+- **L-9 counts style attributes, as it has always said.** Only stylesheets were counted. A newsletter that styles
+  every cell in place reaches it at about 4 MB, and is then shown light.
+
+**What the cascade keeps is what its consumers read**, which today is the colours the transform rewrites. This
+is not the colour-only subset that D-27 rejects: every selector, importance and media query is resolved whatever
+a rule declares, and only the values nobody reads are let go. The procedural filters D-27 names are not built,
+and add the properties they match on when they are. A value is held once however many elements it reaches,
+because one can be megabytes long.
+
+**Measured** on the [reference rig](../product/reference-environment.md) in a release build, the fastest of five
+runs with other work on the machine (load average 6 to 14). *Before* is the commit before this decision. The
+first four are generated in the shape of ordinary mail, and the times are of NFR-41's stages 3 through 6 with
+dark mode on; the time with it off is what the sanitizer and the rest take.
+
+| Message | Steps | Dark mode off | On, before | On |
+|---|---|---|---|---|
+| Newsletter, 200 KB, 3,800 elements | 0.9 million | 19 ms | 67 ms | 23 ms |
+| Thread of 40 replies, 200 KB, 6,600 elements | 1.9 million | 23 ms | 1.3 s | 31 ms |
+| Newsletter, 2 MB | 7.6 million | 0.19 s | 3.0 s | 0.23 s |
+| Thread, 2 MB | 16 million | 0.22 s | 125 s | 0.31 s |
+| `.a{color:red}` 20,000 times, 20,000 elements without the class | 12 million | 0.07 s | not run | 0.08 s |
+| One rule with 100,000 selectors that match nothing, 10,000 elements | 53 million | 0.04 s | not run | 0.06 s |
+| `p{color:red}` 20,000 times, 20,000 paragraphs | refused | 0.07 s | not run | 0.83 s |
+| 130,000 paragraphs in a pair of colours nothing can repair | accepted, then withheld for contrast | 0.31 s | not run | 1.4 s |
+
+So a 200 KB message is about at NFR-41's 30 ms, and most of it is the sanitizer's. These are fastest times and
+not the 95th percentile NFR-41 asks for, on a machine that was not idle, so they do not show it is met. The
+corpus's own messages are at most 6 KB, and take under a millisecond. The measurement program's peak memory was
+0.49 GB for the message that costs the most of it, 245,000 elements with four colours each, against 0.07 GB with
+no message to darken; that includes the parsed document.
+
+**Contestable because:** a message at the bound still takes about a second longer than it does with dark mode
+off. L-58 stands eleven times above the heaviest ordinary shape measured, and lowering it trades one for the
+other. The weights describe how this code works today, so changing how it matches means measuring them again.
+
+**What it does not bound is the body view's own work.** The overrides are one appended stylesheet with a rule for
+each element, and WebKit takes time in proportion to the square of how many there are: 2.3 seconds for 10,000
+and 10 seconds for 20,000, measured in the body view's engine by itself on a busy machine. That is a defect of
+how the overrides name their elements, it is older than this decision, and it is tracked on its own as #449.
 
 ## The pass
 

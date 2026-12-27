@@ -16,6 +16,12 @@ pub enum Consequence {
     /// choosing where the cap fell — a parse-differential primitive of the kind I8 exists
     /// to close.
     RejectToRawView,
+    /// The dark transform is withheld, and the message is shown light and **whole**, as its
+    /// sender wrote it — D-150.
+    ///
+    /// Only for a bound on work the message can be shown without. What is refused is Sift's own
+    /// adaptation, so there is no partial document for a sender to have chosen.
+    WithholdTransform,
     /// The resource resolves to the broker's deterministic blocked answer, and **is not
     /// handed over partially decoded**.
     ///
@@ -95,6 +101,7 @@ impl Limit {
 
 use Consequence::{
     Blocked, Capacity, Deadline, Queue, Refuse, RejectToRawView, RequireConfirmation, Truncate,
+    WithholdTransform,
 };
 use Magnitude::{Bytes, Chars, Count, Pixels, Time};
 
@@ -168,7 +175,13 @@ pub const ALL: &[Limit] = &[
         id: "L-9",
         magnitude: Count(L9_CSS_DECLARATIONS),
         bounds: "CSS declarations resolved across all stylesheets and style attributes",
-        consequence: RejectToRawView,
+        consequence: WithholdTransform,
+    },
+    Limit {
+        id: "L-58",
+        magnitude: Count(L58_CASCADE_STEPS),
+        bounds: "steps the cascade and the dark transform take over one message",
+        consequence: WithholdTransform,
     },
     Limit {
         id: "L-35",

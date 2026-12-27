@@ -115,8 +115,17 @@ pub const L57_TREE_STEPS: u64 = 250_000_000;
 
 /// L-9 · CSS declarations resolved across all stylesheets and style attributes.
 ///
-/// The bound on D-27's cascade, which is the pass most likely to miss NFR-41.
+/// The bound on D-27's cascade, which is the pass most likely to miss NFR-41. Past it the
+/// dark transform is withheld and the message is shown light, as it is past L-58.
 pub const L9_CSS_DECLARATIONS: u64 = 100_000;
+
+/// L-58 · Steps taken to darken one message — D-150.
+///
+/// A step is one look at one part of a selector for one element, and everything else the
+/// cascade and the transform do is weighed against it. L-1, L-7 and L-9 bound the selectors
+/// and the elements each on its own, and their product is billions. Counted, never timed, so a
+/// message is darkened on every machine or on none.
+pub const L58_CASCADE_STEPS: u64 = 250_000_000;
 
 /// L-35 · Policy passes the sanitizer makes before refusing a document whose output will
 /// not settle — D-121.

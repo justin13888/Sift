@@ -21,7 +21,8 @@
 //! 7. Provide an escape hatch.
 
 use crate::cascade::Computed;
-use crate::colour::{NEAR_NEUTRAL_CHROMA, Oklab, Rgb, contrast_ratio, contrast_threshold, parse};
+use crate::colour::{NEAR_NEUTRAL_CHROMA, Oklab, Rgb, contrast_ratio, contrast_threshold};
+use crate::work::{Budget, Work};
 
 /// Why a message was not transformed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -34,13 +35,16 @@ pub enum Skipped {
     SenderDeclaredDarkMode,
     /// The transform is off. FR-31's default, or a per-message or per-sender choice.
     NotEnabled,
+    /// L-58 — darkening it would take too much work. Never half of it: a message transformed
+    /// up to where the limit fell is one whose appearance the sender chose.
+    TooMuchWork,
 }
 
 /// What the transform produced for one element.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Override {
     pub element: usize,
-    pub property: String,
+    pub property: &'static str,
     pub value: String,
 }
 
@@ -98,8 +102,15 @@ pub fn transform_colour(colour: Rgb) -> Rgb {
 ///
 /// `threshold` is the ratio the pair must reach — [`contrast_threshold`] chooses it, raised
 /// where the system's increased-contrast preference is set.
+///
+/// Each lightness tried is counted against `budget`, and the caller asks it for the verdict.
 #[must_use]
-pub fn repair_contrast(foreground: Rgb, background: Rgb, threshold: f64) -> Option<Rgb> {
+pub fn repair_contrast(
+    foreground: Rgb,
+    background: Rgb,
+    threshold: f64,
+    budget: &mut Budget,
+) -> Option<Rgb> {
     if contrast_ratio(foreground, background) >= threshold {
         return Some(foreground);
     }
@@ -110,6 +121,7 @@ pub fn repair_contrast(foreground: Rgb, background: Rgb, threshold: f64) -> Opti
 
     let mut best = foreground;
     for step in 1..=40 {
+        budget.took(Work::Repair, 1);
         let l = (fg.l + direction * f64::from(step) * 0.025).clamp(0.0, 1.0);
         let candidate = Rgb::from_oklab(Oklab::from_lch(l, fg.chroma(), fg.hue()), foreground.a);
         best = candidate;
@@ -138,23 +150,13 @@ pub fn gradient_may_be_transformed(stops: &[Rgb]) -> bool {
             .all(|s| s.to_oklab().chroma() < NEAR_NEUTRAL_CHROMA)
 }
 
-/// The properties the transform rewrites.
-const COLOUR_PROPERTIES: &[&str] = &[
-    "color",
-    "background-color",
-    "border-color",
-    "border-top-color",
-    "border-right-color",
-    "border-bottom-color",
-    "border-left-color",
-    "outline-color",
-];
-
 /// Run steps 2 through 5 over a resolved tree.
 ///
 /// `increased_contrast` is the system's increased-contrast preference. It raises the
 /// threshold step 5 repairs toward, because a user who asked the system for more contrast
 /// has not asked for it everywhere except inside the message.
+///
+/// `budget` is the one the cascade was resolved against.
 ///
 /// # Errors
 /// [`Skipped`] where the transform must not run.
@@ -163,6 +165,7 @@ pub fn run(
     enabled: bool,
     increased_contrast: bool,
     computed: &[Computed],
+    budget: &mut Budget,
 ) -> Result<Transformed, Skipped> {
     if !enabled {
         return Err(Skipped::NotEnabled);
@@ -180,25 +183,24 @@ pub fn run(
         // Step 3: the colour graph. `color` is here whether or not this element declared it,
         // because the cascade inherited it — which is the whole reason a cascade was needed
         // rather than a per-element lookup.
-        let foreground = style.get("color").and_then(|v| parse(v));
-        let background = style.get("background-color").and_then(|v| parse(v));
+        let foreground = style.colour("color");
+        let background = style.colour("background-color");
+        // Where this element's own `color` is among the overrides.
+        let mut written = None;
 
-        for property in COLOUR_PROPERTIES {
-            let Some(value) = style.get(*property) else {
-                continue;
-            };
-            let Some(colour) = parse(value) else {
-                // Unrecognised: left alone. An untransformed colour is the sender's; a
-                // guessed one would be Sift's.
-                continue;
-            };
+        // A value that names no colour Sift knows is left alone. An untransformed colour is the
+        // sender's; a guessed one would be Sift's.
+        for (property, colour) in style.colours() {
             // Fully transparent colours carry no appearance to invert.
             if colour.a == 0.0 {
                 continue;
             }
+            if property == "color" {
+                written = Some(overrides.len());
+            }
             overrides.push(Override {
                 element: index,
-                property: (*property).to_owned(),
+                property,
                 value: transform_colour(colour).to_css(),
             });
         }
@@ -206,18 +208,22 @@ pub fn run(
         // Step 5, over the pair this element actually renders.
         if let (Some(fg), Some(bg)) = (foreground, background) {
             let (tfg, tbg) = (transform_colour(fg), transform_colour(bg));
-            match repair_contrast(tfg, tbg, threshold) {
+            match repair_contrast(tfg, tbg, threshold, budget) {
                 Some(repaired) if repaired != tfg => {
-                    overrides.retain(|o| !(o.element == index && o.property == "color"));
-                    overrides.push(Override {
-                        element: index,
-                        property: "color".to_owned(),
-                        value: repaired.to_css(),
-                    });
+                    let value = repaired.to_css();
+                    match written {
+                        Some(at) => overrides[at].value = value,
+                        None => overrides.push(Override {
+                            element: index,
+                            property: "color",
+                            value,
+                        }),
+                    }
                 }
                 Some(_) => {}
                 None => unrepaired.push(index),
             }
+            budget.check().map_err(|_| Skipped::TooMuchWork)?;
         }
     }
 
@@ -259,8 +265,7 @@ impl ImageClass {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::cascade::Computed;
-    use crate::colour::{ACCEPTABLE_CONTRAST, INCREASED_CONTRAST_THRESHOLD};
+    use crate::colour::{ACCEPTABLE_CONTRAST, INCREASED_CONTRAST_THRESHOLD, parse};
 
     fn rgb(r: u8, g: u8, b: u8) -> Rgb {
         Rgb {
@@ -272,10 +277,50 @@ mod tests {
     }
 
     fn style(pairs: &[(&str, &str)]) -> Computed {
-        pairs
+        pairs.iter().copied().collect()
+    }
+
+    /// [`super::run`], with a budget of its own.
+    fn run(
+        css: &str,
+        enabled: bool,
+        increased_contrast: bool,
+        computed: &[Computed],
+    ) -> Result<Transformed, Skipped> {
+        let budget = &mut Budget::default();
+        super::run(css, enabled, increased_contrast, computed, budget)
+    }
+
+    /// [`super::repair_contrast`], with a budget of its own.
+    fn repair_contrast(foreground: Rgb, background: Rgb, threshold: f64) -> Option<Rgb> {
+        super::repair_contrast(foreground, background, threshold, &mut Budget::default())
+    }
+
+    #[test]
+    fn a_repair_past_l58_stops_the_transform() {
+        // Nothing is legible on this grey, so each element tries every lightness there is.
+        let one = style(&[("color", "#000000"), ("background-color", "#555555")]);
+        let computed = vec![one; 200];
+        let verdict = |left| {
+            let budget = &mut Budget::nearly_spent(left);
+            super::run("", true, false, &computed, budget).map(|t| t.unrepaired.len())
+        };
+        assert_eq!(verdict(200 * 40 * 20), Ok(200));
+        assert_eq!(verdict(200 * 40 * 20 - 1), Err(Skipped::TooMuchWork));
+    }
+
+    #[test]
+    fn a_repaired_colour_replaces_the_one_it_was_repaired_from() {
+        let pair = [("color", "#383838"), ("background-color", "#ffffff")];
+        let result = run("", true, true, &[style(&pair), style(&pair)]).expect("runs");
+        let written: Vec<_> = result
+            .overrides
             .iter()
-            .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
-            .collect()
+            .map(|o| (o.element, o.property))
+            .collect();
+        let once = ["color", "background-color"];
+        let expected = [0, 1].map(|element| once.map(|property| (element, property)));
+        assert_eq!(written, expected.concat());
     }
 
     #[test]

@@ -129,8 +129,8 @@ pub enum TransformOutcome {
     /// transform on top of one the sender already applied is how a readable message becomes
     /// unreadable.
     SenderDeclaredTheirOwn,
-    /// The CSS did not parse inside L-9. The message renders untransformed rather than
-    /// half-transformed, which is the same rule the parse limits follow: a document
+    /// Darkening the message would take it past L-9 or L-58. It renders light and untransformed
+    /// rather than half-transformed, which is the rule the parse limits follow too: a document
     /// transformed to the point the cap fell is one whose appearance the sender chose.
     CssRefused,
     /// The transform ran, every pair it produced is legible on the ground it sits on, and
@@ -331,103 +331,74 @@ fn dark_transform(
             Canvas::System,
         );
     }
-    let Ok(sheet) = sift_css::cascade::Stylesheet::parse(&document.stylesheet, viewport) else {
-        return (TransformOutcome::CssRefused, String::new(), Canvas::Light);
-    };
-    let elements: Vec<CascadeElement> = document
-        .elements
-        .iter()
-        .map(|e| CascadeElement(e.clone()))
-        .collect();
-    let inline: Vec<Option<String>> = document
-        .elements
-        .iter()
-        .map(|e| e.inline_style.clone())
-        .collect();
-    let computed = sift_css::cascade::resolve(&sheet, &inline, &elements, viewport);
-
-    match sift_css::transform::run(&document.stylesheet, true, increased_contrast, &computed) {
-        Err(sift_css::transform::Skipped::SenderDeclaredDarkMode) => (
-            TransformOutcome::SenderDeclaredTheirOwn,
-            String::new(),
-            Canvas::System,
-        ),
-        Err(sift_css::transform::Skipped::NotEnabled) => {
-            (TransformOutcome::NotRequested, String::new(), Canvas::Light)
-        }
-        Ok(transformed) => {
-            let threshold = sift_css::colour::contrast_threshold(increased_contrast);
-            let adapted = canvas::adapt(
-                &document.elements,
-                &computed,
-                transformed.overrides,
-                threshold,
-            );
-            if adapted.unrepaired > 0 {
-                return (
-                    TransformOutcome::Withheld {
-                        unrepaired: adapted.unrepaired,
-                    },
-                    String::new(),
-                    Canvas::Light,
-                );
-            }
-            let css = as_stylesheet(&adapted.overrides, &document.elements);
-            (
-                TransformOutcome::Ran {
-                    overrides: adapted.overrides.len(),
-                },
-                css,
-                adapted.canvas,
-            )
-        }
-    }
+    darken(document, viewport, increased_contrast)
+        .unwrap_or_else(|_| (TransformOutcome::CssRefused, String::new(), Canvas::Light))
 }
 
-/// Turn the transform's per-element overrides into one appended stylesheet.
-///
-/// Each element is addressed by **the handle the sanitizer stamped on it**, not by a
-/// selector guessed from its tag and classes. A guessed selector would apply to elements the
-/// transform never examined, which is how a dark mode ends up inverting half a document.
-///
-/// An element with no handle is skipped rather than addressed approximately. In practice
-/// that is the scaffolding a parser invents — `html`, `head`, `body` — which the sanitizer
-/// unwrapped and which therefore has no appearance of the sender's to transform.
-fn as_stylesheet(
-    overrides: &[sift_css::transform::Override],
-    elements: &[sift_sanitize::document::Element],
-) -> String {
-    let mut declarations = String::new();
-    for over in overrides {
-        let Some(handle) = elements
-            .get(over.element)
-            .and_then(|e| e.attribute(sift_sanitize::sanitize::ELEMENT_HANDLE))
-        else {
-            continue;
-        };
-        // The handle is an index this pipeline wrote, so it is digits. Checked rather than
-        // trusted, because the alternative is a selector built from an attribute value that
-        // reached here from a document.
-        if !handle.bytes().all(|b| b.is_ascii_digit()) {
-            continue;
+/// Resolve the cascade and transform what it resolves to, all inside one budget: L-9 and L-58
+/// are over the message, not over any one step.
+fn darken(
+    document: &sift_sanitize::document::Document,
+    viewport: sift_css::cascade::Viewport,
+    increased_contrast: bool,
+) -> Result<(TransformOutcome, String, Canvas), sift_css::cascade::CssError> {
+    use sift_css::cascade::{CssError, Stylesheet, resolve};
+    use sift_css::transform::{Skipped, run};
+
+    let mut budget = sift_css::work::Budget::default();
+    let sheet = Stylesheet::parse(&document.stylesheet, viewport, &mut budget)?;
+    let elements: Vec<CascadeElement<'_>> = document.elements.iter().map(CascadeElement).collect();
+    let inline: Vec<Option<&str>> = document
+        .elements
+        .iter()
+        .map(|e| e.inline_style.as_deref())
+        .collect();
+    let computed = resolve(&sheet, &inline, &elements, &mut budget)?;
+
+    let css = &document.stylesheet;
+    let transformed = match run(css, true, increased_contrast, &computed, &mut budget) {
+        Ok(transformed) => transformed,
+        Err(Skipped::TooMuchWork) => return Err(CssError::TooMuchWork),
+        Err(Skipped::SenderDeclaredDarkMode) => {
+            return Ok((
+                TransformOutcome::SenderDeclaredTheirOwn,
+                String::new(),
+                Canvas::System,
+            ));
         }
-        declarations.push_str(&format!(
-            "[{}=\"{handle}\"]{{{}:{} !important}}",
-            sift_sanitize::sanitize::ELEMENT_HANDLE,
-            over.property,
-            over.value
+        Err(Skipped::NotEnabled) => {
+            return Ok((TransformOutcome::NotRequested, String::new(), Canvas::Light));
+        }
+    };
+    let adapted = canvas::adapt(
+        &document.elements,
+        &computed,
+        transformed.overrides,
+        sift_css::colour::contrast_threshold(increased_contrast),
+        &mut budget,
+    )?;
+    if adapted.unrepaired > 0 {
+        return Ok((
+            TransformOutcome::Withheld {
+                unrepaired: adapted.unrepaired,
+            },
+            String::new(),
+            Canvas::Light,
         ));
     }
-    if declarations.is_empty() {
-        return String::new();
-    }
-    format!("<style>{declarations}</style>")
+    Ok((
+        TransformOutcome::Ran {
+            overrides: adapted.overrides.len(),
+        },
+        canvas::as_stylesheet(&adapted.overrides, &document.elements),
+        adapted.canvas,
+    ))
 }
 
 /// The cascade's element view over a read-back document.
-struct CascadeElement(sift_sanitize::document::Element);
+struct CascadeElement<'a>(&'a sift_sanitize::document::Element);
 
-impl sift_css::selector::Element for CascadeElement {
+impl sift_css::selector::Element for CascadeElement<'_> {
     fn tag(&self) -> &str {
         &self.0.tag
     }

@@ -9,11 +9,16 @@ fn computed(style: &str) -> Computed {
 }
 
 /// What the one declaration in `style` is, and whether it is important.
-fn only(style: &str) -> (String, String, bool) {
-    let mut declarations = parse_inline(style, &mut |_| {});
-    assert_eq!(declarations.len(), 1, "{style}: {declarations:?}");
-    let d = declarations.remove(0);
-    (d.property, d.value, d.important)
+fn only(style: &str) -> (&'static str, String, bool) {
+    let declarations = parse_inline(style, &mut Budget::default());
+    let [d] = &declarations[..] else {
+        panic!("{style}: {declarations:?}");
+    };
+    (
+        PROPERTIES[d.property],
+        d.value.text.to_string(),
+        d.important,
+    )
 }
 
 #[test]
@@ -29,19 +34,13 @@ fn a_comment_a_string_and_an_escape_are_read_as_an_engine_reads_them() {
         ("color:blue;;color:red", "red"),
     ] {
         let c = computed(style);
-        assert_eq!(
-            c.get("color").map(String::as_str),
-            Some(expected),
-            "{style}"
-        );
+        assert_eq!(c.get("color"), Some(expected), "{style}");
         assert_eq!(c.len(), 1, "{style}: {c:?}");
     }
-    let c = computed("font-family:\"a;color:blue;b\"");
-    assert_eq!(
-        c.get("font-family").map(String::as_str),
-        Some("\"a;color:blue;b\"")
-    );
-    assert!(!c.contains_key("color"), "{c:?}");
+    assert!(computed("font-family:\"a;color:blue;b\"").is_empty());
+    let c = computed("border-color:\"a;color:blue;b\"");
+    assert_eq!(c.get("border-color"), Some("\"a;color:blue;b\""));
+    assert_eq!(c.len(), 1, "{c:?}");
 }
 
 #[test]
@@ -53,11 +52,7 @@ fn important_is_read_from_its_tokens() {
         "color:red !\\69mportant",
         "color:red\n!\nimportant\n",
     ] {
-        assert_eq!(
-            only(style),
-            ("color".into(), "red".into(), true),
-            "{style:?}"
-        );
+        assert_eq!(only(style), ("color", "red".into(), true), "{style:?}");
     }
     for style in [
         "color:important",
@@ -75,7 +70,7 @@ fn important_is_read_from_its_tokens() {
     // The stylesheet's declarations are read by the same code.
     let nodes = [node("p", None)];
     let c = resolve_css("p{color:red ! important}p{color:blue}", &nodes, &[]);
-    assert_eq!(c[0].get("color").map(String::as_str), Some("red"));
+    assert_eq!(c[0].get("color"), Some("red"));
 }
 
 #[test]
@@ -91,11 +86,11 @@ fn something_that_belongs_in_no_value_does_not_leave_a_colour_behind() {
         "color:url(a b)red",
     ] {
         let c = computed(style);
-        let colour = c.get("color").and_then(|v| crate::colour::parse(v));
+        let colour = c.get("color").and_then(crate::colour::parse);
         assert_eq!(colour, None, "{style:?}: {c:?}");
     }
     for style in ["}color:red", "{}color:red", ")color:red"] {
-        assert!(!computed(style).contains_key("color"), "{style:?}");
+        assert!(computed(style).is_empty(), "{style:?}");
     }
 }
 
