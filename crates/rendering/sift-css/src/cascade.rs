@@ -106,7 +106,16 @@ const GROUND: usize = 1;
 
 /// The computed style of one element: a value for each of [`PROPERTIES`] that has one.
 #[derive(Debug, Clone, Default, PartialEq)]
-pub struct Computed([Option<Rc<Value>>; PROPERTIES.len()]);
+pub struct Computed([Option<Rc<Value>>; PROPERTIES.len()], Ink);
+
+/// How an element came by its `color`.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+struct Ink {
+    /// A declaration gave it one, rather than its parent.
+    own: bool,
+    /// The declaration that won was `!important`, even one that asks for the parent's.
+    important: bool,
+}
 
 impl Computed {
     fn value(&self, property: &str) -> Option<&Value> {
@@ -130,6 +139,18 @@ impl Computed {
     #[must_use]
     pub fn is_unknown(&self, property: &str) -> bool {
         self.value(property).is_some_and(|v| v.colour().is_none())
+    }
+
+    /// Whether the element's `color` is its parent's, by inheritance or because it asks for it.
+    #[must_use]
+    pub const fn inherits_ink(&self) -> bool {
+        !self.1.own
+    }
+
+    /// Whether the declaration that decided the element's `color` is `!important`.
+    #[must_use]
+    pub const fn has_important_ink(&self) -> bool {
+        self.1.important
     }
 
     /// Every property whose value is a colour, with that colour, in the order of
@@ -158,6 +179,7 @@ impl<'a> FromIterator<(&'a str, &'a str)> for Computed {
         for (property, value) in pairs {
             let (at, value) = value::read(property, value).expect("a colour an engine accepts");
             style.0[at] = Some(Rc::new(value));
+            style.1.own |= at == INK;
         }
         style
     }
@@ -205,13 +227,18 @@ fn compete<'a>(
 
 /// The style of an element, from the declarations that won and its parent's style.
 fn compute(winners: Winners<'_>, parent: Option<&Computed>) -> Computed {
-    let mut style = Computed(winners.map(|w| w.map(|(_, value)| Rc::clone(value))));
+    let ink = Ink {
+        own: true,
+        important: winners[INK].is_some_and(|((important, ..), _)| important),
+    };
+    let mut style = Computed(winners.map(|w| w.map(|(_, value)| Rc::clone(value))), ink);
     let meaning = |value: &Option<Rc<Value>>| value.as_ref().map(|v| v.meaning);
     let inherited = |place: usize| parent.and_then(|parent| parent.0[place].clone());
 
     // `currentColor` is the inherited colour, where it is the value of `color` itself.
     if let None | Some(Meaning::Inherit | Meaning::Current) = meaning(&style.0[INK]) {
         style.0[INK] = inherited(INK);
+        style.1.own = false;
     }
     match meaning(&style.0[GROUND]) {
         Some(Meaning::Inherit) => style.0[GROUND] = inherited(GROUND),

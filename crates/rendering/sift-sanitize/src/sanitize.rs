@@ -8,9 +8,12 @@ use sift_foundation::limits::{L6_DOM_DEPTH, L8_ATTRS_PER_ELEMENT, L35_SANITIZE_P
 use std::cell::RefCell;
 use std::rc::Rc;
 
+mod handle;
 mod style;
 mod tags;
 
+use handle::stamp;
+pub use handle::{ELEMENT_HANDLE, HANDLE_PREFIX, is_handle};
 use style::{filter_style, filter_style_element};
 
 /// Why a document was refused.
@@ -179,11 +182,6 @@ fn pass(html: &str) -> Result<Sanitized, SanitizeError> {
         links: Vec::new(),
         removals: Vec::new(),
         elements: 0,
-        handle: html5ever::QualName::new(
-            None,
-            html5ever::ns!(),
-            html5ever::LocalName::from(ELEMENT_HANDLE),
-        ),
     });
 
     walk(&dom.document, 0, false, &state)?;
@@ -206,10 +204,6 @@ struct State {
     removals: Vec<Removal>,
     /// How many elements have been kept, which is the next one's handle.
     elements: usize,
-    /// [`ELEMENT_HANDLE`] as the tree holds it. Made once in a pass and copied for each element,
-    /// because making it searches the parser's table of names, which the sender fills
-    /// ([`crate::dom::work`]).
-    handle: html5ever::QualName,
 }
 
 /// `in_anchor` is whether a kept `a` encloses `node` — the one piece of ancestry the policy
@@ -608,6 +602,11 @@ fn filter_attributes(
             continue;
         }
 
+        // Every element's handle goes, on any pass, and [`stamp`] writes it again.
+        if name == ELEMENT_HANDLE && is_handle(&value) {
+            continue;
+        }
+
         if !allowlist::attribute_allowed(tag, &name) {
             state.borrow_mut().removals.push(Removal {
                 rule: "not on the attribute allowlist",
@@ -667,42 +666,6 @@ fn filter_attributes(
     }
     *attrs = kept;
 }
-
-/// Give every kept element the handle the rest of the pipeline addresses it by.
-///
-/// Stage 6's transform produces per-element overrides and stage 7 has to attach them to
-/// something. A selector guessed from the element's tag and classes would apply to elements
-/// the transform never examined, which is how a dark mode ends up inverting half a document
-/// — so the handle is assigned here, once, in the pass that decides which elements exist at
-/// all.
-///
-/// FR-33 item 4 wants the same handle for a different reason: "a rule identifier next to
-/// every removal" is only useful if a reader can find the element it happened to.
-///
-/// It is an attribute rather than visible text, so I9 is untouched — that invariant forbids
-/// *introducing visible text*, and an attribute is neither. I6 is untouched because a second
-/// pass over the same tree assigns the same indices; a value the sender wrote is overwritten
-/// rather than kept, which is what makes that true.
-fn stamp(tag: &str, attrs: &RefCell<Vec<html5ever::Attribute>>, state: &RefCell<State>) {
-    // A stylesheet is not addressable and carries no appearance of its own.
-    if tag == "style" {
-        return;
-    }
-    let (index, name) = {
-        let mut s = state.borrow_mut();
-        s.elements += 1;
-        (s.elements - 1, s.handle.clone())
-    };
-    let mut attrs = attrs.borrow_mut();
-    attrs.retain(|a| a.name.local.to_string() != ELEMENT_HANDLE);
-    attrs.push(html5ever::Attribute {
-        name,
-        value: index.to_string().into(),
-    });
-}
-
-/// The attribute every kept element carries, naming its index in document order.
-pub const ELEMENT_HANDLE: &str = "data-sift-element";
 
 /// The scheme of a navigation target, if it is one Sift will show.
 fn navigation_scheme(value: &str) -> Option<&'static str> {

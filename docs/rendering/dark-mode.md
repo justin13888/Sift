@@ -180,6 +180,12 @@ shows the first. If the cascade let the second replace it, the element would get
 check, and the view would paint the sender's dark text on the dark page. So the earlier declaration stands,
 whether the invalid one is in a rule, a style attribute or a shorthand, and whether or not it is `!important`.
 
+A malformed `rgb()` or `hsl()`, such as `rgb(1,2)` or `rgba(#000,.5)`, is dropped too, where its arguments are
+only plain numbers, percentages, dimensions and hex colours. Every form of those that WebKit accepted when it
+was tried is one Sift can read. One with a word or a function in it is not certain, because it may be `none`,
+`from` or a `calc()`, and counts as a colour Sift cannot name even where WebKit drops it today. So does one with
+a number too large for Sift to hold, which WebKit accepts.
+
 **A value that an engine may accept and Sift cannot name withholds the transform.** A `var()`, a newer colour
 function, a relative colour, a system colour that varies and a function nobody has heard of are of this kind.
 Sift neither drops one nor guesses at it. Where text or its ground has one, or inherits one, no contrast can be
@@ -187,6 +193,11 @@ promised for the pair, so the message is shown light under [the contrast rule](#
 pair that cannot be repaired. A border of an unknown colour is left as it is, because no text sits on it. The
 cost is that one such colour keeps a whole message light. `inherit`, `initial`, `currentColor`, the page's own
 system colours and every named colour are resolved, so that ordinary mail does not pay it.
+
+**An unknown colour given to the page itself is no reason to withhold.** The dark page states its own text and
+ground colours over the sender's, so text that only inherits the page's gets a colour Sift chose. That ends
+where anything between the page and the text sets the unknown colour, and where the sender's declaration for the
+page's text is `!important`, because that one can win.
 
 **What the cascade keeps is what its consumers read**, which today is the colours the transform rewrites. This
 is not the colour-only subset that D-27 rejects: every selector, importance and media query is resolved whatever
@@ -222,10 +233,35 @@ and the table has the new ones. The times moved no more than the ones with dark 
 off. L-58 stands eleven times above the heaviest ordinary shape measured, and lowering it trades one for the
 other. The weights describe how this code works today, so changing how it matches means measuring them again.
 
-**What it does not bound is the body view's own work.** The overrides are one appended stylesheet with a rule for
-each element, and WebKit takes time in proportion to the square of how many there are: 2.3 seconds for 10,000
-and 10 seconds for 20,000, measured in the body view's engine by itself on a busy machine. That is a defect of
-how the overrides name their elements, it is older than this decision, and it is tracked on its own as #449.
+**The body view's own work is not counted, and is kept in proportion to the message instead.** The overrides are
+one appended stylesheet with a rule for each element, and each rule names its element by the handle the sanitizer
+gave it. That handle is an `id`. It was an attribute of Sift's own, and WebKit took time in proportion to the
+square of the number of rules. The figures below suggest that it files rules by `id`, and tries one that asks
+for that attribute's value on every element. Only those two were measured, and its source was not read.
+
+- **No `id` of the sender's survives**, on any element, so none can be taken for a handle. A rule of theirs that
+  names a handle is dropped, because by naming it twice it would outrank the override.
+- **An `id` outranks more of the sender's rules than an attribute did.** Before, an ordinary `!important` rule
+  with a tag and an attribute in its selector won over the override, and left dark text on the dark page. What
+  can still win is an `!important` in a style attribute, or in a rule with an `id` of its own that matches,
+  which takes something like `:not(#a)`. That is older than the handle, and is tracked as #459.
+- **What it costs:** a sender's rule that asks only for the presence of an `id`, or its absence, now finds one on
+  every element, where it used to find none. So does one that matches only the part every handle shares, such as
+  `[id^="sift-"]`.
+
+Measured in the body view's engine by itself, on the pipeline's own output, from handing over the document to
+reading a computed style once it had loaded. Each is the middle of five runs, or of two or three for the slow
+ones, at a load average of 8 to 15. The two dark pages differ in nothing but the handle.
+
+| Message | Overrides | Not darkened | By the attribute | By the `id` |
+|---|---|---|---|---|
+| 5,000 paragraphs | 5,000 | 0.02 s | 0.6 s | 0.04 s |
+| 20,000 paragraphs | 20,000 | 0.10 s | 11 s | 0.11 s |
+| 40,000 paragraphs | 40,000 | 0.20 s | 194 s, one run | 0.24 s |
+| Newsletter, 0.9 MB | 21,004 | 0.10 s | 11 s | 0.13 s |
+
+For the larger ones the darkened page takes a fifth to a third longer than the light one. The steps in the
+first table were counted again with the new handle, and did not change.
 
 ## The pass
 

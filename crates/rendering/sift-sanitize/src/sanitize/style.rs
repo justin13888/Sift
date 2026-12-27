@@ -120,7 +120,9 @@ fn filter_stylesheet(css: &str) -> Option<(String, Vec<Removal>)> {
             (Some(name), None) if !is_group || prelude.stop != Stop::Block => Some(name),
             _ => None,
         };
-        let is_refused = refused.is_some();
+        let handle = super::handle::named_in(prelude.text);
+        let is_refused = refused.is_some() || handle.is_some();
+        dropped.extend(handle);
         if let Some(name) = refused {
             dropped.push(Removal {
                 rule: if fetches(&name) {

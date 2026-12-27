@@ -241,8 +241,9 @@ impl Element for Node<'_> {
     fn tag(&self) -> &str {
         &self.0.tag
     }
+    // As the pipeline has it: the one there is the sanitizer's handle, which no rule names.
     fn id(&self) -> Option<&str> {
-        self.0.id.as_deref()
+        None
     }
     fn classes(&self) -> &[String] {
         &self.0.classes

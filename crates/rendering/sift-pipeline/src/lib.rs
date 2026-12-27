@@ -402,8 +402,10 @@ impl sift_css::selector::Element for CascadeElement<'_> {
     fn tag(&self) -> &str {
         &self.0.tag
     }
+    /// None. The one there is the sanitizer's handle, and no rule that names one is left. Every
+    /// element has its own, so to file them would only blur what the elements above are known by.
     fn id(&self) -> Option<&str> {
-        self.0.id.as_deref()
+        None
     }
     fn classes(&self) -> &[String] {
         &self.0.classes
@@ -699,11 +701,15 @@ Content-Type: text/html\r\n\
             panic!("the transform did not run: {:?}", out.transform);
         };
         assert!(overrides > 0, "the cascade resolved nothing to transform");
-        assert!(
-            out.html.contains(sift_sanitize::sanitize::ELEMENT_HANDLE),
-            "{}",
-            out.html
-        );
+        // The `<p>` alone, and by an `id`: an engine tries a rule that asks for any other
+        // attribute on every element, which made the body view's work quadratic (#449).
+        assert!(out.html.contains("<p id=\"sift-0\">x</p>"), "{}", out.html);
+        let (_, appended) = out.html.rsplit_once("<style>").expect("the overrides");
+        let selectors: Vec<&str> = appended
+            .split('}')
+            .filter_map(|rule| Some(rule.split_once('{')?.0))
+            .collect();
+        assert_eq!(selectors, ["#sift-0"; 2], "{}", out.html);
     }
 
     #[test]
