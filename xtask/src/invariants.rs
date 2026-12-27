@@ -1,17 +1,23 @@
 //! `cargo xtask invariants` — the rules the specification states as code-review rules,
 //! turned into build failures.
 //!
-//! Each of the three below is written in `docs/` as a prohibition rather than a design:
+//! Each of the three in [`RULES`] is written in `docs/` as a prohibition rather than a design:
 //! "a `match` on provider identity anywhere above the adapter layer is a defect",
 //! "per-account or per-folder sleep loops are prohibited — this is a code-review rule",
 //! and NFR-24's absolute. A code-review rule holds until the reviewer is tired, so each
 //! one is asserted here instead.
+//!
+//! A fourth rule reads the macOS shell rather than the crates: a Swift file that imports
+//! neither a toolkit nor the core has a reason recorded for living there (D-151). It is in
+//! [`shell`], because it compares two lists instead of looking for a token.
 //!
 //! A line may opt out with a trailing `// sift-allow: <rule> — <reason>`, which makes
 //! the exception visible in review rather than invisible in a reviewer's attention.
 
 use crate::meta::{Member, workspace};
 use std::path::Path;
+
+mod shell;
 
 struct Rule {
     name: &'static str,
@@ -118,9 +124,12 @@ pub(crate) fn run() -> Result<(), String> {
         }
     }
 
+    let decisions = shell::check(&mut findings)?;
+
     if findings.is_empty() {
         println!(
-            "invariants: {scanned} files, {} rules, no findings",
+            "invariants: {scanned} files, {} rules, and {decisions} shell decisions with a \
+             reason; no findings",
             RULES.len()
         );
         Ok(())
