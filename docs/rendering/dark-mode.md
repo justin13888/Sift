@@ -246,7 +246,8 @@ for that attribute's value on every element. Only those two were measured, and i
   can still win is an `!important` in a style attribute, or in a rule with an `id` of its own that matches,
   which takes something like `:not(#a)`. That is older than the handle, and is tracked as #459.
 - **What it costs:** a sender's rule that asks only for the presence of an `id`, or its absence, now finds one on
-  every element, where it used to find none.
+  every element, where it used to find none. So does one that matches only the part every handle shares, such as
+  `[id^="sift-"]`.
 
 Measured in the body view's engine by itself, on the pipeline's own output, from handing over the document to
 reading a computed style once it had loaded. Each is the middle of five runs, or of two or three for the slow

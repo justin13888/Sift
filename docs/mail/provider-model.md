@@ -187,8 +187,8 @@ resumes on the first tick at or after the stated instant, not at the instant its
 always safe; resuming early is the thing that compounds a throttle into a suspension.
 
 **Why not a new condition.** [D-49](../runtime/failure-model.md) makes the condition set closed and
-precedence-ordered, and it *"reaches the user through one surface"* — so adding a value costs both
-shells under [D-56](../architecture/presentation-layer.md), permanently. Throttling does not earn that,
+precedence-ordered, and it *"reaches the user through one surface"* — so adding a value costs every
+shell under [D-56](../architecture/presentation-layer.md), permanently. Throttling does not earn that,
 because [failure model](../runtime/failure-model.md)'s own test is whether there is anything the user can
 do: a throttle is a transient the user cannot act on, and its correct expression is the episodic notice
 that document already defines. **Only when a throttle stops progress does it become a condition, and then

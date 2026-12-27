@@ -367,10 +367,12 @@ and NFR-51's own warning applies — correcting it later "changes the type of ev
 the boundary at once". If it is the shells, the boundary stays narrow and the question of which languages
 ship becomes answerable at any time without touching it.
 
-**It is also what keeps the two shells honest.** A state either has a rendering in both shells or it has
-none; a string returned from the layer would be identical in both by construction, which sounds like
-consistency and is actually the layer quietly deciding presentation — the thing
-[shell boundary](shell-boundary.md) says the ABI must not become "the poorer of two interfaces".
+**It is also what keeps the two shells honest.** Every state has a rendering in every shell that ships, and
+a shell that does not ship yet owes the states the [state register](state-register.md) lists
+([D-151](ui-shell.md#d-151--a-shell-draws-words-and-reports-and-the-core-decides)). A string returned from
+the layer would be identical in both by construction, which sounds like consistency and is actually the
+layer quietly deciding presentation — the thing [shell boundary](shell-boundary.md) says the ABI must not
+become "the poorer of two interfaces".
 
 **The states are enumerated in the [state register](state-register.md), which also draws the line
 between this rule and NFR-54.** Read side by side those two look contradictory — nothing user-visible
@@ -380,8 +382,9 @@ translated; **chrome prose** is a sentence Sift wrote and never crosses at all. 
 owns that distinction and the parameter rule that follows from it.
 
 **What it costs:** every condition, error and explanation needs an identifier and a parameter list, and
-adding one means touching both shells rather than one layer. That cost is the mechanism: a state nobody
-has rendered is visibly missing, where an untranslated string is not.
+adding one means a row in the register and a rendering in every shell that ships, rather than one change in
+the layer. That cost is the mechanism: a state nobody has rendered is visibly missing, where an
+untranslated string is not.
 
 **Contestable because:** it front-loads work for a product that ships in one language, and a small team
 may reasonably prefer English strings from the layer until a second locale is real. The answer is that the
