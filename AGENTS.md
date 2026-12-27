@@ -74,8 +74,8 @@ not adjust one to match a measurement without saying that is what happened.
 **A shell draws, words and reports; the core decides** ([D-151](docs/architecture/ui-shell.md)). A macOS
 change puts a new decision in the core, or in a toolkit-free Swift file with a line in
 [the shell's list](shells/macos/README.md#decisions-the-shell-still-makes), which `cargo xtask invariants`
-checks. It adds a new state to the [state register](docs/architecture/state-register.md) and owes Linux
-nothing else.
+checks. It adds a new state to the [state register](docs/architecture/state-register.md), and a new action
+or setting to its list in [UI surface](docs/architecture/ui-surface.md), and owes Linux nothing else.
 
 **Every command is a `mise` task.** `mise tasks` is the list; [`mise.toml`](mise.toml) is the definition.
 CI and the git hooks call the same tasks, so a gate's flags are written once — adding a command means

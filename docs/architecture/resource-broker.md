@@ -144,7 +144,7 @@ discarded with it, so it costs nothing at idle — a property NFR-8 requires and
 outlived its view would break.
 
 **What it costs:** a queue, a deadline and a cancellation path in the component every byte passes
-through, and a third answer that both shells and the debug view must render.
+through, and a third answer that every shell that ships and the debug view must render.
 
 **Contestable because:** the bound is a number nobody has measured, and set too low it serializes image
 loading on legitimate mail while set too high it fails to protect the pool it exists for. It also cannot

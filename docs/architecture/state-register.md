@@ -98,11 +98,13 @@ navigation and never source. They are listed as one row so that the register is 
 | Intent expired | the intent, the account, when it was enqueued | [mutations](../mail/mutations.md) |
 | Stage failed on a caught panic | the message, the pipeline stage | [D-47](overview.md), which forbids absorbing this as an ordinary parse failure |
 
-**The table is not complete, and what is missing is named here.** Five families cross as values the shell
-words, and have no row: the outcome of a sign-in, the policy tier in force, how each token of a query was
-read, the warning on an attachment that may be a program, and what an invitation asks. A sixth does not
-cross as states at all: what a search could not look at, and how its query was read, are sentences the core
-wrote, which D-68 forbids (#455). Until each has its row, a shell owes these as well as the table.
+**The table is not complete, and what is known to be missing is named here.** Six families cross as values
+the shell words, and have no row: the outcome of a sign-in, the policy tier in force, how each token of a
+query was read, the warning on an attachment that may be a program, what an invitation asks, and why the
+launch could not open what Sift stores, with whether the account registry can be set aside. A seventh does
+not cross as states at all: what a search could not look at, and how its query was read, are sentences the
+core wrote, which D-68 forbids (#455). Until each has its row, a shell owes these as well as the table. They
+were found by reading the boundary, and nothing checks that there is no eighth.
 
 **A caught panic is in this table deliberately.** D-47 requires that it *"MUST NOT be silently absorbed as
 an ordinary parse failure"*, and until it had a state of its own there was nothing for a shell to render
@@ -115,15 +117,16 @@ status value: the two are the same requirement seen from the two sides of the bo
 the layer and absent from this table is one the second shell has no way to learn it owes, and that is how
 the drift [shell boundary](shell-boundary.md) calls a defect rather than a Linux feature begins.
 
-**Every state MUST have a rendering in every shell that ships.** That is D-56's *both or neither*, stated
-so that it is true at every stage of the project. Today one shell ships, on macOS. The Linux shell draws
+**Every state MUST have a rendering in every shell that ships.** That is D-56's rule, stated so
+that it is true at every stage of the project. Today one shell ships, on macOS. The Linux shell draws
 nothing yet, so it renders no state and owes all of them.
 
 **That debt is this page, and it is recorded nowhere else.** A column saying which states Linux lacks, or
 a list kept beside the table, would hold every row until the Linux shell exists and would be wrong from
 the first change that forgot it. [D-151](ui-shell.md#d-151--a-shell-draws-words-and-reports-and-the-core-decides)
-owns that choice, and the same holds for the actions of [D-98](ui-surface.md). The rule reaches the Linux
-shell in full when it ships: it does not ship while a state here has no rendering in it.
+owns that choice, and the same holds for the actions of [D-98](ui-surface.md) and the settings of
+[D-101](ui-surface.md). The rule reaches the Linux shell in full when it ships: it does not ship while a
+state here has no rendering in it.
 
 **A test holds this table and the core's own list of states equal, and nothing yet checks a rendering.**
 [D-66](view-protocol.md) asks for that too, that an unrendered state fail the build. The macOS build does

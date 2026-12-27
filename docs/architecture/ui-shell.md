@@ -98,18 +98,22 @@ logic picks between them, because the choice of words is the shell's.
 
 - Put a new decision in the core. If it has to be in the shell, put it in a file of its own that uses no
   toolkit, and give that file one line in the macOS shell's own list of decisions, saying why it is there.
-- Give a new state its row in the [state register](state-register.md), and a new action its entry in
-  [D-98](ui-surface.md)'s list, in the same change.
-- Do nothing for Linux. Those two lists already are what the Linux shell owes.
+- Give a new state its row in the [state register](state-register.md), a new action its entry in
+  [D-98](ui-surface.md)'s list, and a new setting its row in [D-101](ui-surface.md)'s tables, in the same
+  change.
+- Handle each of them in the macOS shell, because it ships. Every shell that ships MUST handle every one.
+- Do nothing for Linux. Those three lists already are what the Linux shell owes, and it owes nothing that
+  is not in them, apart from the states the register names as still having no row.
 
 **What is checked.** A gate requires a line in the list for every file of the macOS shell that uses neither
-the toolkit nor the core's boundary and is not a file of words, and refuses a line whose file is gone. Such
-a file is a decision nearly by construction: with the views and the data taken away, the logic is what is
-left. It exists because somebody lifted it out to test it, so the gate asks at the one moment the question
-is cheap to answer.
+the toolkit nor the core's boundary and is neither a file of words nor generated. It refuses a line whose
+file is gone, and one that does not say what is decided, what becomes of it and why. Such a file is a
+decision nearly by construction: with the views and the data taken away, the logic is what is left. It
+exists because somebody lifted it out to test it, so the gate asks at the one moment the question is cheap
+to answer.
 
 **What it costs:** a line of prose with each such file, and a list that a person has to keep honest, since
-the gate reads its file names and not its reasons.
+the gate can tell that a reason is there and not whether it is a good one.
 
 **Contestable because:** the gate cannot see a decision written inside a view, which is where most of them
 are, and an author who wants to avoid the line can leave it there. A check that looked inside the views

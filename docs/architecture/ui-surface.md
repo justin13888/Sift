@@ -9,9 +9,9 @@ It describes no screen. The set implies more than twenty surfaces, names several
 requirements — FR-3's disclosure, FR-33's ten sections, the blocked-content chrome — and says of none of
 them whether it is a window, a sheet, or something reachable with no window at all.
 
-That is not shell polish under [D-56](presentation-layer.md), because a state either has a rendering in
-both shells or it has none: **the inventory is the list of places a state can be rendered**, and it has to
-exist before either shell is written or the two will differ in what they can express.
+That is not shell polish under [D-56](presentation-layer.md), because every state has a rendering in
+every shell that ships: **the inventory is the list of places a state can be rendered**, and it has to
+exist before a shell is written or the two will differ in what they can express.
 
 ## D-97 — Three window kinds, and everything else is presented within one
 
@@ -312,6 +312,11 @@ settings and above any account's: it is an action, not a setting, so it has no r
 A setting the layer reports that no row here assigns is a defect in this table; until it is fixed, a shell
 shows it under General rather than not at all.
 
+**A new setting is recorded in these two tables, in the change that adds it**: its row, with its default
+and its tab, and nowhere else in this set. Every shell that ships then gives it a tab and a label in the
+same change. A shell that does not ship yet owes it from the row, as
+[D-151](ui-shell.md#d-151--a-shell-draws-words-and-reports-and-the-core-decides) has it.
+
 **The two per-sender lists are shown but are not edited like preferences.** They are records of decisions
 the user made in context — allowing a sender's images, keeping a sender's own dark styling — and the
 settings surface's job is to make them **reviewable and revocable**, not to invite bulk editing of a
@@ -325,11 +330,11 @@ that look least like decisions: dark transform off, debug off, no cap, allowlist
 somebody adds a preference without adding a row.
 
 **Contestable because:** the tab assignment is a judgement the layer does not carry — each shell maps a key
-to its tab from the *Tab* column, so a new setting needs a row here and a line in both shells — and a
-topic tab can still hold settings with opposite lifetimes, separated only by the account headings inside
-it. The defence is that lifetime is still shown wherever it differs, and that a shell that *invents* a
-setting, ships a different default, or places a setting in another tab is the failure this exists to
-prevent.
+to its tab from the *Tab* column, so a new setting needs a line in every shell that ships as well as its
+row here — and a topic tab can still hold settings with opposite lifetimes, separated only by the account
+headings inside it. The defence is that lifetime is still shown wherever it differs, and that a shell that
+*invents* a setting, ships a different default, or places a setting in another tab is the failure this
+exists to prevent.
 
 ## Related
 
