@@ -1,6 +1,6 @@
 # UI shell
 
-**Owns:** D-1, D-144, FR-6, FR-22, FR-23, FR-24, NFR-1, NFR-2, NFR-6, NFR-7, NFR-27.
+**Owns:** D-1, D-144, D-151, FR-6, FR-22, FR-23, FR-24, NFR-1, NFR-2, NFR-6, NFR-7, NFR-27.
 
 ## D-1 — Native shell per platform; a web engine only for message bodies
 
@@ -73,6 +73,52 @@ the premise.
 What remains true is the cost. A second native shell is a second full UI implementation rather than a
 recompile, and GTK4's renderer sets the Linux idle floor through the toolkit residue D-2 accepts. Neither
 is a reason to host an engine instead.
+
+## D-151 — A shell draws, words and reports, and the core decides
+
+**Chosen:** a shell holds four things: views, words, facts only its platform can tell it, and the state of
+its own windows. A choice that would come out the same on another toolkit belongs in the core. One already
+in the macOS shell moves when moving it is worth doing for macOS alone, and otherwise waits with its reason
+written down. What Linux has yet to draw is not listed item by item.
+**Rejected:** moving every decision now; moving none until the Linux shell needs it; a parity column or
+backlog kept per state and per action; a rule that a macOS change must also touch the Linux shell.
+
+**Why a rule is needed when D-1 already says it.** D-1 has the shells *"bind and lay out rather than
+decide"*, and the macOS shell still accumulated decisions, one at a time and each reasonable. The second
+shell pays for every one: it is written again in another language, and the two copies then disagree
+silently. Several of the copies already disagree with the core on macOS alone, which is why the ones worth
+moving are worth it without Linux.
+
+**The test is whether the answer depends on the toolkit.** Which of two reasons an account needs attention
+does not. Whether a row stays expanded while a filter is showing is about this window and stays, although
+the second shell may want the same behaviour. *Words* stay under [D-56](presentation-layer.md) however much
+logic picks between them, because the choice of words is the shell's.
+
+**What a macOS change must do**, which is all that is asked of it:
+
+- Put a new decision in the core. If it has to be in the shell, put it in a file of its own that uses no
+  toolkit, and give that file one line in the macOS shell's own list of decisions, saying why it is there.
+- Give a new state its row in the [state register](state-register.md), a new action its entry in
+  [D-98](ui-surface.md)'s list, and a new setting its row in [D-101](ui-surface.md)'s tables, in the same
+  change.
+- Handle each of them in the macOS shell, because it ships. Every shell that ships MUST handle every one.
+- Do nothing for Linux. Those three lists already are what the Linux shell owes, and it owes nothing that
+  is not in them, apart from the states the register names as still having no row.
+
+**What is checked.** A gate requires a line in the list for every file of the macOS shell that uses neither
+the toolkit nor the core's boundary and is neither a file of words nor generated. It refuses a line whose
+file is gone, and one that does not say what is decided, what becomes of it and why. Such a file is a
+decision nearly by construction: with the views and the data taken away, the logic is what is left. It
+exists because somebody lifted it out to test it, so the gate asks at the one moment the question is cheap
+to answer.
+
+**What it costs:** a line of prose with each such file, and a list that a person has to keep honest, since
+the gate can tell that a reason is there and not whether it is a good one.
+
+**Contestable because:** the gate cannot see a decision written inside a view, which is where most of them
+are, and an author who wants to avoid the line can leave it there. A check that looked inside the views
+would have to guess, and one that guesses wrong on ordinary work is switched off. Review covers the rest,
+with the list to compare against.
 
 ## Requirements
 

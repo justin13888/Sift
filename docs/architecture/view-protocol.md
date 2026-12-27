@@ -237,9 +237,10 @@ disagree silently.
 
 ### An unknown discriminant is a build failure, not a runtime case
 
-**Every enumerated value crossing this boundary MUST be handled exhaustively by both shells, checked when
-the project is built. There is no runtime fallback for an unrecognised discriminant, and one MUST NOT be
-added.**
+**Every enumerated value crossing this boundary MUST be handled exhaustively by every shell that ships,
+checked when the project is built. There is no runtime fallback for an unrecognised discriminant, and one
+MUST NOT be added.** A shell that does not ship yet handles none of them and owes what
+[D-151](ui-shell.md#d-151--a-shell-draws-words-and-reports-and-the-core-decides) says it owes.
 
 This is deliberately the opposite of the rule [provider model](../mail/provider-model.md) states for
 capabilities — *"an unrecognised capability is ignored, not fatal"* — and the difference is that a
@@ -248,7 +249,7 @@ boundary ship in one binary**. D-17 says so in its own argument for a C ABI: the
 to detect, because both sides ship in one binary"*. Nothing here is ever older than anything else here.
 
 So a runtime fallback would not be tolerance; it would be a hiding place. [D-56](presentation-layer.md)
-requires that *"a state either has a rendering in both shells or it has none"*, and the way that rule
+requires that *"every state has a rendering in every shell that ships"*, and the way that rule
 fails is not by anyone deciding against it — it is by a shell quietly rendering "something went wrong"
 for a state whose real rendering was never written, on one platform, for as long as nobody looks. A build
 failure is the only enforcement that cannot be deferred, and it is the same enforcement

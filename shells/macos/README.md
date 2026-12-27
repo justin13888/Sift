@@ -175,6 +175,52 @@ The app sandbox itself; outgoing network connections; user-selected read-write f
 for FR-10's save; Keychain access groups for NFR-23; and the address-book entitlement **with
 its usage description**, without which FR-40 is silently absent rather than degraded.
 
+## What each file is
+
+D-151 in `docs/architecture/ui-shell.md`: a shell holds views, words, facts only the platform can
+tell it, and the state of its own windows. Every other choice is the core's, or is in the next
+section with the reason it is still here. This is how the sources sorted when that was decided. It
+is not checked, and a new view needs no line in it.
+
+| Kind | Files |
+|---|---|
+| Views, menus and windows | `AccountStatusPopover`, `AddAccountWindow` and `+Password`, `AttachmentBar`, `BlockedContentBar`, `BodyView`, `CommandPalette`, `ImageProxyForm`, `InvitationCard`, `MainWindowController` and `+SavedSearches`, `MenuBar`, `MessageRowView`, `ReaderViewController` and its extensions, `ReconciliationBar`, `RuntimePanel`, `SearchStatusBar`, `SettingsPane`, `SettingsWindow` and its extensions, `SidebarCell`, `StandaloneReader`, `UndoBar` |
+| Words | `Announce`, `DiscardWords`, `ImageWords`, `InvitationWords`, `QueueWords`, `RemovalWords`, `UnreachableWords`, `UnsubscribeWords`; and beside a view or a platform service, `ActionRegister`, `Annunciator`, `NewMailNotifier` |
+| The platform, the boundary and the process | `ApplicationShell` and its extensions, `HostCallbacks`, `LoginItem`, `MessageRow`, `NetworkReport`, `Provenance`, `SavedSearch`, `WindowHolders`, `WindowTeardown`, `main` |
+| Checks and measurement | `AccessibilityProbe`, `AccountStatusProbe`, `BodyViewProbe`, `Diagnostics`, `KeychainProbe` |
+
+## Decisions the shell still makes
+
+*Moves* names the issue. *Stays* means it is about this window or was decided to be the shell's.
+*Waits* means the core could own it, and moving it would do nothing for macOS alone, so it moves
+when the Linux shell needs it.
+
+`cargo xtask invariants` requires a line here for every Swift file that imports only Foundation or
+CryptoKit and is not named `*Words.swift`. It fails on a line whose file is gone, on an empty cell,
+and on an outcome that is not one of the three words with a reason or an issue after it. A file is
+named by its path under `Sources/SiftShell`. A file in `Generated/` there needs no line, because what
+a tool writes from the core decides nothing here. It must carry the comment
+`GENERATED FROM crates/abi/sift-abi. Do not edit.`, as `sift.h` does, and the gate fails on one that
+does not. The other lines are kept by hand.
+
+| File | What it decides | Outcome |
+|---|---|---|
+| `Account.swift` | Why an account needs attention, and what is said first when it is also offline or syncing | Moves: the reason, #453. The order of words and the button offered stay: they are one shell's wording of one condition |
+| `AddAccountWindow.swift` | The name an account gets when none is typed ("Mail"), and the number added to one already in use | Waits. The core already refuses a name in use, and the numbering works on macOS. The word itself stays, because it is the shell's |
+| `ApplicationShell+Accounts.swift` | Which account's sign-in prompt is shown when several need one | Waits. It works, and it is mostly about which window can hold a sheet |
+| `ApplicationShell+Invoke.swift` | The recipients and subject handed to the mail app for a reply | Moves: #451 |
+| `ApplicationShell+Windows.swift` | Whether everything is paused, and pausing every account | Moves: #453 |
+| `MessageListViewController.swift` | When to ask for the next page of a search and how the server's half joins it; which row is selected first | Waits. The core ranks and merges the hits; what is left is when this list asks |
+| `QueueList.swift` | Which of the selected changes each action takes, and what is asked first | Waits. It is tested here, and the layer already says which can be retried |
+| `ReaderViewController+Document.swift` | When to ask again for a message the provider throttled | Moves: #454 |
+| `SearchAssistant.swift` | What completes the word being typed in a search | Moves: #452. The words for each operator stay |
+| `SettingsTopic.swift` | Which tab a setting is on | Stays. D-101 assigns the tabs in its table and has each shell carry them |
+| `SidebarModel.swift` | Which rows are open, what a filter keeps, where the arrow keys go, and when a refresh is worth drawing | Stays. It is the state of one sidebar, and a toolkit's own tree may supply part of it |
+| `SidebarModel.swift` | How a collapsed tag is remembered without its name, which comes from mail, reaching plaintext preferences (D-22), and when a remembered tag is forgotten, such as once its account is removed (FR-4) | Waits. The rule is the same on any toolkit, so a second shell must not write its own. It is right and tested on macOS, where moving it would change nothing |
+| `SidebarViewController.swift` | Which folders have to be shown so that a watched one has its parents | Waits. The core already gives the order and depth, and nothing is wrong with it on macOS |
+| `StaleAnswer.swift` | Which layer a late answer's document is closed against | Stays. It follows the lifetime of one reader |
+| `UnsubscribeArrival.swift` | What a late answer does to the unsubscribe button on screen | Stays. Only the reader knows what it is showing |
+
 ## Not built here
 
 `mise run harness` drives the whole application with no window at all (D-65), and the Linux
