@@ -10,8 +10,12 @@
 
 use sift_block::origin::{Authentication, Origin};
 use sift_broker::broker::Broker;
+use sift_css::cascade::{Stylesheet, Viewport, resolve};
 use sift_css::colour::{contrast_ratio, contrast_threshold, parse};
+use sift_css::selector::Element;
+use sift_css::work::Budget;
 use sift_pipeline::{Canvas, Context, Rendered, Selected, TransformOutcome, render};
+use sift_sanitize::document;
 use std::path::{Path, PathBuf};
 
 fn origin() -> Origin {
@@ -83,9 +87,11 @@ fn corpus_message(name: &str) -> Selected {
 /// The `color` the appended override stylesheet gives each element, in document order.
 fn foreground_overrides(out: &Rendered) -> Vec<String> {
     out.html
-        .split("\"]{color:")
-        .skip(1)
-        .filter_map(|rest| rest.split(" !important").next())
+        .split("}#sift-")
+        .flat_map(|rest| rest.split("<style>#sift-"))
+        .filter_map(|rest| rest.split_once("{color:"))
+        .filter(|(handle, _)| handle.bytes().all(|b| b.is_ascii_digit()))
+        .filter_map(|(_, rest)| rest.split(" !important").next())
         .map(str::to_owned)
         .collect()
 }
@@ -261,7 +267,7 @@ fn a_fallback_an_engine_drops_does_not_hide_the_colour_it_shows() {
         };
         let written = out
             .html
-            .rsplit_once(&format!("]{{{property}:"))
+            .rsplit_once(&format!("#sift-0{{{property}:"))
             .and_then(|(_, rest)| rest.split(" !important").next())
             .and_then(parse)
             .unwrap_or_else(|| panic!("{body}: nothing written: {}", out.html));
@@ -290,6 +296,53 @@ fn a_fallback_an_engine_drops_does_not_hide_the_colour_it_shows() {
         ] {
             readable(&body, "background-color");
         }
+    }
+}
+
+/// An element of the finished page as an engine sees it, its `id` included.
+struct Shown<'a>(&'a document::Element);
+
+impl Element for Shown<'_> {
+    fn tag(&self) -> &str {
+        &self.0.tag
+    }
+    fn id(&self) -> Option<&str> {
+        self.0.id.as_deref()
+    }
+    fn classes(&self) -> &[String] {
+        &self.0.classes
+    }
+    fn attribute(&self, name: &str) -> Option<&str> {
+        self.0.attribute(name)
+    }
+    fn parent(&self) -> Option<usize> {
+        self.0.parent
+    }
+}
+
+#[test]
+fn a_senders_important_rule_does_not_outrank_an_override() {
+    // An override is one `id`. By any other attribute, the first two of these outranked it, and
+    // the reader got the sender's dark text on the dark page. No rule can name the `id` itself.
+    for rule in ["div p[title]", "p[title][align]", "p", "#sift-1#sift-1"] {
+        let body = format!(
+            "<style>{rule}{{color:#222222!important}}p{{color:#222222}}</style>\
+             <div><p title=t align=left>x</p></div>"
+        );
+        let out = rendered(&html(&body), true, false);
+        let written = override_for(&out, "sift-1", "color").expect("an override");
+        assert!(parse(written).expect("a colour").to_oklab().l > 0.5);
+
+        // The finished page, resolved as the view resolves it.
+        let page = document::read(&out.html);
+        let nodes: Vec<Shown<'_>> = page.elements.iter().map(Shown).collect();
+        let budget = &mut Budget::default();
+        let sheet = Stylesheet::parse(&page.stylesheet, Viewport::default(), budget);
+        let sheet = sheet.expect("small");
+        let shown = resolve::<_, &str>(&sheet, &[], &nodes, budget).expect("small");
+        let p = page.elements.iter().position(|e| e.tag == "p");
+        let ink = shown[p.expect("a paragraph")].get("color");
+        assert_eq!(ink, Some(written), "{rule}: {}", out.html);
     }
 }
 
@@ -332,7 +385,7 @@ fn a_colour_sift_cannot_name_withholds_the_dark_page() {
 
 /// The value the appended override stylesheet gives one property of one element handle.
 fn override_for<'a>(out: &'a Rendered, handle: &str, property: &str) -> Option<&'a str> {
-    let selector = format!("=\"{handle}\"]{{{property}:");
+    let selector = format!("#{handle}{{{property}:");
     let at = out.html.find(&selector)? + selector.len();
     out.html[at..].split(" !important").next()
 }

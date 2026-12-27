@@ -19,7 +19,7 @@ use sift_css::colour::{Rgb, contrast_ratio, parse};
 use sift_css::transform::{Override, repair_contrast, transform_colour};
 use sift_css::work::Budget;
 use sift_sanitize::document::Element;
-use sift_sanitize::sanitize::ELEMENT_HANDLE;
+use sift_sanitize::sanitize::{ELEMENT_HANDLE, is_handle};
 
 /// The page under the body.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -154,7 +154,7 @@ pub(crate) fn adapt(
         let unknown = computed
             .get(index)
             .is_some_and(|style| style.is_unknown("color") || style.is_unknown("background-color"));
-        if unknown && element.attribute(ELEMENT_HANDLE).is_some() {
+        if unknown && handle(element).is_some() {
             unrepaired += 1;
             continue;
         }
@@ -190,7 +190,7 @@ pub(crate) fn adapt(
             // Counted only where the element is one stage 7 can address. A scaffolding
             // element's foreground is the canvas's, and was counted above; its background
             // is never written, so the ground under it is not the one checked here.
-            None if element.attribute(ELEMENT_HANDLE).is_some() => unrepaired += 1,
+            None if handle(element).is_some() => unrepaired += 1,
             None => {}
         }
     }
@@ -218,11 +218,24 @@ fn paints(value: &str) -> Option<Rgb> {
     parse(value).filter(|c| c.a > 0.0)
 }
 
+/// The handle the sanitizer stamped on an element, which stage 7 addresses it by.
+///
+/// Its form is checked rather than trusted, because the alternative is a selector built from an
+/// attribute value that reached here from a document.
+fn handle(element: &Element) -> Option<&str> {
+    element
+        .attribute(ELEMENT_HANDLE)
+        .filter(|value| is_handle(value))
+}
+
 /// Turn the transform's per-element overrides into one appended stylesheet.
 ///
 /// Each element is addressed by **the handle the sanitizer stamped on it**, not by a
 /// selector guessed from its tag and classes. A guessed selector would apply to elements the
 /// transform never examined, which is how a dark mode ends up inverting half a document.
+///
+/// The handle is an `id`, so an override also outranks a rule of the sender's that is
+/// `!important`, unless that rule has an `id` in its own selector. None of theirs can have this one.
 ///
 /// An element with no handle is skipped rather than addressed approximately. In practice
 /// that is the scaffolding a parser invents — `html`, `head`, `body` — which the sanitizer
@@ -230,21 +243,12 @@ fn paints(value: &str) -> Option<Rgb> {
 pub(crate) fn as_stylesheet(overrides: &[Override], elements: &[Element]) -> String {
     let mut declarations = String::new();
     for over in overrides {
-        let Some(handle) = elements
-            .get(over.element)
-            .and_then(|e| e.attribute(ELEMENT_HANDLE))
-        else {
+        let Some(handle) = elements.get(over.element).and_then(handle) else {
             continue;
         };
-        // The handle is an index this pipeline wrote, so it is digits. Checked rather than
-        // trusted, because the alternative is a selector built from an attribute value that
-        // reached here from a document.
-        if !handle.bytes().all(|b| b.is_ascii_digit()) {
-            continue;
-        }
         declarations.push_str(&format!(
-            "[{}=\"{handle}\"]{{{}:{} !important}}",
-            ELEMENT_HANDLE, over.property, over.value
+            "#{handle}{{{}:{} !important}}",
+            over.property, over.value
         ));
     }
     if declarations.is_empty() {

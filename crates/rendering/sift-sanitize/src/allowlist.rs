@@ -128,18 +128,12 @@ pub const ELEMENTS: &[&str] = &[
 pub const GLOBAL_ATTRIBUTES: &[&str] = &[
     // `dir` and `lang` are NFR-50 and NFR-28 territory: direction and language are
     // announced, and stripping them mangles right-to-left and mixed-script mail.
-    "dir",
-    "lang",
-    "title",
-    "align",
-    "valign",
+    "dir", "lang", "title", "align", "valign",
     // Style is allowed and then filtered property-by-property. Removing it outright would
     // make most marketing mail unreadable; keeping it unfiltered would be an I1 and I2 hole.
     "style",
-    // The handle the sanitizer stamps on every kept element, so that stage 6's overrides and
-    // FR-33's removals have something to point at. Allowed so that I6 holds: a second pass
-    // must not remove what the first added, or `S(S(x))` would differ from `S(x)`.
-    crate::sanitize::ELEMENT_HANDLE,
+    // `id` is deliberately absent. It is the handle the sanitizer stamps on every kept element
+    // ([`crate::sanitize::ELEMENT_HANDLE`]), so none of the sender's may survive beside it.
 ];
 
 /// Attributes allowed on specific elements.

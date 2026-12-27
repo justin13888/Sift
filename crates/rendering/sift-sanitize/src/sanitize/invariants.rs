@@ -543,7 +543,7 @@ fn nfr50_direction_and_language_on_the_root_reach_the_content() {
     let out = clean(r#"<html dir="rtl" lang="he"><body><p>שלום</p></body></html>"#);
     assert_eq!(
         out.html,
-        r#"<div dir="rtl" lang="he" data-sift-element="0"><p data-sift-element="1">שלום</p></div>"#
+        r#"<div dir="rtl" lang="he" id="sift-0"><p id="sift-1">שלום</p></div>"#
     );
 }
 
@@ -568,7 +568,7 @@ fn nfr50_no_other_scaffolding_attribute_is_carried() {
     );
     assert_eq!(
         out.html,
-        r#"<div dir="rtl" data-sift-element="0"><p data-sift-element="1">x</p></div>"#
+        r#"<div dir="rtl" id="sift-0"><p id="sift-1">x</p></div>"#
     );
     assert!(out.positions.is_empty(), "{:?}", out.positions);
 }
@@ -576,7 +576,7 @@ fn nfr50_no_other_scaffolding_attribute_is_carried() {
 #[test]
 fn a_root_with_nothing_to_carry_is_unwrapped_as_before() {
     let out = clean(r#"<html><body class="b"><p>x</p></body></html>"#);
-    assert_eq!(out.html, r#"<p data-sift-element="0">x</p>"#);
+    assert_eq!(out.html, r#"<p id="sift-0">x</p>"#);
 }
 
 #[test]
