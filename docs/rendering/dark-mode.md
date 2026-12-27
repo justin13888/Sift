@@ -188,6 +188,11 @@ pair that cannot be repaired. A border of an unknown colour is left as it is, be
 cost is that one such colour keeps a whole message light. `inherit`, `initial`, `currentColor`, the page's own
 system colours and every named colour are resolved, so that ordinary mail does not pay it.
 
+**An unknown colour given to the page itself is no reason to withhold.** The dark page states its own text and
+ground colours over the sender's, so text that only inherits the page's gets a colour Sift chose. That ends
+where anything between the page and the text sets the unknown colour, and where the sender's declaration for the
+page's text is `!important`, because that one can win.
+
 **What the cascade keeps is what its consumers read**, which today is the colours the transform rewrites. This
 is not the colour-only subset that D-27 rejects: every selector, importance and media query is resolved whatever
 a rule declares, and only the values nobody reads are let go. The procedural filters D-27 names are not built,

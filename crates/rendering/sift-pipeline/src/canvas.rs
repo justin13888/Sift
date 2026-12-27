@@ -135,6 +135,9 @@ pub(crate) fn adapt(
     // that a deep document is not climbed again from each one.
     let mut painted: Vec<(Option<Rgb>, Option<Rgb>)> = Vec::with_capacity(elements.len());
 
+    // Whether each element's text is in the ink the canvas gives the page.
+    let mut in_page_ink: Vec<bool> = Vec::with_capacity(elements.len());
+
     // Document order, so an ancestor's foreground is final — repaired where it needed it —
     // before any descendant inherits it.
     for (index, element) in elements.iter().enumerate() {
@@ -148,12 +151,25 @@ pub(crate) fn adapt(
         let ground = own_bg.or(behind);
         painted.push((own_fg.or(inherited), ground));
 
+        // The canvas states its ink on the page itself, `!important`, so it is what text there
+        // inherits whatever the sender gave the page. Only an `!important` of theirs may outrank it.
+        let style = computed.get(index);
+        let page_ink = style.is_some_and(|style| {
+            if handle(element).is_none() && matches!(element.tag.as_str(), "html" | "body") {
+                !style.has_important_ink()
+            } else {
+                let above = element.parent.and_then(|p| in_page_ink.get(p));
+                style.inherits_ink() && above == Some(&true)
+            }
+        });
+        in_page_ink.push(page_ink);
+
         // The sender's text or ground is a colour the view may show and Sift cannot name, so
         // nothing written here can be said to be legible on it, or it on the page. Scaffolding
-        // is painted by the canvas instead, whatever the sender gave it.
-        let unknown = computed
-            .get(index)
-            .is_some_and(|style| style.is_unknown("color") || style.is_unknown("background-color"));
+        // is painted by the canvas instead, and so is text that only inherits the page's ink.
+        let unknown = style.is_some_and(|style| {
+            (style.is_unknown("color") && !page_ink) || style.is_unknown("background-color")
+        });
         if unknown && handle(element).is_some() {
             unrepaired += 1;
             continue;

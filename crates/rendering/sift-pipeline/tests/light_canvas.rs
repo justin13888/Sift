@@ -383,6 +383,46 @@ fn a_colour_sift_cannot_name_withholds_the_dark_page() {
     }
 }
 
+#[test]
+fn an_unknown_ink_of_the_page_is_the_canvas_and_only_there() {
+    // The dark canvas gives `html` and `body` an ink of its own, `!important`, so what they were
+    // given is not what text under them inherits (D-150).
+    let outcome = |body: &str| rendered(&html(body), true, false).transform;
+    for body in [
+        "<style>body{color:var(--x)}</style><p>x</p>",
+        "<style>html{color:oklch(20% 0 0)}</style><div><p>x</p></div>",
+        "<style>html,body{color:var(--x)}p{color:inherit}</style><p>x</p>",
+        "<style>html{color:var(--x)!important}</style><p>x</p>",
+        // A ground of the element's own is checked against the page's ink.
+        "<style>body{color:var(--x)}p{background-color:#fff}</style><p>x</p>",
+    ] {
+        let outcome = outcome(body);
+        assert!(
+            matches!(outcome, TransformOutcome::Ran { .. }),
+            "{body}: {outcome:?}"
+        );
+    }
+    for body in [
+        // Something between the page and the text gives it the colour, or the text itself does.
+        "<style>div{color:var(--x)}</style><div><p>x</p></div>",
+        "<style>body,p{color:var(--x)}</style><p>x</p>",
+        "<style>body{color:var(--x)}</style><div style=\"color:var(--y)\"><p>x</p></div>",
+        "<style>*{color:var(--x)}</style><p>x</p>",
+        // Not the canvas's: the sender's comes later and is as strong.
+        "<style>body{color:oklch(20% 0 0)!important}</style><p>x</p>",
+        "<style>html{color:var(--x)}body{color:inherit!important}</style><p>x</p>",
+        "<style>body{color:var(--x)}p{background-color:currentColor}</style><p>x</p>",
+        // No ground can be legible with the page's ink and this one's.
+        "<style>body{color:var(--x)}p{background-color:#555}</style><p>x</p>",
+    ] {
+        let outcome = outcome(body);
+        assert!(
+            matches!(outcome, TransformOutcome::Withheld { .. }),
+            "{body}: {outcome:?}"
+        );
+    }
+}
+
 /// The value the appended override stylesheet gives one property of one element handle.
 fn override_for<'a>(out: &'a Rendered, handle: &str, property: &str) -> Option<&'a str> {
     let selector = format!("#{handle}{{{property}:");
