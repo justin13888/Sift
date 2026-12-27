@@ -198,8 +198,10 @@ when the Linux shell needs it.
 `cargo xtask invariants` requires a line here for every Swift file that imports only Foundation or
 CryptoKit and is not named `*Words.swift`. It fails on a line whose file is gone, on an empty cell,
 and on an outcome that is not one of the three words with a reason or an issue after it. A file is
-named by its path under `Sources/SiftShell`. `Generated/` there is not read: what a tool writes from
-the core's header decides nothing here. The other lines are kept by hand.
+named by its path under `Sources/SiftShell`. A file in `Generated/` there needs no line, because what
+a tool writes from the core decides nothing here. It must carry the comment
+`GENERATED FROM crates/abi/sift-abi. Do not edit.`, as `sift.h` does, and the gate fails on one that
+does not. The other lines are kept by hand.
 
 | File | What it decides | Outcome |
 |---|---|---|

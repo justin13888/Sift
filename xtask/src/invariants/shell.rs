@@ -5,8 +5,9 @@
 //! named `*Words.swift`. The rest needs a line in the shell's list of decisions, saying
 //! whether it moves to the core, stays or waits, and why.
 //!
-//! [`GENERATED`] is not read. What a tool writes there from the core's header decides nothing
-//! in the shell, and a line for it would give a reason nobody chose.
+//! A file in [`GENERATED`] needs no line, because what a tool writes there from the core
+//! decides nothing in the shell. It must carry [`MARKER`], the line the core's own generated
+//! header has, and one without it fails: a person wrote it, and it belongs beside the rest.
 //!
 //! **It does not see a decision written inside a view.** Finding one would mean guessing from
 //! the code, and a guess that is wrong on ordinary work gets the gate switched off.
@@ -19,6 +20,8 @@ const LIST: &str = "shells/macos/README.md";
 const HEADING: &str = "## Decisions the shell still makes";
 /// The one directory under [`SOURCES`] that holds generated files.
 const GENERATED: &str = "Generated";
+/// The line a file in [`GENERATED`] carries as a comment, as `crates/abi/cbindgen.toml` has it.
+const MARKER: &str = "GENERATED FROM crates/abi/sift-abi. Do not edit.";
 /// What may become of a decision. Each is followed by its reason, or by its issue.
 const OUTCOMES: &[&str] = &["Moves", "Stays", "Waits"];
 
@@ -33,6 +36,7 @@ pub(super) fn check(findings: &mut Vec<String>) -> Result<usize, String> {
     let list = std::fs::read_to_string(root.join(LIST)).map_err(|e| format!("{LIST}: {e}"))?;
     let files = swift_files(&root.join(SOURCES))?;
     let lines = listed(&list)?;
+    findings.extend(unmarked(&files));
     findings.extend(unreasoned(&lines));
     let listed = lines.into_iter().map(|l| l.name).collect();
     findings.extend(compare(&files, &listed));
@@ -43,9 +47,11 @@ struct Source {
     /// The path under [`SOURCES`], with `/` between its parts.
     name: String,
     decides: bool,
+    /// It is in [`GENERATED`] and does not say a tool wrote it.
+    unmarked: bool,
 }
 
-/// Every Swift file under `root` that a person wrote.
+/// Every Swift file under `root` but the generated ones that say so.
 fn swift_files(root: &Path) -> Result<Vec<Source>, String> {
     let mut out = Vec::new();
     let mut stack = vec![(root.to_path_buf(), String::new())];
@@ -59,14 +65,18 @@ fn swift_files(root: &Path) -> Result<Vec<Source>, String> {
                 .unwrap_or_default();
             let name = format!("{prefix}{base}");
             if path.is_dir() {
-                if name != GENERATED {
-                    stack.push((path, format!("{name}/")));
-                }
+                stack.push((path, format!("{name}/")));
             } else if base.ends_with(".swift") && !base.starts_with('.') {
                 let text = std::fs::read_to_string(&path)
                     .map_err(|e| format!("{}: {e}", path.display()))?;
+                let unmarked = name.split('/').next() == Some(GENERATED);
+                if unmarked && marked(&text) {
+                    continue;
+                }
                 out.push(Source {
-                    decides: decides(&name, &text),
+                    // One in the wrong place is told to move, and is asked about there.
+                    decides: !unmarked && decides(&name, &text),
+                    unmarked,
                     name,
                 });
             }
@@ -74,6 +84,14 @@ fn swift_files(root: &Path) -> Result<Vec<Source>, String> {
     }
     out.sort_by(|a, b| a.name.cmp(&b.name));
     Ok(out)
+}
+
+/// Whether a comment in `text` is [`MARKER`] and nothing else.
+fn marked(text: &str) -> bool {
+    text.lines().any(|l| {
+        let l = l.trim_start();
+        l.starts_with(['/', '*']) && l.trim_start_matches(['/', '*', ' ']).trim_end() == MARKER
+    })
 }
 
 fn decides(name: &str, text: &str) -> bool {
@@ -142,6 +160,21 @@ fn reasoned(cells: &str) -> bool {
     !decision.is_empty() && reason.is_some_and(|r| r.contains(char::is_alphanumeric))
 }
 
+fn unmarked(files: &[Source]) -> Vec<String> {
+    files
+        .iter()
+        .filter(|f| f.unmarked)
+        .map(|f| {
+            format!(
+                "{SOURCES}/{}: is in `{GENERATED}/` and does not say that a tool wrote it \
+                 (D-151)\n  Move it out if a person wrote it. A generator writes this line at \
+                 the top: `// {MARKER}`",
+                f.name
+            )
+        })
+        .collect()
+}
+
 fn unreasoned(lines: &[Line]) -> Vec<String> {
     lines
         .iter()
@@ -190,6 +223,7 @@ mod tests {
         Source {
             name: name.to_owned(),
             decides: decides(name, text),
+            unmarked: false,
         }
     }
 
@@ -278,19 +312,45 @@ mod tests {
     }
 
     #[test]
-    fn a_file_is_named_by_its_path_and_a_generated_one_is_not_read() {
+    fn the_marker_is_the_one_the_generated_header_carries() {
+        assert!(marked(include_str!("../../../crates/abi/include/sift.h")));
+        assert!(marked(&format!("// {MARKER}\nenum Sets {{}}\n")));
+        assert!(!marked("import Foundation\n"));
+        assert!(!marked(&format!("let marker = \"{MARKER}\"\n")));
+        assert!(!marked(&format!("// Unlike a file with {MARKER}\n")));
+    }
+
+    #[test]
+    fn a_file_is_named_by_its_path_and_a_generated_one_needs_its_marker() {
         let root = std::env::temp_dir().join(format!("sift-shell-gate-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
-        for file in ["A.swift", "Sub/A.swift", "Generated/Sets.swift"] {
+        let generated = format!("// {MARKER}\nimport Foundation\n");
+        for (file, text) in [
+            ("A.swift", "import Foundation\n"),
+            ("Sub/A.swift", "import Foundation\n"),
+            ("Generated/Sets.swift", generated.as_str()),
+            ("Generated/ByHand.swift", "import Foundation\n"),
+            ("Generated/Sub/View.swift", "import AppKit\n"),
+        ] {
             let path = root.join(file);
             std::fs::create_dir_all(path.parent().expect("a parent")).expect("a directory");
-            std::fs::write(path, "import Foundation\n").expect("a file");
+            std::fs::write(path, text).expect("a file");
         }
         let files = swift_files(&root);
         std::fs::remove_dir_all(&root).expect("removed");
         let files = files.expect("read");
         let names: Vec<&str> = files.iter().map(|f| f.name.as_str()).collect();
-        assert_eq!(names, ["A.swift", "Sub/A.swift"]);
+        assert_eq!(
+            names,
+            [
+                "A.swift",
+                "Generated/ByHand.swift",
+                "Generated/Sub/View.swift",
+                "Sub/A.swift"
+            ]
+        );
+        let found = unmarked(&files);
+        assert!(found.len() == 2 && found[0].contains("SiftShell/Generated/ByHand.swift"));
 
         // A listed file does not answer for another of the same name.
         let found = compare(&files, &BTreeSet::from(["A.swift".to_owned()]));
