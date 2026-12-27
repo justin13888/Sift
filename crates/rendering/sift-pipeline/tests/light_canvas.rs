@@ -241,6 +241,95 @@ fn a_foreground_illegible_on_its_ancestors_ground_withholds_the_dark_page() {
     );
 }
 
+#[test]
+fn a_fallback_an_engine_drops_does_not_hide_the_colour_it_shows() {
+    // Mail gives old clients a value nothing else accepts. The view shows the one before it, so
+    // that is the one to darken: left alone it would be dark text on the dark page (D-150).
+    let readable = |body: &str, property: &str| {
+        let out = rendered(&html(body), true, false);
+        assert!(
+            matches!(out.transform, TransformOutcome::Ran { overrides } if overrides > 0),
+            "{body}: {:?}",
+            out.transform
+        );
+        let Canvas::Dark {
+            background,
+            foreground,
+        } = &out.canvas
+        else {
+            panic!("{body}: {:?}", out.canvas);
+        };
+        let written = out
+            .html
+            .rsplit_once(&format!("]{{{property}:"))
+            .and_then(|(_, rest)| rest.split(" !important").next())
+            .and_then(parse)
+            .unwrap_or_else(|| panic!("{body}: nothing written: {}", out.html));
+        let page = if property == "color" {
+            background
+        } else {
+            foreground
+        };
+        let ratio = contrast_ratio(written, parse(page).expect("a colour"));
+        assert!(ratio >= contrast_threshold(false), "{body}: {ratio}");
+    };
+    for invalid in [
+        "black\\9",
+        "bogus",
+        "bogus!important",
+        "black\\9 !important",
+    ] {
+        let ink = format!("color:#222222;color:{invalid}");
+        readable(&format!("<style>p{{{ink}}}</style><p>x</p>"), "color");
+        readable(&format!("<p style=\"{ink}\">x</p>"), "color");
+        // The sanitizer lets no `background` shorthand through, so there is only the longhand.
+        let ground = format!("background-color:#ffffff;background-color:{invalid}");
+        for body in [
+            format!("<style>p{{{ground}}}</style><p>x</p>"),
+            format!("<p style=\"{ground}\">x</p>"),
+        ] {
+            readable(&body, "background-color");
+        }
+    }
+}
+
+#[test]
+fn a_colour_sift_cannot_name_withholds_the_dark_page() {
+    // The view may show it or the one before it, and either may be unreadable on the page.
+    for value in ["var(--x)", "oklch(20% 0 0)", "rgb(from #222 r g b)"] {
+        for property in ["color", "background-color"] {
+            for before in ["", "#222222"] {
+                let style = format!("{property}:{before};{property}:{value}");
+                for body in [
+                    format!("<style>p{{{style}}}</style><p>x</p>"),
+                    format!("<p style=\"{style}\">x</p>"),
+                    format!("<div style=\"{style}\"><p>x</p></div>"),
+                ] {
+                    let out = rendered(&html(&body), true, false);
+                    assert!(
+                        matches!(out.transform, TransformOutcome::Withheld { unrepaired } if unrepaired > 0),
+                        "{body}: {:?}",
+                        out.transform
+                    );
+                    assert_eq!(out.canvas, Canvas::Light, "{body}");
+                }
+            }
+        }
+    }
+    // A border holds no text, and the page is the canvas's whatever the sender called it.
+    for body in [
+        "<p style=\"border:1px solid var(--x);color:#222\">x</p>",
+        "<style>body{background-color:var(--x)}</style><p>x</p>",
+    ] {
+        let out = rendered(&html(body), true, false);
+        assert!(
+            matches!(out.transform, TransformOutcome::Ran { .. }),
+            "{body}: {:?}",
+            out.transform
+        );
+    }
+}
+
 /// The value the appended override stylesheet gives one property of one element handle.
 fn override_for<'a>(out: &'a Rendered, handle: &str, property: &str) -> Option<&'a str> {
     let selector = format!("=\"{handle}\"]{{{property}:");

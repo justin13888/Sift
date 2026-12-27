@@ -20,9 +20,11 @@
 //! A selector that is not CSS at all is a different case: an engine then drops the whole
 //! rule, the selectors beside it included, and so does [`parse_list`].
 
+use crate::work::{Budget, Work};
 use cssparser::{BasicParseErrorKind, ParseError, Parser, Token};
 use std::borrow::Cow;
 use std::cmp::Ordering;
+use std::collections::HashMap;
 
 /// One compound selector: a tag, and any number of qualifiers on it.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -179,7 +181,8 @@ fn invalid<'i>(parser: &Parser<'i, '_>) -> Invalid<'i> {
 /// Parse a rule's selectors, which are everything left in `parser`.
 ///
 /// A selector this does not model is kept as one that never matches, because the selectors
-/// beside it still apply. `read` is called for each token.
+/// beside it still apply. Reading stops early where the budget runs out, and the caller then
+/// refuses the whole stylesheet.
 ///
 /// Read from the tokens rather than from text put back together from them: text cannot tell
 /// a part this knows nothing of from one that was never there, and a selector missing a part
@@ -189,13 +192,16 @@ fn invalid<'i>(parser: &Parser<'i, '_>) -> Invalid<'i> {
 /// The list is not valid CSS, and an engine drops the rule.
 pub(crate) fn parse_list<'i>(
     parser: &mut Parser<'i, '_>,
-    read: &mut impl FnMut(),
+    budget: &mut Budget,
 ) -> Result<Vec<Selector>, Invalid<'i>> {
     let mut list = Vec::new();
     let mut selector = Unfinished::default();
 
     while let Ok(token) = parser.next_including_whitespace().cloned() {
-        read();
+        budget.took(Work::Token, 1);
+        if budget.check().is_err() {
+            return Err(invalid(parser));
+        }
         match token {
             Token::WhiteSpace(_) => selector.space(),
             Token::Comma => list.push(
@@ -220,35 +226,40 @@ pub(crate) fn parse_list<'i>(
             Token::Ident(_) | Token::Delim('*') if selector.open => {
                 return Err(invalid(parser));
             }
-            Token::Ident(tag) => selector.compound().tag = Some(tag.to_ascii_lowercase()),
+            Token::Ident(tag) => selector.compound(budget).tag = Some(tag.to_ascii_lowercase()),
             Token::Delim('*') => {
-                selector.compound();
+                selector.compound(budget);
             }
-            Token::Delim('&') => selector.compound().unsupported = true,
+            Token::Delim('&') => selector.compound(budget).unsupported = true,
             // A namespace, as in `svg|a`.
             Token::Delim('|') => {
-                read();
+                budget.took(Work::Token, 1);
                 match parser.next_including_whitespace() {
                     Ok(Token::Ident(_) | Token::Delim('*')) => {}
                     _ => return Err(invalid(parser)),
                 }
-                selector.compound().unsupported = true;
+                selector.compound(budget).unsupported = true;
             }
             Token::Delim('.') => {
-                read();
+                budget.took(Work::Token, 1);
                 let Ok(Token::Ident(class)) = parser.next_including_whitespace() else {
                     return Err(invalid(parser));
                 };
-                selector.compound().classes.push(class.to_string());
+                budget.took(Work::Part, 1);
+                selector.compound(budget).classes.push(class.to_string());
             }
-            Token::IDHash(id) => selector.compound().ids.push(id.to_string()),
+            Token::IDHash(id) => {
+                budget.took(Work::Part, 1);
+                selector.compound(budget).ids.push(id.to_string());
+            }
             Token::SquareBracketBlock => {
                 let mut attribute = None;
                 parser.parse_nested_block(|p| {
-                    attribute = parse_attribute(p, read)?;
+                    attribute = parse_attribute(p, budget)?;
                     Ok(())
                 })?;
-                let compound = selector.compound();
+                budget.took(Work::Part, 1);
+                let compound = selector.compound(budget);
                 match attribute {
                     Some(attribute) => compound.attributes.push(attribute),
                     None => compound.unsupported = true,
@@ -257,16 +268,16 @@ pub(crate) fn parse_list<'i>(
             // `:hover`, `::before` and `:not(...)`. None is modelled, arguments or not.
             Token::Colon => {
                 let mut name = parser.next_including_whitespace().cloned();
-                read();
+                budget.took(Work::Token, 1);
                 if matches!(name, Ok(Token::Colon)) {
                     name = parser.next_including_whitespace().cloned();
-                    read();
+                    budget.took(Work::Token, 1);
                 }
                 // The parser skips a function's arguments when it reads what follows them.
                 if !matches!(name, Ok(Token::Ident(_) | Token::Function(_))) {
                     return Err(invalid(parser));
                 }
-                selector.compound().unsupported = true;
+                selector.compound(budget).unsupported = true;
             }
             _ => return Err(invalid(parser)),
         }
@@ -278,10 +289,10 @@ pub(crate) fn parse_list<'i>(
 /// Parse what is inside `[...]`, or `None` where it is a form this does not model.
 fn parse_attribute<'i>(
     parser: &mut Parser<'i, '_>,
-    read: &mut impl FnMut(),
+    budget: &mut Budget,
 ) -> Result<Option<Attribute>, Invalid<'i>> {
     let mut next = |parser: &mut Parser<'i, '_>| {
-        read();
+        budget.took(Work::Token, 1);
         parser.next().ok().cloned()
     };
     let name = match next(parser) {
@@ -347,9 +358,15 @@ struct Unfinished {
 
 impl Unfinished {
     /// The compound being read, started if there is none.
-    fn compound(&mut self) -> &mut Compound {
+    fn compound(&mut self, budget: &mut Budget) -> &mut Compound {
         if !self.open {
+            budget.took(Work::Part, 1);
             let combinator = self.next.unwrap_or(Combinator::Root);
+            if self.parts.is_empty() {
+                // Most selectors are one compound, and a list would otherwise start with room
+                // for four, at a hundred bytes each.
+                self.parts.reserve_exact(1);
+            }
             self.parts.push((combinator, Compound::default()));
             self.open = true;
         }
@@ -388,6 +405,18 @@ impl Unfinished {
 }
 
 impl Attribute {
+    /// The looks worth of testing this against an element's value for it.
+    ///
+    /// Finding the attribute is a search of the element's, and the comparison may copy the
+    /// value and read all of it.
+    fn cost(&self, actual: Option<&str>) -> usize {
+        let compared = match (&self.test, actual) {
+            (Some((_, expected)), Some(actual)) => actual.len() + expected.len(),
+            _ => 0,
+        };
+        8 + compared / 4
+    }
+
     /// Whether the element's value for this attribute is the one asked for.
     fn accepts(&self, actual: &str) -> bool {
         let Some((comparison, expected)) = &self.test else {
@@ -430,35 +459,290 @@ pub trait Element {
 impl Compound {
     /// Whether this compound matches an element.
     #[must_use]
-    pub fn matches<E: Element>(&self, element: &E) -> bool {
+    pub fn matches<E: Element>(&self, element: &E, budget: &mut Budget) -> bool {
+        budget.took(Work::Look, 1);
         if self.unsupported {
             // An honest non-match. Matching approximately would apply declarations the
             // engine beside us will not, and the two documents would then differ.
             return false;
         }
-        if let Some(tag) = &self.tag
-            && !element.tag().eq_ignore_ascii_case(tag)
-        {
+        if let Some(tag) = &self.tag {
+            budget.took(Work::Look, tag.len() / 64);
+            if !element.tag().eq_ignore_ascii_case(tag) {
+                return false;
+            }
+        }
+        let ids = self.ids.iter().all(|id| {
+            budget.took(Work::Look, comparing(id));
+            element.id() == Some(id.as_str())
+        });
+        if !ids {
             return false;
         }
-        if !self.ids.iter().all(|id| element.id() == Some(id.as_str())) {
-            return false;
-        }
-        if !self
-            .classes
-            .iter()
-            .all(|c| element.classes().iter().any(|k| k == c))
-        {
+        let classes = self.classes.iter().all(|class| {
+            budget.took(Work::Look, comparing(class) * element.classes().len());
+            element.classes().iter().any(|k| k == class)
+        });
+        if !classes {
             return false;
         }
         self.attributes.iter().all(|attribute| {
-            element
-                .attribute(&attribute.name)
-                .is_some_and(|actual| attribute.accepts(actual))
+            let actual = element.attribute(&attribute.name);
+            budget.took(Work::Look, attribute.cost(actual));
+            actual.is_some_and(|actual| attribute.accepts(actual))
         })
     }
 }
 
+/// The looks worth of comparing a name with another, which reads on only while they agree.
+const fn comparing(name: &str) -> usize {
+    1 + name.len() / 64
+}
+
+/// The names some elements have, a bit for each: tags, classes and identifiers.
+///
+/// Different names can share a bit. So a name whose bit is missing is certainly not there, and
+/// one whose bit is set still has to be looked for. The hash has no key, because a count towards
+/// L-58 has to come out the same on every machine; a sender who makes names collide only gets
+/// the search that would have been made anyway, and it is counted.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct Names([u64; 4]);
+
+impl Names {
+    /// The names an element has itself.
+    ///
+    /// Counted by their length. That pays for looking each up in an [`Index`] as well, and a
+    /// caller asks for them once for each element.
+    pub(crate) fn of<E: Element>(element: &E, budget: &mut Budget) -> Self {
+        let mut own = Self::default();
+        let mut add = |kind, name: &str| {
+            budget.took(Work::Name, 1 + name.len());
+            own.add(kind, name);
+        };
+        add('t', element.tag());
+        if let Some(id) = element.id() {
+            add('#', id);
+        }
+        for class in element.classes() {
+            add('.', class);
+        }
+        own
+    }
+
+    /// These and `others`.
+    pub(crate) fn with(mut self, others: Self) -> Self {
+        for (mine, theirs) in self.0.iter_mut().zip(others.0) {
+            *mine |= theirs;
+        }
+        self
+    }
+
+    /// Add a name of one kind. A tag is the same in either case.
+    fn add(&mut self, kind: char, name: &str) {
+        // FNV-1a.
+        let mut hash = 0xcbf2_9ce4_8422_2325_u64 ^ kind as u64;
+        for byte in name.bytes() {
+            let byte = if kind == 't' {
+                byte.to_ascii_lowercase()
+            } else {
+                byte
+            };
+            hash = (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3);
+        }
+        let bit = (hash ^ (hash >> 32)) % 256;
+        self.0[(bit / 64) as usize] |= 1 << (bit % 64);
+    }
+
+    /// Whether every name in `needed` may be here.
+    fn may_have(&self, needed: &Self) -> bool {
+        self.0
+            .iter()
+            .zip(needed.0)
+            .all(|(has, needs)| needs & !has == 0)
+    }
+}
+
+/// Selectors, filed by what an element must have for the last compound to match it.
+///
+/// An element is then tested only against the selectors filed under what it has, as an engine
+/// tests it. That leaves out most of a real stylesheet, and none of a hostile one, which is
+/// what the budget is for.
+#[derive(Debug, Default)]
+pub(crate) struct Index {
+    filed: Vec<Filed>,
+    ids: HashMap<String, Vec<usize>>,
+    classes: HashMap<String, Vec<usize>>,
+    /// Under the tag in lower case.
+    tags: HashMap<String, Vec<usize>>,
+    /// Those that name none of these.
+    any: Vec<usize>,
+}
+
+/// A selector in an [`Index`].
+#[derive(Debug)]
+pub(crate) struct Filed {
+    selector: Selector,
+    pub(crate) specificity: Specificity,
+    /// The rule it belongs to, as whoever filed it numbers them.
+    pub(crate) rule: usize,
+    /// What it asks of the elements above the one it matches.
+    above: Names,
+}
+
+impl Filed {
+    /// Whether this matches the element `at`, which has the names `above` over it.
+    ///
+    /// Most selectors with more than one compound ask for something that is nowhere above, and
+    /// the names say so without a climb to the root.
+    pub(crate) fn matches<E: Element>(
+        &self,
+        elements: &[E],
+        at: usize,
+        above: &Names,
+        budget: &mut Budget,
+    ) -> bool {
+        budget.took(Work::Look, 1);
+        above.may_have(&self.above) && matches_selector(&self.selector, elements, at, budget)
+    }
+}
+
+impl Index {
+    /// File one of the selectors of `rule`. One that can never match is dropped.
+    pub(crate) fn file(&mut self, selector: Selector, rule: usize) {
+        let Some(((_, last), before)) = selector.parts.split_last() else {
+            return;
+        };
+        if !selector.is_understood() {
+            return;
+        }
+        let place = if let Some(id) = last.ids.first() {
+            self.ids.entry(id.clone()).or_default()
+        } else if let Some(class) = last.classes.first() {
+            self.classes.entry(class.clone()).or_default()
+        } else if let Some(tag) = &last.tag {
+            self.tags.entry(tag.clone()).or_default()
+        } else {
+            &mut self.any
+        };
+        place.push(self.filed.len());
+        let mut above = Names::default();
+        for (_, compound) in before {
+            if let Some(tag) = &compound.tag {
+                above.add('t', tag);
+            }
+            for id in &compound.ids {
+                above.add('#', id);
+            }
+            for class in &compound.classes {
+                above.add('.', class);
+            }
+        }
+        self.filed.push(Filed {
+            specificity: selector.specificity(),
+            selector,
+            rule,
+            above,
+        });
+    }
+
+    /// The selectors that may match an element, those of later rules first in each place.
+    ///
+    /// Later rules win ties, so a caller that skips what can no longer win skips the most this
+    /// way. One comes up twice where the element names a class twice.
+    pub(crate) fn may_match<E: Element>(&self, element: &E) -> impl Iterator<Item = &Filed> {
+        let classes = element.classes().iter();
+        element
+            .id()
+            .and_then(|id| self.ids.get(id))
+            .into_iter()
+            .chain(classes.filter_map(|class| self.classes.get(class)))
+            .chain(self.tags.get(&element.tag().to_ascii_lowercase()))
+            .chain(std::iter::once(&self.any))
+            .flat_map(|place| place.iter().rev())
+            .map(|&at| &self.filed[at])
+    }
+
+    /// Every selector there is.
+    #[cfg(test)]
+    pub(crate) fn all(&self) -> &[Filed] {
+        &self.filed
+    }
+}
+
+#[cfg(test)]
+impl Filed {
+    pub(crate) const fn selector(&self) -> &Selector {
+        &self.selector
+    }
+}
+
+/// Match right to left, which is how a selector is evaluated and why it is cheap.
+///
+/// The selector is taken as chains of compounds joined by `>`, with a descendant combinator
+/// between one chain and the next. The last chain ends at the element itself; each chain
+/// before it is tried from the nearest ancestor upwards until it fits. **The nearest fit is
+/// always enough**: a chain's length is fixed, so the nearest one leaves the most ancestors to
+/// the chains before it. No choice is ever revisited, which bounds the work at the
+/// element's depth times the selector's length.
+///
+/// Where the budget runs out part way the answer is no, and the caller is about to find out.
+pub(crate) fn matches_selector<E: Element>(
+    selector: &Selector,
+    elements: &[E],
+    index: usize,
+    budget: &mut Budget,
+) -> bool {
+    let (mut parts, subject) = selector.parts.split_at(last_chain(&selector.parts));
+    if subject.is_empty() {
+        return false;
+    }
+    let Some(mut top) = chain_top(subject, elements, index, budget) else {
+        return false;
+    };
+    while !parts.is_empty() {
+        let (rest, chain) = parts.split_at(last_chain(parts));
+        let mut bottom = elements[top].parent();
+        top = loop {
+            let Some(at) = bottom else { return false };
+            if let Some(top) = chain_top(chain, elements, at, budget) {
+                break top;
+            }
+            if budget.check().is_err() {
+                return false;
+            }
+            bottom = elements[at].parent();
+        };
+        parts = rest;
+    }
+    true
+}
+
+/// Where a selector's last run of compounds joined by `>` begins.
+fn last_chain(parts: &[(Combinator, Compound)]) -> usize {
+    parts
+        .iter()
+        .rposition(|(combinator, _)| *combinator != Combinator::Child)
+        .unwrap_or(0)
+}
+
+/// Where the first compound of `chain` matches, if its last one matches at `at` and each one
+/// before that matches the parent of the one after it.
+fn chain_top<E: Element>(
+    chain: &[(Combinator, Compound)],
+    elements: &[E],
+    mut at: usize,
+    budget: &mut Budget,
+) -> Option<usize> {
+    for (step, (_, compound)) in chain.iter().rev().enumerate() {
+        if step > 0 {
+            at = elements[at].parent()?;
+        }
+        if !compound.matches(&elements[at], budget) || budget.check().is_err() {
+            return None;
+        }
+    }
+    Some(at)
+}
 /// The order two declarations resolve in.
 ///
 /// `!important` wins over specificity, and specificity wins over document order — which is
