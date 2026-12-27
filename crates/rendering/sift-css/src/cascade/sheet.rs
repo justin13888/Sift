@@ -1,15 +1,16 @@
 //! Reading a stylesheet, and a style attribute, into what the cascade resolves.
 
-use super::{CssError, PROPERTIES, Value, Viewport};
+use super::value::{self, Value};
+use super::{CssError, Viewport};
 use crate::selector::{Index, parse_list};
 use crate::work::{Budget, Work};
-use cssparser::{Delimiter, ParseError, Parser, ParserInput, ToCss, Token};
+use cssparser::{Delimiter, ParseError, Parser, ParserInput, ToCss, Token, TokenSerializationType};
 use std::rc::Rc;
 
 /// One declaration, before the cascade decides whether it applies.
 #[derive(Debug)]
 pub(super) struct Declaration {
-    /// Its place in [`PROPERTIES`].
+    /// Its place in [`super::PROPERTIES`].
     pub(super) property: usize,
     pub(super) value: Rc<Value>,
     pub(super) important: bool,
@@ -179,6 +180,7 @@ fn parse_declarations(parser: &mut Parser<'_, '_>, budget: &mut Budget) -> Vec<D
     let mut value = String::new();
     let mut in_value = false;
     let mut importance = Importance::default();
+    let mut last = TokenSerializationType::Nothing;
 
     while let Ok(token) = parser.next_including_whitespace().cloned() {
         budget.took(Work::Token, 1);
@@ -189,6 +191,13 @@ fn parse_declarations(parser: &mut Parser<'_, '_>, budget: &mut Budget) -> Vec<D
             importance.read(&token, value.len());
         }
         let text = if in_value { &mut value } else { &mut property };
+        // A comment between two tokens is not in the text, which would then read as one:
+        // `r/**/ed` is no colour.
+        let next = token.serialization_type();
+        if last.needs_separator_when_before(next) {
+            text.push_str("/**/");
+        }
+        last = next;
         match token {
             Token::Colon if !in_value => in_value = true,
             Token::Semicolon => {
@@ -221,7 +230,7 @@ fn parse_declarations(parser: &mut Parser<'_, '_>, budget: &mut Budget) -> Vec<D
 ///
 /// The skip keeps its own list of what is open: a call per level would let a value nested to
 /// L-1 exhaust the stack.
-fn skip_nested(parser: &mut Parser<'_, '_>) {
+pub(super) fn skip_nested(parser: &mut Parser<'_, '_>) {
     let _ = parser.parse_nested_block(|_| -> Result<(), ParseError<'_, ()>> { Ok(()) });
 }
 
@@ -278,18 +287,19 @@ fn finish_declaration(
     value.clear();
 }
 
-/// Add what `property: value` sets to what the declarations before it set.
+/// Add what `property: value` sets to what the declarations before it set. One an engine drops
+/// sets nothing, important or not.
 ///
 /// They share a specificity and a place in the document, so a later one wins unless only the
 /// earlier is important. The one that loses can win nowhere and is not kept, which is what
 /// bounds a rule at one declaration for each property whatever its length.
 fn declare(out: &mut Vec<Declaration>, property: &str, value: &str, important: bool) {
-    let Some((property, value)) = longhand(property, value) else {
+    let Some((property, value)) = value::read(property, value) else {
         return;
     };
     let declared = Declaration {
         property,
-        value: Rc::new(Value::new(value)),
+        value: Rc::new(value),
         important,
     };
     match out.iter_mut().find(|d| d.property == property) {
@@ -299,50 +309,14 @@ fn declare(out: &mut Vec<Declaration>, property: &str, value: &str, important: b
     }
 }
 
-/// Re-serialize a token into text.
+/// Re-serialize a token into text that reads back as the same token, escapes included.
 ///
-/// A name or a string is written so that it reads back as the same one, escapes included.
-/// Anything not named here contributes its text, so that a value is never silently cut into a
-/// *different valid value*, which is worse than being unparseable.
+/// `#222\9` written without its escape would read back as a colour that no engine sees in it.
+/// Every token contributes, so that a value is never silently cut into a *different valid
+/// value*, which is worse than being unparseable.
 fn append(out: &mut String, token: &Token<'_>) {
     match token {
-        Token::AtKeyword(s) => {
-            out.push('@');
-            out.push_str(s);
-        }
-        Token::Hash(s) | Token::IDHash(s) => {
-            out.push('#');
-            out.push_str(s);
-        }
-        Token::Number {
-            int_value, value, ..
-        } => match int_value {
-            Some(i) => out.push_str(&i.to_string()),
-            None => out.push_str(&value.to_string()),
-        },
-        Token::Percentage { unit_value, .. } => {
-            out.push_str(&(unit_value * 100.0).to_string());
-            out.push('%');
-        }
-        Token::Dimension { value, unit, .. } => {
-            out.push_str(&value.to_string());
-            out.push_str(unit);
-        }
-        Token::Function(name) => {
-            out.push_str(name);
-            out.push('(');
-        }
         Token::WhiteSpace(_) => out.push(' '),
-        Token::Comma => out.push(','),
-        Token::Delim(c) => out.push(*c),
-        Token::Colon => out.push(':'),
-        Token::ParenthesisBlock => out.push('('),
-        Token::SquareBracketBlock => out.push('['),
-        Token::UnquotedUrl(u) => {
-            out.push_str("url(");
-            out.push_str(u);
-            out.push(')');
-        }
         // Writing to a string cannot fail.
         other => drop(other.to_css(out)),
     }
@@ -381,61 +355,4 @@ fn media_applies(query: &str, viewport: Viewport) -> bool {
 
 fn pixels(value: &str) -> Option<u32> {
     value.trim().trim_end_matches("px").trim().parse().ok()
-}
-
-/// The property a declaration sets, by its place in [`PROPERTIES`], and the value it sets it
-/// to. `None` where the cascade keeps nothing of it.
-///
-/// D-27 lists shorthand expansion as part of what a real cascade does, and the reason it
-/// cannot be skipped is narrow and concrete: `background: #fff` sets a background colour,
-/// and a transform that only looked at `background-color` would invert the text and leave
-/// the background alone.
-pub(super) fn longhand<'v>(property: &str, value: &'v str) -> Option<(usize, &'v str)> {
-    let place = |name| PROPERTIES.iter().position(|p| *p == name);
-    let longhand = match property {
-        "background" => "background-color",
-        "border" => "border-color",
-        _ => return Some((place(property)?, value)),
-    };
-    // The colour component, where the shorthand carries one.
-    let colour = components(value, char::is_whitespace).find(|t| looks_like_a_colour(t))?;
-    Some((place(longhand)?, colour))
-}
-
-/// Split a value where `separates` holds, but not inside brackets or a quoted string.
-///
-/// `1px solid rgb(1, 2, 3)` has three components, although it has five spaces.
-fn components(value: &str, separates: impl Fn(char) -> bool) -> impl Iterator<Item = &str> {
-    let mut depth = 0_usize;
-    let mut quote = None;
-    let mut escaped = false;
-    value
-        .split(move |c| {
-            if escaped {
-                escaped = false;
-                return false;
-            }
-            match (c, quote) {
-                ('\\', _) => escaped = true,
-                (_, Some(open)) => {
-                    if c == open {
-                        quote = None;
-                    }
-                }
-                ('"' | '\'', None) => quote = Some(c),
-                ('(' | '[', None) => depth += 1,
-                (')' | ']', None) => depth = depth.saturating_sub(1),
-                _ => return depth == 0 && separates(c),
-            }
-            false
-        })
-        .filter(|component| !component.is_empty())
-}
-
-fn looks_like_a_colour(token: &str) -> bool {
-    let token = token.to_ascii_lowercase();
-    token.starts_with('#')
-        || token.starts_with("rgb")
-        || token.starts_with("hsl")
-        || crate::colour::named(&token).is_some()
 }

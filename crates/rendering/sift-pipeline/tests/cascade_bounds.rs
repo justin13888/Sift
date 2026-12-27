@@ -110,6 +110,17 @@ fn quoted_thread(replies: usize, bytes: usize) -> String {
         .collect()
 }
 
+/// Cells pasted from a spreadsheet, which styles each one in place. The most declarations for
+/// its size of the ordinary shapes.
+fn spreadsheet(cells: usize) -> String {
+    let cell = "<td style=\"padding:0 1px;color:black;font-size:11pt;font-weight:400;\
+                vertical-align:bottom;border:1px solid #d4d4d4\">N</td>";
+    let rows: Vec<String> = (0..cells / 10)
+        .map(|_| format!("<tr>{}</tr>", numbered(10, cell, "")))
+        .collect();
+    format!("<table>{}</table>", rows.concat())
+}
+
 fn corpus() -> Vec<(String, String)> {
     let messages = concat!(
         env!("CARGO_MANIFEST_DIR"),
@@ -278,6 +289,9 @@ fn what_darkening_costs() {
     }
     for kb in [200, 1_000, 2_000, 2_800] {
         messages.push((format!("thread {kb} KB"), quoted_thread(40, kb * 1_000)));
+    }
+    for cells in [15_000, 16_600, 16_700, 20_000] {
+        messages.push((format!("spreadsheet {cells} cells"), spreadsheet(cells)));
     }
     messages.extend(hostile());
     println!("message | bytes | elements | steps | stages 3-6, light | dark | css alone | outcome");

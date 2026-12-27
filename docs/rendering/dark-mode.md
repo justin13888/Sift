@@ -46,7 +46,9 @@ ground it actually sits on: its own background, else its nearest ancestor's, els
 sets no colour of its own is no exception: the colour it inherits — an ancestor's, or the page's — is
 checked against every background the transform rewrote beneath it, not only against the page. Each is
 repaired as step 5 repairs a pair. **One foreground that cannot be repaired withholds the whole
-adaptation**, and the reader is shown the light original on the light page. It is the asymmetry above,
+adaptation**, and so does one whose colour or ground is
+[a value Sift cannot name](#d-150--darkening-is-refused-for-the-work-it-takes-and-the-message-is-shown-light).
+The reader is then shown the light original on the light page. It is the asymmetry above,
 applied one level up: a dark page with an unreadable line on it is a defect Sift made, and the light
 original is merely the message as sent. A withheld transform is surfaced, not silent, and counts against
 NFR-47.
@@ -158,7 +160,8 @@ replies quotes its sender's stylesheet, took two minutes, and NFR-41 has 30 ms f
 - **It bounds nothing**, because a sender can write every rule for a tag that every element has. So the steps
   are counted as well.
 - **A step is one look at one part of a selector for one element**, a few nanoseconds. Everything else is
-  weighed against it: a token, an attribute's value by its length, a lightness tried while repairing contrast.
+  weighed against it: a token, an element's names and an attribute's value by their length, a lightness tried
+  while repairing contrast.
   Two weights are for memory rather than time. A piece of a selector takes two bytes to write and over a
   hundred to hold, and a colour an element ends up with becomes a declaration that is held until the message
   is shown.
@@ -167,8 +170,23 @@ replies quotes its sender's stylesheet, took two minutes, and NFR-41 has 30 ms f
 - **It ends in the light page and not in the source.** The sanitizer has already accepted the message, and it
   is as readable as it is with dark mode off. **L-9 is amended to match.** Its place among the parse limits said
   the raw view, and the application has always shown the light page.
-- **L-9 counts style attributes, as it has always said.** Only stylesheets were counted. A newsletter that styles
-  every cell in place reaches it at about 4 MB, and is then shown light.
+- **L-9 counts style attributes, as it has always said.** Only stylesheets were counted. Mail that styles
+  everything in place reaches it, and is then shown light. A newsletter does at about 4 MB. Cells pasted from a
+  spreadsheet are denser: with six declarations each they do at about 2 MB, which is 16,700 cells.
+
+**A value that is certainly invalid is dropped, as the body view's engine drops it.** Mail gives old clients a
+second value that nothing else accepts, such as `color:#222;color:black\9`. Every engine Sift renders with
+shows the first. If the cascade let the second replace it, the element would get no override and no contrast
+check, and the view would paint the sender's dark text on the dark page. So the earlier declaration stands,
+whether the invalid one is in a rule, a style attribute or a shorthand, and whether or not it is `!important`.
+
+**A value that an engine may accept and Sift cannot name withholds the transform.** A `var()`, a newer colour
+function, a relative colour, a system colour that varies and a function nobody has heard of are of this kind.
+Sift neither drops one nor guesses at it. Where text or its ground has one, or inherits one, no contrast can be
+promised for the pair, so the message is shown light under [the contrast rule](#the-canvas), like one with a
+pair that cannot be repaired. A border of an unknown colour is left as it is, because no text sits on it. The
+cost is that one such colour keeps a whole message light. `inherit`, `initial`, `currentColor`, the page's own
+system colours and every named colour are resolved, so that ordinary mail does not pay it.
 
 **What the cascade keeps is what its consumers read**, which today is the colours the transform rewrites. This
 is not the colour-only subset that D-27 rejects: every selector, importance and media query is resolved whatever
@@ -185,8 +203,8 @@ dark mode on; the time with it off is what the sanitizer and the rest take.
 |---|---|---|---|---|
 | Newsletter, 200 KB, 3,800 elements | 0.9 million | 19 ms | 67 ms | 23 ms |
 | Thread of 40 replies, 200 KB, 6,600 elements | 1.9 million | 23 ms | 1.3 s | 31 ms |
-| Newsletter, 2 MB | 7.6 million | 0.19 s | 3.0 s | 0.23 s |
-| Thread, 2 MB | 16 million | 0.22 s | 125 s | 0.31 s |
+| Newsletter, 2 MB | 7.7 million | 0.19 s | 3.0 s | 0.23 s |
+| Thread, 2 MB | 17 million | 0.22 s | 125 s | 0.31 s |
 | `.a{color:red}` 20,000 times, 20,000 elements without the class | 12 million | 0.07 s | not run | 0.08 s |
 | One rule with 100,000 selectors that match nothing, 10,000 elements | 53 million | 0.04 s | not run | 0.06 s |
 | `p{color:red}` 20,000 times, 20,000 paragraphs | refused | 0.07 s | not run | 0.83 s |
@@ -196,7 +214,9 @@ So a 200 KB message is about at NFR-41's 30 ms, and most of it is the sanitizer'
 not the 95th percentile NFR-41 asks for, on a machine that was not idle, so they do not show it is met. The
 corpus's own messages are at most 6 KB, and take under a millisecond. The measurement program's peak memory was
 0.49 GB for the message that costs the most of it, 245,000 elements with four colours each, against 0.07 GB with
-no message to darken; that includes the parsed document.
+no message to darken; that includes the parsed document. All but the memory was measured again once values were
+read as above and an element's names were counted, at a load average of 9 to 15. The steps moved by under 2%,
+and the table has the new ones. The times moved no more than the ones with dark mode off did, so they stand.
 
 **Contestable because:** a message at the bound still takes about a second longer than it does with dark mode
 off. L-58 stands eleven times above the heaviest ordinary shape measured, and lowering it trades one for the

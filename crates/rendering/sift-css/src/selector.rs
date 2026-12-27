@@ -466,10 +466,11 @@ impl Compound {
             // engine beside us will not, and the two documents would then differ.
             return false;
         }
-        if let Some(tag) = &self.tag
-            && !element.tag().eq_ignore_ascii_case(tag)
-        {
-            return false;
+        if let Some(tag) = &self.tag {
+            budget.took(Work::Look, tag.len() / 64);
+            if !element.tag().eq_ignore_ascii_case(tag) {
+                return false;
+            }
         }
         let ids = self.ids.iter().all(|id| {
             budget.took(Work::Look, comparing(id));
@@ -508,16 +509,32 @@ const fn comparing(name: &str) -> usize {
 pub(crate) struct Names([u64; 4]);
 
 impl Names {
-    /// The names of the elements above one, from those above its parent and the parent's own.
-    pub(crate) fn below<E: Element>(mut above: Self, parent: &E) -> Self {
-        above.add('t', parent.tag());
-        if let Some(id) = parent.id() {
-            above.add('#', id);
+    /// The names an element has itself.
+    ///
+    /// Counted by their length. That pays for looking each up in an [`Index`] as well, and a
+    /// caller asks for them once for each element.
+    pub(crate) fn of<E: Element>(element: &E, budget: &mut Budget) -> Self {
+        let mut own = Self::default();
+        let mut add = |kind, name: &str| {
+            budget.took(Work::Name, 1 + name.len());
+            own.add(kind, name);
+        };
+        add('t', element.tag());
+        if let Some(id) = element.id() {
+            add('#', id);
         }
-        for class in parent.classes() {
-            above.add('.', class);
+        for class in element.classes() {
+            add('.', class);
         }
-        above
+        own
+    }
+
+    /// These and `others`.
+    pub(crate) fn with(mut self, others: Self) -> Self {
+        for (mine, theirs) in self.0.iter_mut().zip(others.0) {
+            *mine |= theirs;
+        }
+        self
     }
 
     /// Add a name of one kind. A tag is the same in either case.
@@ -654,9 +671,8 @@ impl Index {
 
 #[cfg(test)]
 impl Filed {
-    /// Whether this matches, by its selector alone.
-    pub(crate) fn matches_alone<E: Element>(&self, elements: &[E], at: usize) -> bool {
-        matches_selector(&self.selector, elements, at, &mut Budget::default())
+    pub(crate) const fn selector(&self) -> &Selector {
+        &self.selector
     }
 }
 

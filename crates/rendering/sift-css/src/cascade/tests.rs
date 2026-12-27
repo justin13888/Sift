@@ -5,6 +5,8 @@ use sift_foundation::limits::L9_CSS_DECLARATIONS;
 
 mod bounds;
 mod inline;
+mod reference;
+mod values;
 
 /// A flat tree the matcher can walk.
 struct Node {
@@ -117,6 +119,26 @@ fn an_inline_style_outranks_every_selector() {
 }
 
 #[test]
+fn importance_is_held_between_a_rule_and_a_style_attribute() {
+    let colour = |css: &str, style: &str| {
+        let c = resolve_css(css, &[node("p", None)], &[Some(style.into())]);
+        c[0].get("color").map(str::to_owned)
+    };
+    for (css, style, expected) in [
+        ("p{color:red}", "color:green", "green"),
+        ("p{color:red!important}", "color:green", "red"),
+        ("p{color:red}", "color:green!important", "green"),
+        ("p{color:red!important}", "color:green!important", "green"),
+    ] {
+        assert_eq!(
+            colour(css, style).as_deref(),
+            Some(expected),
+            "{css} {style}"
+        );
+    }
+}
+
+#[test]
 fn colour_inherits_and_background_does_not() {
     // The asymmetry that makes a colour graph necessary rather than a per-element
     // lookup: a `<td>` with no colour of its own still has one, and inverting without
@@ -176,6 +198,20 @@ fn selector(text: &str) -> Selector {
     list.remove(0)
 }
 
+/// Whether an element has everything a compound asks for.
+fn matches_plainly(compound: &Compound, node: &Node) -> bool {
+    let attributes = Compound {
+        attributes: compound.attributes.clone(),
+        ..Compound::default()
+    };
+    let tag = compound.tag.as_ref();
+    !compound.unsupported
+        && tag.is_none_or(|tag| node.tag.eq_ignore_ascii_case(tag))
+        && compound.ids.iter().all(|id| node.id.as_ref() == Some(id))
+        && compound.classes.iter().all(|c| node.classes.contains(c))
+        && attributes.matches(node, &mut Budget::default())
+}
+
 /// Whether a selector matches, by trying every choice of ancestors.
 fn matches_by_trying_everything(
     parts: &[(Combinator, Compound)],
@@ -185,7 +221,7 @@ fn matches_by_trying_everything(
     let Some(((combinator, compound), before)) = parts.split_last() else {
         return true;
     };
-    if !compound.matches(&nodes[at], &mut Budget::default()) {
+    if !matches_plainly(compound, &nodes[at]) {
         return false;
     }
     let mut parent = nodes[at].parent;
@@ -500,7 +536,7 @@ fn a_function_value_keeps_its_arguments() {
     let nodes = [node("p", None)];
     let c = resolve_css(
         "p { color: rgb(1, 2, 3) !important; border-color: calc(1px + (2px * min(3, 4))); \
-         outline-color: [a] / b; background-color: red } p { color: red }",
+         outline-color: color-mix(in srgb, red, blue); background-color: red } p { color: red }",
         &nodes,
         &[None],
     );
@@ -509,7 +545,10 @@ fn a_function_value_keeps_its_arguments() {
         c[0].get("border-color"),
         Some("calc(1px + (2px * min(3, 4)))")
     );
-    assert_eq!(c[0].get("outline-color"), Some("[a] / b"));
+    assert_eq!(
+        c[0].get("outline-color"),
+        Some("color-mix(in srgb, red, blue)")
+    );
     // What follows a function is still read, and so is a semicolon inside one.
     assert_eq!(c[0].get("background-color"), Some("red"));
     let c = resolve_css(

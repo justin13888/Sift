@@ -38,9 +38,7 @@ fn a_comment_a_string_and_an_escape_are_read_as_an_engine_reads_them() {
         assert_eq!(c.len(), 1, "{style}: {c:?}");
     }
     assert!(computed("font-family:\"a;color:blue;b\"").is_empty());
-    let c = computed("border-color:\"a;color:blue;b\"");
-    assert_eq!(c.get("border-color"), Some("\"a;color:blue;b\""));
-    assert_eq!(c.len(), 1, "{c:?}");
+    assert!(computed("border-color:\"a;color:blue;b\"").is_empty());
 }
 
 #[test]
@@ -61,12 +59,11 @@ fn important_is_read_from_its_tokens() {
         "color:\"red !important\"",
         "color:red !important x",
         "color:red ! x important",
-        "color:f(red !important)",
     ] {
-        let (_, value, important) = only(style);
-        assert!(!important, "{style:?}");
-        assert_eq!(crate::colour::parse(&value), None, "{style:?}");
+        assert!(computed(style).is_empty(), "{style:?}");
     }
+    let (_, value, important) = only("color:f(red !important)");
+    assert_eq!((value.as_str(), important), ("f(red !important)", false));
     // The stylesheet's declarations are read by the same code.
     let nodes = [node("p", None)];
     let c = resolve_css("p{color:red ! important}p{color:blue}", &nodes, &[]);
@@ -84,12 +81,11 @@ fn something_that_belongs_in_no_value_does_not_leave_a_colour_behind() {
         "color:red-->",
         "color:red'\n'",
         "color:url(a b)red",
+        "color:r/**/ed",
+        "}color:red",
+        "{}color:red",
+        ")color:red",
     ] {
-        let c = computed(style);
-        let colour = c.get("color").and_then(crate::colour::parse);
-        assert_eq!(colour, None, "{style:?}: {c:?}");
-    }
-    for style in ["}color:red", "{}color:red", ")color:red"] {
         assert!(computed(style).is_empty(), "{style:?}");
     }
 }

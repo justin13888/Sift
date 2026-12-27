@@ -10,8 +10,9 @@
 //! The page goes dark only where the reader asked for dark (FR-31) and the transform's output
 //! stays legible on it: every foreground the transform wrote is checked against the ground it
 //! actually sits on — its own background, the nearest ancestor's, or the canvas — and repaired
-//! where it falls short. One pair that cannot be repaired withholds the whole adaptation, and
-//! the reader gets the light original instead: FR-31's asymmetry, applied to the canvas.
+//! where it falls short. One pair that cannot be repaired, or that has a colour Sift cannot
+//! name, withholds the whole adaptation, and the reader gets the light original instead:
+//! FR-31's asymmetry, applied to the canvas.
 
 use sift_css::cascade::{Computed, CssError};
 use sift_css::colour::{Rgb, contrast_ratio, parse};
@@ -70,7 +71,8 @@ impl Canvas {
 #[derive(Debug)]
 pub(crate) struct Adapted {
     pub overrides: Vec<Override>,
-    /// Foregrounds that could not be made legible on the ground they sit on.
+    /// Elements whose text could not be made legible on its ground, or whose text or ground is
+    /// a colour Sift cannot name.
     pub unrepaired: usize,
     pub canvas: Canvas,
 }
@@ -145,6 +147,17 @@ pub(crate) fn adapt(
         let own_bg = value(written[index].background);
         let ground = own_bg.or(behind);
         painted.push((own_fg.or(inherited), ground));
+
+        // The sender's text or ground is a colour the view may show and Sift cannot name, so
+        // nothing written here can be said to be legible on it, or it on the page. Scaffolding
+        // is painted by the canvas instead, whatever the sender gave it.
+        let unknown = computed
+            .get(index)
+            .is_some_and(|style| style.is_unknown("color") || style.is_unknown("background-color"));
+        if unknown && element.attribute(ELEMENT_HANDLE).is_some() {
+            unrepaired += 1;
+            continue;
+        }
 
         // Two kinds of pair. A foreground the transform wrote sits on the nearest background
         // at or above it. A foreground the element only inherits — an ancestor's override, or

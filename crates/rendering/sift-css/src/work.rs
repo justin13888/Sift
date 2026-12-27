@@ -25,6 +25,8 @@ pub(crate) enum Work {
     Part,
     /// An element resolved, whatever applies to it.
     Element,
+    /// A byte of an element's own tag, class or identifier, or one of those names begun.
+    Name,
     /// A compound tested against an element, or a piece of one that has to be.
     Look,
     /// A rule's declaration compared with the one that is winning.
@@ -41,7 +43,7 @@ pub(crate) enum Work {
 impl Work {
     const fn steps(self) -> u64 {
         match self {
-            Self::Look | Self::Candidate => 1,
+            Self::Name | Self::Look | Self::Candidate => 1,
             Self::Token => 10,
             Self::Element | Self::Repair => 20,
             Self::Colour => 100,
@@ -57,7 +59,7 @@ pub struct Budget {
     declarations: u64,
     /// How often each unit was counted, for a test to hold against its input.
     #[cfg(test)]
-    counted: [usize; 7],
+    counted: [usize; 8],
 }
 
 impl Budget {

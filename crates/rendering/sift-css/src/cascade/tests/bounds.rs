@@ -25,94 +25,6 @@ fn siblings(count: usize) -> Vec<Node> {
     (0..count).map(|_| with_class("p", "a", None)).collect()
 }
 
-/// The next number of a sequence that looks random and is the same every run.
-fn next(state: &mut u64) -> usize {
-    *state ^= *state << 13;
-    *state ^= *state >> 7;
-    *state ^= *state << 17;
-    usize::try_from(*state % 1_000_003).expect("small")
-}
-
-#[test]
-fn filing_the_selectors_changes_nothing_they_match() {
-    // Against testing every selector on every element, over generated trees and stylesheets.
-    let mut seed = 0x5eed_0443;
-    let mut from = |items: &[&'static str]| items[next(&mut seed) % items.len()];
-    let mut matched = 0;
-    for _ in 0..300 {
-        let mut css = String::new();
-        for _ in 0..12 {
-            let mut list = Vec::new();
-            for _ in 0..from(&["1", "1", "2", "3"]).parse().expect("a number") {
-                let mut selector = String::new();
-                for join in &["", " ", " > "][..from(&["1", "2", "3"]).parse().expect("a number")] {
-                    let compound = [
-                        from(&["", "p", "P", "td", "*"]),
-                        from(&["", "", "#x", "#y"]),
-                        from(&["", "", ".a", ".b", ".a.b", ".b.a"]),
-                        from(&["", "", "", "[title]", "[title=t]"]),
-                    ]
-                    .concat();
-                    let compound = if compound.is_empty() { "*" } else { &compound };
-                    selector += &[join, compound].concat();
-                }
-                list.push(selector + from(&["", "", "", "", ":hover"]));
-            }
-            css += &format!(
-                "{}{{{}:{}{};{}:{}{}}}",
-                list.join(","),
-                from(&["color", "background-color", "margin"]),
-                from(&["red", "blue", "#123", "x"]),
-                from(&["", "", "!important"]),
-                from(&["color", "border", "background"]),
-                from(&["green", "#456", "none"]),
-                from(&["", "", "!important"]),
-            );
-        }
-        let mut nodes: Vec<Node> = Vec::new();
-        for at in 0..15_usize {
-            let classes = from(&["", "a", "b", "a b", "b b a"]);
-            nodes.push(Node {
-                tag: from(&["p", "td", "P", "div"]).into(),
-                id: Some(from(&["", "x", "y"]).to_owned()).filter(|id| !id.is_empty()),
-                classes: classes.split_whitespace().map(str::to_owned).collect(),
-                attrs: match from(&["", "t", "u"]) {
-                    "" => vec![],
-                    title => vec![("title".into(), title.into())],
-                },
-                parent: at.checked_sub(from(&["1", "1", "2", "9"]).parse().expect("a number")),
-            });
-        }
-
-        let mut budget = Budget::default();
-        let sheet = Stylesheet::parse(&css, Viewport::default(), &mut budget).expect("small");
-        let filed = resolve::<_, &str>(&sheet, &[], &nodes, &mut budget).expect("small");
-        for (at, node) in nodes.iter().enumerate() {
-            // The cascade as it is written down: everything that applies, in order, last wins.
-            let mut candidates = Vec::new();
-            for selector in sheet.index.all() {
-                if selector.matches_alone(&nodes, at) {
-                    for d in &sheet.rules[selector.rule] {
-                        let rank = (d.important, selector.specificity, selector.rule);
-                        candidates.push((rank, d));
-                    }
-                }
-            }
-            matched += candidates.len();
-            candidates.sort_by(|(a, _), (b, _)| cascade_order(*a, *b));
-            let mut expected = Computed::default();
-            for (_, d) in candidates {
-                expected.0[d.property] = Some(Rc::clone(&d.value));
-            }
-            if let (None, Some(parent)) = (&expected.0[0], node.parent) {
-                expected.0[0].clone_from(&filed[parent].0[0]);
-            }
-            assert_eq!(filed[at], expected, "element {at} under {css}");
-        }
-    }
-    assert!(matched > 10_000, "{matched}");
-}
-
 #[test]
 fn a_selector_costs_only_the_elements_it_could_match() {
     // The first three rows of #443's table, and the selectors real mail is mostly made of.
@@ -239,6 +151,27 @@ fn a_long_attribute_costs_its_length_each_time_it_is_compared() {
 }
 
 #[test]
+fn the_names_of_an_element_are_read_once_and_counted_by_their_length() {
+    const LONG: usize = 100_000;
+    let long = "c".repeat(LONG);
+    let mut nodes = vec![Node {
+        id: Some(long.clone()),
+        ..with_class("div", &long, None)
+    }];
+    nodes.extend((0..2_000).map(|_| node("p", Some(0))));
+    let (verdict, budget) = spend("p{color:red}", &nodes, &[]);
+    assert_eq!(verdict, Ok(()));
+    // The three names of the first element, and the tag of each below it.
+    assert_eq!(
+        budget.count(Work::Name),
+        (1 + 3) + 2 * (1 + LONG) + 2_000 * 2
+    );
+    // And what is counted can be too much.
+    let (verdict, _) = spend_from(Budget::nearly_spent(150_000), "", &nodes, &[]);
+    assert_eq!(verdict, Err(CssError::TooMuchWork));
+}
+
+#[test]
 fn a_value_every_element_has_is_held_once() {
     let long = format!("rgb({})", "1".repeat(100_000));
     let mut nodes = siblings(1_000);
@@ -339,6 +272,8 @@ fn the_cascade_does_no_more_work_than_its_input_calls_for() {
         // Three compounds and a class.
         (Work::Part, RULES * 4),
         (Work::Element, nodes.len()),
+        // No name is longer than four bytes, and none has more than two.
+        (Work::Name, nodes.len() * 5),
         // For each span, one in forty rules asks for a class that is above it. Each of those
         // looks at the span, its paragraph and the class of the element above that.
         (Work::Look, RULES * GROUPS + GROUPS * 10 * 4),

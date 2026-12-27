@@ -41,14 +41,17 @@
 //! `nothing recomputes` stays true.
 
 mod sheet;
+mod value;
 
 pub use sheet::Stylesheet;
+pub use value::Value;
 
-use crate::colour::{self, Rgb};
+use crate::colour::Rgb;
 use crate::selector::{Element, Names, Specificity, cascade_order};
 use crate::work::{Budget, Work};
 use sheet::{Declaration, parse_inline};
 use std::rc::Rc;
+use value::Meaning;
 
 /// The width the cascade is resolved at. Fixed for the life of a render — see Q-15.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -91,27 +94,15 @@ pub const PROPERTIES: [&str; 8] = [
     "outline-color",
 ];
 
-/// The one of [`PROPERTIES`] that inherits.
+/// The one of [`PROPERTIES`] that inherits, and the first of them.
 ///
 /// That asymmetry is what makes a colour graph necessary rather than a per-element lookup.
 const INHERITED: &str = "color";
 
-/// A declared value. Every element it reaches shares it, so a long one is held once.
-#[derive(Debug, PartialEq)]
-pub struct Value {
-    text: Box<str>,
-    colour: Option<Rgb>,
-}
-
-impl Value {
-    fn new(text: &str) -> Self {
-        Self {
-            text: text.into(),
-            // Read once here rather than for each element: a value can be megabytes long.
-            colour: colour::parse(text),
-        }
-    }
-}
+/// Where `color` is in [`PROPERTIES`].
+const INK: usize = 0;
+/// Where `background-color` is in [`PROPERTIES`].
+const GROUND: usize = 1;
 
 /// The computed style of one element: a value for each of [`PROPERTIES`] that has one.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -132,14 +123,20 @@ impl Computed {
     /// The colour a property has, where its value is one Sift can name.
     #[must_use]
     pub fn colour(&self, property: &str) -> Option<Rgb> {
-        self.value(property)?.colour
+        self.value(property)?.colour()
+    }
+
+    /// Whether a property has a value that an engine may show and Sift cannot name.
+    #[must_use]
+    pub fn is_unknown(&self, property: &str) -> bool {
+        self.value(property).is_some_and(|v| v.colour().is_none())
     }
 
     /// Every property whose value is a colour, with that colour, in the order of
     /// [`PROPERTIES`].
     pub fn colours(&self) -> impl Iterator<Item = (&'static str, Rgb)> {
         std::iter::zip(PROPERTIES, &self.0)
-            .filter_map(|(property, value)| Some((property, value.as_ref()?.colour?)))
+            .filter_map(|(property, value)| Some((property, value.as_ref()?.colour()?)))
     }
 
     /// How many properties have a value.
@@ -159,8 +156,8 @@ impl<'a> FromIterator<(&'a str, &'a str)> for Computed {
     fn from_iter<I: IntoIterator<Item = (&'a str, &'a str)>>(pairs: I) -> Self {
         let mut style = Self::default();
         for (property, value) in pairs {
-            let at = PROPERTIES.iter().position(|p| *p == property);
-            style.0[at.expect("a property the cascade keeps")] = Some(Rc::new(Value::new(value)));
+            let (at, value) = value::read(property, value).expect("a colour an engine accepts");
+            style.0[at] = Some(Rc::new(value));
         }
         style
     }
@@ -206,6 +203,27 @@ fn compete<'a>(
     }
 }
 
+/// The style of an element, from the declarations that won and its parent's style.
+fn compute(winners: Winners<'_>, parent: Option<&Computed>) -> Computed {
+    let mut style = Computed(winners.map(|w| w.map(|(_, value)| Rc::clone(value))));
+    let meaning = |value: &Option<Rc<Value>>| value.as_ref().map(|v| v.meaning);
+    let inherited = |place: usize| parent.and_then(|parent| parent.0[place].clone());
+
+    // `currentColor` is the inherited colour, where it is the value of `color` itself.
+    if let None | Some(Meaning::Inherit | Meaning::Current) = meaning(&style.0[INK]) {
+        style.0[INK] = inherited(INK);
+    }
+    match meaning(&style.0[GROUND]) {
+        Some(Meaning::Inherit) => style.0[GROUND] = inherited(GROUND),
+        // Where no colour is set it is the page's, which is not known here.
+        Some(Meaning::Current) if style.0[INK].is_some() => {
+            style.0[GROUND] = style.0[INK].clone();
+        }
+        _ => {}
+    }
+    style
+}
+
 /// Resolve the cascade over a tree.
 ///
 /// `elements` is in document order and each names its parent, so inheritance is one pass
@@ -221,8 +239,9 @@ pub fn resolve<E: Element, S: AsRef<str>>(
     budget: &mut Budget,
 ) -> Result<Vec<Computed>, CssError> {
     let mut computed: Vec<Computed> = Vec::with_capacity(elements.len());
-    // The names above each element, in step with `computed`.
-    let mut above: Vec<Names> = Vec::with_capacity(elements.len());
+    // The names of each element and of those above it, in step with `computed`. Read once for
+    // each element, however many are below it.
+    let mut within: Vec<Names> = Vec::with_capacity(elements.len());
 
     for (index, element) in elements.iter().enumerate() {
         budget.took(Work::Element, 1);
@@ -231,11 +250,9 @@ pub fn resolve<E: Element, S: AsRef<str>>(
             _ => Vec::new(),
         };
 
-        let names = match element.parent() {
-            Some(parent) if parent < index => Names::below(above[parent], &elements[parent]),
-            _ => Names::default(),
-        };
-        above.push(names);
+        let parent = element.parent().filter(|parent| *parent < index);
+        let above = parent.map_or_else(Names::default, |parent| within[parent]);
+        within.push(above.with(Names::of(element, budget)));
 
         let mut winners = Winners::default();
         compete(&mut winners, &own, INLINE);
@@ -245,24 +262,15 @@ pub fn resolve<E: Element, S: AsRef<str>>(
             // Asked first, because it is cheaper than asking whether the selector matches.
             budget.took(Work::Candidate, declarations.len());
             if declarations.iter().any(|d| wins(&winners, d, rank))
-                && selector.matches(elements, index, &names, budget)
+                && selector.matches(elements, index, &above, budget)
             {
                 compete(&mut winners, declarations, rank);
             }
             budget.check()?;
         }
-        let mut style = Computed(winners.map(|w| w.map(|(_, value)| Rc::clone(value))));
-
-        // Inheritance, from the parent's already-computed style. Document order guarantees
-        // the parent is resolved first, which is why this is one pass.
-        if let Some(parent) = element.parent().and_then(|p| computed.get(p)) {
-            for ((property, value), inherited) in PROPERTIES.iter().zip(&mut style.0).zip(&parent.0)
-            {
-                if *property == INHERITED && value.is_none() {
-                    value.clone_from(inherited);
-                }
-            }
-        }
+        // Document order guarantees the parent is resolved first, which is why inheritance is
+        // one pass.
+        let style = compute(winners, parent.map(|parent| &computed[parent]));
 
         budget.took(Work::Colour, style.len());
         budget.check()?;

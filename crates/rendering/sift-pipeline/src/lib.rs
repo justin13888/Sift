@@ -140,12 +140,12 @@ pub enum TransformOutcome {
         overrides: usize,
     },
     /// The transform ran and the contrast rule withheld it: a foreground it produced could
-    /// not be made legible on its own ground or the dark canvas, so the light original is
-    /// shown instead. **Surfaced rather than silently shipped** — NFR-47 gates on 95% of a
-    /// corpus and counts this as a failure, and a transform that quietly gave up would make
-    /// that gate unmeasurable.
+    /// not be made legible on its own ground or the dark canvas, or one of the two is a colour
+    /// Sift cannot name, so the light original is shown instead. **Surfaced rather than
+    /// silently shipped** — NFR-47 gates on 95% of a corpus and counts this as a failure, and a
+    /// transform that quietly gave up would make that gate unmeasurable.
     Withheld {
-        /// Foregrounds whose contrast could not be repaired.
+        /// Elements whose contrast could not be repaired, or could not be known.
         unrepaired: usize,
     },
 }
