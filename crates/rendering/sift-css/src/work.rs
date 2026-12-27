@@ -119,9 +119,11 @@ mod tests {
 
     #[test]
     fn each_bound_admits_exactly_its_own_number() {
-        let mut budget = Budget::default();
-        budget.steps = L58_CASCADE_STEPS;
-        budget.declarations = L9_CSS_DECLARATIONS;
+        let mut budget = Budget {
+            steps: L58_CASCADE_STEPS,
+            declarations: L9_CSS_DECLARATIONS,
+            ..Budget::default()
+        };
         assert_eq!(budget.check(), Ok(()));
         budget.took(Work::Look, 1);
         assert_eq!(budget.check(), Err(CssError::TooMuchWork));
@@ -132,8 +134,10 @@ mod tests {
 
     #[test]
     fn a_count_past_what_the_counter_holds_is_past_the_bound() {
-        let mut budget = Budget::default();
-        budget.steps = u64::MAX - 1;
+        let mut budget = Budget {
+            steps: u64::MAX - 1,
+            ..Budget::default()
+        };
         budget.took(Work::Colour, 1);
         assert_eq!(budget.check(), Err(CssError::TooMuchWork));
     }

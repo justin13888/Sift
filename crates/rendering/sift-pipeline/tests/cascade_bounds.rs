@@ -268,6 +268,7 @@ fn steps(document: &document::Document) -> (Result<(), CssError>, u64) {
 /// which in a process under `/usr/bin/time -l` gives its peak memory.
 #[test]
 #[ignore = "a measurement: cargo test --release -p sift-pipeline --test cascade_bounds -- --ignored --nocapture"]
+#[allow(clippy::print_stdout)]
 fn what_darkening_costs() {
     let only = std::env::var("SHAPE").unwrap_or_default();
     let mut messages = corpus();

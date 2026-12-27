@@ -52,8 +52,9 @@ struct State<'b> {
     viewport: Viewport,
     sheet: Stylesheet,
     /// Counted rather than returned as an error, because the nested-block API fixes the
-    /// error type and threading a custom one through it would obscure the parse. Every loop
-    /// stops once it is spent, and the verdict at the end refuses the whole stylesheet.
+    /// error type and threading a custom one through it would obscure the parse. Rules,
+    /// selectors and declarations stop being read once it is spent, and the verdict at the end
+    /// refuses the whole stylesheet.
     budget: &'b mut Budget,
 }
 
