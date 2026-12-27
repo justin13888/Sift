@@ -285,8 +285,8 @@ raise it. The three are always derived together, from the same runs.
 So the measurement moved neither existing number. It found that NFR-9's held in all seven runs, that
 NFR-8's is broken in three of them, and that the state nobody had budgeted needs 47 MB more than NFR-9
 allows. That remainder has to hold the body view, whose three engine processes came to between 35 and
-45 MB. All of this is about the commit those runs measured. The one full-length run on later code read
-over both NFR-9 and NFR-56, as **the commit** below says.
+45 MB. All of this is about the commit those runs measured. Later code is over NFR-9 and NFR-56 in some
+runs, as **the commit** below says.
 
 **NFR-8 stays at 90 MB and Sift exceeds it.** At L3 the caches go and the memory they held mostly does
 not: 18.8 MB was live in the process's main allocation zone in one launch whose footprint was still
@@ -299,27 +299,54 @@ is derived again when it lands, because the allocator holds freed memory in all 
 the scale corpus added to it. They are not figures for anything later. In particular they come before
 #322 (`407c31a`), which moved the running layer into a crate of its own.
 
-One full-length run has been taken on code that includes #322, and it is over two of the three limits. It
-is run C of #407, under the same protocol:
+**#322 holds no more memory, and NFR-9 and NFR-56 are still not met in every run after it.** #407 measured
+the code just before #322 and the code with it in turn, over one copy of the scale corpus. Totals in MiB,
+in the order they ran, with the median and the highest one-minute load during each run:
 
-| | Run C | Limit | Worst of the seven |
-|---|---:|---:|---:|
-| **NFR-8**, no window | 89.0 | 90 | 124.5 |
-| **NFR-9**, window open, no reader | **164.8** | 150 | 123.1 |
-| **NFR-56**, one message shown | **205.2** | 197 | 157.9 |
+| Run | #322 | Window open (NFR-9, limit 150) | Message shown (NFR-56, limit 197) | After L3 (NFR-8, limit 90) | Load, median / highest |
+|---|---|---:|---:|---:|---:|
+| C, earlier | with | **164.8** | **205.2** | 89.0 | about 21 throughout |
+| T1 | before | 84.1 | 122.6 | 82.2 | 9 / 31 |
+| T2 | with | 117.8 | 153.7 | **92.0** | 14 / 31 |
+| T3 | before | 116.0 | 152.8 | 61.0 | 6 / 248 |
+| T4 | with | 111.5 | 148.6 | 76.5 | 7 / 8 |
+| T5 | before | 117.9 | 155.4 | **114.5** | 9 / 23 |
+| T6 | with | **164.0** | 167.6 | 54.6 | 8 / 44 |
+| T7 | before | 133.2 | 169.6 | 55.0 | 10 / 63 |
+| T8 | with | 131.7 | 169.5 | 56.5 | 10 / 77 |
+| T9, inspected | before | 113.5 | 154.7 | 53.9 | 28 / 54 |
+| T10, inspected | with | 109.1 | 127.3, see below | none, see below | 10 / 121 |
+| T11, inspected | before | none, see below | none | none | 6 / 8 |
+| T12, inspected | with | 114.8 | 154.7 | **109.0**, see below | 11 / 61 |
+| T13, inspected | before | 119.5 | 153.1 | **105.8** | 7 / 51 |
+| T14, inspected | with | **157.9** | **197.6** | 69.2 | 10 / 29 |
 
-The excess is in Sift's own process, not in its engine processes. Another project's builds were loading
-the machine, with a one-minute load average of about 21 at the start and the end, so this one run cannot
-say whether #322 or the load is responsible.
+In the inspected runs, memory tools read Sift's own process straight after each state was sampled. They
+separate what Sift is using from what it has freed and the allocator still holds:
 
-Run C is left out of the derivation because it measured different code, not because the machine was
-loaded: run 5 below was loaded too, and stays because it is a complete run of the commit the others
-measured. Leaving run C out loosens nothing. Counting it would have left NFR-8 and NFR-9 where they are,
-since neither may be raised, and would have put NFR-56 at 256.
+- **What Sift is using is the same on both sides.** With the window open it was 78.6 and 80.9 before #322,
+  and 78.8, 79.2 and 80.0 with it. With a message shown it was 79.6 and 80.9 before, and 79.7 and 80.9
+  with it.
+- **The high figures are freed memory.** Run T14 held 157.9 with 80.0 in use. In run T13 Sift's own process
+  held 113.2 with 80.9 in use, and an engine process made up the rest of the total. Between the two are one
+  freed block of 29.4 and about 17 more in small-block pages, mostly freed space.
+- **Load alone does not cause it.** The load was between 6 and 12 from run T14's launch until its window
+  figure was taken.
 
-**So these limits are not shown to hold on code after #322.** A result over a limit is a defect to file,
-and that defect is #407. It is suspected, not confirmed: it still needs the two builds measured in turn on
-a quiet machine.
+Whether #322 makes the high state more frequent is not settled. In runs T1 to T14 it was two window figures of
+seven with #322 and none of six before it, which is too few to tell apart.
+
+A result over a limit is a defect to file, and this one is #461, beside #382 for NFR-8. No limit is raised,
+and none of these runs enters the derivation: their worst results are higher for NFR-9 and NFR-56 and lower
+for NFR-8, so counting them would tighten nothing. All three are derived again when #382 lands.
+
+Eight earlier attempts gave no figure. The system took minutes to start newly signed programs that day, an
+empty one included, and the script gave up before Sift ran or answered. Runs T1 to T14 used the same script
+with a longer wait for that first answer, and run T11 still ended the same way. In run T10 the
+content process held 8 where every other run held 19 or more, so its message was probably not drawn yet,
+and a window was still open at L3, so the script refused that state. The main thread was sampled in slow
+store reads around then (#460). In run T12 the engine processes, 34 in total, were still there after L3
+with no window open. That was seen once and is not explained, and #461 records it.
 
 **The runs.** Totals in MiB, which is what *MB* means in these limits, on macOS 26 with a 16 KB page:
 
