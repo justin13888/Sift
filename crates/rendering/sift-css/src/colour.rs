@@ -218,7 +218,8 @@ pub fn parse(value: &str) -> Option<Rgb> {
     named(&v).or_else(|| parse_function(&v))
 }
 
-fn parse_hex(hex: &str) -> Option<Rgb> {
+/// Parse what follows the `#` of a colour.
+pub(crate) fn parse_hex(hex: &str) -> Option<Rgb> {
     // Taken two bytes at a time below, which a character of more than one byte would split.
     if !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
         return None;
@@ -401,40 +402,26 @@ fn from_hsl(arguments: Arguments) -> Option<Rgb> {
     })
 }
 
-/// The named colours mail actually uses.
+/// Every colour CSS has a name for.
+///
+/// All of them, because a name this did not know would be taken for no colour at all. And only
+/// them: `black\9` is the name `black` with a tab after it, which an engine does not know.
 #[must_use]
 pub fn named(name: &str) -> Option<Rgb> {
-    let hex = match name.trim().to_ascii_lowercase().as_str() {
-        "black" => "000000",
-        "white" => "ffffff",
-        "red" => "ff0000",
-        "green" => "008000",
-        "blue" => "0000ff",
-        "yellow" => "ffff00",
-        "cyan" | "aqua" => "00ffff",
-        "magenta" | "fuchsia" => "ff00ff",
-        "gray" | "grey" => "808080",
-        "silver" => "c0c0c0",
-        "lightgray" | "lightgrey" => "d3d3d3",
-        "darkgray" | "darkgrey" => "a9a9a9",
-        "maroon" => "800000",
-        "olive" => "808000",
-        "lime" => "00ff00",
-        "navy" => "000080",
-        "teal" => "008080",
-        "purple" => "800080",
-        "orange" => "ffa500",
-        "transparent" => {
-            return Some(Rgb {
-                r: 0.0,
-                g: 0.0,
-                b: 0.0,
-                a: 0.0,
-            });
-        }
-        _ => return None,
+    let name = name.to_ascii_lowercase();
+    let (r, g, b, a) = if name == "transparent" {
+        (0, 0, 0, 0.0)
+    } else {
+        let (r, g, b) = cssparser::color::parse_named_color(&name).ok()?;
+        (r, g, b, 1.0)
     };
-    parse_hex(hex)
+    let part = |byte| f64::from(byte) / 255.0;
+    Some(Rgb {
+        r: part(r),
+        g: part(g),
+        b: part(b),
+        a,
+    })
 }
 
 #[cfg(test)]

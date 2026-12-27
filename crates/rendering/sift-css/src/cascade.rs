@@ -40,12 +40,18 @@
 //! [`Viewport::width`] is therefore a constant of the render rather than a live value, and
 //! `nothing recomputes` stays true.
 
-use crate::selector::{
-    Combinator, Compound, Element, Selector, Specificity, cascade_order, parse_list,
-};
-use cssparser::{Delimiter, Parser, ParserInput, Token};
-use sift_foundation::limits::L9_CSS_DECLARATIONS;
-use std::collections::BTreeMap;
+mod sheet;
+mod value;
+
+pub use sheet::Stylesheet;
+pub use value::Value;
+
+use crate::colour::Rgb;
+use crate::selector::{Element, Names, Specificity, cascade_order};
+use crate::work::{Budget, Work};
+use sheet::{Declaration, parse_inline};
+use std::rc::Rc;
+use value::Meaning;
 
 /// The width the cascade is resolved at. Fixed for the life of a render — see Q-15.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -61,668 +67,216 @@ impl Default for Viewport {
     }
 }
 
-/// One declaration, before the cascade decides whether it applies.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Declaration {
-    pub property: String,
-    pub value: String,
-    pub important: bool,
-}
-
-/// One rule: the selectors it applies to and what it declares.
-#[derive(Debug, Clone)]
-pub struct Rule {
-    pub selectors: Vec<Selector>,
-    pub declarations: Vec<Declaration>,
-    /// Document order, which is the cascade's last tie-break.
-    pub order: usize,
-}
-
-/// Why parsing stopped.
+/// Why a message's styles were not resolved.
+///
+/// Either way the message is shown light, as its sender wrote it (D-150).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CssError {
-    /// L-9. The bound on this cascade, which is the pass most likely to miss NFR-41.
-    ///
-    /// Rejects rather than truncating, like every other parse limit: a stylesheet cut part
-    /// way through is one whose surviving rules the sender chose.
+    /// L-9, over the stylesheets and the style attributes together.
     TooManyDeclarations,
+    /// L-58: darkening the message would take too much work.
+    TooMuchWork,
 }
 
-/// One unit of the cascade's work, as a test counts it.
+/// The properties the cascade keeps, which are the ones the dark transform rewrites.
 ///
-/// Selector matching is not here: it reads the tree through [`Element`], so a test counts it
-/// from outside. Production reports these to a no-op.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Work {
-    /// A token the stylesheet parser read.
-    Token,
-    /// A declaration that applies to an element, from a rule or its style attribute.
-    Candidate,
-    /// Two candidates compared to decide which wins.
-    Order,
-    /// A property written to a computed style, longhands included.
-    Set,
-    /// A property of the parent's style considered for inheritance.
-    Inherit,
-}
+/// Every selector, importance and media query is resolved whatever a rule declares, because
+/// which declaration wins depends on them all (D-27). What is not kept is a property nothing
+/// reads. A consumer that needs another adds it here, with whether it inherits.
+pub const PROPERTIES: [&str; 8] = [
+    INHERITED,
+    "background-color",
+    "border-color",
+    "border-top-color",
+    "border-right-color",
+    "border-bottom-color",
+    "border-left-color",
+    "outline-color",
+];
 
-/// A parsed stylesheet.
-#[derive(Debug, Clone, Default)]
-pub struct Stylesheet {
-    pub rules: Vec<Rule>,
-}
-
-impl Stylesheet {
-    /// Parse, evaluating media queries against `viewport`.
-    ///
-    /// # Errors
-    /// [`CssError::TooManyDeclarations`] past L-9.
-    pub fn parse(css: &str, viewport: Viewport) -> Result<Self, CssError> {
-        Self::parse_tallied(css, viewport, |_| {})
-    }
-
-    /// [`Self::parse`], reporting each unit of work so a test can bound it without a clock.
-    fn parse_tallied(
-        css: &str,
-        viewport: Viewport,
-        tally: impl FnMut(Work),
-    ) -> Result<Self, CssError> {
-        let mut input = ParserInput::new(css);
-        let mut parser = Parser::new(&mut input);
-        let mut state = State {
-            viewport,
-            rules: Vec::new(),
-            declarations_seen: 0,
-            tally,
-        };
-        parse_rules(&mut parser, &mut state, 0);
-        if state.declarations_seen > L9_CSS_DECLARATIONS as usize {
-            // Rejects rather than truncating, like every other parse limit: a stylesheet cut
-            // part way through is one whose surviving rules the sender chose.
-            return Err(CssError::TooManyDeclarations);
-        }
-        Ok(Self { rules: state.rules })
-    }
-}
-
-struct State<T> {
-    viewport: Viewport,
-    rules: Vec<Rule>,
-    /// Counted rather than returned as an error, because the nested-block API fixes the
-    /// error type and threading a custom one through it would obscure the parse. The bound
-    /// is checked once, at the end, and rejects the whole stylesheet.
-    declarations_seen: usize,
-    tally: T,
-}
-
-/// Walk the token stream, collecting rules.
+/// The one of [`PROPERTIES`] that inherits, and the first of them.
 ///
-/// Hand-walked rather than driven through the crate's rule-parser traits because the shape
-/// wanted here is small and the error behaviour is specific: **a malformed rule is skipped
-/// and the stylesheet continues**. That is what an engine does, and a stylesheet that
-/// stopped at the first bad rule would render differently from the document beside it.
-fn parse_rules<T: FnMut(Work)>(parser: &mut Parser<'_, '_>, state: &mut State<T>, depth: u32) {
-    // Media queries nest; nothing legitimate nests deeply, and a bound here costs nothing.
-    if depth > 8 || state.declarations_seen > L9_CSS_DECLARATIONS as usize {
-        return;
+/// That asymmetry is what makes a colour graph necessary rather than a per-element lookup.
+const INHERITED: &str = "color";
+
+/// Where `color` is in [`PROPERTIES`].
+const INK: usize = 0;
+/// Where `background-color` is in [`PROPERTIES`].
+const GROUND: usize = 1;
+
+/// The computed style of one element: a value for each of [`PROPERTIES`] that has one.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Computed([Option<Rc<Value>>; PROPERTIES.len()]);
+
+impl Computed {
+    fn value(&self, property: &str) -> Option<&Value> {
+        let at = PROPERTIES.iter().position(|p| *p == property)?;
+        self.0[at].as_deref()
     }
-    loop {
-        let start = parser.state();
-        let Ok(token) = parser.next_including_whitespace().cloned() else {
-            return;
-        };
-        match token {
-            Token::WhiteSpace(_) => (state.tally)(Work::Token),
-            // An HTML comment's marks, which CSS ignores between rules and nowhere else.
-            Token::CDO | Token::CDC if depth == 0 => (state.tally)(Work::Token),
-            Token::AtKeyword(name) => {
-                (state.tally)(Work::Token);
-                parse_at_rule(&name, parser, state, depth);
-            }
-            _ => {
-                parser.reset(&start);
-                parse_style_rule(parser, state);
-            }
-        }
+
+    /// The value of a property, as its sender wrote it.
+    #[must_use]
+    pub fn get(&self, property: &str) -> Option<&str> {
+        self.value(property).map(|v| &*v.text)
+    }
+
+    /// The colour a property has, where its value is one Sift can name.
+    #[must_use]
+    pub fn colour(&self, property: &str) -> Option<Rgb> {
+        self.value(property)?.colour()
+    }
+
+    /// Whether a property has a value that an engine may show and Sift cannot name.
+    #[must_use]
+    pub fn is_unknown(&self, property: &str) -> bool {
+        self.value(property).is_some_and(|v| v.colour().is_none())
+    }
+
+    /// Every property whose value is a colour, with that colour, in the order of
+    /// [`PROPERTIES`].
+    pub fn colours(&self) -> impl Iterator<Item = (&'static str, Rgb)> {
+        std::iter::zip(PROPERTIES, &self.0)
+            .filter_map(|(property, value)| Some((property, value.as_ref()?.colour()?)))
+    }
+
+    /// How many properties have a value.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.0.iter().flatten().count()
+    }
+
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
     }
 }
 
-/// Read an at-rule after its name, and the rules inside it where they apply.
-fn parse_at_rule<T: FnMut(Work)>(
-    name: &str,
-    parser: &mut Parser<'_, '_>,
-    state: &mut State<T>,
-    depth: u32,
+#[cfg(test)]
+impl<'a> FromIterator<(&'a str, &'a str)> for Computed {
+    fn from_iter<I: IntoIterator<Item = (&'a str, &'a str)>>(pairs: I) -> Self {
+        let mut style = Self::default();
+        for (property, value) in pairs {
+            let (at, value) = value::read(property, value).expect("a colour an engine accepts");
+            style.0[at] = Some(Rc::new(value));
+        }
+        style
+    }
+}
+
+/// An inline style outranks every selector: a specificity beyond any selector's, and last in
+/// document order.
+const INLINE: (Specificity, usize) = (
+    Specificity {
+        ids: u32::MAX,
+        classes: 0,
+        types: 0,
+    },
+    usize::MAX,
+);
+
+/// The declaration winning each property of one element, with what it won by.
+type Winners<'a> = [Option<((bool, Specificity, usize), &'a Rc<Value>)>; PROPERTIES.len()];
+
+/// Whether a rule's declaration of `rank` beats the one that is winning.
+fn wins(
+    winners: &Winners<'_>,
+    d: &Declaration,
+    (specificity, order): (Specificity, usize),
+) -> bool {
+    winners[d.property]
+        .is_none_or(|(best, _)| cascade_order((d.important, specificity, order), best).is_gt())
+}
+
+/// Hold each of a rule's declarations against the one that is winning.
+///
+/// A rule more than one of whose selectors match arrives more than once. Its declarations then
+/// win by the most specific of them, whichever comes first.
+fn compete<'a>(
+    winners: &mut Winners<'a>,
+    declarations: &'a [Declaration],
+    rank: (Specificity, usize),
 ) {
-    let mut query = name.to_owned();
-    while let Ok(token) = parser.next_including_whitespace().cloned() {
-        (state.tally)(Work::Token);
-        match token {
-            Token::CurlyBracketBlock => {
-                // D-27 resolves media queries rather than ignoring them, which is what
-                // makes the resolved cascade correct at *a* width — and is the whole of
-                // Q-15's problem.
-                let enter = if query.starts_with("media") {
-                    media_applies(query.trim(), state.viewport)
-                } else {
-                    // @supports is entered; @font-face, @keyframes and @import are not.
-                    // @import in particular is a fetching position, and the sanitizer has
-                    // already refused the element that could have carried one.
-                    query.starts_with("supports")
-                };
-                let _ =
-                    parser.parse_nested_block(|p| -> Result<(), cssparser::ParseError<'_, ()>> {
-                        if enter {
-                            parse_rules(p, state, depth + 1);
-                        }
-                        Ok(())
-                    });
-                return;
-            }
-            Token::Semicolon => return,
-            // A parenthesised block is where a media condition lives, and a block token has
-            // to be entered explicitly — skipping it silently drops the condition and makes
-            // every query apply, which is the opposite of resolving them.
-            Token::ParenthesisBlock => {
-                query.push('(');
-                let _ =
-                    parser.parse_nested_block(|p| -> Result<(), cssparser::ParseError<'_, ()>> {
-                        while let Ok(t) = p.next_including_whitespace().cloned() {
-                            (state.tally)(Work::Token);
-                            append(&mut query, &t);
-                        }
-                        Ok(())
-                    });
-                query.push(')');
-            }
-            ref other => append(&mut query, other),
+    for d in declarations {
+        if wins(winners, d, rank) {
+            winners[d.property] = Some(((d.important, rank.0, rank.1), &d.value));
         }
     }
 }
 
-/// Read a rule: its selectors, and the block of declarations after them.
-///
-/// Everything up to the block is the selectors. Something there that belongs in no selector,
-/// a stray `;` or `}` included, costs the rule rather than being passed over: what is left
-/// without it would match elements an engine leaves alone.
-fn parse_style_rule<T: FnMut(Work)>(parser: &mut Parser<'_, '_>, state: &mut State<T>) {
-    let selectors = parser.parse_until_before(Delimiter::CurlyBracketBlock, |p| {
-        parse_list(p, &mut || (state.tally)(Work::Token))
-    });
-    // Where there is no block, what was read is not a rule.
-    let Ok(Token::CurlyBracketBlock) = parser.next_including_whitespace() else {
-        return;
-    };
-    (state.tally)(Work::Token);
+/// The style of an element, from the declarations that won and its parent's style.
+fn compute(winners: Winners<'_>, parent: Option<&Computed>) -> Computed {
+    let mut style = Computed(winners.map(|w| w.map(|(_, value)| Rc::clone(value))));
+    let meaning = |value: &Option<Rc<Value>>| value.as_ref().map(|v| v.meaning);
+    let inherited = |place: usize| parent.and_then(|parent| parent.0[place].clone());
 
-    let mut declarations = Vec::new();
-    let _ = parser.parse_nested_block(|p| -> Result<(), cssparser::ParseError<'_, ()>> {
-        declarations = parse_declarations(p, &mut state.declarations_seen, &mut state.tally);
-        Ok(())
-    });
-    if let Ok(selectors) = selectors
-        && !declarations.is_empty()
-    {
-        state.rules.push(Rule {
-            selectors,
-            declarations,
-            order: state.rules.len(),
-        });
+    // `currentColor` is the inherited colour, where it is the value of `color` itself.
+    if let None | Some(Meaning::Inherit | Meaning::Current) = meaning(&style.0[INK]) {
+        style.0[INK] = inherited(INK);
     }
-}
-
-fn parse_declarations(
-    parser: &mut Parser<'_, '_>,
-    seen: &mut usize,
-    tally: &mut impl FnMut(Work),
-) -> Vec<Declaration> {
-    let mut out = Vec::new();
-    let mut property = String::new();
-    let mut value = String::new();
-    let mut in_value = false;
-
-    while let Ok(token) = parser.next_including_whitespace().cloned() {
-        tally(Work::Token);
-        match token {
-            Token::Colon if !in_value => in_value = true,
-            Token::Semicolon => {
-                *seen += 1;
-                finish_declaration(&mut property, &mut value, &mut out);
-                in_value = false;
-            }
-            // A curly block inside a declaration is malformed; skip it rather than stopping.
-            Token::CurlyBracketBlock => {
-                let _ =
-                    parser.parse_nested_block(|_| -> Result<(), cssparser::ParseError<'_, ()>> {
-                        Ok(())
-                    });
-            }
-            // A function or bracket is kept as the sender wrote it, to its closing bracket. The
-            // skip keeps its own list of what is open: a call per level would let a value
-            // nested to L-1 exhaust the stack. A bracket the sender never closed takes
-            // everything after it, as it does in an engine, and none is added here.
-            Token::Function(_) | Token::ParenthesisBlock | Token::SquareBracketBlock => {
-                let text = if in_value { &mut value } else { &mut property };
-                append(text, &token);
-                let inside = parser.position();
-                let _ =
-                    parser.parse_nested_block(|_| -> Result<(), cssparser::ParseError<'_, ()>> {
-                        Ok(())
-                    });
-                text.push_str(parser.slice_from(inside));
-            }
-            ref other => {
-                if in_value {
-                    append(&mut value, other);
-                } else {
-                    append(&mut property, other);
-                }
-            }
-        }
-    }
-    *seen += 1;
-    finish_declaration(&mut property, &mut value, &mut out);
-    out
-}
-
-/// Commit one `property: value` pair, if there is one.
-fn finish_declaration(property: &mut String, value: &mut String, out: &mut Vec<Declaration>) {
-    let p = property.trim().to_ascii_lowercase();
-    let v = value.trim();
-    if !p.is_empty() && !v.is_empty() {
-        let important = v.to_ascii_lowercase().ends_with("!important");
-        let v = if important {
-            v[..v.len() - "!important".len()]
-                .trim_end()
-                .trim_end_matches('!')
-                .trim()
-        } else {
-            v
-        };
-        out.push(Declaration {
-            property: p,
-            value: v.to_owned(),
-            important,
-        });
-    }
-    property.clear();
-    value.clear();
-}
-
-/// Re-serialize a token into text.
-///
-/// Only the shapes email CSS actually uses; anything else contributes its text so that a
-/// value is never silently truncated into a *different valid value*, which is worse than
-/// being unparseable.
-fn append(out: &mut String, token: &Token<'_>) {
-    match token {
-        Token::Ident(s) => out.push_str(s),
-        Token::AtKeyword(s) => {
-            out.push('@');
-            out.push_str(s);
-        }
-        Token::Hash(s) | Token::IDHash(s) => {
-            out.push('#');
-            out.push_str(s);
-        }
-        Token::QuotedString(s) => {
-            out.push('"');
-            out.push_str(s);
-            out.push('"');
-        }
-        Token::Number {
-            int_value, value, ..
-        } => match int_value {
-            Some(i) => out.push_str(&i.to_string()),
-            None => out.push_str(&value.to_string()),
-        },
-        Token::Percentage { unit_value, .. } => {
-            out.push_str(&(unit_value * 100.0).to_string());
-            out.push('%');
-        }
-        Token::Dimension { value, unit, .. } => {
-            out.push_str(&value.to_string());
-            out.push_str(unit);
-        }
-        Token::Function(name) => {
-            out.push_str(name);
-            out.push('(');
-        }
-        Token::WhiteSpace(_) => out.push(' '),
-        Token::Comma => out.push(','),
-        Token::Delim(c) => out.push(*c),
-        Token::Colon => out.push(':'),
-        Token::ParenthesisBlock => out.push('('),
-        Token::SquareBracketBlock => out.push('['),
-        Token::UnquotedUrl(u) => {
-            out.push_str("url(");
-            out.push_str(u);
-            out.push(')');
+    match meaning(&style.0[GROUND]) {
+        Some(Meaning::Inherit) => style.0[GROUND] = inherited(GROUND),
+        // Where no colour is set it is the page's, which is not known here.
+        Some(Meaning::Current) if style.0[INK].is_some() => {
+            style.0[GROUND] = style.0[INK].clone();
         }
         _ => {}
     }
+    style
 }
-
-/// Evaluate a media query at the pinned width.
-///
-/// Handles the forms email actually uses: `min-width`, `max-width`, and the `screen` /
-/// `print` media types. **Anything else does not apply** — the same rule as an unsupported
-/// selector, and for the same reason: applying a query nobody evaluated would apply
-/// declarations the engine beside us will not.
-fn media_applies(query: &str, viewport: Viewport) -> bool {
-    let q = query
-        .trim_start_matches("media")
-        .trim()
-        .to_ascii_lowercase();
-    if q.is_empty() {
-        return true;
-    }
-    // `print` is resolved rather than ignored — which is what scope's deferred printing item
-    // means when it says "the machinery is present".
-    if q.contains("print") && !q.contains("screen") {
-        return false;
-    }
-    let mut applies = true;
-    for condition in q.split(" and ") {
-        let c = condition.trim().trim_matches(['(', ')']);
-        if let Some(v) = c.strip_prefix("min-width:") {
-            applies &= pixels(v).is_none_or(|px| viewport.width >= px);
-        } else if let Some(v) = c.strip_prefix("max-width:") {
-            applies &= pixels(v).is_none_or(|px| viewport.width <= px);
-        }
-    }
-    applies
-}
-
-fn pixels(value: &str) -> Option<u32> {
-    value.trim().trim_end_matches("px").trim().parse().ok()
-}
-
-/// Properties that inherit.
-///
-/// The list is short because inheritance is: what matters for the dark transform is that
-/// `color` inherits and `background-color` does not, which is the asymmetry that makes a
-/// colour graph necessary rather than a per-element lookup.
-const INHERITED: &[&str] = &[
-    "color",
-    "font",
-    "font-family",
-    "font-size",
-    "font-style",
-    "font-variant",
-    "font-weight",
-    "letter-spacing",
-    "line-height",
-    "text-align",
-    "text-indent",
-    "text-transform",
-    "visibility",
-    "white-space",
-    "word-spacing",
-    "direction",
-    "list-style-type",
-];
-
-#[must_use]
-pub fn inherits(property: &str) -> bool {
-    INHERITED.contains(&property)
-}
-
-/// The computed style of one element.
-pub type Computed = BTreeMap<String, String>;
 
 /// Resolve the cascade over a tree.
 ///
 /// `elements` is in document order and each names its parent, so inheritance is one pass
-/// rather than a walk per element.
-#[must_use]
-pub fn resolve<E: Element>(
+/// rather than a walk per element. `inline` is in step with it: each one's style attribute.
+/// `budget` is the one the stylesheet was parsed against.
+///
+/// # Errors
+/// The message is past L-9 or L-58.
+pub fn resolve<E: Element, S: AsRef<str>>(
     sheet: &Stylesheet,
-    inline: &[Option<String>],
+    inline: &[Option<S>],
     elements: &[E],
-    viewport: Viewport,
-) -> Vec<Computed> {
-    resolve_tallied(sheet, inline, elements, viewport, |_| {})
-}
-
-/// [`resolve`], reporting each unit of work so a test can bound it without a clock.
-fn resolve_tallied<E: Element>(
-    sheet: &Stylesheet,
-    inline: &[Option<String>],
-    elements: &[E],
-    viewport: Viewport,
-    mut tally: impl FnMut(Work),
-) -> Vec<Computed> {
+    budget: &mut Budget,
+) -> Result<Vec<Computed>, CssError> {
     let mut computed: Vec<Computed> = Vec::with_capacity(elements.len());
+    // The names of each element and of those above it, in step with `computed`. Read once for
+    // each element, however many are below it.
+    let mut within: Vec<Names> = Vec::with_capacity(elements.len());
 
     for (index, element) in elements.iter().enumerate() {
-        // Every declaration that applies, with what decides which of them wins.
-        let mut candidates: Vec<(bool, Specificity, usize, &Declaration)> = Vec::new();
+        budget.took(Work::Element, 1);
+        let own = match inline.get(index) {
+            Some(Some(style)) => parse_inline(style.as_ref(), budget),
+            _ => Vec::new(),
+        };
 
-        for rule in &sheet.rules {
-            let Some(specificity) = best_match(rule, elements, index) else {
-                continue;
-            };
-            for d in &rule.declarations {
-                tally(Work::Candidate);
-                candidates.push((d.important, specificity, rule.order, d));
+        let parent = element.parent().filter(|parent| *parent < index);
+        let above = parent.map_or_else(Names::default, |parent| within[parent]);
+        within.push(above.with(Names::of(element, budget)));
+
+        let mut winners = Winners::default();
+        compete(&mut winners, &own, INLINE);
+        for selector in sheet.index.may_match(element) {
+            let declarations = &sheet.rules[selector.rule];
+            let rank = (selector.specificity, selector.rule);
+            // Asked first, because it is cheaper than asking whether the selector matches.
+            budget.took(Work::Candidate, declarations.len());
+            if declarations.iter().any(|d| wins(&winners, d, rank))
+                && selector.matches(elements, index, &above, budget)
+            {
+                compete(&mut winners, declarations, rank);
             }
+            budget.check()?;
         }
+        // Document order guarantees the parent is resolved first, which is why inheritance is
+        // one pass.
+        let style = compute(winners, parent.map(|parent| &computed[parent]));
 
-        // An inline style outranks every selector — specificity beyond any selector's, and
-        // last in document order.
-        let inline_declarations = inline
-            .get(index)
-            .and_then(Option::as_ref)
-            .map(|s| parse_inline(s))
-            .unwrap_or_default();
-        for d in &inline_declarations {
-            tally(Work::Candidate);
-            candidates.push((
-                d.important,
-                Specificity {
-                    ids: u32::MAX,
-                    classes: 0,
-                    types: 0,
-                },
-                usize::MAX,
-                d,
-            ));
-        }
-
-        candidates.sort_by(|a, b| {
-            tally(Work::Order);
-            cascade_order((a.0, a.1, a.2), (b.0, b.1, b.2))
-        });
-
-        let mut style = Computed::new();
-        for (_, _, _, d) in candidates {
-            for (property, value) in expand_shorthand(&d.property, &d.value) {
-                tally(Work::Set);
-                style.insert(property, value);
-            }
-        }
-
-        // Inheritance, from the parent's already-computed style. Document order guarantees
-        // the parent is resolved first, which is why this is one pass.
-        if let Some(parent) = element.parent()
-            && let Some(parent_style) = computed.get(parent)
-        {
-            for (property, value) in parent_style {
-                tally(Work::Inherit);
-                if inherits(property) && !style.contains_key(property) {
-                    style.insert(property.clone(), value.clone());
-                }
-            }
-        }
-
-        let _ = viewport;
+        budget.took(Work::Colour, style.len());
+        budget.check()?;
         computed.push(style);
     }
-    computed
-}
-
-/// The highest specificity with which any of a rule's selectors matches.
-fn best_match<E: Element>(rule: &Rule, elements: &[E], index: usize) -> Option<Specificity> {
-    rule.selectors
-        .iter()
-        .filter(|s| s.is_understood() && matches_selector(s, elements, index))
-        .map(Selector::specificity)
-        .max()
-}
-
-/// Match right to left, which is how a selector is evaluated and why it is cheap.
-///
-/// The selector is taken as chains of compounds joined by `>`, with a descendant combinator
-/// between one chain and the next. The last chain ends at the element itself; each chain
-/// before it is tried from the nearest ancestor upwards until it fits. **The nearest fit is
-/// always enough**: a chain's length is fixed, so the nearest one leaves the most ancestors to
-/// the chains before it. No choice is ever revisited, which bounds the work at the
-/// element's depth times the selector's length.
-fn matches_selector<E: Element>(selector: &Selector, elements: &[E], index: usize) -> bool {
-    let (mut parts, subject) = selector.parts.split_at(last_chain(&selector.parts));
-    if subject.is_empty() {
-        return false;
-    }
-    let Some(mut top) = chain_top(subject, elements, index) else {
-        return false;
-    };
-    while !parts.is_empty() {
-        let (rest, chain) = parts.split_at(last_chain(parts));
-        let mut bottom = elements[top].parent();
-        top = loop {
-            let Some(at) = bottom else { return false };
-            if let Some(top) = chain_top(chain, elements, at) {
-                break top;
-            }
-            bottom = elements[at].parent();
-        };
-        parts = rest;
-    }
-    true
-}
-
-/// Where a selector's last run of compounds joined by `>` begins.
-fn last_chain(parts: &[(Combinator, Compound)]) -> usize {
-    parts
-        .iter()
-        .rposition(|(combinator, _)| *combinator != Combinator::Child)
-        .unwrap_or(0)
-}
-
-/// Where the first compound of `chain` matches, if its last one matches at `at` and each one
-/// before that matches the parent of the one after it.
-fn chain_top<E: Element>(
-    chain: &[(Combinator, Compound)],
-    elements: &[E],
-    mut at: usize,
-) -> Option<usize> {
-    for (step, (_, compound)) in chain.iter().rev().enumerate() {
-        if step > 0 {
-            at = elements[at].parent()?;
-        }
-        if !compound.matches(&elements[at]) {
-            return None;
-        }
-    }
-    Some(at)
-}
-
-fn parse_inline(style: &str) -> Vec<Declaration> {
-    style
-        .split(';')
-        .filter_map(|d| {
-            let (p, v) = d.split_once(':')?;
-            let v = v.trim();
-            let important = v.to_ascii_lowercase().ends_with("!important");
-            let v = if important {
-                v[..v.len() - 10].trim_end().trim_end_matches('!').trim()
-            } else {
-                v
-            };
-            (!p.trim().is_empty() && !v.is_empty()).then(|| Declaration {
-                property: p.trim().to_ascii_lowercase(),
-                value: v.to_owned(),
-                important,
-            })
-        })
-        .collect()
-}
-
-/// Expand the shorthands whose longhands the colour graph reads.
-///
-/// D-27 lists shorthand expansion as part of what a real cascade does, and the reason it
-/// cannot be skipped is narrow and concrete: `background: #fff` sets a background colour,
-/// and a transform that only looked at `background-color` would invert the text and leave
-/// the background alone.
-#[must_use]
-pub fn expand_shorthand(property: &str, value: &str) -> Vec<(String, String)> {
-    let mut out = vec![(property.to_owned(), value.to_owned())];
-    match property {
-        "background" => {
-            // The colour component, where the shorthand carries one.
-            if let Some(colour) =
-                components(value, char::is_whitespace).find(|t| looks_like_a_colour(t))
-            {
-                out.push(("background-color".to_owned(), colour.to_owned()));
-            }
-        }
-        "font" => {
-            if let Some(family) = components(value, |c| c == ',')
-                .next()
-                .and_then(|first| components(first, char::is_whitespace).last())
-            {
-                out.push(("font-family".to_owned(), family.to_owned()));
-            }
-        }
-        "border" => {
-            if let Some(colour) =
-                components(value, char::is_whitespace).find(|t| looks_like_a_colour(t))
-            {
-                out.push(("border-color".to_owned(), colour.to_owned()));
-            }
-        }
-        _ => {}
-    }
-    out
-}
-
-/// Split a value where `separates` holds, but not inside brackets or a quoted string.
-///
-/// `1px solid rgb(1, 2, 3)` has three components, although it has five spaces.
-fn components(value: &str, separates: impl Fn(char) -> bool) -> impl Iterator<Item = &str> {
-    let mut depth = 0_usize;
-    let mut quote = None;
-    let mut escaped = false;
-    value
-        .split(move |c| {
-            if escaped {
-                escaped = false;
-                return false;
-            }
-            match (c, quote) {
-                ('\\', _) => escaped = true,
-                (_, Some(open)) => {
-                    if c == open {
-                        quote = None;
-                    }
-                }
-                ('"' | '\'', None) => quote = Some(c),
-                ('(' | '[', None) => depth += 1,
-                (')' | ']', None) => depth = depth.saturating_sub(1),
-                _ => return depth == 0 && separates(c),
-            }
-            false
-        })
-        .filter(|component| !component.is_empty())
-}
-
-fn looks_like_a_colour(token: &str) -> bool {
-    let token = token.to_ascii_lowercase();
-    token.starts_with('#')
-        || token.starts_with("rgb")
-        || token.starts_with("hsl")
-        || crate::colour::named(&token).is_some()
+    Ok(computed)
 }
 
 #[cfg(test)]

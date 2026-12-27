@@ -10,12 +10,14 @@
 //! The page goes dark only where the reader asked for dark (FR-31) and the transform's output
 //! stays legible on it: every foreground the transform wrote is checked against the ground it
 //! actually sits on — its own background, the nearest ancestor's, or the canvas — and repaired
-//! where it falls short. One pair that cannot be repaired withholds the whole adaptation, and
-//! the reader gets the light original instead: FR-31's asymmetry, applied to the canvas.
+//! where it falls short. One pair that cannot be repaired, or that has a colour Sift cannot
+//! name, withholds the whole adaptation, and the reader gets the light original instead:
+//! FR-31's asymmetry, applied to the canvas.
 
-use sift_css::cascade::Computed;
+use sift_css::cascade::{Computed, CssError};
 use sift_css::colour::{Rgb, contrast_ratio, parse};
 use sift_css::transform::{Override, repair_contrast, transform_colour};
+use sift_css::work::Budget;
 use sift_sanitize::document::Element;
 use sift_sanitize::sanitize::ELEMENT_HANDLE;
 
@@ -69,7 +71,8 @@ impl Canvas {
 #[derive(Debug)]
 pub(crate) struct Adapted {
     pub overrides: Vec<Override>,
-    /// Foregrounds that could not be made legible on the ground they sit on.
+    /// Elements whose text could not be made legible on its ground, or whose text or ground is
+    /// a colour Sift cannot name.
     pub unrepaired: usize,
     pub canvas: Canvas,
 }
@@ -79,19 +82,22 @@ pub(crate) struct Adapted {
 /// `elements` and `computed` are in step, in document order. The canvas is derived from the
 /// sender's own page — the resolved style of the parser's `body`, else `html` — transformed
 /// like any other colour, so a sender who painted their page a tint keeps a tint.
+///
+/// # Errors
+/// The repairs took the message past L-58.
 pub(crate) fn adapt(
     elements: &[Element],
     computed: &[Computed],
     mut overrides: Vec<Override>,
     threshold: f64,
-) -> Adapted {
+    budget: &mut Budget,
+) -> Result<Adapted, CssError> {
     let page = ["body", "html"]
         .iter()
         .find_map(|tag| elements.iter().position(|e| e.tag == *tag));
     let declared = |property: &str| {
         page.and_then(|i| computed.get(i))
-            .and_then(|style| style.get(property))
-            .and_then(|v| parse(v))
+            .and_then(|style| style.colour(property))
             .filter(|c| c.a > 0.0)
     };
     let white = Rgb {
@@ -110,100 +116,139 @@ pub(crate) fn adapt(
     let mut foreground = transform_colour(declared("color").unwrap_or(black));
 
     let mut unrepaired = 0;
-    match repair_contrast(foreground, background, threshold) {
+    match repair_contrast(foreground, background, threshold, budget) {
         Some(repaired) => foreground = repaired,
         None => unrepaired += 1,
     }
 
+    let mut written = vec![Written::default(); elements.len()];
+    for (at, over) in overrides.iter().enumerate() {
+        match over.property {
+            "color" => written[over.element].color = Some(at),
+            "background-color" => written[over.element].background = Some(at),
+            _ => {}
+        }
+    }
+
+    // What each element paints with: the foreground and background the transform wrote on it or
+    // on its nearest ancestor that has one. `None` is the canvas's. Kept for every element, so
+    // that a deep document is not climbed again from each one.
+    let mut painted: Vec<(Option<Rgb>, Option<Rgb>)> = Vec::with_capacity(elements.len());
+
     // Document order, so an ancestor's foreground is final — repaired where it needed it —
     // before any descendant inherits it.
-    for index in 0..elements.len() {
+    for (index, element) in elements.iter().enumerate() {
+        budget.check()?;
+        // The reader assigns a parent from the elements before.
+        let above = element.parent.and_then(|p| painted.get(p)).copied();
+        let (inherited, behind) = above.unwrap_or_default();
+        let value = |at: Option<usize>| at.and_then(|at| paints(&overrides[at].value));
+        let own_fg = value(written[index].color);
+        let own_bg = value(written[index].background);
+        let ground = own_bg.or(behind);
+        painted.push((own_fg.or(inherited), ground));
+
+        // The sender's text or ground is a colour the view may show and Sift cannot name, so
+        // nothing written here can be said to be legible on it, or it on the page. Scaffolding
+        // is painted by the canvas instead, whatever the sender gave it.
+        let unknown = computed
+            .get(index)
+            .is_some_and(|style| style.is_unknown("color") || style.is_unknown("background-color"));
+        if unknown && element.attribute(ELEMENT_HANDLE).is_some() {
+            unrepaired += 1;
+            continue;
+        }
+
         // Two kinds of pair. A foreground the transform wrote sits on the nearest background
         // at or above it. A foreground the element only inherits — an ancestor's override, or
         // the canvas's — is checked where the ground under it changes: on an element whose
         // own background the transform wrote. Below that, until another background or
         // foreground is written, the pair is the same one and was checked there.
-        let (fg, ground) = match last(&overrides, index, "color") {
-            Some(fg) => (
-                fg,
-                nearest(elements, &overrides, Some(index), "background-color")
-                    .unwrap_or(background),
-            ),
-            None => match last(&overrides, index, "background-color") {
-                Some(own) => (
-                    nearest(elements, &overrides, parent(elements, index), "color")
-                        .unwrap_or(foreground),
-                    own,
-                ),
-                None => continue,
-            },
-        };
+        if own_fg.is_none() && own_bg.is_none() {
+            continue;
+        }
+        let fg = own_fg.or(inherited).unwrap_or(foreground);
+        let ground = ground.unwrap_or(background);
         if contrast_ratio(fg, ground) >= threshold {
             continue;
         }
-        match repair_contrast(fg, ground, threshold) {
+        match repair_contrast(fg, ground, threshold, budget) {
             // Written on the element itself, so an inherited foreground repaired here is the
             // one its descendants inherit in turn.
             Some(repaired) => {
-                overrides.retain(|o| !(o.element == index && o.property == "color"));
-                overrides.push(Override {
-                    element: index,
-                    property: "color".to_owned(),
-                    value: repaired.to_css(),
-                });
+                let value = repaired.to_css();
+                painted[index].0 = paints(&value).or(inherited);
+                match written[index].color {
+                    Some(at) => overrides[at].value = value,
+                    None => overrides.push(Override {
+                        element: index,
+                        property: "color",
+                        value,
+                    }),
+                }
             }
             // Counted only where the element is one stage 7 can address. A scaffolding
             // element's foreground is the canvas's, and was counted above; its background
             // is never written, so the ground under it is not the one checked here.
-            None if elements[index].attribute(ELEMENT_HANDLE).is_some() => unrepaired += 1,
+            None if element.attribute(ELEMENT_HANDLE).is_some() => unrepaired += 1,
             None => {}
         }
     }
+    budget.check()?;
 
-    Adapted {
+    Ok(Adapted {
         overrides,
         unrepaired,
         canvas: Canvas::Dark {
             background: background.to_css(),
             foreground: foreground.to_css(),
         },
-    }
+    })
 }
 
-/// The value the transform wrote for `property` on `from` or its nearest ancestor that has
-/// one — the background text is painted on, or the foreground it inherits. `None` is the
-/// canvas's.
-fn nearest(
-    elements: &[Element],
-    overrides: &[Override],
-    from: Option<usize>,
-    property: &str,
-) -> Option<Rgb> {
-    let mut at = from;
-    // Bounded by the document's own depth: each step moves to a parent, which the reader
-    // assigns from earlier elements only.
-    for _ in 0..=elements.len() {
-        let index = at?;
-        if let Some(value) = last(overrides, index, property) {
-            return Some(value);
+/// Where the overrides hold what the transform wrote for one element.
+#[derive(Clone, Copy, Default)]
+struct Written {
+    color: Option<usize>,
+    background: Option<usize>,
+}
+
+/// The colour an override's value is, where it paints anything.
+fn paints(value: &str) -> Option<Rgb> {
+    parse(value).filter(|c| c.a > 0.0)
+}
+
+/// Turn the transform's per-element overrides into one appended stylesheet.
+///
+/// Each element is addressed by **the handle the sanitizer stamped on it**, not by a
+/// selector guessed from its tag and classes. A guessed selector would apply to elements the
+/// transform never examined, which is how a dark mode ends up inverting half a document.
+///
+/// An element with no handle is skipped rather than addressed approximately. In practice
+/// that is the scaffolding a parser invents — `html`, `head`, `body` — which the sanitizer
+/// unwrapped and which therefore has no appearance of the sender's to transform.
+pub(crate) fn as_stylesheet(overrides: &[Override], elements: &[Element]) -> String {
+    let mut declarations = String::new();
+    for over in overrides {
+        let Some(handle) = elements
+            .get(over.element)
+            .and_then(|e| e.attribute(ELEMENT_HANDLE))
+        else {
+            continue;
+        };
+        // The handle is an index this pipeline wrote, so it is digits. Checked rather than
+        // trusted, because the alternative is a selector built from an attribute value that
+        // reached here from a document.
+        if !handle.bytes().all(|b| b.is_ascii_digit()) {
+            continue;
         }
-        at = parent(elements, index);
+        declarations.push_str(&format!(
+            "[{}=\"{handle}\"]{{{}:{} !important}}",
+            ELEMENT_HANDLE, over.property, over.value
+        ));
     }
-    None
-}
-
-/// An element's parent, where the reader assigned one from an earlier element.
-fn parent(elements: &[Element], index: usize) -> Option<usize> {
-    elements[index].parent.filter(|p| *p < index)
-}
-
-/// The value the transform last wrote for one property of one element, where it parses and
-/// paints anything.
-fn last(overrides: &[Override], element: usize, property: &str) -> Option<Rgb> {
-    overrides
-        .iter()
-        .rev()
-        .find(|o| o.element == element && o.property == property)
-        .and_then(|o| parse(&o.value))
-        .filter(|c| c.a > 0.0)
+    if declarations.is_empty() {
+        return String::new();
+    }
+    format!("<style>{declarations}</style>")
 }

@@ -2,7 +2,7 @@
 
 Every numeric bound Sift enforces at runtime, in one place.
 
-**Owns:** L-1 through L-57.
+**Owns:** L-1 through L-58.
 
 **"Enforces at runtime" is the boundary, and it is narrower than the old wording.** This page previously
 claimed every numeric bound in the project, which reached two populations it does not own and should not.
@@ -33,7 +33,7 @@ exhausts the machine, and the gap between those two is wide enough that precisio
 
 ## Exceeding a limit rejects; it does not truncate
 
-**A message that exceeds any parse limit in the table below MUST degrade to the raw source view under
+**A message that exceeds any parse limit in the table below, L-9 and L-58 aside, MUST degrade to the raw source view under
 FR-9, and MUST NOT be rendered partially.** A resource that exceeds a resource limit MUST resolve to the
 deterministic blocked answer the [resource broker](architecture/resource-broker.md) already defines, and
 MUST NOT be handed over partially decoded.
@@ -50,6 +50,13 @@ view, so the path exists, is tested, and is the one a user already meets on malf
 **One exception, and it is not a message.** The snippet (L-16) is a summary Sift derives for the list, not
 content it renders, so it is bounded by truncation rather than rejection. That is consistent with I9,
 which permits removal and forbids invention.
+
+**L-9 and L-58 refuse the dark transform and not the message.** They bound the work of
+[darkening](rendering/dark-mode.md#d-150--darkening-is-refused-for-the-work-it-takes-and-the-message-is-shown-light)
+a body that has already passed every other limit. Past either one the message MUST be shown whole and light,
+as its sender wrote it, and MUST NOT be shown partly transformed. The reasons above do not reach it: nothing of
+the message is missing, and there is no cut for a sender to have placed. Hiding a readable message behind its
+source because Sift declined to recolour it would cost the reader more than the light page does.
 
 ## Parse limits
 
@@ -68,7 +75,8 @@ Asserted by the [pipeline](rendering/pipeline.md)'s stages 1 through 3 and by
 | **L-8** | Attributes per element | 256 | Every element, whether or not the policy keeps it, and what the root and body gather from repeats of their tags counts together. Also held over each tag as the sender wrote it, end tags and duplicate attributes included, before the tag is tokenized: the tokenizer compares every attribute of a tag with the ones before it, so [a count taken afterwards](rendering/sanitizer-invariants.md#i7-is-a-bound-on-time-so-no-check-waits-for-the-finished-tree) comes too late to bound the time |
 | **L-53** | Bytes of attributes across a document's tree, every element's copy counted | 32 MB | The tree builder copies an unclosed formatting element, attributes included, into each later paragraph, so L-1, L-7 and L-8 together still admit [gigabytes](rendering/sanitizer-invariants.md#i7-is-a-bound-on-time-so-no-check-waits-for-the-finished-tree). An attribute counts as its value's length and what the tree holds for it, which is a few tens of bytes. Attributes that are not copied are bounded by L-1, so this is several times what a full-size body of ordinary markup writes |
 | **L-57** | Steps the parser takes over its own lists, in one parse of a document | 250,000,000 | Most tags make the builder search its open elements, and formatting tags its list of formatting too, so L-1, L-6 and L-7 together still admit billions of steps. Each long tag or attribute name the parser was not built knowing also costs four steps for every different one so far. That refuses a message past about 11,000 different ones, and with fewer, used over and over, once their number times how often long names are written passes about 62 million: 400 of them, ten to a line of text, at just under 4 MB. [D-149](rendering/sanitizer-invariants.md#d-149--a-parse-is-refused-for-the-work-it-makes-counted-and-never-timed) says what a step is. **It is a count and never a clock**, so a message is refused on every machine or on none, and each of the L-35 passes has its own. The heaviest ordinary shape measured, 8 MB below 120 nested quotes, takes 58 million; a 200 KB message takes under 3 million. At the bound a parse takes about half a second, which is far past NFR-41: a lower value would refuse mail before it met that |
-| **L-9** | CSS declarations resolved across all stylesheets and style attributes | 100,000 | The bound on [D-27](rendering/dark-mode.md)'s cascade, which is the pass most likely to miss NFR-41 |
+| **L-9** | CSS declarations resolved across all stylesheets and style attributes | 100,000 | The bound on [D-27](rendering/dark-mode.md)'s cascade, which is the pass most likely to miss NFR-41. Past it the dark transform is withheld and the message is shown light, under D-150 |
+| **L-58** | Steps the cascade and the dark transform take over one message | 250,000,000 | L-1, L-7 and L-9 bound the selectors and the elements each on its own, and every selector can have to be tested against every element, so together they still admit billions of tests. [D-150](rendering/dark-mode.md#d-150--darkening-is-refused-for-the-work-it-takes-and-the-message-is-shown-light) says what a step is. **It is a count and never a clock**, so a message is darkened on every machine or on none. Past it the dark transform is withheld and the message is shown light. The heaviest ordinary shape measured, a 2.8 MB thread whose 40 replies each bring a stylesheet, takes 23 million, so this is eleven times that; a 200 KB message takes under 2 million. A message at the bound spends about a second on it, which is far past NFR-41: a lower value would leave mail light before it met that |
 | **L-35** | Policy passes the sanitizer makes before refusing a document whose output will not settle | 4 | The bound [D-121](rendering/sanitizer-invariants.md) requires and does not number: the first pass and the ones over its own reparsed output. One re-pass has settled every instability the fuzzing has found; the margin is for constructions nobody has found. Each pass is a full parse, walk and serialization, so a document that never settles costs this many before it is refused |
 
 ## Resource limits

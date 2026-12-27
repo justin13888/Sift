@@ -1,6 +1,6 @@
 //! Every numeric bound Sift enforces at runtime, in one place.
 //!
-//! Owns L-1 through L-56. See `docs/limits.md`.
+//! Owns L-1 through L-58. See `docs/limits.md`.
 //!
 //! # Why this is a register rather than a scattered set of constants
 //!
@@ -13,7 +13,7 @@
 //!
 //! # Exceeding a limit rejects; it does not truncate
 //!
-//! A message that exceeds any parse limit MUST degrade to the raw source view under
+//! A message that exceeds any parse limit, L-9 and L-58 aside, MUST degrade to the raw source view under
 //! FR-9, and MUST NOT be rendered partially. The tempting alternative — truncate and
 //! render what fits — is wrong twice. It shows the user a partial message with nothing
 //! saying so, which is the dishonesty FR-12 rejects when it insists "not cached" and
@@ -26,7 +26,12 @@
 //! failure to degrade to the raw view. The path exists, is tested, and is the one a user
 //! already meets on malformed mail.
 //!
-//! **One exception, and it is not a message.** The snippet ([`L16_SNIPPET_CHARS`]) is a
+//! **Two exceptions refuse the dark transform and not the message.** [`L9_CSS_DECLARATIONS`] and
+//! [`L58_CASCADE_STEPS`] bound the work of darkening a body that has passed every other limit.
+//! Past either one it is shown whole and light, as its sender wrote it, and never partly
+//! transformed (D-150). Nothing of the message is missing, so the reasons above do not reach it.
+//!
+//! **One more, and it is not a message.** The snippet ([`L16_SNIPPET_CHARS`]) is a
 //! summary Sift derives for the list rather than content it renders, so it is bounded by
 //! truncation. That is consistent with I9, which permits removal and forbids invention.
 //!
@@ -115,8 +120,17 @@ pub const L57_TREE_STEPS: u64 = 250_000_000;
 
 /// L-9 · CSS declarations resolved across all stylesheets and style attributes.
 ///
-/// The bound on D-27's cascade, which is the pass most likely to miss NFR-41.
+/// The bound on D-27's cascade, which is the pass most likely to miss NFR-41. Past it the
+/// dark transform is withheld and the message is shown light, as it is past L-58.
 pub const L9_CSS_DECLARATIONS: u64 = 100_000;
+
+/// L-58 · Steps taken to darken one message — D-150.
+///
+/// A step is one look at one part of a selector for one element, and everything else the
+/// cascade and the transform do is weighed against it. L-1, L-7 and L-9 bound the selectors
+/// and the elements each on its own, and their product is billions. Counted, never timed, so a
+/// message is darkened on every machine or on none.
+pub const L58_CASCADE_STEPS: u64 = 250_000_000;
 
 /// L-35 · Policy passes the sanitizer makes before refusing a document whose output will
 /// not settle — D-121.
