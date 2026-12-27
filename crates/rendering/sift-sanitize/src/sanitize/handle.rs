@@ -1,8 +1,8 @@
 //! The handle the sanitizer gives every element it keeps.
 //!
-//! It is an `id` because an engine files rules by `id`, and tries every rule that asks for any
-//! other attribute's value on every element. The dark transform writes a rule for each element,
-//! so any other attribute costs the body view the square of the message (D-150).
+//! It is an `id` because the dark transform writes a rule for each element, and WebKit's time for
+//! rules that name an attribute of Sift's own grew with the square of the message. For rules that
+//! name an `id` it does not (D-150).
 //!
 //! No `id` of the sender's survives, so nothing of theirs can be taken for a handle, and no rule
 //! of theirs may name one ([`named_in`]).
@@ -21,10 +21,19 @@ pub const HANDLE_PREFIX: &str = "sift-";
 /// Whether this is the value of a handle.
 #[must_use]
 pub fn is_handle(value: &str) -> bool {
-    value.strip_prefix(HANDLE_PREFIX).is_some_and(|index| {
-        // It becomes a selector, so nothing but digits.
-        !index.is_empty() && index.bytes().all(|b| b.is_ascii_digit())
-    })
+    value.starts_with(HANDLE_PREFIX) && is_handle_in_any_case(value)
+}
+
+/// Whether this is the value of a handle once the case of its letters is ignored.
+fn is_handle_in_any_case(value: &str) -> bool {
+    value
+        .split_at_checked(HANDLE_PREFIX.len())
+        .is_some_and(|(prefix, index)| {
+            // It becomes a selector, so nothing but digits.
+            prefix.eq_ignore_ascii_case(HANDLE_PREFIX)
+                && !index.is_empty()
+                && index.bytes().all(|b| b.is_ascii_digit())
+        })
 }
 
 /// Give every kept element the handle the rest of the pipeline addresses it by.
@@ -67,16 +76,16 @@ pub(super) fn stamp(tag: &str, attrs: &RefCell<Vec<html5ever::Attribute>>, state
 /// The removal of a rule whose selectors name a handle.
 ///
 /// Such a rule can be made to outrank an override, which has one `id`, by naming two. The case of
-/// the name does not matter: the body view shows mail in quirks mode, where an engine ignores it.
+/// the name is ignored, which is stricter than the body view needs: its page is in standards mode,
+/// where `#SIFT-1` matches no handle. It keeps the rule from depending on that mode, and costs only
+/// what is listed beside such a name.
 pub(super) fn named_in(selectors: &str) -> Option<Removal> {
     // Every token that names one starts with this, whatever is escaped after it.
     if !selectors.contains('#') {
         return None;
     }
     let names_one = Lexer::new(selectors).any(|lexeme| match lexeme.token {
-        Token::IDHash(name) | Token::Hash(name) => name
-            .get(..HANDLE_PREFIX.len())
-            .is_some_and(|start| start.eq_ignore_ascii_case(HANDLE_PREFIX)),
+        Token::IDHash(name) | Token::Hash(name) => is_handle_in_any_case(&name),
         _ => false,
     });
     names_one.then(|| Removal {
@@ -125,8 +134,11 @@ mod tests {
         for selector in [
             "#sift-0",
             "#sift-0#sift-0",
+            "#sift-1",
+            "#SIFT-1",
             "p#SIFT-0",
             "#\\73 ift-0",
+            "#\\73 ift-1",
             "#s\\69 ft-0",
             "div > #sift-0 a",
             "p:not(#sift-1)",
@@ -141,7 +153,17 @@ mod tests {
                 assert!(out.contains("b{color:blue}"), "{css}: {out}");
             }
         }
-        for selector in ["#outlook a", "#sif", "#x-sift-0", "p[title=\"#sift-0\"]"] {
+        for selector in [
+            "#outlook a",
+            "#sif",
+            "#sift-",
+            "#sift-1a",
+            "#sift-é",
+            "p,#sift-footer",
+            "#x-sift-0",
+            "p[title=\"#sift-0\"]",
+            "[id^=\"sift-\"]",
+        ] {
             let css = format!("{selector}{{color:red}}");
             let out = clean(&format!("<style>{css}</style><p>x</p>"));
             assert!(out.contains(&css), "{css}: {out}");

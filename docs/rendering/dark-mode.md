@@ -236,8 +236,8 @@ other. The weights describe how this code works today, so changing how it matche
 **The body view's own work is not counted, and is kept in proportion to the message instead.** The overrides are
 one appended stylesheet with a rule for each element, and each rule names its element by the handle the sanitizer
 gave it. That handle is an `id`. It was an attribute of Sift's own, and WebKit took time in proportion to the
-square of the number of rules. The figures below suggest that it files rules by `id`, class and tag, and tries
-one that asks for any other attribute's value on every element; its source was not read.
+square of the number of rules. The figures below suggest that it files rules by `id`, and tries one that asks
+for that attribute's value on every element. Only those two were measured, and its source was not read.
 
 - **No `id` of the sender's survives**, on any element, so none can be taken for a handle. A rule of theirs that
   names a handle is dropped, because by naming it twice it would outrank the override.
