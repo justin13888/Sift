@@ -3,9 +3,9 @@
 
 use crate::{
     AccessRefusal, App, Live, Locked, OpenAccount, OutOfReach, REPLAYED_KIND, UNREACHABLE,
-    Unreached, authorize, diagnostics,
-    open_account::{NotRenewed, Reached, SignIn, unanswered},
-    prefetch, takes_password,
+    Unreached, authorize, diagnostics, prefetch,
+    reach::{NotRenewed, Reached, SignIn, unanswered},
+    takes_password,
 };
 use sift_foundation::identity::{AccountId, LocalId, LocalIdGenerator};
 use sift_provider::erased::ErasedAdapter;
@@ -25,12 +25,13 @@ struct SyncLoan {
     inbox_only: bool,
 }
 
-/// Who a sync is for, which is what the network tier may narrow.
+/// Who a sync or a flush is for: what the network tier may narrow, and D-137 put off.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Asked {
-    /// A person: every watched folder in every tier, as any fetch they ask for is (NFR-31).
+pub(crate) enum Asked {
+    /// A person: every watched folder in every tier, as any fetch they ask for is (NFR-31), and
+    /// never held back.
     ByAPerson,
-    /// The wheel's own poll.
+    /// The wheel's own poll or flush.
     ByTheWheel,
 }
 
@@ -283,7 +284,7 @@ impl App {
                                     {
                                         app.poll_unanswered(id);
                                     }
-                                    SignIn::Granted => app.end_poll_wait(id),
+                                    SignIn::Granted => app.end_waits(id),
                                     SignIn::Failed(_) | SignIn::Unasked => {}
                                 }
                                 app.reached(id, Reached::by_refresh(sign_in));
@@ -424,7 +425,7 @@ impl App {
         };
         hold.lock.with(|app| {
             match answered {
-                Some(true) => app.end_poll_wait(id),
+                Some(true) => app.end_waits(id),
                 // A person asking again and again must not put the wheel's own poll off.
                 Some(false) if asked == Asked::ByTheWheel => app.poll_unanswered(id),
                 Some(false) | None => {}
@@ -681,43 +682,6 @@ impl App {
             .ok_or_else(|| gone("this account has no provider behind it".to_owned()))?;
         account.lent = true;
         Ok((account.id, adapter))
-    }
-
-    /// D-49's *server unreachable*, from what one sync came to — L-37.
-    ///
-    /// **Counted only while the network path is up.** With no path every account fails at
-    /// once, and that is offline's, which is the network's and not an account's: such a failure
-    /// neither counts nor clears. Any answer from the server — a refusal is one — clears it.
-    /// For a sync that had to renew its token first, the server is the sign-in server (#413).
-    fn reached(&mut self, id: AccountId, reached: Reached) {
-        let up = self.network_up();
-        let Some(account) = self.by_id(id) else {
-            return;
-        };
-        match reached {
-            Reached::Answered { synced, refused } => {
-                account.transport_failures = 0;
-                account.server_unreachable = None;
-                if synced {
-                    account.last_synced = Some(std::time::SystemTime::now());
-                    account.access_refused = None;
-                    account.credentials_unavailable = false;
-                }
-                // D-49's *access refused*: a settled refusal of the whole account. Any other
-                // failure leaves it as it was — a server error says nothing about whether the
-                // refusal has been lifted, and only a sync that succeeds does.
-                if refused.is_some() {
-                    account.access_refused = refused;
-                }
-            }
-            Reached::Not(why) if up => {
-                account.transport_failures = account.transport_failures.saturating_add(1);
-                if account.transport_failures >= sift_foundation::limits::L37_UNREACHABLE_AFTER {
-                    account.server_unreachable = Some(why);
-                }
-            }
-            Reached::Not(_) | Reached::Unknown => {}
-        }
     }
 
     /// Whether the network path was last reported up — online, rather than offline, limited
