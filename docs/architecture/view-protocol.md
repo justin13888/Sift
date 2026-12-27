@@ -255,6 +255,30 @@ for a state whose real rendering was never written, on one platform, for as long
 failure is the only enforcement that cannot be deferred, and it is the same enforcement
 [workspace](../build/workspace.md) applies to the boundary's own layout.
 
+**Amended (#456): what is checked, and how.** The boundary is a C ABI, and Swift reads a C constant as a
+plain integer, over which no `switch` is ever complete. So the generator that writes the C header also
+writes each closed set as a Swift enum, committed and held to the ABI crate by
+[D-60](../build/workspace.md)'s drift check. Three things then hold on macOS:
+
+- **A value added to a set stops the macOS build** at each place that handles the set and has no answer
+  for it.
+- **A set cannot cross unnoticed.** A constant the generator cannot place in a set fails it.
+- **The shell cannot go round the enums.** A gate rejects a header constant of any set in the shell's own
+  code.
+
+A number outside its set stops the shell at once. The two sides ship in one binary, so such a number is a
+defect in one of them, and wording it as some other state is the fallback refused above. The other
+direction is unchanged: a value the shell hands over arrives as an integer, and the layer refuses one it
+does not know.
+
+**Three things are not checked, and review still carries them:**
+
+- A catch-all branch written over one of the enums. The compiler accepts it, and it hides the next value
+  as an integer would have.
+- The status every call returns. A shell compares it with the outcomes it acts on and treats every other
+  as a failure.
+- A set that crosses as a string, such as a gesture's intent or a folder's role (#462).
+
 ### The main-loop hop is arranged at initialization, by the shell
 
 D-48 rule 1 requires the layer to deliver on the shell's main loop while
