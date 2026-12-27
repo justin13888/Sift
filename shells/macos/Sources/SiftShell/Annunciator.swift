@@ -13,34 +13,20 @@ import CSift
 /// Presenting a backfill as a fault would be dishonest, and a user who learns that the badge
 /// sometimes means nothing stops reading it for the times it means something.
 enum Annunciator {
-    // The header emits the ten as `#define`s, which arrive in Swift as `Int32`. Narrowing
-    // them once, here, keeps every use below a comparison between two `SiftCondition`s rather
-    // than a cast repeated eight times — and leaves one place to look when the set grows.
-    static let needsAuthentication = SiftCondition(SiftCondition_NEEDS_AUTHENTICATION)
-    static let storageUnavailable = SiftCondition(SiftCondition_STORAGE_UNAVAILABLE)
-    static let pausedByUser = SiftCondition(SiftCondition_PAUSED_BY_USER)
-    static let pausedByDataCap = SiftCondition(SiftCondition_PAUSED_BY_DATA_CAP)
-    static let serverUnreachable = SiftCondition(SiftCondition_SERVER_UNREACHABLE)
-    static let accessRefused = SiftCondition(SiftCondition_ACCESS_REFUSED)
-    static let recovering = SiftCondition(SiftCondition_RECOVERING)
-    static let degraded = SiftCondition(SiftCondition_DEGRADED)
-    static let attention = SiftCondition(SiftCondition_ATTENTION)
-    static let healthy = SiftCondition(SiftCondition_HEALTHY)
-
     struct State {
-        let condition: SiftCondition
+        let condition: AccountCondition
         let accounts: UInt32
         let asksSomething: Bool
         let reachesTheUserWithoutAWindow: Bool
 
-        var isHealthy: Bool { condition == Annunciator.healthy }
+        var isHealthy: Bool { condition == .healthy }
     }
 
     static func read(app: OpaquePointer) -> State? {
         var out = SiftAnnunciator()
         guard sift_annunciator(UnsafeMutablePointer(app), &out) == Ok else { return nil }
         return State(
-            condition: out.condition,
+            condition: AccountCondition(crossing: out.condition),
             accounts: out.accounts,
             asksSomething: out.asks_something_of_the_user != 0,
             reachesTheUserWithoutAWindow: out.reaches_the_user_without_a_window != 0)
@@ -51,49 +37,49 @@ enum Annunciator {
         let many = state.accounts > 1
         let subject = many ? "\(state.accounts) accounts" : "This account"
         switch state.condition {
-        case Annunciator.needsAuthentication:
+        case .needsAuthentication:
             return (
                 many ? "\(state.accounts) accounts need signing in again" : "Sign in again",
                 "\(subject) can no longer reach the mail server. Sift will keep what it has until you sign in."
             )
-        case Annunciator.storageUnavailable:
+        case .storageUnavailable:
             return (
                 "Sift cannot write to disk",
                 "Sift has stopped accepting changes rather than showing you ones it cannot save. Check free space."
             )
-        case Annunciator.pausedByUser:
+        case .pausedByUser:
             return ("Syncing is paused", "You paused it. It will not resume on its own.")
-        case Annunciator.pausedByDataCap:
+        case .pausedByDataCap:
             return (
                 "Paused — data limit reached",
                 "Syncing resumes on its own when the period rolls over, or when you raise the limit."
             )
-        case Annunciator.serverUnreachable:
+        case .serverUnreachable:
             // Per account, and not offline: the network is up and this server was not reached.
             return (
                 UnreachableWords.title(accounts: state.accounts),
                 UnreachableWords.detail(accounts: state.accounts)
             )
-        case Annunciator.accessRefused:
+        case .accessRefused:
             // The server answered and said no: nothing here fixes it, and the words say where.
             return (
                 many ? "\(state.accounts) servers refused access" : "The server refused access",
                 "\(many ? "These accounts' servers" : "This account's server") answered and refused Sift access to the mailbox. The account list says why."
             )
-        case Annunciator.recovering:
+        case .recovering:
             // Progress, not a fault. The user action is nothing, and the words say so.
             return ("Catching up…", "Sift is fetching mail it does not have yet. Nothing to do.")
-        case Annunciator.degraded:
+        case .degraded:
             return (
                 "Working, with less than usual",
                 "The server withdrew something Sift was using. Mail still arrives; it costs more to keep current."
             )
-        case Annunciator.attention:
+        case .attention:
             return (
                 "Something needs you",
                 "Either a change could not be applied, or triage is being held on an account Sift is only watching."
             )
-        default:
+        case .healthy:
             return ("", "")
         }
     }
@@ -101,16 +87,16 @@ enum Annunciator {
     /// The symbol and colour. `healthy` has neither, because it draws nothing.
     static func appearance(_ state: State) -> (symbol: String, colour: NSColor)? {
         switch state.condition {
-        case Annunciator.needsAuthentication: return ("person.crop.circle.badge.exclamationmark", .systemRed)
-        case Annunciator.storageUnavailable: return ("externaldrive.badge.xmark", .systemRed)
-        case Annunciator.pausedByUser: return ("pause.circle", .secondaryLabelColor)
-        case Annunciator.pausedByDataCap: return ("pause.circle", .systemOrange)
-        case Annunciator.serverUnreachable: return ("wifi.exclamationmark", .systemOrange)
-        case Annunciator.accessRefused: return ("lock.trianglebadge.exclamationmark", .systemOrange)
-        case Annunciator.recovering: return ("arrow.triangle.2.circlepath", .secondaryLabelColor)
-        case Annunciator.degraded: return ("exclamationmark.triangle", .systemOrange)
-        case Annunciator.attention: return ("exclamationmark.circle", .systemOrange)
-        default: return nil
+        case .needsAuthentication: return ("person.crop.circle.badge.exclamationmark", .systemRed)
+        case .storageUnavailable: return ("externaldrive.badge.xmark", .systemRed)
+        case .pausedByUser: return ("pause.circle", .secondaryLabelColor)
+        case .pausedByDataCap: return ("pause.circle", .systemOrange)
+        case .serverUnreachable: return ("wifi.exclamationmark", .systemOrange)
+        case .accessRefused: return ("lock.trianglebadge.exclamationmark", .systemOrange)
+        case .recovering: return ("arrow.triangle.2.circlepath", .secondaryLabelColor)
+        case .degraded: return ("exclamationmark.triangle", .systemOrange)
+        case .attention: return ("exclamationmark.circle", .systemOrange)
+        case .healthy: return nil
         }
     }
 }
@@ -128,7 +114,7 @@ final class AnnunciatorView: NSView {
     /// Replaces the default press — opening the detail — where a window wants another.
     var onClick: (() -> Void)?
     /// The condition last drawn, so a redraw that changes nothing says nothing.
-    private var lastCondition: SiftCondition?
+    private var lastCondition: AccountCondition?
 
     override init(frame: NSRect) {
         super.init(frame: frame)
@@ -181,7 +167,7 @@ final class AnnunciatorView: NSView {
         else {
             isHidden = true
             popover.performClose(nil)
-            lastCondition = Annunciator.healthy
+            lastCondition = .healthy
             return
         }
         isHidden = false

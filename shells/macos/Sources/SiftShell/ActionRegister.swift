@@ -161,10 +161,6 @@ enum ActionRegister {
         return out
     }()
 
-    /// D-40's three values, narrowed once from the header's `Int32` constants.
-    static let nativeReport = SiftJunkReporting(SiftJunkReporting_NATIVE_REPORT)
-    static let folderMoveOnly = SiftJunkReporting(SiftJunkReporting_FOLDER_MOVE_ONLY)
-
     /// The title to draw for an action now, over the current selection.
     ///
     /// The same as `titles` for every action but the junk pair, which D-40 words by what the
@@ -174,23 +170,23 @@ enum ActionRegister {
     static func title(_ id: String, app: OpaquePointer) -> String? {
         switch id {
         case "message.report-junk", "message.report-not-junk":
-            var junk = SiftJunkReporting(SiftJunkReporting_NONE)
+            var junk = JunkReporting.none.rawValue
             guard sift_selection_junk_reporting(UnsafeMutablePointer(app), &junk) == Ok else {
                 return titles[id]
             }
-            return junkTitle(id, junk) ?? titles[id]
+            return junkTitle(id, JunkReporting(crossing: junk)) ?? titles[id]
         default:
             return titles[id]
         }
     }
 
     /// The junk pair's words for one declared value, or `nil` where it offers neither.
-    static func junkTitle(_ id: String, _ junk: SiftJunkReporting) -> String? {
+    static func junkTitle(_ id: String, _ junk: JunkReporting) -> String? {
         let report = id == "message.report-junk"
         switch junk {
-        case ActionRegister.nativeReport: return report ? "Report Junk" : "Report Not Junk"
-        case ActionRegister.folderMoveOnly: return report ? "Move to Junk" : "Move to Inbox"
-        default: return nil
+        case .nativeReport: return report ? "Report Junk" : "Report Not Junk"
+        case .folderMoveOnly: return report ? "Move to Junk" : "Move to Inbox"
+        case .none: return nil
         }
     }
 

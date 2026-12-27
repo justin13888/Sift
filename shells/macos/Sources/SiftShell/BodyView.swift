@@ -470,7 +470,7 @@ private final class ResourceSchemeHandler: NSObject, WKURLSchemeHandler {
         }
         let bytes = Array(url.absoluteString.utf8)
         // Start at unavailable: a resolve that never ran must not read as one that succeeded.
-        var answer = SiftResourceAnswer(SiftResourceAnswer_UNAVAILABLE)
+        var answer = ResourceAnswer.unavailable.rawValue
         var stream: UnsafeMutablePointer<SiftResourceStream>?
         let status = bytes.withUnsafeBufferPointer { p in
             sift_resource_open(UnsafeMutablePointer(app), p.baseAddress, p.count, &answer, &stream)
@@ -481,7 +481,12 @@ private final class ResourceSchemeHandler: NSObject, WKURLSchemeHandler {
         // count the reader draws comes from the layer rather than from what happened here.
         // Either way the body view is told nothing about which — a document that could tell
         // them apart could probe.
-        guard status == Ok, answer == SiftResourceAnswer(SiftResourceAnswer_BYTES),
+        let granted: Bool
+        switch ResourceAnswer(crossing: answer) {
+        case .bytes: granted = true
+        case .blocked, .unavailable: granted = false
+        }
+        guard status == Ok, granted,
             let stream
         else {
             if let stream { sift_resource_close(stream) }

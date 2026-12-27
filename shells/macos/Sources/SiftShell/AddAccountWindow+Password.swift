@@ -97,7 +97,8 @@ extension AddAccountWindow {
                                     // **Receive, record, return** — D-48. The address is
                                     // borrowed for this call only, so it is copied here.
                                     me.signInAnswered(
-                                        outcome: outcome, address: SiftText.string(address))
+                                        outcome: SignInOutcome(crossing: outcome),
+                                        address: SiftText.string(address))
                                 },
                                 context) == Ok
                         }
@@ -120,24 +121,25 @@ extension AddAccountWindow {
     }
 
     /// The server's answer, on the main loop.
-    private func signInAnswered(outcome: UInt32, address: String) {
+    private func signInAnswered(outcome: SignInOutcome, address: String) {
         guard let name = signingIn, !finished else { return }
         signingIn = nil
         progress.stopAnimation(nil)
         let server = serverField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
         let user = userField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard outcome == UInt32(SIFT_SIGN_IN_ADDED) else {
+        if let failure = AddAccountWindow.signInFailure(
+            outcome, host: AddAccountWindow.host(of: server),
+            kind: passwordChoice.map { AddAccountWindow.label(for: $0.displayKey) } ?? "mail")
+        {
             setFormLocked(false)
-            status.stringValue = AddAccountWindow.signInFailure(
-                outcome, host: AddAccountWindow.host(of: server),
-                kind: passwordChoice.map { AddAccountWindow.label(for: $0.displayKey) } ?? "mail")
+            status.stringValue = failure
             // Read out rather than only redrawn: the answer arrives while the person may be
             // anywhere else on the screen.
             NSAccessibility.post(
                 element: status, notification: .announcementRequested,
                 userInfo: [.announcement: status.stringValue, .priority: NSAccessibilityPriorityLevel.high.rawValue])
             window?.makeFirstResponder(
-                outcome == UInt32(SIFT_SIGN_IN_PASSWORD_REFUSED) ? passwordField : serverField)
+                outcome == .passwordRefused ? passwordField : serverField)
             return
         }
         // Not held by this screen any longer than it has to be.

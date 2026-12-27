@@ -6,11 +6,6 @@ import Foundation
 /// The layer hands over values and a state, never a sentence: which words say it, and how a
 /// time reads in this person's locale and zone, are this shell's (D-56).
 enum InvitationWords {
-    /// What the message is about its event.
-    enum Kind {
-        case request, update, cancellation
-    }
-
     /// One of the event's times.
     enum Moment: Equatable {
         /// A point in time, shown where the person is.
@@ -23,7 +18,7 @@ enum InvitationWords {
         case clock(Date, zone: String?)
     }
 
-    static func heading(_ kind: Kind) -> String {
+    static func heading(_ kind: InvitationKind) -> String {
         switch kind {
         case .request: return "Invitation"
         case .update: return "Updated invitation"

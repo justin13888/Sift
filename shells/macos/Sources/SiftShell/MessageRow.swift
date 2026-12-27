@@ -33,8 +33,11 @@ struct MessageRow: Equatable {
     /// own presentation, set by the list rather than by the layer.
     var threadMember = false
 
-    init(_ raw: SiftMessageRow, source: UInt32 = UInt32(SIFT_SOURCE_LOCAL)) {
-        fromServer = source == UInt32(SIFT_SOURCE_SERVER)
+    init(_ raw: SiftMessageRow, source: RowSource = .local) {
+        switch source {
+        case .local: fromServer = false
+        case .server: fromServer = true
+        }
         id = raw.id
         account = raw.account
         receivedMillis = raw.received_millis

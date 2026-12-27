@@ -7,23 +7,23 @@ import Network
 /// D-14's reading of one `NWPath` — facts only, for the layer to resolve a tier from.
 enum NetworkReport {
     static func conditions(of path: NWPath) -> SiftNetworkConditions {
-        let reachability: UInt32
+        let reachability: Reachability
         switch path.status {
-        case .satisfied: reachability = UInt32(SIFT_REACH_ONLINE)
+        case .satisfied: reachability = .online
         // A path that exists once something brings it up — an on-demand VPN, say.
-        case .requiresConnection: reachability = UInt32(SIFT_REACH_LIMITED)
-        default: reachability = UInt32(SIFT_REACH_OFFLINE)
+        case .requiresConnection: reachability = .limited
+        default: reachability = .offline
         }
 
-        let link: UInt32
+        let link: LinkKind
         if path.usesInterfaceType(.wiredEthernet) {
-            link = UInt32(SIFT_LINK_WIRED)
+            link = .wired
         } else if path.usesInterfaceType(.wifi) {
-            link = UInt32(SIFT_LINK_WIFI)
+            link = .wifi
         } else if path.usesInterfaceType(.cellular) {
-            link = UInt32(SIFT_LINK_CELLULAR)
+            link = .cellular
         } else {
-            link = UInt32(SIFT_LINK_UNKNOWN)
+            link = .unknown
         }
 
         // **The platform's answer, never a guess of ours.** `isExpensive` is how the system
@@ -32,20 +32,20 @@ enum NetworkReport {
         // platform's resolution for a link it can classify — and every other link stays
         // unknown, which D-14 and NFR-30 turn into Conservative. A wifi network the platform
         // misjudges is corrected by marking it Low Data Mode, which arrives as constrained.
-        let metered: UInt32
+        let metered: Metering
         if path.isExpensive {
-            metered = UInt32(SIFT_METERED_YES)
-        } else if link == UInt32(SIFT_LINK_WIRED) || link == UInt32(SIFT_LINK_WIFI) {
-            metered = UInt32(SIFT_METERED_NO)
+            metered = .yes
+        } else if link == .wired || link == .wifi {
+            metered = .no
         } else {
-            metered = UInt32(SIFT_METERED_UNKNOWN)
+            metered = .unknown
         }
 
         // The identity is attached by `report`, which owns the string it points to.
         return SiftNetworkConditions(
-            reachability: reachability,
-            link: link,
-            metered: metered,
+            reachability: reachability.rawValue,
+            link: link.rawValue,
+            metered: metered.rawValue,
             constrained: path.isConstrained ? 1 : 0,
             network_identity: SiftStr(ptr: nil, len: 0))
     }
@@ -126,18 +126,17 @@ enum NetworkReport {
     }
 
     /// D-58's tier, in the words a person reads.
-    static func words(forTier tier: UInt32) -> String {
+    static func words(forTier tier: PolicyTier) -> String {
         switch tier {
-        case UInt32(SIFT_TIER_UNRESTRICTED): return "Unrestricted — unmetered network"
-        case UInt32(SIFT_TIER_CONSERVATIVE):
+        case .unrestricted: return "Unrestricted — unmetered network"
+        case .conservative:
             return "Conservative — metered or unknown network; bodies are fetched when opened"
-        case UInt32(SIFT_TIER_MINIMAL):
+        case .minimal:
             return "Minimal — metered or Low Data Mode; the inbox is checked every 15 minutes"
-        case UInt32(SIFT_TIER_OFFLINE_PORTAL):
+        case .offlinePortal:
             return "Offline — the network is asking you to sign in to it"
-        case UInt32(SIFT_TIER_OFFLINE_NO_PATH): return "Offline — no network connection"
-        case UInt32(SIFT_TIER_PAUSED): return "Paused"
-        default: return "Unknown"
+        case .offlineNoPath: return "Offline — no network connection"
+        case .paused: return "Paused"
         }
     }
 }

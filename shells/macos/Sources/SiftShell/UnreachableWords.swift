@@ -1,7 +1,7 @@
 import Foundation
 
-// Foundation only (#405), so the `SiftShellTests` bundle compiles this file alone. `Account` maps
-// the layer's `SIFT_UNREACHABLE_*` to a `Cause`, and every surface takes its words from here.
+// Foundation only (#405), so the `SiftShellTests` bundle compiles this file and the generated
+// `UnreachableCause` alone. Every surface takes its words from here.
 
 /// D-49, D-56: what *server unreachable* says, on the badge, the menu-bar item, the account's
 /// status line and its popover.
@@ -9,13 +9,6 @@ import Foundation
 /// The badge and the menu-bar item stand for every account in the condition and carry no cause,
 /// so their words must be true of all of them. The status line and the popover name the cause.
 enum UnreachableWords {
-    enum Cause: CaseIterable {
-        case nameUnresolved, noAddressAnswered, noAnswer, secureConnectionFailed
-        case closedWithoutAnswer, noAnswerInTime, certificateUntrusted
-        /// A cause this build has no words for.
-        case unstated
-    }
-
     /// The badge's label, and what the menu-bar item says before the accounts' names.
     static func title(accounts: UInt32) -> String {
         accounts > 1 ? "\(accounts) servers can't be reached" : "Server can't be reached"
@@ -29,7 +22,7 @@ enum UnreachableWords {
     }
 
     /// The end of the account's status line.
-    static func reason(_ cause: Cause) -> String {
+    static func reason(_ cause: UnreachableCause) -> String {
         switch cause {
         case .nameUnresolved:
             return "its name doesn\u{2019}t resolve. Check the address, or connect to the VPN or network that reaches it."
@@ -45,13 +38,14 @@ enum UnreachableWords {
             return "it didn\u{2019}t answer in time."
         case .certificateUntrusted:
             return "this Mac doesn\u{2019}t trust its certificate."
-        case .unstated:
+        // The core named no cause, so none is claimed.
+        case .none:
             return "it didn\u{2019}t answer."
         }
     }
 
     /// The account popover's headline.
-    static func headline(_ cause: Cause) -> String {
+    static func headline(_ cause: UnreachableCause) -> String {
         cause == .certificateUntrusted
             ? "The server\u{2019}s certificate isn\u{2019}t trusted" : "No answer from the server"
     }
@@ -63,7 +57,7 @@ enum UnreachableWords {
         "This network may need you to sign in first; open a web page to check."
 
     /// The account popover's explanation.
-    static func explanation(_ cause: Cause) -> String {
+    static func explanation(_ cause: UnreachableCause) -> String {
         switch cause {
         case .certificateUntrusted:
             // Something did answer, so neither the silence nor the VPN is the story. Which check
@@ -74,7 +68,8 @@ enum UnreachableWords {
                 + "or something on this network may be inspecting secure connections. "
                 + networkSignIn + " Otherwise, check "
                 + "the server\u{2019}s certificate or try another network, then try again."
-        default:
+        case .none, .nameUnresolved, .noAddressAnswered, .noAnswer, .secureConnectionFailed,
+            .closedWithoutAnswer, .noAnswerInTime:
             return "The network is up, but this account\u{2019}s server isn\u{2019}t answering: "
                 + reason(cause)
                 // The name-resolution reason already says so.

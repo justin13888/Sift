@@ -141,15 +141,14 @@ final class AttachmentBar: NSView {
     /// and is named like a program" are different sentences, and the second is the one worth
     /// reading — a sender who labels an executable as a document has told you something.
     private static func why(_ bits: UInt32) -> String {
-        var reasons: [String] = []
-        if bits & UInt32(SIFT_WARN_DISAGREES) != 0 {
-            reasons.append("its declared type and its name disagree")
-        }
-        if bits & UInt32(SIFT_WARN_EXTENSION) != 0 {
-            reasons.append("its name ends in an extension the system will execute")
-        }
-        if bits & UInt32(SIFT_WARN_DECLARED) != 0 && reasons.isEmpty {
-            reasons.append("it is a program")
+        let found = AttachmentWarning.members(of: bits)
+        // The disagreement first: it is the one worth reading.
+        let reasons: [String] = found.reversed().compactMap { warning in
+            switch warning {
+            case .disagrees: return "its declared type and its name disagree"
+            case .extension: return "its name ends in an extension the system will execute"
+            case .declared: return found.count == 1 ? "it is a program" : nil
+            }
         }
         return "Careful — " + reasons.joined(separator: ", and ") + "."
     }

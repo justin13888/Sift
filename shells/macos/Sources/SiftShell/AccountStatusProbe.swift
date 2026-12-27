@@ -30,74 +30,70 @@ enum AccountStatusProbe {
     }
 
     private static func expected(
-        _ condition: SiftCondition, offline: Bool, syncing: Bool, watching: Bool
+        _ condition: AccountCondition, offline: Bool, syncing: Bool, watching: Bool
     ) -> Expected {
         let grey = NSColor.secondaryLabelColor
         switch condition {
-        case Annunciator.needsAuthentication:
+        case .needsAuthentication:
             return Expected(standing: .error, remedy: .signInAgain, tint: .systemRed, says: "sign-in", explains: "sign-in")
-        case Annunciator.storageUnavailable:
+        case .storageUnavailable:
             return Expected(standing: .error, remedy: .tryAgain, tint: .systemRed, says: "save changes", explains: "read or write")
-        case Annunciator.pausedByUser:
+        case .pausedByUser:
             return Expected(standing: .paused, remedy: .resume, tint: grey, says: "Paused", explains: "You paused")
-        case Annunciator.pausedByDataCap:
+        case .pausedByDataCap:
             return Expected(standing: .warning, remedy: .openSettings, tint: .systemOrange, says: "data limit", explains: "data limit")
-        default:
+        case .serverUnreachable, .accessRefused, .recovering, .degraded, .attention, .healthy:
             break
         }
         if offline {
             return Expected(standing: .paused, remedy: .showLog, tint: grey, says: "Offline", explains: "no network connection")
         }
         switch condition {
-        case Annunciator.serverUnreachable:
+        case .serverUnreachable:
             return Expected(standing: .warning, remedy: .tryAgain, tint: .systemOrange, says: "unreachable", explains: "isn\u{2019}t answering")
-        case Annunciator.accessRefused:
+        case .accessRefused:
             return Expected(standing: .warning, remedy: .tryAgain, tint: .systemOrange, says: "refused", explains: "refused Sift")
-        default:
+        case .needsAuthentication, .storageUnavailable, .pausedByUser, .pausedByDataCap,
+            .recovering, .degraded, .attention, .healthy:
             break
         }
         if syncing {
             return Expected(standing: .syncing, remedy: .showLog, tint: grey, says: "Syncing", explains: "talking to")
         }
         switch condition {
-        case Annunciator.recovering:
+        case .recovering:
             return Expected(standing: .syncing, remedy: .showLog, tint: grey, says: "Catching up", explains: "for the first time")
-        case Annunciator.degraded:
+        case .degraded:
             return Expected(standing: .warning, remedy: .showLog, tint: .systemOrange, says: "less than usual", explains: "stopped offering")
-        case Annunciator.attention where watching:
+        case .attention where watching:
             return Expected(standing: .warning, remedy: .showQueue, tint: .systemOrange, says: "only watching", explains: "only watching")
-        case Annunciator.attention:
+        case .attention:
             return Expected(standing: .warning, remedy: .showQueue, tint: .systemOrange, says: "couldn\u{2019}t be applied", explains: "stopped trying to send")
-        default:
+        case .healthy, .needsAuthentication, .storageUnavailable, .pausedByUser, .pausedByDataCap,
+            .serverUnreachable, .accessRefused:
             return Expected(standing: .healthy, remedy: .syncNow, tint: grey, says: "Online", explains: "as it should")
         }
     }
 
-    private static let conditions: [SiftCondition] = [
-        Annunciator.needsAuthentication, Annunciator.storageUnavailable, Annunciator.pausedByUser,
-        Annunciator.pausedByDataCap, Annunciator.serverUnreachable, Annunciator.accessRefused,
-        Annunciator.recovering, Annunciator.degraded, Annunciator.attention, Annunciator.healthy,
-    ]
-
     private static func record(
-        _ condition: SiftCondition, offline: Bool, syncing: Bool, writes: Bool, queued: UInt32,
-        unreachable: UInt32 = 0
+        _ condition: AccountCondition, offline: Bool, syncing: Bool, writes: Bool, queued: UInt32,
+        unreachable: UnreachableCause = .none
     ) -> Account {
         var raw = SiftAccount()
-        raw.condition = condition
+        raw.condition = condition.rawValue
         raw.network_offline = offline ? 1 : 0
         raw.syncing = syncing ? 1 : 0
         raw.writes_enabled = writes ? 1 : 0
         raw.queued = queued
         raw.held = writes ? 0 : queued
-        raw.unreachable = unreachable
+        raw.unreachable = unreachable.rawValue
         return Account(raw)
     }
 
     static func run() -> Int32 {
         var failures: [String] = []
         var checked = 0
-        for condition in conditions {
+        for condition in AccountCondition.allCases {
             for offline in [false, true] {
                 for syncing in [false, true] {
                     for writes in [true, false] {
@@ -145,22 +141,22 @@ enum AccountStatusProbe {
         // The name-resolution reason already says where to look; the VPN prompt is not repeated.
         let unresolved = AccountDiagnosis.of(
             record(
-                Annunciator.serverUnreachable, offline: false, syncing: false, writes: true,
-                queued: 0, unreachable: UInt32(SIFT_UNREACHABLE_NAME_UNRESOLVED)))
+                .serverUnreachable, offline: false, syncing: false, writes: true,
+                queued: 0, unreachable: .nameUnresolved))
         if unresolved.cause.components(separatedBy: "VPN").count != 2 {
             failures.append("unresolved name: the VPN is not named exactly once")
         }
         let timedOut = AccountDiagnosis.of(
             record(
-                Annunciator.serverUnreachable, offline: false, syncing: false, writes: true,
-                queued: 0, unreachable: UInt32(SIFT_UNREACHABLE_NO_ANSWER_IN_TIME)))
+                .serverUnreachable, offline: false, syncing: false, writes: true,
+                queued: 0, unreachable: .noAnswerInTime))
         if !timedOut.cause.contains("VPN") {
             failures.append("timed out: the VPN is not suggested")
         }
         // #405: a server whose certificate is not trusted did answer, and no VPN fixes it.
         let untrusted = record(
-            Annunciator.serverUnreachable, offline: false, syncing: false, writes: true,
-            queued: 0, unreachable: UInt32(SIFT_UNREACHABLE_CERTIFICATE_UNTRUSTED))
+            .serverUnreachable, offline: false, syncing: false, writes: true,
+            queued: 0, unreachable: .certificateUntrusted)
         let distrust = AccountDiagnosis.of(untrusted)
         if !AccountStatus.of(untrusted).text.contains("certificate")
             || !distrust.cause.contains("certificate")

@@ -27,12 +27,12 @@ final class UnreachableWordsTests: XCTestCase {
 
     /// The badge sends the person to the account list, so the list has a reason for every cause.
     func testEveryCauseHasItsOwnReason() {
-        let reasons = Set(UnreachableWords.Cause.allCases.map(UnreachableWords.reason))
-        XCTAssertEqual(reasons.count, UnreachableWords.Cause.allCases.count)
+        let reasons = Set(UnreachableCause.allCases.map(UnreachableWords.reason))
+        XCTAssertEqual(reasons.count, UnreachableCause.allCases.count)
     }
 
     func testAnUntrustedCertificateIsNamedAndNotCalledSilence() {
-        let cause = UnreachableWords.Cause.certificateUntrusted
+        let cause = UnreachableCause.certificateUntrusted
         for words in [
             UnreachableWords.reason(cause), UnreachableWords.headline(cause),
             UnreachableWords.explanation(cause),
@@ -45,7 +45,7 @@ final class UnreachableWordsTests: XCTestCase {
 
     /// Every other explanation carries its reason, and names the VPN exactly once.
     func testTheOtherCausesExplainThemselvesAndNameTheVPNOnce() {
-        for cause in UnreachableWords.Cause.allCases where cause != .certificateUntrusted {
+        for cause in UnreachableCause.allCases where cause != .certificateUntrusted {
             let words = UnreachableWords.explanation(cause)
             XCTAssertTrue(words.contains(UnreachableWords.reason(cause)), words)
             XCTAssertEqual(
@@ -58,7 +58,7 @@ final class UnreachableWordsTests: XCTestCase {
     /// possibility. The others do not, and neither does anything shorter than the explanation.
     func testOnlyTheCausesAPortalCanLookLikeSuggestSigningInToTheNetwork() {
         let hint = "This network may need you to sign in first; open a web page to check."
-        for cause in UnreachableWords.Cause.allCases {
+        for cause in UnreachableCause.allCases {
             let expected = cause == .certificateUntrusted || cause == .secureConnectionFailed
             let words = UnreachableWords.explanation(cause)
             XCTAssertEqual(words.contains(hint), expected, words)
