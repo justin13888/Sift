@@ -9,7 +9,8 @@
 //!
 //! A fourth rule reads the macOS shell rather than the crates: a Swift file that imports
 //! neither a toolkit nor the core has a reason recorded for living there (D-151). It is in
-//! [`shell`], because it compares two lists instead of looking for a token.
+//! [`shell`], because it compares two lists instead of looking for a token. A fifth is there
+//! too: the shell names a value of a closed set through its generated enum (D-66).
 //!
 //! A line may opt out with a trailing `// sift-allow: <rule> — <reason>`, which makes
 //! the exception visible in review rather than invisible in a reviewer's attention.
