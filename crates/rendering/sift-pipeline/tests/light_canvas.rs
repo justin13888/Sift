@@ -284,6 +284,7 @@ fn a_fallback_an_engine_drops_does_not_hide_the_colour_it_shows() {
         "bogus",
         "bogus!important",
         "black\\9 !important",
+        "rgba(#000,.5)",
     ] {
         let ink = format!("color:#222222;color:{invalid}");
         readable(&format!("<style>p{{{ink}}}</style><p>x</p>"), "color");

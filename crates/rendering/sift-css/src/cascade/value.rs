@@ -8,7 +8,7 @@
 
 use super::{GROUND, INK, PROPERTIES};
 use crate::colour::{self, Rgb};
-use cssparser::{Parser, ParserInput, Token};
+use cssparser::{ParseError, Parser, ParserInput, Token};
 
 /// A declared value. Every element it reaches shares it, so a long one is held once.
 #[derive(Debug, PartialEq)]
@@ -291,11 +291,51 @@ impl Syntax {
         let length = ["calc", "min", "max", "clamp"].contains(&name);
         if (image && self.images) || (length && !self.words.is_empty()) {
             Part::Other
+        } else if is_no_colour(name, text) {
+            Part::Invalid
         } else {
             // A colour function Sift does not compute, or one it has never heard of.
             Part::Is(Meaning::Unknown)
         }
     }
+}
+
+/// Whether an `rgb()` or `hsl()` that [`colour::parse`] could not read is one no engine can.
+///
+/// Certain only where each argument is a plain number, percentage or dimension, or the hex colour
+/// that `rgba(#000, .5)` has. Then every form an engine takes is one [`colour::parse`] reads, bar
+/// a number too large for it. A word or a function may be `none`, `from` or `calc()`, or something
+/// newer.
+fn is_no_colour(name: &str, text: &str) -> bool {
+    // One left open has the rest of the stylesheet in it, and an engine closes it.
+    if !["rgb", "rgba", "hsl", "hsla"].contains(&name) || !text.ends_with(')') {
+        return false;
+    }
+    let mut input = ParserInput::new(text);
+    let mut parser = Parser::new(&mut input);
+    parser
+        .parse_entirely(|p| -> Result<(), ParseError<'_, ()>> {
+            p.expect_function()?;
+            p.parse_nested_block(|p| {
+                while let Ok(token) = p.next() {
+                    let plain = match token {
+                        Token::Number { value, .. } | Token::Dimension { value, .. } => {
+                            value.is_finite()
+                        }
+                        Token::Percentage { unit_value, .. } => unit_value.is_finite(),
+                        Token::Comma | Token::Delim('/') | Token::Hash(_) | Token::IDHash(_) => {
+                            true
+                        }
+                        _ => false,
+                    };
+                    if !plain {
+                        return Err(p.new_custom_error(()));
+                    }
+                }
+                Ok(())
+            })
+        })
+        .is_ok()
 }
 
 const fn grey(level: f64) -> Rgb {

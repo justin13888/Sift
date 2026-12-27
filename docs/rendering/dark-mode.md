@@ -180,6 +180,12 @@ shows the first. If the cascade let the second replace it, the element would get
 check, and the view would paint the sender's dark text on the dark page. So the earlier declaration stands,
 whether the invalid one is in a rule, a style attribute or a shorthand, and whether or not it is `!important`.
 
+A malformed `rgb()` or `hsl()`, such as `rgb(1,2)` or `rgba(#000,.5)`, is dropped too, where its arguments are
+only plain numbers, percentages, dimensions and hex colours. Every form of those that WebKit accepted when it
+was tried is one Sift can read. One with a word or a function in it is not certain, because it may be `none`,
+`from` or a `calc()`, and counts as a colour Sift cannot name even where WebKit drops it today. So does one with
+a number too large for Sift to hold, which WebKit accepts.
+
 **A value that an engine may accept and Sift cannot name withholds the transform.** A `var()`, a newer colour
 function, a relative colour, a system colour that varies and a function nobody has heard of are of this kind.
 Sift neither drops one nor guesses at it. Where text or its ground has one, or inherits one, no contrast can be
