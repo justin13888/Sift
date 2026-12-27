@@ -49,6 +49,7 @@ breaking one, stop and say so.
 | Which macOS version, which architecture, which identifiers are permanent? | [product/platform-baseline](docs/product/platform-baseline.md) |
 | Why was X chosen over Y? | [decisions](docs/decisions.md) |
 | What is still undecided? | [open-questions](docs/open-questions.md) |
+| What may live in a shell, and what does a macOS change owe Linux? | [architecture/ui-shell](docs/architecture/ui-shell.md), D-151 |
 | What does this term mean here? | [glossary](docs/glossary.md) |
 
 ## Working rules
@@ -69,6 +70,12 @@ the entry in [`docs/open-questions.md`](docs/open-questions.md) with a pointer t
 not adjust one to match a measurement without saying that is what happened.
 
 **Reference requirements by identifier** in commits, reviews, and tests. That is what they are for.
+
+**A shell draws, words and reports; the core decides** ([D-151](docs/architecture/ui-shell.md)). A macOS
+change puts a new decision in the core, or in a toolkit-free Swift file with a line in
+[the shell's list](shells/macos/README.md#decisions-the-shell-still-makes), which `cargo xtask invariants`
+checks. It adds a new state to the [state register](docs/architecture/state-register.md) and owes Linux
+nothing else.
 
 **Every command is a `mise` task.** `mise tasks` is the list; [`mise.toml`](mise.toml) is the definition.
 CI and the git hooks call the same tasks, so a gate's flags are written once — adding a command means
