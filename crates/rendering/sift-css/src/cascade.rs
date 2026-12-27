@@ -43,7 +43,7 @@
 use crate::selector::{
     Combinator, Compound, Element, Selector, Specificity, cascade_order, parse_list,
 };
-use cssparser::{Delimiter, Parser, ParserInput, Token};
+use cssparser::{Delimiter, Parser, ParserInput, ToCss, Token};
 use sift_foundation::limits::L9_CSS_DECLARATIONS;
 use std::collections::BTreeMap;
 
@@ -94,7 +94,7 @@ pub enum CssError {
 /// from outside. Production reports these to a no-op.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Work {
-    /// A token the stylesheet parser read.
+    /// A token the parser read, of the stylesheet or of a style attribute.
     Token,
     /// A declaration that applies to an element, from a rule or its style attribute.
     Candidate,
@@ -271,6 +271,7 @@ fn parse_style_rule<T: FnMut(Work)>(parser: &mut Parser<'_, '_>, state: &mut Sta
     }
 }
 
+/// Read declarations up to the end of `parser`: a rule's block, or a whole style attribute.
 fn parse_declarations(
     parser: &mut Parser<'_, '_>,
     seen: &mut usize,
@@ -280,69 +281,101 @@ fn parse_declarations(
     let mut property = String::new();
     let mut value = String::new();
     let mut in_value = false;
+    let mut importance = Importance::default();
 
     while let Ok(token) = parser.next_including_whitespace().cloned() {
         tally(Work::Token);
+        if in_value {
+            importance.read(&token, value.len());
+        }
+        let text = if in_value { &mut value } else { &mut property };
         match token {
             Token::Colon if !in_value => in_value = true,
             Token::Semicolon => {
                 *seen += 1;
-                finish_declaration(&mut property, &mut value, &mut out);
+                finish_declaration(&mut property, &mut value, &mut importance, &mut out);
                 in_value = false;
             }
-            // A curly block inside a declaration is malformed; skip it rather than stopping.
+            // A curly block inside a declaration is malformed. It is skipped rather than
+            // stopping, and its mark is left so that what is around it is not taken for a value.
             Token::CurlyBracketBlock => {
-                let _ =
-                    parser.parse_nested_block(|_| -> Result<(), cssparser::ParseError<'_, ()>> {
-                        Ok(())
-                    });
+                skip_nested(parser);
+                text.push_str("{}");
             }
-            // A function or bracket is kept as the sender wrote it, to its closing bracket. The
-            // skip keeps its own list of what is open: a call per level would let a value
-            // nested to L-1 exhaust the stack. A bracket the sender never closed takes
-            // everything after it, as it does in an engine, and none is added here.
+            // A function or bracket is kept as the sender wrote it, to its closing bracket. A
+            // bracket the sender never closed takes everything after it, as it does in an
+            // engine, and none is added here.
             Token::Function(_) | Token::ParenthesisBlock | Token::SquareBracketBlock => {
-                let text = if in_value { &mut value } else { &mut property };
                 append(text, &token);
                 let inside = parser.position();
-                let _ =
-                    parser.parse_nested_block(|_| -> Result<(), cssparser::ParseError<'_, ()>> {
-                        Ok(())
-                    });
+                skip_nested(parser);
                 text.push_str(parser.slice_from(inside));
             }
-            ref other => {
-                if in_value {
-                    append(&mut value, other);
-                } else {
-                    append(&mut property, other);
-                }
-            }
+            ref other => append(text, other),
         }
     }
     *seen += 1;
-    finish_declaration(&mut property, &mut value, &mut out);
+    finish_declaration(&mut property, &mut value, &mut importance, &mut out);
     out
 }
 
+/// Pass over the block whose opening was just read.
+///
+/// The skip keeps its own list of what is open: a call per level would let a value nested to
+/// L-1 exhaust the stack.
+fn skip_nested(parser: &mut Parser<'_, '_>) {
+    let _ = parser.parse_nested_block(|_| -> Result<(), cssparser::ParseError<'_, ()>> { Ok(()) });
+}
+
+/// Where a value's `!important` is, as its tokens are read.
+///
+/// Read from the tokens because CSS lets whitespace, comments and escapes stand inside it, and
+/// because its letters can also be part of a name or a string.
+#[derive(Default)]
+struct Importance {
+    /// Where in the value the last `!` is, while nothing but whitespace follows it.
+    mark: Option<usize>,
+    /// Where in the value `!important` begins, while nothing but whitespace follows it.
+    from: Option<usize>,
+}
+
+impl Importance {
+    /// Account for the next token of a value that is `at` bytes long so far.
+    fn read(&mut self, token: &Token<'_>, at: usize) {
+        match token {
+            Token::WhiteSpace(_) | Token::Semicolon => {}
+            Token::Delim('!') => {
+                *self = Self {
+                    mark: Some(at),
+                    from: None,
+                }
+            }
+            Token::Ident(name) if name.eq_ignore_ascii_case("important") => {
+                self.from = self.mark.take();
+            }
+            _ => *self = Self::default(),
+        }
+    }
+}
+
 /// Commit one `property: value` pair, if there is one.
-fn finish_declaration(property: &mut String, value: &mut String, out: &mut Vec<Declaration>) {
-    let p = property.trim().to_ascii_lowercase();
+fn finish_declaration(
+    property: &mut String,
+    value: &mut String,
+    importance: &mut Importance,
+    out: &mut Vec<Declaration>,
+) {
+    let from = std::mem::take(importance).from;
+    if let Some(from) = from {
+        value.truncate(from);
+    }
+    let p = property.trim();
     let v = value.trim();
     if !p.is_empty() && !v.is_empty() {
-        let important = v.to_ascii_lowercase().ends_with("!important");
-        let v = if important {
-            v[..v.len() - "!important".len()]
-                .trim_end()
-                .trim_end_matches('!')
-                .trim()
-        } else {
-            v
-        };
         out.push(Declaration {
-            property: p,
+            property: p.to_ascii_lowercase(),
             value: v.to_owned(),
-            important,
+            important: from.is_some(),
         });
     }
     property.clear();
@@ -351,12 +384,11 @@ fn finish_declaration(property: &mut String, value: &mut String, out: &mut Vec<D
 
 /// Re-serialize a token into text.
 ///
-/// Only the shapes email CSS actually uses; anything else contributes its text so that a
-/// value is never silently truncated into a *different valid value*, which is worse than
-/// being unparseable.
+/// A name or a string is written so that it reads back as the same one, escapes included.
+/// Anything not named here contributes its text, so that a value is never silently cut into a
+/// *different valid value*, which is worse than being unparseable.
 fn append(out: &mut String, token: &Token<'_>) {
     match token {
-        Token::Ident(s) => out.push_str(s),
         Token::AtKeyword(s) => {
             out.push('@');
             out.push_str(s);
@@ -364,11 +396,6 @@ fn append(out: &mut String, token: &Token<'_>) {
         Token::Hash(s) | Token::IDHash(s) => {
             out.push('#');
             out.push_str(s);
-        }
-        Token::QuotedString(s) => {
-            out.push('"');
-            out.push_str(s);
-            out.push('"');
         }
         Token::Number {
             int_value, value, ..
@@ -399,7 +426,8 @@ fn append(out: &mut String, token: &Token<'_>) {
             out.push_str(u);
             out.push(')');
         }
-        _ => {}
+        // Writing to a string cannot fail.
+        other => drop(other.to_css(out)),
     }
 }
 
@@ -514,7 +542,7 @@ fn resolve_tallied<E: Element>(
         let inline_declarations = inline
             .get(index)
             .and_then(Option::as_ref)
-            .map(|s| parse_inline(s))
+            .map(|s| parse_inline(s, &mut tally))
             .unwrap_or_default();
         for d in &inline_declarations {
             tally(Work::Candidate);
@@ -628,25 +656,10 @@ fn chain_top<E: Element>(
     Some(at)
 }
 
-fn parse_inline(style: &str) -> Vec<Declaration> {
-    style
-        .split(';')
-        .filter_map(|d| {
-            let (p, v) = d.split_once(':')?;
-            let v = v.trim();
-            let important = v.to_ascii_lowercase().ends_with("!important");
-            let v = if important {
-                v[..v.len() - 10].trim_end().trim_end_matches('!').trim()
-            } else {
-                v
-            };
-            (!p.trim().is_empty() && !v.is_empty()).then(|| Declaration {
-                property: p.trim().to_ascii_lowercase(),
-                value: v.to_owned(),
-                important,
-            })
-        })
-        .collect()
+/// Read a style attribute, which is declarations as a rule's block holds them.
+fn parse_inline(style: &str, tally: &mut impl FnMut(Work)) -> Vec<Declaration> {
+    let mut input = ParserInput::new(style);
+    parse_declarations(&mut Parser::new(&mut input), &mut 0, tally)
 }
 
 /// Expand the shorthands whose longhands the colour graph reads.

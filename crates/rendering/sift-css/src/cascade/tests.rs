@@ -1,6 +1,8 @@
 use super::*;
 use std::cell::Cell;
 
+mod inline;
+
 /// A flat tree the matcher can walk.
 struct Node {
     tag: String,
@@ -729,6 +731,7 @@ fn the_cascade_does_no_more_work_than_its_input_calls_for() {
         nodes.push(node("span", Some(at + 1)));
         inline.extend([None, Some("text-align: left".to_owned()), None]);
     }
+    let inline_bytes = inline.iter().flatten().map(String::len).sum::<usize>();
     let reads = Cell::new(0);
     let watched: Vec<Watched<'_>> = nodes
         .iter()
@@ -761,7 +764,7 @@ fn the_cascade_does_no_more_work_than_its_input_calls_for() {
     let candidates = GROUPS * 20 + styled;
     let called_for = [
         // No token is shorter than a byte.
-        (Work::Token, css.len()),
+        (Work::Token, css.len() + inline_bytes),
         (Work::Candidate, candidates),
         // A comparison sort of the 20 candidates a span has: 20 log2 20, rounded up.
         (Work::Order, candidates * 5),
