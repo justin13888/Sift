@@ -3,7 +3,10 @@
 //! A Swift file that imports neither a toolkit nor the core's boundary has no view and no
 //! data in it, so what is left is either words or logic. Words are the shell's (D-56) and are
 //! named `*Words.swift`. The rest needs a line in the shell's list of decisions, saying
-//! whether it moves to the core, stays or waits.
+//! whether it moves to the core, stays or waits, and why.
+//!
+//! [`GENERATED`] is not read. What a tool writes there from the core's header decides nothing
+//! in the shell, and a line for it would give a reason nobody chose.
 //!
 //! **It does not see a decision written inside a view.** Finding one would mean guessing from
 //! the code, and a guess that is wrong on ordinary work gets the gate switched off.
@@ -14,46 +17,57 @@ use std::path::{Path, PathBuf};
 const SOURCES: &str = "shells/macos/Sources/SiftShell";
 const LIST: &str = "shells/macos/README.md";
 const HEADING: &str = "## Decisions the shell still makes";
+/// The one directory under [`SOURCES`] that holds generated files.
+const GENERATED: &str = "Generated";
+/// What may become of a decision. Each is followed by its reason, or by its issue.
+const OUTCOMES: &[&str] = &["Moves", "Stays", "Waits"];
 
 /// Modules that bring no view, no platform service and nothing of the core. A file importing
 /// any other is not asked about, so a new framework never fails the gate by being unknown.
 const PURE: &[&str] = &["Foundation", "CryptoKit"];
 
 /// How many toolkit-free decisions the shell holds, each with its line. A file without one,
-/// or a line without a file, is added to `findings`.
+/// a line without a file, or a line without a reason is added to `findings`.
 pub(super) fn check(findings: &mut Vec<String>) -> Result<usize, String> {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..");
     let list = std::fs::read_to_string(root.join(LIST)).map_err(|e| format!("{LIST}: {e}"))?;
     let files = swift_files(&root.join(SOURCES))?;
-    let listed = listed(&list)?;
+    let lines = listed(&list)?;
+    findings.extend(unreasoned(&lines));
+    let listed = lines.into_iter().map(|l| l.name).collect();
     findings.extend(compare(&files, &listed));
     Ok(files.iter().filter(|f| f.decides).count())
 }
 
 struct Source {
+    /// The path under [`SOURCES`], with `/` between its parts.
     name: String,
     decides: bool,
 }
 
-fn swift_files(dir: &Path) -> Result<Vec<Source>, String> {
+/// Every Swift file under `root` that a person wrote.
+fn swift_files(root: &Path) -> Result<Vec<Source>, String> {
     let mut out = Vec::new();
-    let mut stack = vec![dir.to_path_buf()];
-    while let Some(dir) = stack.pop() {
+    let mut stack = vec![(root.to_path_buf(), String::new())];
+    while let Some((dir, prefix)) = stack.pop() {
         let entries = std::fs::read_dir(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
         for entry in entries {
             let path = entry.map_err(|e| e.to_string())?.path();
-            let name = path
+            let base = path
                 .file_name()
                 .and_then(|n| n.to_str())
                 .unwrap_or_default();
+            let name = format!("{prefix}{base}");
             if path.is_dir() {
-                stack.push(path);
-            } else if name.ends_with(".swift") && !name.starts_with('.') {
+                if name != GENERATED {
+                    stack.push((path, format!("{name}/")));
+                }
+            } else if base.ends_with(".swift") && !base.starts_with('.') {
                 let text = std::fs::read_to_string(&path)
                     .map_err(|e| format!("{}: {e}", path.display()))?;
                 out.push(Source {
-                    name: name.to_owned(),
-                    decides: decides(name, &text),
+                    decides: decides(&name, &text),
+                    name,
                 });
             }
         }
@@ -88,22 +102,59 @@ fn module(line: &str) -> Option<&str> {
     path.split(['.', ';']).next()
 }
 
-/// The files named in the first column of the list.
-fn listed(text: &str) -> Result<BTreeSet<String>, String> {
-    let files: BTreeSet<String> = text
+/// One line of the list.
+struct Line {
+    name: String,
+    /// It says what is decided, what becomes of it, and why.
+    reasoned: bool,
+}
+
+/// The lines of the list. A file may have several, one for each decision in it.
+fn listed(text: &str) -> Result<Vec<Line>, String> {
+    let lines: Vec<Line> = text
         .lines()
         .skip_while(|l| l.trim_end() != HEADING)
         .skip(1)
         .take_while(|l| !l.starts_with("## "))
-        .filter_map(|l| l.strip_prefix("| `")?.split('`').next())
-        .map(str::to_owned)
+        .filter_map(|l| {
+            let (name, rest) = l.strip_prefix("| `")?.split_once('`')?;
+            Some(Line {
+                name: name.to_owned(),
+                reasoned: reasoned(rest),
+            })
+        })
         .collect();
-    if files.is_empty() {
+    if lines.is_empty() {
         return Err(format!(
             "{LIST} has no table of files under `{HEADING}`, which D-151's check reads"
         ));
     }
-    Ok(files)
+    Ok(lines)
+}
+
+/// Whether the cells after a file's name hold a decision, then one of [`OUTCOMES`] with
+/// something after it.
+fn reasoned(cells: &str) -> bool {
+    let mut cells = cells.split('|').skip(1).map(str::trim);
+    let decision = cells.next().unwrap_or_default();
+    let outcome = cells.next().unwrap_or_default();
+    let reason = OUTCOMES.iter().find_map(|o| outcome.strip_prefix(o));
+    !decision.is_empty() && reason.is_some_and(|r| r.contains(char::is_alphanumeric))
+}
+
+fn unreasoned(lines: &[Line]) -> Vec<String> {
+    lines
+        .iter()
+        .filter(|l| !l.reasoned)
+        .map(|l| {
+            format!(
+                "{LIST}: the line for `{}` under `{HEADING}` gives no reason (D-151)\n  Say what \
+                 it decides, then one of {} with why, or with its issue.",
+                l.name,
+                OUTCOMES.join(", ")
+            )
+        })
+        .collect()
 }
 
 fn compare(files: &[Source], listed: &BTreeSet<String>) -> Vec<String> {
@@ -194,10 +245,55 @@ mod tests {
             "| `Before.swift` | no |\n{HEADING}\n\n| File | What |\n|---|---|\n\
              | `A.swift` | x `Not.swift` |\n\n## Next\n| `After.swift` | no |\n"
         );
-        assert_eq!(
-            listed(&text).expect("a table"),
-            BTreeSet::from(["A.swift".to_owned()])
-        );
+        let lines = listed(&text).expect("a table");
+        assert!(lines.len() == 1 && lines[0].name == "A.swift");
         assert!(listed("## Another heading\n| `A.swift` | x |\n").is_err());
+    }
+
+    #[test]
+    fn a_line_without_a_decision_or_a_reason_fails() {
+        let findings = |cells: &str| {
+            let text = format!("{HEADING}\n| `A.swift` {cells}\n");
+            unreasoned(&listed(&text).expect("a table"))
+        };
+        for good in [
+            "| Which tab | Stays. It is the window's |",
+            "| Which tab | Moves: #451 |",
+        ] {
+            assert!(findings(good).is_empty(), "{good}");
+        }
+        for bad in [
+            "|",
+            "| |",
+            "| Which tab |",
+            "| Which tab | |",
+            "| | Stays. It is the window's |",
+            "| Which tab | Stays |",
+            "| Which tab | Waits. |",
+            "| Which tab | It is the window's |",
+        ] {
+            let found = findings(bad);
+            assert!(found.len() == 1 && found[0].contains("A.swift"), "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_file_is_named_by_its_path_and_a_generated_one_is_not_read() {
+        let root = std::env::temp_dir().join(format!("sift-shell-gate-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        for file in ["A.swift", "Sub/A.swift", "Generated/Sets.swift"] {
+            let path = root.join(file);
+            std::fs::create_dir_all(path.parent().expect("a parent")).expect("a directory");
+            std::fs::write(path, "import Foundation\n").expect("a file");
+        }
+        let files = swift_files(&root);
+        std::fs::remove_dir_all(&root).expect("removed");
+        let files = files.expect("read");
+        let names: Vec<&str> = files.iter().map(|f| f.name.as_str()).collect();
+        assert_eq!(names, ["A.swift", "Sub/A.swift"]);
+
+        // A listed file does not answer for another of the same name.
+        let found = compare(&files, &BTreeSet::from(["A.swift".to_owned()]));
+        assert!(found.len() == 1 && found[0].contains("SiftShell/Sub/A.swift"));
     }
 }

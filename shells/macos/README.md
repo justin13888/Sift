@@ -196,12 +196,15 @@ is not checked, and a new view needs no line in it.
 when the Linux shell needs it.
 
 `cargo xtask invariants` requires a line here for every Swift file that imports only Foundation or
-CryptoKit and is not named `*Words.swift`, and fails on a line whose file is gone. The other lines
-are kept by hand.
+CryptoKit and is not named `*Words.swift`. It fails on a line whose file is gone, on an empty cell,
+and on an outcome that is not one of the three words with a reason or an issue after it. A file is
+named by its path under `Sources/SiftShell`. `Generated/` there is not read: what a tool writes from
+the core's header decides nothing here. The other lines are kept by hand.
 
 | File | What it decides | Outcome |
 |---|---|---|
 | `Account.swift` | Why an account needs attention, and what is said first when it is also offline or syncing | Moves: the reason, #453. The order of words and the button offered stay: they are one shell's wording of one condition |
+| `AddAccountWindow.swift` | The name an account gets when none is typed ("Mail"), and the number added to one already in use | Waits. The core already refuses a name in use, and the numbering works on macOS. The word itself stays, because it is the shell's |
 | `ApplicationShell+Accounts.swift` | Which account's sign-in prompt is shown when several need one | Waits. It works, and it is mostly about which window can hold a sheet |
 | `ApplicationShell+Invoke.swift` | The recipients and subject handed to the mail app for a reply | Moves: #451 |
 | `ApplicationShell+Windows.swift` | Whether everything is paused, and pausing every account | Moves: #453 |
@@ -211,6 +214,7 @@ are kept by hand.
 | `SearchAssistant.swift` | What completes the word being typed in a search | Moves: #452. The words for each operator stay |
 | `SettingsTopic.swift` | Which tab a setting is on | Stays. D-101 assigns the tabs in its table and has each shell carry them |
 | `SidebarModel.swift` | Which rows are open, what a filter keeps, where the arrow keys go, and when a refresh is worth drawing | Stays. It is the state of one sidebar, and a toolkit's own tree may supply part of it |
+| `SidebarModel.swift` | How a collapsed tag is remembered without its name, which comes from mail, reaching plaintext preferences (D-22), and when a remembered tag is forgotten, such as once its account is removed (FR-4) | Waits. The rule is the same on any toolkit, so a second shell must not write its own. It is right and tested on macOS, where moving it would change nothing |
 | `SidebarViewController.swift` | Which folders have to be shown so that a watched one has its parents | Waits. The core already gives the order and depth, and nothing is wrong with it on macOS |
 | `StaleAnswer.swift` | Which layer a late answer's document is closed against | Stays. It follows the lifetime of one reader |
 | `UnsubscribeArrival.swift` | What a late answer does to the unsubscribe button on screen | Stays. Only the reader knows what it is showing |
