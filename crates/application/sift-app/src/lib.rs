@@ -62,6 +62,7 @@ pub use flush::Flushed;
 pub use open_account::{
     Live, Locked, OpenAccount, PROVIDER_KIND, REPLAYED_KIND, Remote, insert_message, list_messages,
 };
+pub use pressure::Annunciator;
 pub use push::{Opening, Rang};
 pub use reach::{AccessRefusal, OutOfReach};
 pub use released::{Completion, Exchanged, Forgetting, PasswordChange};

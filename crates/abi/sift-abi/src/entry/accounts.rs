@@ -1,5 +1,6 @@
 use super::*;
 
+use sift_foundation::condition::AttentionReason;
 use sift_layer::model::Folder;
 use sift_layer::{Account, AccountAnswer, Refused, Unreachable};
 
@@ -41,6 +42,13 @@ pub struct SiftAccount<'a> {
     pub kind: SiftStr<'a>,
     /// D-49's single condition for this account.
     pub condition: SiftCondition,
+    /// Why the account needs attention — one of the `SIFT_ACCOUNT_ATTENTION_*` values. It says
+    /// so whatever the condition is: one that ranks above [`SiftCondition::ATTENTION`] does not
+    /// hide it here, and where that is the condition this is never the `NONE` value.
+    pub attention: u32,
+    /// Whether the user paused this account (D-95), whatever the condition is: *needs
+    /// authentication* and *storage unavailable* outrank a pause and do not lift it.
+    pub paused: u8,
     /// Whether Sift may change this mailbox. An account is added watching and nothing else,
     /// and this is the flag that says so.
     pub writes_enabled: u8,
@@ -70,6 +78,25 @@ pub struct SiftAccount<'a> {
     /// [`SiftCondition::ACCESS_REFUSED`] — one of the `SIFT_REFUSED_*` values;
     /// [`SIFT_REFUSED_NONE`] otherwise.
     pub refused: u32,
+}
+
+/// Nothing about the account needs attention.
+pub const SIFT_ACCOUNT_ATTENTION_NONE: u32 = 0;
+/// A change stopped being tried: quarantined under NFR-48, or expired under L-17.
+pub const SIFT_ACCOUNT_ATTENTION_FAILED_CHANGE: u32 = 1;
+/// D-110: changes are queued on an account Sift is only watching, so none is sent.
+pub const SIFT_ACCOUNT_ATTENTION_HELD_WHILE_WATCHING: u32 = 2;
+/// Both of the above. Neither is to be said in place of the other.
+pub const SIFT_ACCOUNT_ATTENTION_BOTH: u32 = 3;
+
+/// The wire value of why an account, or the accounts behind the badge, need attention.
+pub(super) const fn attention_wire(why: Option<AttentionReason>) -> u32 {
+    match why {
+        None => SIFT_ACCOUNT_ATTENTION_NONE,
+        Some(AttentionReason::FailedChange) => SIFT_ACCOUNT_ATTENTION_FAILED_CHANGE,
+        Some(AttentionReason::HeldWhileWatching) => SIFT_ACCOUNT_ATTENTION_HELD_WHILE_WATCHING,
+        Some(AttentionReason::Both) => SIFT_ACCOUNT_ATTENTION_BOTH,
+    }
 }
 
 /// The account's server is not unreachable.
@@ -412,6 +439,8 @@ impl SiftAccount<'static> {
             name: SiftStr::new(&a.name),
             kind: SiftStr::new(&a.kind),
             condition: SiftCondition::of(a.condition),
+            attention: attention_wire(a.attention),
+            paused: u8::from(a.paused),
             writes_enabled: u8::from(a.writes_enabled),
             held: a.held,
             queued: a.queued,

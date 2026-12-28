@@ -49,11 +49,9 @@ extension ApplicationShell {
             window.present(row)
             return
         case "app.pause-sync", "app.resume-sync":
-            // **D-95 puts the pause on the account, and this menu item is over all of them.**
-            // The register has one application-scoped action rather than one per account, so
-            // the shell is what fans it out; the layer holds the flag, one per account, and
-            // D-49 turns it into a condition the annunciator draws.
-            setPaused(id == "app.pause-sync")
+            // D-95's gesture. The core makes it, over every account; here is what is redrawn
+            // after it, and what is said where it could not be stored.
+            if let gesture = PauseGesture(rawValue: id) { make(gesture) }
             return
         case "undo.last-gesture":
             // **Its own entry point, not the register's.** `undo.last-gesture` is in D-98's

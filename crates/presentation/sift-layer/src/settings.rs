@@ -2,7 +2,7 @@
 //! FR-34's panel draws, and D-49's annunciator.
 
 use sift_app::settings::{SETTINGS, Setting, Value};
-use sift_foundation::condition::AccountCondition;
+use sift_foundation::condition::{AccountCondition, AttentionReason};
 use sift_foundation::identity::LocalId;
 use sift_governor::{Pressure, Tier as PressureTier};
 use sift_net::condition::Conditions;
@@ -12,7 +12,7 @@ use sift_subsystem::Subsystem;
 
 use crate::jobs::ask_filter_build;
 use crate::layer::Layer;
-use crate::post::ensure_timer;
+use crate::post::{Task, ensure_timer, post};
 use crate::{Failed, count};
 
 /// FR-35's override of the network tier, for the network in use.
@@ -46,6 +46,12 @@ pub struct Annunciator {
     pub condition: AccountCondition,
     /// How many accounts are in it.
     pub accounts: u32,
+    /// Every reason those accounts need attention, where that is the condition.
+    pub attention: Option<AttentionReason>,
+    /// Whether pausing everything would change something (D-95). True with no account.
+    pub offers_pause: bool,
+    /// Whether resuming everything would. Both are true where only some accounts are paused.
+    pub offers_resume: bool,
 }
 
 /// D-24's live bytes per subsystem, and what is attributed in all, for FR-34's panel.
@@ -147,13 +153,18 @@ impl Layer {
 
     /// Change one account's setting, by label.
     ///
+    /// A pause among them is part of what a shell draws about the account, so it is told on the
+    /// next hop, as it is of a pause over every account.
+    ///
     /// # Errors
     /// As [`Layer::set_setting`], or no account is under that label.
     pub fn set_account_setting(&self, label: &str, key: &str, value: &str) -> Result<(), Failed> {
         self.locked()?
             .app_mut()
             .set_account_setting(label, key, value)
-            .map_err(|_| Failed)
+            .map_err(|_| Failed)?;
+        post(self, Task::Deliver);
+        Ok(())
     }
 
     /// One account's setting, by label.
@@ -195,10 +206,13 @@ impl Layer {
     /// # Errors
     /// The session is poisoned.
     pub fn annunciator(&self) -> Result<Annunciator, Failed> {
-        let (condition, accounts) = self.locked()?.app_mut().annunciator();
+        let shown = self.locked()?.app_mut().annunciator();
         Ok(Annunciator {
-            condition,
-            accounts: count(accounts),
+            condition: shown.condition,
+            accounts: count(shown.accounts),
+            attention: shown.attention,
+            offers_pause: shown.offers_pause,
+            offers_resume: shown.offers_resume,
         })
     }
 

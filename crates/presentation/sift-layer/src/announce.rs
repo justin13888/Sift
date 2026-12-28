@@ -33,7 +33,9 @@ pub(crate) fn announce_conditions(layer: &Layer) {
         let Ok(condition) = session.app_mut().condition_of(name) else {
             continue;
         };
-        let Some((_, account)) = session.app().accounts().find(|(n, _)| *n == name) else {
+        let attention = session.app_mut().attention_of(name).unwrap_or(None);
+        let app = session.app();
+        let Some((_, account)) = app.accounts().find(|(n, _)| *n == name) else {
             continue;
         };
         // By the minute, which is the most a status line says of it — *synced 3 min ago* — so
@@ -42,6 +44,10 @@ pub(crate) fn announce_conditions(layer: &Layer) {
             synced_secs(account) / 60,
             account.server_unreachable.map(Unreachable::of),
             account.access_refused.and_then(Refused::of),
+            // Either can change behind a condition that does not: a second reason beside the
+            // first, or a pause on an account that needs a sign-in.
+            attention,
+            app.is_paused(name),
         );
         now.push((account.id.as_u128(), condition, status));
     }

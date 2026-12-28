@@ -288,12 +288,18 @@ fn application_actions_survive_the_window_closing() {
         "account add work rich",
         "window close",
         "do app.pause-sync",
+        "do app.resume-sync",
         "do app.quit",
     ]);
-    assert!(
-        !out.contains("error:"),
+    // The pause reaches the application, and this session has no container to record it in —
+    // which is said, where the harness used to report a pause nobody had made (#453).
+    let errors: Vec<&str> = out.lines().filter(|l| l.contains("error:")).collect();
+    assert_eq!(
+        errors.len(),
+        1,
         "an application action needed a window: {out}"
     );
+    assert!(errors[0].contains("no container"), "{out}");
 }
 
 #[test]

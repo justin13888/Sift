@@ -20,6 +20,11 @@ struct Account: Equatable {
     /// into it beyond telling the recorded corpus apart from a real mailbox.
     let kind: String
     let condition: AccountCondition
+    /// Why it needs attention, whatever the condition: the core's answer, never worked out here.
+    let attention: AccountAttention
+    /// Whether the person paused it (D-95), whatever the condition: one that outranks the pause
+    /// does not lift it.
+    let paused: Bool
     /// Whether Sift may change this mailbox. An account is added watching and nothing else.
     let writesEnabled: Bool
     /// Intents recorded and held because writes are not authorized.
@@ -43,6 +48,8 @@ struct Account: Equatable {
         name = SiftText.string(raw.name)
         kind = SiftText.string(raw.kind)
         condition = AccountCondition(crossing: raw.condition)
+        attention = AccountAttention(crossing: raw.attention)
+        paused = raw.paused != 0
         writesEnabled = raw.writes_enabled != 0
         held = raw.held
         queued = raw.queued
@@ -63,15 +70,10 @@ struct Account: Equatable {
         return (0..<rows.len).map { Account(ptr[$0]) }
     }
 
-    /// D-110: Sift is only watching this mailbox and triage is waiting in its queue — the second
-    /// of the two things D-49's *attention* stands for, and the layer's own test for it
-    /// (`sift-app`'s `condition_of`). Nothing failed: the changes are held until writes are
-    /// allowed, so it is said and remedied apart from a change the server would not take.
-    var holdsTriageWhileWatching: Bool { !writesEnabled && queued > 0 }
-
     static func == (a: Account, b: Account) -> Bool {
         a.name == b.name && a.writesEnabled == b.writesEnabled && a.held == b.held
-            && a.condition == b.condition && a.unreachable == b.unreachable
+            && a.condition == b.condition && a.attention == b.attention
+            && a.paused == b.paused && a.unreachable == b.unreachable
             && a.refused == b.refused
             && a.syncing == b.syncing && a.networkOffline == b.networkOffline
             && a.lastSynced == b.lastSynced
@@ -131,14 +133,9 @@ struct AccountStatus: Equatable {
             return offline ?? syncing ?? AccountStatus(
                 text: "Working, with less than usual", symbol: "exclamationmark.triangle",
                 tint: .systemOrange)
-        case .attention where account.holdsTriageWhileWatching:
-            // #283: never *needs attention* without what needs it — and here nothing failed.
-            return offline ?? syncing ?? AccountStatus(
-                text: "Needs attention \u{2014} changes held while Sift is only watching",
-                symbol: "exclamationmark.circle", tint: .systemOrange)
         case .attention:
             return offline ?? syncing ?? AccountStatus(
-                text: "Needs attention \u{2014} a change couldn\u{2019}t be applied",
+                text: AttentionWords.status(account.attention),
                 symbol: "exclamationmark.circle", tint: .systemOrange)
         case .healthy:
             return offline ?? syncing ?? AccountStatus(
@@ -305,20 +302,10 @@ struct AccountDiagnosis: Equatable {
                     + "resynchronise efficiently, or this build of Sift can\u{2019}t reach the "
                     + "account at all. Some mail may arrive late. The log says which.",
                 remedy: .showLog)
-        case .attention where account.holdsTriageWhileWatching:
-            return offline ?? syncing ?? AccountDiagnosis(
-                standing: .warning, headline: "Changes are waiting",
-                cause: "Sift is only watching this mailbox, so the changes you make here are "
-                    + "kept in its queue and none is sent to the server. Look over what is "
-                    + "waiting, then allow Sift to change this mailbox to send them.",
-                remedy: .showQueue)
         case .attention:
             return offline ?? syncing ?? AccountDiagnosis(
-                standing: .warning, headline: "Needs attention",
-                cause: "Sift has stopped trying to send a change you made, because it was never "
-                    + "confirmed in time or this account can\u{2019}t accept it. It is held, not "
-                    + "lost. The queue says which change.",
-                remedy: .showQueue)
+                standing: .warning, headline: AttentionWords.headline(account.attention),
+                cause: AttentionWords.explanation(account.attention), remedy: .showQueue)
         case .healthy:
             return offline ?? syncing ?? AccountDiagnosis(
                 standing: .healthy, headline: "Working normally",

@@ -75,6 +75,9 @@ Account conditions are **not restated here**. [Failure model](../runtime/failure
 enumerated, precedence-ordered set under [D-49](../runtime/failure-model.md), and this table would be a
 second copy going stale — the failure [docs/README](../README.md) names when it says the indexes are
 navigation and never source. They are listed as one row so that the register is complete by reference.
+What a condition carries is a closed set of its own where it has more than one cause: why a server is
+unreachable, why access was refused, and which of its two reasons raised *attention*, or that both did. The
+last is stated for an account whatever its condition is, and so is whether the user paused it.
 
 | State | Parameters | Raised by |
 |---|---|---|

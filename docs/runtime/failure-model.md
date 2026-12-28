@@ -64,7 +64,7 @@ Ordered by precedence: the first that applies is the account's condition.
 | **Access refused** | a sync the server answered with a settled refusal of the whole account, by a machine reason the adapter states — the provider's API turned off for the application Sift signs in as, or a refusal by policy | the next sync that succeeds | turn the API on for the application, or ask whoever sets the policy; nothing in Sift fixes it |
 | **Recovering** | a cursor invalidation under NFR-18, or an initial backfill still running | recovery completing | nothing, and that is the point — it is progress, not a fault |
 | **Degraded** | a probed capability that has gone away, or a server without efficient resynchronization, NFR-29; or an account this build cannot reach at all — no adapter or no OAuth client for its kind, or no server recorded | a probe succeeding, or the account being reached | narrow the watched folder set, accept the cost, or change servers |
-| **Attention** | a quarantined intent under NFR-48; an intent that [expired](../mail/mutations.md) under [L-17](../limits.md), whether or not it was ever sent; or a mutation whose failure FR-16 could not resolve unambiguously | the user trying the item again or dismissing it, or a sync finding its message gone | try the queued item again, or dismiss it |
+| **Attention** | a quarantined intent under NFR-48; an intent that [expired](../mail/mutations.md) under [L-17](../limits.md), whether or not it was ever sent; a mutation whose failure FR-16 could not resolve unambiguously; or changes queued on an account Sift is [only watching](../mail/mutations.md), D-110 | the user trying the item again or dismissing it, or a sync finding its message gone; for held changes, writes being allowed | try the queued item again, or dismiss it; allow writes to release what is held |
 | **Healthy** | — | — | — |
 
 **A sync that cannot begin is never silent.** An account restored from its container has no connection
@@ -90,6 +90,13 @@ and no wakeup of its own.
 one of them is something the user did. Collapsing them means "resume" has three meanings and the surface
 cannot say which one applies — and the user who paused sync deliberately gets the same badge as the user
 whose train went into a tunnel.
+
+**Whether an account is paused is also stated apart from its condition.** *Needs authentication* and
+*storage unavailable* outrank a user's pause and do not lift it, so a paused account that needs a sign-in
+does not read *paused by the user*. A surface that took the pause from the condition offered to pause that
+account again and never to resume it. The condition stays the one thing the badge draws; the pause is what
+the always-on surface reads to know which of its two verbs to offer, under
+[D-95](network-conditions.md).
 
 **Offline is deliberately absent from this table.** It is a property of the network rather than of an
 account, it is already a [policy tier](network-conditions.md), and every account shares it. An account
@@ -168,10 +175,13 @@ unreachable server and a refused one — for the last two, once the fix the caus
 outside Sift, rather than waiting for the next poll. Where the remedy is nothing, or lies outside Sift
 and the condition cannot say which of its causes applied — recovering, degraded, a sync under way,
 offline — the action is to show the log; a healthy account offers a sync now. Offline, though not a condition,
-is explained the same way. *Attention* says which of its two causes applies,
+is explained the same way. *Attention* says which of its two causes applies, or that both do,
 since a change the server would not take and triage held on a watched account ask different things of
-the user. A condition is never shown without its cause — *needs attention* alone is the generic badge
-this page rejects. The explanation is drawn only while it is open, so it adds nothing to the idle cost.
+the user. The core states which, and no shell works it out: a shell that did so from the queue's length
+said only that changes were held on a watched account whose change had also failed, and NFR-48 requires that
+failure be surfaced (#453). A condition is never shown without its cause — *needs attention* alone is the
+generic badge this page rejects. The explanation is drawn only while it is open, so it adds nothing to the
+idle cost.
 
 **What this document does not own.** The conditions below are the account-scoped set. Failures that
 belong to the process rather than to any account — a subsystem that never started — are

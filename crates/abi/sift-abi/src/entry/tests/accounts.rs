@@ -351,12 +351,15 @@ pub(super) fn listed(app: *mut SiftApp) -> Vec<(String, u128, u32, u32)> {
         .collect()
 }
 
-fn annunciator(app: *mut SiftApp) -> SiftAnnunciator {
+pub(super) fn annunciator(app: *mut SiftApp) -> SiftAnnunciator {
     let mut out = SiftAnnunciator {
         condition: SiftCondition::HEALTHY,
         accounts: 0,
         asks_something_of_the_user: 0,
         reaches_the_user_without_a_window: 0,
+        attention: SIFT_ACCOUNT_ATTENTION_NONE,
+        offers_pause: 0,
+        offers_resume: 0,
     };
     assert_eq!(
         unsafe { sift_annunciator(app, &raw mut out) },

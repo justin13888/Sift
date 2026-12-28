@@ -5,7 +5,9 @@ use sift_foundation::identity::AccountId;
 /// A credential store in memory: the container asks it for the installation secret, and a
 /// test must not reach the developer's login keychain for one.
 #[derive(Default)]
-struct InMemory(std::sync::Mutex<std::collections::BTreeMap<(u128, &'static str), String>>);
+pub(super) struct InMemory(
+    std::sync::Mutex<std::collections::BTreeMap<(u128, &'static str), String>>,
+);
 
 impl CredentialStore for InMemory {
     fn write(&self, account: AccountId, item: Item, secret: &str) -> Result<(), StoreError> {

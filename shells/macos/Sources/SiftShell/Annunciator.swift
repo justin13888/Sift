@@ -16,6 +16,12 @@ enum Annunciator {
     struct State {
         let condition: AccountCondition
         let accounts: UInt32
+        /// Every reason the accounts in *attention* have, where that is the condition.
+        let attention: AccountAttention
+        /// D-95's two verbs, each offered where it would change something. Both are where only
+        /// some accounts are paused.
+        let offersPause: Bool
+        let offersResume: Bool
         let asksSomething: Bool
         let reachesTheUserWithoutAWindow: Bool
 
@@ -28,6 +34,9 @@ enum Annunciator {
         return State(
             condition: AccountCondition(crossing: out.condition),
             accounts: out.accounts,
+            attention: AccountAttention(crossing: out.attention),
+            offersPause: out.offers_pause != 0,
+            offersResume: out.offers_resume != 0,
             asksSomething: out.asks_something_of_the_user != 0,
             reachesTheUserWithoutAWindow: out.reaches_the_user_without_a_window != 0)
     }
@@ -76,8 +85,8 @@ enum Annunciator {
             )
         case .attention:
             return (
-                "Something needs you",
-                "Either a change could not be applied, or triage is being held on an account Sift is only watching."
+                AttentionWords.title,
+                AttentionWords.detail(state.attention, accounts: state.accounts)
             )
         case .healthy:
             return ("", "")
