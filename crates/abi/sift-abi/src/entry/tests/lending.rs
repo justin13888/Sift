@@ -305,10 +305,8 @@ fn an_answer_the_reader_has_moved_on_from_is_dropped_and_its_document_revoked() 
     );
 
     // Each request that waits also woke the worker, whose job holds the layer while it finds
-    // the account lent. The quit does not wait for that job (D-70), so this test does (#370).
-    let watched = watch(app);
+    // the account lent. `sift_shutdown` here waits for that job, as D-70's does not (#370).
     assert_eq!(unsafe { sift_shutdown(app) }, SiftStatus::Ok);
-    freed(&watched);
 }
 
 /// #258 — a provider that asks Sift to wait is said to be asking, with the delay it asked
@@ -394,7 +392,7 @@ fn shutdown_abandons_a_running_sync_rather_than_waiting_for_it() {
     let handle = app as usize;
     assert!(
         returns_promptly(move || {
-            let status = unsafe { sift_shutdown(handle as *mut SiftApp) };
+            let status = unsafe { crate::entry::sift_shutdown(handle as *mut SiftApp) };
             assert_eq!(status, SiftStatus::Ok);
         }),
         "shutdown waited for a sync in flight, which D-70 forbids"

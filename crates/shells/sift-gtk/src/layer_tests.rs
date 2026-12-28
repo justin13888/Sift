@@ -4,14 +4,14 @@
 //! the proof that everything D-17 puts behind the boundary — the worker, the tickets, the hop —
 //! is reachable by a shell that forbids unsafe code.
 
-use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use sift_layer::model::{AccountCondition, AccountId, LocalId, MessageRow};
 use sift_layer::{AccountAnswer, FlushAnswer, Host, Init, Layer, run_scheduled};
 
-/// How long the loop waits for a post before the test has failed.
+/// How long the loop waits for a post, or for the layer to go, before the test has failed.
 const DEADLINE: Duration = Duration::from_secs(30);
 
 /// A shell with no windows: it posts what it is handed, and records nothing else.
@@ -53,6 +53,32 @@ fn slot<T: Send + 'static>() -> (Arc<Mutex<Option<T>>>, impl Fn(T) + Send + Sync
     (held, move |answer| {
         *given.lock().expect("the answer") = Some(answer);
     })
+}
+
+/// Quit, and wait until the layer has been dropped.
+///
+/// The quit waits for no job (D-70), so one still running can be the last to hold the layer, and
+/// a process that ended first would leave the layer's scratch directory behind (#472). The layer
+/// drops its host after its session, whose directory that is, so the loop's channel closes only
+/// once the directory is gone.
+///
+/// No test fails every time without this wait: only #137's check for leftovers can notice, and
+/// only in the runs that lose the race. What is proved every time is the drop order it relies
+/// on, by `sift-layer`'s own test of a read as the layer's last holder.
+fn quit(layer: Arc<Layer>, posts: &Receiver<u64>) {
+    layer.shut_down();
+    drop(layer);
+    let deadline = Instant::now() + DEADLINE;
+    loop {
+        match posts.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+            // Posted before the quit, which discarded what it was for.
+            Ok(_) => {}
+            Err(RecvTimeoutError::Disconnected) => return,
+            Err(RecvTimeoutError::Timeout) => {
+                panic!("a job still held the layer {DEADLINE:?} after the quit")
+            }
+        }
+    }
 }
 
 #[test]
@@ -115,5 +141,5 @@ fn an_archive_is_flushed_through_the_safe_surface_alone() {
     assert!(did.authorized);
     assert_eq!(did.issued, 1, "the archive was not sent: {did:?}");
 
-    layer.shut_down();
+    quit(layer, &posts);
 }

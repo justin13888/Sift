@@ -1,8 +1,9 @@
 //! D-152's lane: nothing it reads is read on the shell's loop, and nothing it reads makes the
 //! loop wait for more than a step.
 
-use std::sync::mpsc::{Receiver, Sender, channel};
-use std::sync::{Arc, Mutex};
+use std::path::PathBuf;
+use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use sift_foundation::condition::AccountCondition;
@@ -16,11 +17,29 @@ const BOUND: Duration = Duration::from_secs(30);
 
 /// A shell whose loop the test turns, on the test's own thread.
 #[derive(Clone, Default)]
-struct Loop(Arc<Mutex<Vec<u64>>>);
+struct Loop {
+    posted: Arc<Mutex<Vec<u64>>>,
+    /// Only in the layer's copy, so that it goes when the layer lets go of its host.
+    _going: Option<Arc<Going>>,
+}
+
+/// Says, as the layer drops its host, whether `directory` is still there, and on which thread.
+struct Going {
+    directory: Arc<OnceLock<PathBuf>>,
+    told: Sender<(bool, Option<String>)>,
+}
+
+impl Drop for Going {
+    fn drop(&mut self) {
+        let there = self.directory.get().is_none_or(|d| d.exists());
+        let thread = std::thread::current().name().map(str::to_owned);
+        let _ = self.told.send((there, thread));
+    }
+}
 
 impl Loop {
     fn turn(&self) -> bool {
-        let tickets = std::mem::take(&mut *self.0.lock().expect("scheduled"));
+        let tickets = std::mem::take(&mut *self.posted.lock().expect("scheduled"));
         let any = !tickets.is_empty();
         for ticket in tickets {
             crate::run_scheduled(ticket);
@@ -43,7 +62,7 @@ impl Loop {
 
 impl crate::Host for Loop {
     fn schedule(&self, ticket: u64) {
-        self.0.lock().expect("scheduled").push(ticket);
+        self.posted.lock().expect("scheduled").push(ticket);
     }
     fn arm_timer(&self, _: u64, _: Duration, _: Duration) {}
     fn destroy_every_window(&self) {}
@@ -60,9 +79,16 @@ impl crate::Host for Loop {
 
 /// A layer over one synchronized account.
 fn started() -> (Arc<Layer>, Loop, AccountId) {
+    started_with(None)
+}
+
+fn started_with(going: Option<Arc<Going>>) -> (Arc<Layer>, Loop, AccountId) {
     let shell = Loop::default();
     let layer = Layer::start(
-        Box::new(shell.clone()),
+        Box::new(Loop {
+            _going: going,
+            ..shell.clone()
+        }),
         Init {
             container_root: "/nonexistent/sift-layer-ignored-container".to_owned(),
             ephemeral: true,
@@ -364,6 +390,41 @@ fn a_quit_during_a_read_waits_for_nothing_and_hears_nothing() {
         assert!(dropping.elapsed() < BOUND, "a read kept the layer");
         std::thread::yield_now();
     }
+}
+
+/// What a shell's test that can see only the host waits on (#472): nothing else a safe shell
+/// holds says that the layer's scratch directory is gone.
+#[test]
+fn a_layer_a_read_was_the_last_to_hold_drops_its_host_after_its_scratch_directory() {
+    let (told, going) = channel();
+    let directory = Arc::<OnceLock<PathBuf>>::default();
+    let (layer, shell, account) = started_with(Some(Arc::new(Going {
+        directory: directory.clone(),
+        told,
+    })));
+    let scratch = {
+        let mut session = layer.session.lock().expect("session");
+        // Already open, so this only says where.
+        let open = session.app_mut().open_scratch("sift-ephemeral");
+        open.expect("open").to_path_buf()
+    };
+    directory.set(scratch.clone()).expect("set once");
+    let gate = Gate::on(&layer);
+    observed(&layer, Some(account));
+    shell.turn();
+    gate.wait();
+
+    layer.shut_down();
+    let weak = Arc::downgrade(&layer);
+    drop(layer);
+    assert_eq!(weak.strong_count(), 1, "the read does not hold the layer");
+    assert!(scratch.is_dir(), "removed under the read");
+    assert_eq!(going.try_recv(), Err(TryRecvError::Empty));
+
+    drop(gate);
+    let (there, thread) = going.recv_timeout(BOUND).expect("the read kept the layer");
+    assert_eq!(thread.as_deref(), Some("sift-reads"));
+    assert!(!there, "the host went before the directory: {scratch:?}");
 }
 
 #[test]
