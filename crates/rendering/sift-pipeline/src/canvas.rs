@@ -23,10 +23,6 @@ use sift_sanitize::document::Element;
 use sift_sanitize::sanitize::{ELEMENT_HANDLE, is_handle};
 use std::collections::HashSet;
 
-mod html_shows;
-
-pub(crate) use html_shows::html_shows;
-
 const WHITE: Rgb = Rgb {
     r: 1.0,
     g: 1.0,
@@ -54,10 +50,8 @@ fn layered(rules: &str) -> String {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Canvas {
     /// White ground, black ink, light scheme — the page most mail was written for. The
-    /// default whenever the transform did not run. It covers a background of the sender's `html`.
+    /// default whenever the transform did not run.
     Light,
-    /// The light page with the sender's `html` showing, where [`html_shows()`] says it may.
-    Html,
     /// The sender declared their own dark mode (FR-32), so the page follows the system's
     /// scheme: the sender's dark rules expect a dark page under them, and their light rules a
     /// light one.
@@ -79,30 +73,20 @@ impl Canvas {
     /// own. The dark page is `!important` and [`layered`] instead, because a sender's light page
     /// left in place under transformed text is exactly the illegible pairing the contrast rule
     /// refuses.
-    ///
-    /// Stated on `body` as well as `html`, a page covers what a sender gave `html`. Stated on
-    /// `html` alone it does not (D-155).
     #[must_use]
     pub fn stylesheet(&self) -> String {
-        format!("<style>{}</style>", self.rules())
-    }
-
-    fn rules(&self) -> String {
         match self {
-            Self::Light => ":root{color-scheme:light}\
-                 html,body{background-color:#ffffff;color:#000000}"
+            Self::Light => "<style>:root{color-scheme:light}\
+                 html,body{background-color:#ffffff;color:#000000}</style>"
                 .to_owned(),
-            Self::Html => ":root{color-scheme:light}\
-                 html{background-color:#ffffff;color:#000000}"
-                .to_owned(),
-            Self::System => ":root{color-scheme:light dark}\
-                 html,body{background-color:Canvas;color:CanvasText}"
+            Self::System => "<style>:root{color-scheme:light dark}\
+                 html,body{background-color:Canvas;color:CanvasText}</style>"
                 .to_owned(),
             Self::Dark {
                 background,
                 foreground,
             } => format!(
-                ":root{{color-scheme:dark}}{}",
+                "<style>:root{{color-scheme:dark}}{}</style>",
                 layered(&format!(
                     "html,body{{background-color:{background} !important;\
                      color:{foreground} !important}}"
@@ -117,7 +101,7 @@ impl Canvas {
 pub(crate) struct Adapted {
     pub overrides: Vec<Override>,
     /// Elements whose text could not be made legible on its ground, or whose text or ground is
-    /// a colour Sift cannot name.
+    /// a colour Sift cannot name, and `html` where it [`is_the_ground`].
     pub unrepaired: usize,
     pub canvas: Canvas,
 }
@@ -125,9 +109,8 @@ pub(crate) struct Adapted {
 /// Apply the contrast rule to the transform's overrides.
 ///
 /// `elements` and `computed` are in step, in document order. The canvas is derived from the
-/// sender's own page as `light` has it: `body`'s text colour, and the ground that `body`'s
-/// background makes over white, with `html`'s between them where that shows. Both are transformed
-/// like any other colour, so a sender who painted their page a tint keeps a tint.
+/// sender's own page: `body`'s text colour, and what `body`'s background makes over white. Both
+/// are transformed like any other colour, so a sender who painted their page a tint keeps a tint.
 ///
 /// # Errors
 /// The repairs took the message past L-58.
@@ -135,28 +118,17 @@ pub(crate) fn adapt(
     elements: &[Element],
     computed: &[Computed],
     mut overrides: Vec<Override>,
-    light: &Canvas,
     threshold: f64,
     budget: &mut Budget,
 ) -> Result<Adapted, CssError> {
-    let of_page = |tag: &str, property: &str| {
-        let at = elements.iter().position(|e| e.tag == tag)?;
-        computed.get(at)?.colour(property).filter(|c| c.a > 0.0)
-    };
-    // Where one of them has no background, or one Sift cannot name, the page is what lies
-    // beneath it. The dark page is written over both, so nothing of theirs is left to show.
-    let showing: &[&str] = match light {
-        Canvas::Html => &["html", "body"],
-        _ => &["body"],
-    };
-    let ground = showing
-        .iter()
-        .filter_map(|tag| of_page(tag, "background-color"))
-        .fold(WHITE, |beneath, colour| over(colour, beneath));
-    let background = transform_colour(ground);
-    let mut foreground = transform_colour(of_page("body", "color").unwrap_or(BLACK));
+    let style_of = |tag: &str| computed.get(elements.iter().position(|e| e.tag == tag)?);
+    let of_body = |property| style_of("body").and_then(|body| painted_colour(body, property));
+    let own_ground = of_body("background-color");
+    let background = transform_colour(own_ground.map_or(WHITE, |own| over(own, WHITE)));
+    let mut foreground = transform_colour(of_body("color").unwrap_or(BLACK));
 
-    let mut unrepaired = 0;
+    let html_is_ground = own_ground.is_none() && style_of("html").is_some_and(is_the_ground);
+    let mut unrepaired = usize::from(html_is_ground);
     match repair_contrast(foreground, background, threshold, budget) {
         Some(repaired) => foreground = repaired,
         None => unrepaired += 1,
@@ -310,6 +282,23 @@ impl<'a> Applied<'a> {
         };
         [canvas.stylesheet(), document, self.stylesheet].concat()
     }
+}
+
+/// The colour that `style` has for `property`, where Sift can name it and it paints anything.
+fn painted_colour(style: &Computed, property: &str) -> Option<Rgb> {
+    style.colour(property).filter(|c| c.a > 0.0)
+}
+
+/// Whether an `html` of this style has a background that may be the ground of the text, where
+/// `body` has none. The message is then shown light (D-155).
+///
+/// The sanitizer drops much of what a sender gives `body`, so whether they meant their text to be
+/// read on `html`'s background is not known (#473). One Sift cannot name, or be sure of, counts.
+/// Opaque white does not: the dark page is made from white anyway.
+fn is_the_ground(html: &Computed) -> bool {
+    painted_colour(html, "background-color").is_some_and(|colour| colour != WHITE)
+        || html.is_unknown("background-color")
+        || html.ground_is_contested()
 }
 
 /// The colour that `top` makes over `beneath`, which is opaque.

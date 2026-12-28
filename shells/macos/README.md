@@ -210,7 +210,6 @@ does not. The other lines are kept by hand.
 | `ApplicationShell+Accounts.swift` | Which account's sign-in prompt is shown when several need one | Waits. It works, and it is mostly about which window can hold a sheet |
 | `ApplicationShell+Invoke.swift` | The recipients and subject handed to the mail app for a reply | Moves: #451 |
 | `ApplicationShell+Windows.swift` | Whether everything is paused, and pausing every account | Moves: #453 |
-| `BodyDocument.swift` | The policy and the base style a message is loaded under | Stays. It is written for this view's engine, and the core states the page over it |
 | `MessageListViewController.swift` | When to ask for the next page of a search and how the server's half joins it; which row is selected first | Waits. The core ranks and merges the hits; what is left is when this list asks |
 | `QueueList.swift` | Which of the selected changes each action takes, and what is asked first | Waits. It is tested here, and the layer already says which can be retried |
 | `ReaderViewController+Document.swift` | When to ask again for a message the provider throttled | Moves: #454 |
