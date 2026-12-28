@@ -31,6 +31,21 @@ fn plainly(sheet: &Stylesheet, inline: &[Option<String>], nodes: &[Node]) -> Vec
         for (_, d) in candidates {
             style.0[d.property] = Some(Rc::clone(&d.value));
         }
+        // What an attribute gives, and what the engine does, where nothing above did.
+        let has = |name: &str| node.attribute(name).is_some();
+        let unset = match &*node.tag {
+            "td" if has("bgcolor") => [None, Some("#00ff00")],
+            "font" if has("color") => [Some("#00ff00"), None],
+            "a" if has("href") => [Some("#0000ee"), None],
+            "mark" => [Some("#000000"), Some("#ffff00")],
+            _ => [None, None],
+        };
+        for (place, colour) in unset.into_iter().enumerate() {
+            let read = |colour| value::read(PROPERTIES[place], colour).expect("a colour").1;
+            style.0[place] = style.0[place]
+                .take()
+                .or_else(|| colour.map(|colour| Rc::new(read(colour))));
+        }
         let above = |place: usize| node.parent.and_then(|p| all[p].0[place].clone());
         let word = |value: &Option<Rc<Value>>| value.as_ref().map(|v| v.text.to_lowercase());
         if let None | Some("inherit" | "unset" | "currentcolor") = word(&style.0[0]).as_deref() {
@@ -101,13 +116,19 @@ fn the_cascade_agrees_with_a_plain_one() {
         for at in 0..15_usize {
             let classes = from(&["", "a", "A", "b", "a b", "a A", "b b a"]);
             nodes.push(Node {
-                tag: from(&["p", "td", "P", "div"]).into(),
+                tag: from(&["p", "p", "td", "P", "div", "font", "a", "mark"]).into(),
                 id: Some(from(&["", "x", "X", "y"]).to_owned()).filter(|id| !id.is_empty()),
                 classes: classes.split_whitespace().map(str::to_owned).collect(),
-                attrs: match from(&["", "t", "u"]) {
-                    "" => vec![],
-                    title => vec![("title".into(), title.into())],
-                },
+                attrs: [
+                    ("title", from(&["", "t", "u"])),
+                    ("bgcolor", from(&["", "lime"])),
+                    ("color", from(&["", "#0f0"])),
+                    ("href", from(&["", "/"])),
+                ]
+                .into_iter()
+                .filter(|(_, value)| !value.is_empty())
+                .map(|(name, value)| (name.into(), value.into()))
+                .collect(),
                 parent: at.checked_sub(from(&["1", "1", "2", "9"]).parse().expect("a number")),
             });
             let property = from(&["", "", "color", "background", "border-color"]);

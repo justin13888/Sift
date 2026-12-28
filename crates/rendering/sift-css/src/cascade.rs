@@ -40,15 +40,18 @@
 //! [`Viewport::width`] is therefore a constant of the render rather than a live value, and
 //! `nothing recomputes` stays true.
 
+mod hint;
 mod sheet;
 mod value;
 
+pub use hint::COLOUR_ATTRIBUTES;
 pub use sheet::Stylesheet;
 pub use value::Value;
 
 use crate::colour::Rgb;
 use crate::selector::{Element, Names, Specificity, cascade_order};
 use crate::work::{Budget, Work};
+use hint::Defaults;
 use sheet::{Declaration, parse_inline};
 use std::rc::Rc;
 use value::Meaning;
@@ -105,7 +108,7 @@ const INK: usize = 0;
 const GROUND: usize = 1;
 
 /// The computed style of one element: a value for each of [`PROPERTIES`] that has one, and
-/// whether a declaration gave it its `color`, rather than its parent.
+/// whether something of its own gave it its `color`, rather than its parent.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Computed([Option<Rc<Value>>; PROPERTIES.len()], bool);
 
@@ -182,6 +185,17 @@ const INLINE: (Specificity, usize) = (
     usize::MAX,
 );
 
+/// Below every declaration, for a colour that none of them sets.
+const LAST: (bool, Specificity, usize) = (
+    false,
+    Specificity {
+        ids: 0,
+        classes: 0,
+        types: 0,
+    },
+    0,
+);
+
 /// The declaration winning each property of one element, with what it won by.
 type Winners<'a> = [Option<((bool, Specificity, usize), &'a Rc<Value>)>; PROPERTIES.len()];
 
@@ -251,6 +265,7 @@ pub fn resolve<E: Element, S: AsRef<str>>(
     // The names of each element and of those above it, in step with `computed`. Read once for
     // each element, however many are below it.
     let mut within: Vec<Names> = Vec::with_capacity(elements.len());
+    let defaults = Defaults::new();
 
     for (index, element) in elements.iter().enumerate() {
         budget.took(Work::Element, 1);
@@ -258,6 +273,7 @@ pub fn resolve<E: Element, S: AsRef<str>>(
             Some(Some(style)) => parse_inline(style.as_ref(), budget),
             _ => Vec::new(),
         };
+        let unset = defaults.of(element, budget);
 
         let parent = element.parent().filter(|parent| *parent < index);
         let above = parent.map_or_else(Names::default, |parent| within[parent]);
@@ -276,6 +292,11 @@ pub fn resolve<E: Element, S: AsRef<str>>(
                 compete(&mut winners, declarations, rank);
             }
             budget.check()?;
+        }
+        for (place, value) in &unset {
+            if winners[*place].is_none() {
+                winners[*place] = value.as_ref().map(|value| (LAST, value));
+            }
         }
         // Document order guarantees the parent is resolved first, which is why inheritance is
         // one pass.

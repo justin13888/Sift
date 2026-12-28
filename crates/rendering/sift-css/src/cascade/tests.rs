@@ -4,6 +4,7 @@ use cssparser::{Parser, ParserInput};
 use sift_foundation::limits::L9_CSS_DECLARATIONS;
 
 mod bounds;
+mod hints;
 mod inline;
 mod reference;
 mod values;

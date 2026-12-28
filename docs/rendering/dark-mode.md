@@ -1,6 +1,6 @@
 # Dark mode
 
-**Owns:** D-27, D-150, D-153, FR-31, FR-32, NFR-47.
+**Owns:** D-27, D-150, D-153, D-154, FR-31, FR-32, NFR-47.
 
 The application shell follows the system light or dark appearance natively — free in both toolkits, no
 decision needed. **Message bodies are the hard part**, and this document is about them.
@@ -297,11 +297,39 @@ above's, so the two are not to be compared. The pipeline's times are the fastest
 middle of five, at a load average of about 10. A second set of five was noisier, and gave 0.21 s for both.
 
 **What it does not cover** is a colour Sift's cascade never sees, because there is then no override to win: one set
-through a pseudo-class (#466), one in an attribute such as `bgcolor` (#467), and a background only `html` has
-(#470).
+through a pseudo-class (#466), and a background only `html` has (#470). One in an attribute such as `bgcolor`
+is read since [D-154](#d-154--a-colour-that-no-readable-rule-sets-is-still-darkened).
 
 **Contestable because:** a sender who marks a colour `!important` has asked for it by name, and this overrules
 them. FR-31 is opt-in and has a toggle back to the original, and the other choice is text nobody can read.
+
+## D-154 — A colour that no readable rule sets is still darkened
+
+**Chosen:** the cascade reads the colour attributes the sanitizer lets through, and below them the colours the
+body view's engine gives links and `mark` by itself.
+**Rejected:** dropping the attributes in the sanitizer; showing a message light wherever it has one.
+
+**Why.** The contrast rule can only check colours the cascade knows of. A white `bgcolor` kept its white under
+text the dark page had made light, and `<font color>` kept the sender's dark text on the dark page. Mail built
+from tables uses both all the time, so showing it all light would leave FR-31 with little to do, and dropping
+the attributes would change how the message looks with dark mode off.
+
+- **An attribute is a hint.** HTML gives it the weight of an author's rule with no specificity, ahead of every
+  other. So it counts only where no rule and no `style` attribute sets the property.
+- **It is read by HTML's rules and not by CSS's.** `fff` is `#0f0f0f` there, `chucknorris` is `#c00000`, and only
+  an empty value or `transparent` gives no colour. On 3,020 values, 3,000 of them generated, Sift's reading
+  matched the one in the body view's engine on macOS 26 each time. The length of a value counts towards
+  [L-58](../limits.md).
+- **The list of attributes and the sanitizer's allowlist are held together by a test**, so none that holds a
+  colour can be admitted unread.
+- **A link and a `mark` have colours no sender wrote.** `mark` is black on yellow. In a paragraph with a colour of
+  its own, Sift had overridden the text and not the yellow, at a contrast of 2.59. Both are now the lowest rank of
+  the cascade, below the attributes. A link that nobody coloured is therefore darkened from the engine's own
+  blue, where it used to be given the colour of the text around it.
+
+**Contestable because:** the engine's colours are written down here, and an engine that changed them would leave
+Sift overriding with a colour made from the old ones. The text would still be readable, since the override is what
+is shown and what is checked.
 
 ## The pass
 
