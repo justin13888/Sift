@@ -331,6 +331,7 @@ pub fn resolve<E: Element, S: AsRef<str>>(
 
     for (index, element) in elements.iter().enumerate() {
         budget.took(Work::Element, 1);
+        budget.took(Work::PartTried, sheet.coloured_parts().len());
         let own = match inline.get(index) {
             Some(Some(style)) => parse_inline(style.as_ref(), budget),
             _ => Vec::new(),

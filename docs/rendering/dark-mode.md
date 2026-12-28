@@ -235,7 +235,8 @@ and the table has the new ones. The times moved no more than the ones with dark 
 off. L-58 stands eleven times above the heaviest ordinary shape measured, and lowering it trades one for the
 other. The weights describe how this code works today, so changing how it matches means measuring them again.
 
-**The body view's own work is not counted, and is kept in proportion to the message instead.** The overrides are
+**The body view's own work is not counted, and is kept in proportion to the message instead.** The one exception is
+[a rule for a pseudo-element](#d-154--a-colour-that-no-readable-rule-sets-is-still-darkened). The overrides are
 one appended stylesheet with a rule for each element, and each rule names its element by the handle the sanitizer
 gave it. That handle is an `id`. It was an attribute of Sift's own, and WebKit took time in proportion to the
 square of the number of rules. The figures below suggest that it files rules by `id`, and tries one that asks
@@ -352,6 +353,10 @@ the attributes would change how the message looks with dark mode off.
 - **It is counted like the rest of the cascade.** The rules are filed as [D-150](#d-150--darkening-is-refused-for-the-work-it-takes-and-the-message-is-shown-light)
   has it, each one tried counts towards [L-58](../limits.md), and an element is done with once both its colours
   are known to be overridden.
+- **A rule for a pseudo-element is counted for the body view's sake.** One is written for each name the sender
+  coloured, and a list of names is cheap to write. The view's engine tries each of them on every element. So each
+  name counts towards L-58, and counts again for every element. Past it the message is shown light. Ordinary mail
+  colours a handful.
 
 **What it costs:** a colour the sender meant for the first paragraph or every other row is lost on the dark page,
 and those take the colours of the ones around them. Evaluating the pseudo-classes about an element's place among
@@ -362,6 +367,10 @@ In time it costs what the overrides it writes cost. In the body view's engine, 2
 `p:first-child` rule for both colours, which now has 40,000 overrides and had none, they took 0.13 s before and
 0.18 s after. Each is the middle of five runs, the better of two sets, on a machine so busy (a load average above
 300) that they show the size of the cost and no more.
+
+A list of 100,000 pseudo-element names over one paragraph made a page of 9.3 MB, which took the engine 0.32 s
+against 0.09 s light. It is now refused, and is the light page. At the bound, 1,000 names over 40,000 paragraphs
+take 1.1 s against 0.35 s light. Each is the middle of five runs, at a load average of 15 to 30.
 
 **Contestable because:** the engine's colours are written down here, and an engine that changed them would leave
 Sift overriding with a colour made from the old ones. The text would still be readable, since the override is what

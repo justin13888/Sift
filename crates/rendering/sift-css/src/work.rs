@@ -38,16 +38,24 @@ pub(crate) enum Work {
     Colour,
     /// One lightness tried while repairing a colour's contrast.
     Repair,
+    /// A rule written to take the sender's colours off one kind of pseudo-element.
+    ///
+    /// Pays for the body view's engine, which files such rules under no element's name.
+    PartRule,
+    /// One of those rules for one element, because the engine tries each on every element.
+    PartTried,
 }
 
 impl Work {
     const fn steps(self) -> u64 {
         match self {
             Self::Name | Self::Look | Self::Candidate => 1,
+            Self::PartTried => 5,
             Self::Token => 10,
             Self::Element | Self::Repair => 20,
             Self::Colour => 100,
             Self::Part => 250,
+            Self::PartRule => 20_000,
         }
     }
 }
@@ -59,7 +67,7 @@ pub struct Budget {
     declarations: u64,
     /// How often each unit was counted, for a test to hold against its input.
     #[cfg(test)]
-    counted: [usize; 8],
+    counted: [usize; 10],
 }
 
 impl Budget {

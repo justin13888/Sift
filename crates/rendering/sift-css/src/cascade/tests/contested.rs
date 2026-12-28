@@ -200,3 +200,16 @@ fn contested_rules_cost_no_more_than_the_bound() {
         assert!(budget.steps() < L58_CASCADE_STEPS + 1_000);
     }
 }
+
+#[test]
+fn a_rule_for_a_part_is_paid_for_once_and_again_for_every_element() {
+    let nodes = [node("p", None), node("b", Some(0)), node("p", None)];
+    let mut budget = Budget::default();
+    // Three names, one of them twice, and one whose colour nothing sets.
+    let css = "p::a,b::a,p::b,::c{color:red}::d{margin:0}";
+    let sheet = Stylesheet::parse(css, Viewport::default(), &mut budget).expect("small");
+    assert_eq!(budget.count(Work::PartRule), 3);
+    resolve::<_, &str>(&sheet, &[], &nodes, &mut budget).expect("small");
+    assert_eq!(budget.count(Work::PartRule), 3);
+    assert_eq!(budget.count(Work::PartTried), 3 * nodes.len());
+}

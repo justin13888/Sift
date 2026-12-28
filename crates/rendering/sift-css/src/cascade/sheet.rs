@@ -50,7 +50,7 @@ impl Stylesheet {
 
     /// The pseudo-elements that a rule gives a text or a background colour, each as a selector
     /// names it.
-    pub fn coloured_parts(&self) -> impl Iterator<Item = &str> {
+    pub fn coloured_parts(&self) -> impl ExactSizeIterator<Item = &str> {
         self.parts.iter().map(String::as_str)
     }
 
@@ -61,7 +61,7 @@ impl Stylesheet {
     }
 
     /// File one of the selectors of the last rule by what it may colour.
-    fn file(&mut self, selector: Selector) {
+    fn file(&mut self, selector: Selector, budget: &mut Budget) {
         let rule = self.rules.len() - 1;
         let reach = selector.reach();
         if let Reach::Matches(selector) = reach {
@@ -70,7 +70,10 @@ impl Stylesheet {
             match reach {
                 Reach::AtMost(selector) => self.contested.file(selector, rule),
                 Reach::Part(PseudoElement::Named(part)) => {
-                    self.parts.insert(part);
+                    // One rule is written for each name, however often it is used.
+                    if self.parts.insert(part) {
+                        budget.took(Work::PartRule, 1);
+                    }
                 }
                 Reach::Part(PseudoElement::Unnamed) => self.unnamed_part = true,
                 Reach::Matches(_) | Reach::Nothing => {}
@@ -208,7 +211,7 @@ fn parse_style_rule(parser: &mut Parser<'_, '_>, state: &mut State<'_>) {
     {
         state.sheet.rules.push(declarations);
         for selector in selectors {
-            state.sheet.file(selector);
+            state.sheet.file(selector, state.budget);
         }
     }
 }
