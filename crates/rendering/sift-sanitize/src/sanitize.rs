@@ -348,7 +348,7 @@ fn remove_text_before(children: &mut Vec<Handle>, end: usize) {
 /// leading line of preformatted text — a blank line the reader sees — and a `pre` opening on
 /// more newlines than L-35 allows passes never settles (found by NFR-40's fuzzing). So the
 /// LF is written back into the tree before it is serialized, where a reparse removes it again.
-fn restore_leading_newlines(node: &Handle) {
+pub(crate) fn restore_leading_newlines(node: &Handle) {
     let children = node.children.borrow();
     if let NodeData::Element { name, .. } = &node.data
         && name.ns == html5ever::ns!(html)
