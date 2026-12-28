@@ -432,7 +432,7 @@ fn a_fire_that_outlives_the_quit_arms_no_timer() {
     let handle = app as usize;
     assert!(
         returns_promptly(move || {
-            let status = unsafe { sift_shutdown(handle as *mut SiftApp) };
+            let status = unsafe { crate::entry::sift_shutdown(handle as *mut SiftApp) };
             assert_eq!(status, SiftStatus::Ok);
         }),
         "shutdown waited for a fire in flight, which D-70 forbids"

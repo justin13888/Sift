@@ -42,6 +42,25 @@ unsafe fn layer<'a>(app: *mut SiftApp) -> Option<sift_layer::testing::Testing<'a
     unsafe { super::layer(app) }.ok().map(Layer::testing)
 }
 
+/// Quit, and wait until the layer has been dropped.
+///
+/// The entry point waits for no job (D-70), so one still running can be the last to hold the
+/// layer, and a test process that ended first would leave the layer's scratch directory behind
+/// (#472). Named as the entry point is, which it shadows here, so that no test can forget. A test
+/// of the quit itself, with a job held, calls `crate::entry::sift_shutdown`.
+///
+/// # Safety
+/// As the entry point's own.
+unsafe fn sift_shutdown(app: *mut SiftApp) -> SiftStatus {
+    let watched = (!app.is_null()).then(|| watch(app));
+    // SAFETY: the caller's obligation.
+    let status = unsafe { super::sift_shutdown(app) };
+    if let Some(watched) = watched {
+        freed(&watched);
+    }
+    status
+}
+
 extern "C" fn noop(_: *mut c_void) {}
 extern "C" fn noop_account(_: *mut c_void, _: SiftId) {}
 extern "C" fn noop_notification(_: *mut c_void, _: SiftId, _: SiftId) {}
