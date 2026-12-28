@@ -1,6 +1,7 @@
 //! Matching: the rows of one account that satisfy a query, in D-79's order.
 
 use super::*;
+use crate::rows::literal;
 
 /// One account's leading messages that satisfy every term, in D-79's order, with its features
 /// of each.
@@ -37,10 +38,6 @@ pub(super) fn matching(
     folder: Option<i64>,
     after: Option<Position>,
 ) -> Result<Vec<(LocalId, Features)>, String> {
-    let literal = |id: &LocalId| {
-        let hex: String = id.to_bytes().iter().map(|b| format!("{b:02X}")).collect();
-        format!("X'{hex}'")
-    };
     // The messages the overlay has an opinion about (D-51). Their identities are ours, not
     // the user's text, so they are written into the statement as literals rather than bound
     // one parameter each, which no parameter limit then caps.
@@ -50,109 +47,16 @@ pub(super) fn matching(
     let pending_literals = pending.iter().map(literal).collect::<Vec<_>>().join(", ");
     let cut = i64::from(limit).saturating_add(i64::try_from(pending.len()).unwrap_or(i64::MAX));
 
-    let scopes: Vec<(TextScope<'_>, bool)> = query
-        .terms
-        .iter()
-        .filter_map(|t| {
-            t.text_scope()
-                .map(|scope| (scope, matches!(t, Term::Phrase(_))))
-        })
-        .filter(|(scope, _)| !scope.is_empty())
-        .collect();
-
-    let mut clauses: Vec<String> = Vec::new();
-    let mut values: Vec<rusqlite::types::Value> = Vec::new();
-    // The operators that name their messages from an index of their own (#340).
-    let mut sources: Vec<narrow::Source> = Vec::new();
-    // Per clause: how many of `values` it binds, and the source above that names exactly the
-    // messages it admits, where one does — so a walk over that source's messages need not ask
-    // it again.
-    let mut shape: Vec<(usize, Option<usize>)> = Vec::new();
-    // Our identities, not the user's text, so literals rather than parameters — as above.
-    if let Some(only) = only {
-        if only.is_empty() {
-            return Ok(Vec::new());
-        }
-        clauses.push(format!(
-            "m.id IN ({})",
-            only.iter().map(literal).collect::<Vec<_>>().join(", ")
-        ));
-        shape.push((0, None));
-    }
-    // FR-20's folder scope (#196). D-83's local identity, an integer of ours, so a literal
-    // like the identities above rather than a parameter.
-    if let Some(folder) = folder {
-        shape.push((0, Some(sources.len())));
-        sources.push(narrow::Source::Folders(vec![folder]));
-        clauses.push(format!(
-            "EXISTS (SELECT 1 FROM message_location l
-                     WHERE l.message_id = m.id AND l.folder_id = {folder})"
-        ));
-    }
-    for term in &query.terms {
-        match term {
-            Term::Before(millis) => {
-                clauses.push("m.received_at_millis < ?".to_owned());
-                values.push(millis_value(*millis));
-                shape.push((1, None));
-            }
-            Term::After(millis) => {
-                clauses.push("m.received_at_millis > ?".to_owned());
-                values.push(millis_value(*millis));
-                shape.push((1, None));
-            }
-            Term::HasAttachment(want) => {
-                clauses.push("m.has_attachments = ?".to_owned());
-                values.push(i64::from(*want).into());
-                shape.push((1, None));
-            }
-            // FR-5: a folder is matched on its semantic use *or* its display name. The
-            // semantic one means the same thing in every locale.
-            //
-            // The folders are named first, from the account's handful of them, so the clause
-            // is a probe of the location key rather than a join per row — and a name no folder
-            // has, which is every keystroke of `in:` before the name is finished, answers
-            // nothing without walking the mailbox to find so (#340).
-            Term::Location(name) => {
-                let folders = located(&account.store.store, name)?;
-                if folders.is_empty() {
-                    return Ok(Vec::new());
-                }
-                let list = folders
-                    .iter()
-                    .map(i64::to_string)
-                    .collect::<Vec<_>>()
-                    .join(", ");
-                clauses.push(format!(
-                    "EXISTS (SELECT 1 FROM message_location l
-                             WHERE l.message_id = m.id AND l.folder_id IN ({list}))"
-                ));
-                shape.push((0, Some(sources.len())));
-                sources.push(narrow::Source::Folders(folders));
-            }
-            // Read state is the overlay's as much as the server's. The server's answer is
-            // asked here, and a message the overlay names is let through whatever the server
-            // says, so the row the user sees decides it — see `seen_as_asked`.
-            Term::Unread(want) => {
-                // The unread messages and the overlay's, exactly what the clause admits.
-                shape.push((1, want.then_some(sources.len())));
-                if *want {
-                    sources.push(narrow::Source::Unread);
-                }
-                clauses.push(format!(
-                    "(((m.flags & {read}) = 0) = ? OR m.id IN ({pending_literals}))",
-                    read = sift_store::flags::READ
-                ));
-                values.push(i64::from(*want).into());
-            }
-            Term::Word(_)
-            | Term::Phrase(_)
-            | Term::Sender(_)
-            | Term::Recipient(_)
-            | Term::Subject(_)
-            | Term::Unknown(_) => {}
-        }
-    }
+    let scopes = scopes(query);
+    let Some(Asked {
+        mut clauses,
+        mut values,
+        mut shape,
+        sources,
+    }) = asked(account, query, only, folder, &pending_literals)?
+    else {
+        return Ok(Vec::new());
+    };
 
     // Which field each term matched in, for D-79 — asked of the index inside the statement,
     // and only where the order depends on it: a query with no relevance signal is ordered by
@@ -277,12 +181,7 @@ pub(super) fn matching(
         sql.push_str(" ORDER BY m.received_at_millis DESC, m.id DESC LIMIT ?");
         sql
     } else {
-        let expression = scopes
-            .iter()
-            .map(|(scope, _)| format!("({})", scope.expression(scope.columns)))
-            .collect::<Vec<_>>()
-            .join(" AND ");
-        values.insert(0, expression.into());
+        values.insert(0, every_scope(&scopes).into());
         // The field credit is computed in the inner statement and compared in the outer one,
         // so `after` reads the same weights the order does rather than restating them.
         let mut sql = format!(
@@ -344,6 +243,154 @@ pub(super) fn matching(
         ));
     }
     Ok(found)
+}
+
+/// The text a query asks the index for, and whether each is a quoted phrase. A term of
+/// punctuation alone asks nothing, and is not among them.
+pub(super) fn scopes(query: &Query) -> Vec<(TextScope<'_>, bool)> {
+    query
+        .terms
+        .iter()
+        .filter_map(|t| {
+            t.text_scope()
+                .map(|scope| (scope, matches!(t, Term::Phrase(_))))
+        })
+        .filter(|(scope, _)| !scope.is_empty())
+        .collect()
+}
+
+/// The match expression for a message satisfying every one of `scopes`.
+pub(super) fn every_scope(scopes: &[(TextScope<'_>, bool)]) -> String {
+    scopes
+        .iter()
+        .map(|(scope, _)| format!("({})", scope.expression(scope.columns)))
+        .collect::<Vec<_>>()
+        .join(" AND ")
+}
+
+/// What a query's structured operators ask of a message, as a statement asks it.
+pub(super) struct Asked {
+    /// Predicates over the message aliased `m`.
+    pub clauses: Vec<String>,
+    /// Their positional values, in order.
+    pub values: Vec<rusqlite::types::Value>,
+    /// Per clause: how many of `values` it binds, and which of `sources` names exactly the
+    /// messages it admits, where one does — so a walk over that source's messages need not ask
+    /// it again.
+    pub shape: Vec<(usize, Option<usize>)>,
+    /// The operators that name their messages from an index of their own (#340).
+    pub sources: Vec<narrow::Source>,
+}
+
+/// `query`'s structured operators, and the scope beside them, as predicates. `None` where
+/// nothing in the account can satisfy them. `pending` is the messages the overlay names, as a
+/// statement's literals.
+pub(super) fn asked(
+    account: &OpenAccount,
+    query: &Query,
+    only: Option<&[LocalId]>,
+    folder: Option<i64>,
+    pending: &str,
+) -> Result<Option<Asked>, String> {
+    let mut clauses: Vec<String> = Vec::new();
+    let mut values: Vec<rusqlite::types::Value> = Vec::new();
+    // The operators that name their messages from an index of their own (#340).
+    let mut sources: Vec<narrow::Source> = Vec::new();
+    // Per clause: how many of `values` it binds, and the source above that names exactly the
+    // messages it admits, where one does — so a walk over that source's messages need not ask
+    // it again.
+    let mut shape: Vec<(usize, Option<usize>)> = Vec::new();
+    // Our identities, not the user's text, so literals rather than parameters — as above.
+    if let Some(only) = only {
+        if only.is_empty() {
+            return Ok(None);
+        }
+        clauses.push(format!(
+            "m.id IN ({})",
+            only.iter().map(literal).collect::<Vec<_>>().join(", ")
+        ));
+        shape.push((0, None));
+    }
+    // FR-20's folder scope (#196). D-83's local identity, an integer of ours, so a literal
+    // like the identities above rather than a parameter.
+    if let Some(folder) = folder {
+        shape.push((0, Some(sources.len())));
+        sources.push(narrow::Source::Folders(vec![folder]));
+        clauses.push(format!(
+            "EXISTS (SELECT 1 FROM message_location l
+                     WHERE l.message_id = m.id AND l.folder_id = {folder})"
+        ));
+    }
+    for term in &query.terms {
+        match term {
+            Term::Before(millis) => {
+                clauses.push("m.received_at_millis < ?".to_owned());
+                values.push(millis_value(*millis));
+                shape.push((1, None));
+            }
+            Term::After(millis) => {
+                clauses.push("m.received_at_millis > ?".to_owned());
+                values.push(millis_value(*millis));
+                shape.push((1, None));
+            }
+            Term::HasAttachment(want) => {
+                clauses.push("m.has_attachments = ?".to_owned());
+                values.push(i64::from(*want).into());
+                shape.push((1, None));
+            }
+            // FR-5: a folder is matched on its semantic use *or* its display name. The
+            // semantic one means the same thing in every locale.
+            //
+            // The folders are named first, from the account's handful of them, so the clause
+            // is a probe of the location key rather than a join per row — and a name no folder
+            // has, which is every keystroke of `in:` before the name is finished, answers
+            // nothing without walking the mailbox to find so (#340).
+            Term::Location(name) => {
+                let folders = located(&account.store.store, name)?;
+                if folders.is_empty() {
+                    return Ok(None);
+                }
+                let list = folders
+                    .iter()
+                    .map(i64::to_string)
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                clauses.push(format!(
+                    "EXISTS (SELECT 1 FROM message_location l
+                             WHERE l.message_id = m.id AND l.folder_id IN ({list}))"
+                ));
+                shape.push((0, Some(sources.len())));
+                sources.push(narrow::Source::Folders(folders));
+            }
+            // Read state is the overlay's as much as the server's. The server's answer is
+            // asked here, and a message the overlay names is let through whatever the server
+            // says, so the row the user sees decides it — see `seen_as_asked`.
+            Term::Unread(want) => {
+                // The unread messages and the overlay's, exactly what the clause admits.
+                shape.push((1, want.then_some(sources.len())));
+                if *want {
+                    sources.push(narrow::Source::Unread);
+                }
+                clauses.push(format!(
+                    "(((m.flags & {read}) = 0) = ? OR m.id IN ({pending}))",
+                    read = sift_store::flags::READ
+                ));
+                values.push(i64::from(*want).into());
+            }
+            Term::Word(_)
+            | Term::Phrase(_)
+            | Term::Sender(_)
+            | Term::Recipient(_)
+            | Term::Subject(_)
+            | Term::Unknown(_) => {}
+        }
+    }
+    Ok(Some(Asked {
+        clauses,
+        values,
+        shape,
+        sources,
+    }))
 }
 
 /// The folders `name` names in this account — FR-5's semantic use or display name — as a list

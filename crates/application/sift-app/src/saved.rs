@@ -17,18 +17,19 @@
 //!
 //! # Counts ride a refresh that already happens (D-130)
 //!
-//! [`App::saved_search_count`] is a local search bounded by L-43 and nothing else: no timer,
-//! no wheel entry, no server. A shell asks for it on the refresh that already redraws its
-//! folders' unread counts, which a wheel fire or a gesture causes — so a saved search adds no
-//! wakeup, and with no window open nothing counts at all. The counts are not kept here, so
-//! there is no cache to budget.
+//! A count is local and bounded by L-43, and nothing else: no timer, no wheel entry, no
+//! server. A shell asks for it on the refresh that already redraws its folders' unread counts,
+//! which a wheel fire or a gesture causes — so a saved search adds no wakeup, and with no
+//! window open nothing counts at all. It is taken in steps ([`App::begin_saved_count`]), so
+//! what it reads never holds the application for longer than one of them (D-152). The counts
+//! are not kept here.
 
 use sift_foundation::identity::AccountId;
-use sift_foundation::limits::L43_SAVED_SEARCH_COUNT;
+use sift_foundation::limits::L59_READ_STEP_ROWS;
 
 use crate::App;
 use crate::container::{self, Saved};
-use crate::search::Report;
+use crate::search::{Counting, Report};
 
 /// How many messages a saved search matches, as the sidebar shows it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -121,17 +122,29 @@ impl App {
     /// How many messages `saved` matches locally, read up to L-43 — what the sidebar draws
     /// beside it. The server is never asked: a count is not a search anyone ran.
     ///
+    /// Counted to the end without letting go of anything, for a caller that shares the
+    /// application with nobody.
+    ///
     /// # Errors
     /// Its account or folder is gone, or the store refused.
-    pub fn saved_search_count(&mut self, saved: &Saved) -> Result<Count, String> {
+    pub fn saved_search_count(&self, saved: &Saved) -> Result<Count, String> {
+        let rows = u32::try_from(L59_READ_STEP_ROWS).unwrap_or(u32::MAX);
+        let mut counting = self.begin_saved_count(saved)?;
+        loop {
+            if let Some(count) = counting.step(self, rows)? {
+                return Ok(count);
+            }
+        }
+    }
+
+    /// Start [`App::saved_search_count`], for a caller that takes it a step at a time and lets
+    /// go of the application in between.
+    ///
+    /// # Errors
+    /// Its account or folder is gone.
+    pub fn begin_saved_count(&self, saved: &Saved) -> Result<Counting, String> {
         let account = self.scope_name(saved)?;
-        let limit = u32::try_from(L43_SAVED_SEARCH_COUNT).unwrap_or(u32::MAX);
-        let report =
-            self.local_search(&saved.query, account.as_deref(), saved.folder, None, limit)?;
-        Ok(Count {
-            matches: u32::try_from(report.hits.len()).unwrap_or(u32::MAX),
-            more: report.next.is_some(),
-        })
+        self.begin_count(&saved.query, account.as_deref(), saved.folder)
     }
 
     fn saved(&self, id: i64) -> Result<Saved, String> {

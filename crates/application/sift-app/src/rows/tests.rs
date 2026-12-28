@@ -431,3 +431,174 @@ fn a_tag_lists_what_carries_it_outside_the_bin_through_the_overlay() {
         "one going to the Trash leaves at once"
     );
 }
+
+/// A mailbox where the lists a walk is worst at are all present: a folder of old mail, one
+/// that is dense, one that is empty, a rare tag and a common one, received times that tie, and
+/// changes pending on some of it.
+fn varied() -> App {
+    use sift_mutations::intent::Intent;
+    let mut app = App::new();
+    app.add_account("mail", "rich").expect("add");
+    let account = app.account("mail").expect("open");
+    account
+        .store
+        .store
+        .execute_batch(
+            "INSERT INTO folder (id, remote_id, special_use, display_name, watched)
+                 VALUES (2, 'old', NULL, 'Old', 1), (3, 'busy', NULL, 'Busy', 1),
+                        (4, 'none', NULL, 'None', 1), (5, 'bin', 'Trash', 'Bin', 1);",
+        )
+        .expect("folders");
+    for n in 0..120_u32 {
+        let id = LocalId::from_u128(u128::from(n * 7 % 120) + 1);
+        crate::insert_message(account, id, "m", u64::from(n / 3)).expect("insert");
+        let folder = match n {
+            0..9 => 2,
+            _ if n % 2 == 0 => 3,
+            _ if n % 11 == 0 => 5,
+            _ => 1,
+        };
+        let key = id.to_bytes().to_vec();
+        let store = &account.store.store;
+        store
+            .execute(
+                "UPDATE message_location SET folder_id = ?2 WHERE message_id = ?1",
+                rusqlite::params![key, folder],
+            )
+            .expect("moved");
+        for (tag, carries) in [("common", n % 3 == 0), ("rare", n % 40 == 5)] {
+            let name = sift_foundation::normalize::for_display(tag);
+            store
+                .execute(
+                    "INSERT OR IGNORE INTO tag (name) VALUES (?1)",
+                    [name.as_str()],
+                )
+                .expect("tag");
+            if carries {
+                store
+                    .execute(
+                        "INSERT INTO message_tag (message_id, tag_id)
+                         SELECT ?1, id FROM tag WHERE name = ?2",
+                        rusqlite::params![key, name.as_str()],
+                    )
+                    .expect("tagged");
+            }
+        }
+    }
+    for (sequence, n) in (1..=120_u128).step_by(13).enumerate() {
+        let intent = if sequence % 2 == 0 {
+            Intent::Archive
+        } else {
+            Intent::MarkRead
+        };
+        account.queue.enqueue(n, LocalId::from_u128(n), intent, 0);
+    }
+    app
+}
+
+#[test]
+fn a_list_read_in_steps_is_the_list_one_statement_reads() {
+    // D-152: the walk passes over a sparse folder a step at a time and takes a small one from
+    // its own index. Whichever it did, and wherever the steps fell, the list is the same.
+    let mut app = varied();
+    let account = app.account("mail").expect("open");
+    let one_statement = |predicate: &str, view: View, limit: u32| {
+        read_as(
+            account,
+            &format!(
+                "{COLUMNS} WHERE {predicate}
+                 ORDER BY m.received_at_millis DESC, m.id DESC LIMIT {limit}"
+            ),
+            [],
+            view,
+        )
+        .expect("one statement")
+    };
+    let in_folder = |folder: i64| {
+        format!(
+            "EXISTS (SELECT 1 FROM message_location l
+                     WHERE l.message_id = m.id AND l.folder_id = {folder})"
+        )
+    };
+    let tagged = |tag: &str| {
+        format!(
+            "NOT {IN_THE_BIN} AND EXISTS (
+                 SELECT 1 FROM message_tag mt JOIN tag t ON t.id = mt.tag_id
+                 WHERE mt.message_id = m.id AND t.name = '{}')",
+            sift_foundation::normalize::for_display(tag).as_str()
+        )
+    };
+    let lists = [
+        (Listed::All, "1".to_owned(), View::List),
+        (Listed::Folder(2), in_folder(2), View::List),
+        (Listed::Folder(3), in_folder(3), View::List),
+        (Listed::Folder(4), in_folder(4), View::List),
+        (Listed::Folder(99), in_folder(99), View::List),
+        (Listed::Tag("common".into()), tagged("common"), View::Thread),
+        (Listed::Tag("rare".into()), tagged("rare"), View::Thread),
+        (Listed::Tag("nobody".into()), tagged("nobody"), View::Thread),
+    ];
+    for (listed, predicate, view) in lists {
+        for limit in [0, 1, 7, 50, 500] {
+            let whole = one_statement(&predicate, view, limit);
+            for step in [1, 2, 8, 60, 1_000] {
+                let places = Walk::new(listed.clone(), limit)
+                    .finish(account, step)
+                    .expect("walked");
+                assert!(places.is_sorted_by(|a, b| a > b), "{listed:?} out of order");
+                let ids: Vec<LocalId> = places.iter().map(|p| p.id).collect();
+                let mut rows = rows_of(account, &listed, &ids).expect("rows");
+                rows.sort_by(newest_first);
+                assert_eq!(rows, whole, "{listed:?}, {limit} in steps of {step}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_walk_passes_no_more_than_its_step() {
+    // The bound itself: a folder of the oldest mail is not found by one step that passed
+    // everything newer.
+    let mut app = varied();
+    let account = app.account("mail").expect("open");
+    let mut walk = Walk::new(Listed::Folder(2), 50);
+    let mut steps = 0;
+    while !walk.is_done() {
+        walk.step(account, 5).expect("step");
+        steps += 1;
+    }
+    // 120 messages, five at a time, and one more to find the end.
+    assert_eq!(steps, 25);
+    assert_eq!(walk.into_places().len(), 9);
+}
+
+#[test]
+fn passing_a_message_reads_the_order_index_and_not_the_message() {
+    // What makes a step cheap. A message row is wide enough to be a page of its own, and a
+    // sparse folder passes most of a mailbox.
+    let mut app = varied();
+    let store = &app.account("mail").expect("open").store.store;
+    let plan: Vec<String> = store
+        .prepare(
+            "EXPLAIN QUERY PLAN
+             SELECT m.id, m.at, EXISTS (SELECT 1 FROM message_location l
+                                        WHERE l.message_id = m.id AND l.folder_id = 2)
+             FROM (SELECT id, received_at_millis AS at FROM message
+                   WHERE (received_at_millis, id) < (5, X'00')
+                   ORDER BY received_at_millis DESC, id DESC LIMIT 5) m",
+        )
+        .expect("plan")
+        .query_map([], |r| r.get::<_, String>(3))
+        .expect("rows")
+        .collect::<Result<_, _>>()
+        .expect("steps");
+    assert!(
+        plan.iter()
+            .any(|step| step.contains("SEARCH message USING COVERING INDEX message_order")),
+        "{plan:?}"
+    );
+    assert!(
+        !plan.iter().any(|step| step.contains("TEMP B-TREE")),
+        "{plan:?}"
+    );
+}

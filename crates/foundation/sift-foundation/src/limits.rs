@@ -1,6 +1,6 @@
 //! Every numeric bound Sift enforces at runtime, in one place.
 //!
-//! Owns L-1 through L-58. See `docs/limits.md`.
+//! Owns L-1 through L-59. See `docs/limits.md`.
 //!
 //! # Why this is a register rather than a scattered set of constants
 //!
@@ -291,6 +291,13 @@ pub const L43_SAVED_SEARCH_COUNT: u64 = 99;
 /// shell action waits behind a rebuild rather than the account's whole text. The entries past
 /// it wait for the next step.
 pub const L44_REBUILD_STEP_ENTRIES: u64 = 200;
+
+/// L-59 · Rows one step of a list's or a count's read examines — D-152.
+///
+/// Each step is one hold of the application, so this bounds how long a shell action waits
+/// behind a read, however large the folder or the match set. The rows past it wait for the next
+/// step, which any waiting shell action goes ahead of.
+pub const L59_READ_STEP_ROWS: u64 = 50;
 
 /// L-45 · Bytes of a message's calendar part read for its invitation summary — FR-45.
 ///
