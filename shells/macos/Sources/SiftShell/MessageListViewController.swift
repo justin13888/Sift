@@ -309,8 +309,8 @@ final class MessageListViewController: NSViewController {
         let sources = found.sources
         return (0..<found.rows.len).map { index in
             let source =
-                index < sources.len ? (sources.ptr?[index] ?? UInt32(SIFT_SOURCE_LOCAL))
-                : UInt32(SIFT_SOURCE_LOCAL)
+                index < sources.len
+                ? sources.ptr.map { RowSource(crossing: $0[index]) } ?? .local : .local
             return MessageRow(ptr[index], source: source)
         }
     }

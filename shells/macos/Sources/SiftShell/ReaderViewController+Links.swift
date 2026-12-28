@@ -9,20 +9,20 @@ extension ReaderViewController {
     /// here claims a signature was checked, because none is.
     static func sealedWords(state: UInt32, scheme: UInt32) -> String? {
         let name: String
-        switch scheme {
-        case UInt32(SIFT_SCHEME_SMIME): name = "S/MIME"
-        case UInt32(SIFT_SCHEME_OPENPGP): name = "OpenPGP"
-        default: name = ""
+        switch SealingScheme(crossing: scheme) {
+        case .smime: name = "S/MIME"
+        case .openpgp: name = "OpenPGP"
+        case .unknown: name = ""
         }
         let rest = "You can still view its raw source and save its attachments."
-        switch state {
-        case UInt32(SIFT_SEALED_ENCRYPTED):
+        switch SealedState(crossing: state) {
+        case .encrypted:
             let with = name.isEmpty ? "" : " with \(name)"
             return "This message is encrypted\(with), and Sift can't decrypt it. \(rest)"
-        case UInt32(SIFT_SEALED_SIGNED):
+        case .signed:
             let kind = name.isEmpty ? "a signature" : "an \(name) signature"
             return "This message is wrapped in \(kind) that Sift can't open. \(rest)"
-        default:
+        case .none:
             return nil
         }
     }

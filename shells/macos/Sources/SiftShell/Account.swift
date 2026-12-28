@@ -19,7 +19,7 @@ struct Account: Equatable {
     /// provider model plans against declared capabilities, and this shell reads no meaning
     /// into it beyond telling the recorded corpus apart from a real mailbox.
     let kind: String
-    let condition: SiftCondition
+    let condition: AccountCondition
     /// Whether Sift may change this mailbox. An account is added watching and nothing else.
     let writesEnabled: Bool
     /// Intents recorded and held because writes are not authorized.
@@ -27,10 +27,10 @@ struct Account: Equatable {
     /// Every intent not yet settled with the provider, held or not — what removing the account
     /// would discard, and what FR-4's confirmation states first.
     let queued: UInt32
-    /// Why the server is unreachable, where the condition says it is — a `SIFT_UNREACHABLE_*`.
-    let unreachable: UInt32
-    /// Why the server refused access, where the condition says it did — a `SIFT_REFUSED_*`.
-    let refused: UInt32
+    /// Why the server is unreachable, where the condition says it is.
+    let unreachable: UnreachableCause
+    /// Why the server refused access, where the condition says it did.
+    let refused: RefusedCause
     /// A sync or a flush has the account's server in conversation right now.
     let syncing: Bool
     /// The network path is down — the network's, so the same on every account (D-49).
@@ -42,12 +42,12 @@ struct Account: Equatable {
         id = raw.id
         name = SiftText.string(raw.name)
         kind = SiftText.string(raw.kind)
-        condition = raw.condition
+        condition = AccountCondition(crossing: raw.condition)
         writesEnabled = raw.writes_enabled != 0
         held = raw.held
         queued = raw.queued
-        unreachable = raw.unreachable
-        refused = raw.refused
+        unreachable = UnreachableCause(crossing: raw.unreachable)
+        refused = RefusedCause(crossing: raw.refused)
         syncing = raw.syncing != 0
         networkOffline = raw.network_offline != 0
         lastSynced = raw.last_synced > 0 ? Date(timeIntervalSince1970: TimeInterval(raw.last_synced)) : nil
@@ -91,89 +91,68 @@ struct AccountStatus: Equatable {
     let tint: NSColor
 
     static func of(_ account: Account, now: Date = Date()) -> AccountStatus {
+        // What is said instead, under a condition it comes before.
+        let offline: AccountStatus? =
+            account.networkOffline
+            ? AccountStatus(text: "Offline", symbol: "wifi.slash", tint: .secondaryLabelColor) : nil
+        let syncing: AccountStatus? =
+            account.syncing
+            ? AccountStatus(
+                text: "Syncing\u{2026}", symbol: "arrow.triangle.2.circlepath",
+                tint: .secondaryLabelColor) : nil
         switch account.condition {
-        case Annunciator.needsAuthentication:
+        case .needsAuthentication:
             return AccountStatus(
                 text: "Needs sign-in", symbol: "person.crop.circle.badge.exclamationmark",
                 tint: .systemRed)
-        case Annunciator.storageUnavailable:
+        case .storageUnavailable:
             return AccountStatus(
                 text: "Can\u{2019}t save changes", symbol: "externaldrive.badge.xmark",
                 tint: .systemRed)
-        case Annunciator.pausedByUser:
+        case .pausedByUser:
             return AccountStatus(text: "Paused", symbol: "pause.circle", tint: .secondaryLabelColor)
-        case Annunciator.pausedByDataCap:
+        case .pausedByDataCap:
             return AccountStatus(
                 text: "Paused \u{2014} data limit reached", symbol: "pause.circle",
                 tint: .systemOrange)
-        default:
-            break
-        }
-        if account.networkOffline {
-            return AccountStatus(text: "Offline", symbol: "wifi.slash", tint: .secondaryLabelColor)
-        }
-        switch account.condition {
-        case Annunciator.serverUnreachable:
-            return AccountStatus(
-                text: "Server unreachable \u{2014} \(UnreachableWords.reason(unreachableCause(account.unreachable)))",
+        case .serverUnreachable:
+            return offline ?? AccountStatus(
+                text: "Server unreachable \u{2014} \(UnreachableWords.reason(account.unreachable))",
                 symbol: "wifi.exclamationmark", tint: .systemOrange)
-        case Annunciator.accessRefused:
-            return AccountStatus(
+        case .accessRefused:
+            return offline ?? AccountStatus(
                 text: "The server refused access \u{2014} \(refusedReason(account.refused))",
                 symbol: "lock.trianglebadge.exclamationmark", tint: .systemOrange)
-        default:
-            break
-        }
-        if account.syncing {
-            return AccountStatus(
-                text: "Syncing\u{2026}", symbol: "arrow.triangle.2.circlepath",
-                tint: .secondaryLabelColor)
-        }
-        switch account.condition {
-        case Annunciator.recovering:
-            return AccountStatus(
+        case .recovering:
+            return offline ?? syncing ?? AccountStatus(
                 text: "Catching up\u{2026}", symbol: "arrow.triangle.2.circlepath",
                 tint: .secondaryLabelColor)
-        case Annunciator.degraded:
-            return AccountStatus(
+        case .degraded:
+            return offline ?? syncing ?? AccountStatus(
                 text: "Working, with less than usual", symbol: "exclamationmark.triangle",
                 tint: .systemOrange)
-        case Annunciator.attention where account.holdsTriageWhileWatching:
+        case .attention where account.holdsTriageWhileWatching:
             // #283: never *needs attention* without what needs it — and here nothing failed.
-            return AccountStatus(
+            return offline ?? syncing ?? AccountStatus(
                 text: "Needs attention \u{2014} changes held while Sift is only watching",
                 symbol: "exclamationmark.circle", tint: .systemOrange)
-        case Annunciator.attention:
-            return AccountStatus(
+        case .attention:
+            return offline ?? syncing ?? AccountStatus(
                 text: "Needs attention \u{2014} a change couldn\u{2019}t be applied",
                 symbol: "exclamationmark.circle", tint: .systemOrange)
-        default:
-            return AccountStatus(
+        case .healthy:
+            return offline ?? syncing ?? AccountStatus(
                 text: syncedText(account.lastSynced, now: now), symbol: "checkmark.circle",
                 tint: .secondaryLabelColor)
         }
     }
 
-    /// D-56: the layer says which transport failure it was; the words are `UnreachableWords`'.
-    static func unreachableCause(_ reason: UInt32) -> UnreachableWords.Cause {
-        switch reason {
-        case UInt32(SIFT_UNREACHABLE_NAME_UNRESOLVED): return .nameUnresolved
-        case UInt32(SIFT_UNREACHABLE_NO_ADDRESS_ANSWERED): return .noAddressAnswered
-        case UInt32(SIFT_UNREACHABLE_NO_ANSWER): return .noAnswer
-        case UInt32(SIFT_UNREACHABLE_SECURE_CONNECTION_FAILED): return .secureConnectionFailed
-        case UInt32(SIFT_UNREACHABLE_CLOSED_WITHOUT_ANSWER): return .closedWithoutAnswer
-        case UInt32(SIFT_UNREACHABLE_NO_ANSWER_IN_TIME): return .noAnswerInTime
-        case UInt32(SIFT_UNREACHABLE_CERTIFICATE_UNTRUSTED): return .certificateUntrusted
-        default: return .unstated
-        }
-    }
-
     /// D-56: the layer says why the server refused; the words are this shell's.
-    static func refusedReason(_ reason: UInt32) -> String {
+    static func refusedReason(_ reason: RefusedCause) -> String {
         switch reason {
-        case UInt32(SIFT_REFUSED_SERVICE_DISABLED):
+        case .serviceDisabled:
             return "the provider\u{2019}s API is turned off for this app."
-        default:
+        case .none, .other:
             return "it won\u{2019}t let this app read the mailbox."
         }
     }
@@ -256,8 +235,21 @@ struct AccountDiagnosis: Equatable {
     let remedy: AccountRemedy
 
     static func of(_ account: Account) -> AccountDiagnosis {
+        // What is said instead, under a condition it comes before.
+        let offline: AccountDiagnosis? =
+            account.networkOffline
+            ? AccountDiagnosis(
+                standing: .paused, headline: "Offline",
+                cause: "This Mac has no network connection, so no account can sync. Sift picks "
+                    + "up again on its own when the connection returns.",
+                remedy: .showLog) : nil
+        let syncing: AccountDiagnosis? =
+            account.syncing
+            ? AccountDiagnosis(
+                standing: .syncing, headline: "Syncing",
+                cause: "Sift is talking to this account\u{2019}s server now.", remedy: .showLog) : nil
         switch account.condition {
-        case Annunciator.needsAuthentication:
+        case .needsAuthentication:
             return AccountDiagnosis(
                 standing: .error, headline: "Sift needs you to sign in again",
                 cause: "The server no longer accepts Sift\u{2019}s sign-in for this account: it "
@@ -265,7 +257,7 @@ struct AccountDiagnosis: Equatable {
                     + "read mail was left unticked, or the saved sign-in is missing from your "
                     + "keychain. Everything already downloaded is kept.",
                 remedy: .signInAgain)
-        case Annunciator.storageUnavailable:
+        case .storageUnavailable:
             return AccountDiagnosis(
                 standing: .error, headline: "Sift can\u{2019}t save changes",
                 cause: "Sift can\u{2019}t read or write this account\u{2019}s data: the disk may "
@@ -273,82 +265,62 @@ struct AccountDiagnosis: Equatable {
                     + "accepting changes rather than show you ones it can\u{2019}t save. Free some "
                     + "space or unlock your keychain, then try again.",
                 remedy: .tryAgain)
-        case Annunciator.pausedByUser:
+        case .pausedByUser:
             return AccountDiagnosis(
                 standing: .paused, headline: "Syncing is paused",
                 cause: "You paused syncing. Nothing is fetched or sent until you resume it, and "
                     + "it won\u{2019}t resume on its own.",
                 remedy: .resume)
-        case Annunciator.pausedByDataCap:
+        case .pausedByDataCap:
             return AccountDiagnosis(
                 standing: .warning, headline: "Paused \u{2014} data limit reached",
                 cause: "Sift has used the data limit you set for this period. Syncing resumes "
                     + "on its own when the period rolls over, or when you raise the limit in "
                     + "Settings.",
                 remedy: .openSettings)
-        default:
-            break
-        }
-        if account.networkOffline {
-            return AccountDiagnosis(
-                standing: .paused, headline: "Offline",
-                cause: "This Mac has no network connection, so no account can sync. Sift picks "
-                    + "up again on its own when the connection returns.",
-                remedy: .showLog)
-        }
-        switch account.condition {
-        case Annunciator.serverUnreachable:
-            let cause = AccountStatus.unreachableCause(account.unreachable)
-            return AccountDiagnosis(
+        case .serverUnreachable:
+            let cause = account.unreachable
+            return offline ?? AccountDiagnosis(
                 standing: .warning, headline: UnreachableWords.headline(cause),
                 cause: UnreachableWords.explanation(cause), remedy: .tryAgain)
-        case Annunciator.accessRefused:
-            return AccountDiagnosis(
+        case .accessRefused:
+            return offline ?? AccountDiagnosis(
                 standing: .warning, headline: "The server refused access",
                 cause: "The server answered, but refused Sift: "
                     + AccountStatus.refusedReason(account.refused)
                     + " Nothing in Sift can change that. Turn the API on for the application "
                     + "Sift signs in as, or ask whoever manages the account, then try again.",
                 remedy: .tryAgain)
-        default:
-            break
-        }
-        if account.syncing {
-            return AccountDiagnosis(
-                standing: .syncing, headline: "Syncing",
-                cause: "Sift is talking to this account\u{2019}s server now.", remedy: .showLog)
-        }
-        switch account.condition {
-        case Annunciator.recovering:
-            return AccountDiagnosis(
+        case .recovering:
+            return offline ?? syncing ?? AccountDiagnosis(
                 standing: .syncing, headline: "Catching up",
                 cause: "Sift is downloading this account\u{2019}s mail for the first time, or "
                     + "rebuilding what it knows after the server reset its record of changes. "
                     + "Nothing is needed from you.",
                 remedy: .showLog)
-        case Annunciator.degraded:
-            return AccountDiagnosis(
+        case .degraded:
+            return offline ?? syncing ?? AccountDiagnosis(
                 standing: .warning, headline: "Working, with less than usual",
                 cause: "The server stopped offering something Sift relies on or can\u{2019}t "
                     + "resynchronise efficiently, or this build of Sift can\u{2019}t reach the "
                     + "account at all. Some mail may arrive late. The log says which.",
                 remedy: .showLog)
-        case Annunciator.attention where account.holdsTriageWhileWatching:
-            return AccountDiagnosis(
+        case .attention where account.holdsTriageWhileWatching:
+            return offline ?? syncing ?? AccountDiagnosis(
                 standing: .warning, headline: "Changes are waiting",
                 cause: "Sift is only watching this mailbox, so the changes you make here are "
                     + "kept in its queue and none is sent to the server. Look over what is "
                     + "waiting, then allow Sift to change this mailbox to send them.",
                 remedy: .showQueue)
-        case Annunciator.attention:
-            return AccountDiagnosis(
+        case .attention:
+            return offline ?? syncing ?? AccountDiagnosis(
                 standing: .warning, headline: "Needs attention",
                 cause: "Sift has stopped trying to send a change you made, because it was never "
                     + "confirmed in time or this account can\u{2019}t accept it. It is held, not "
                     + "lost. The queue says which change.",
                 remedy: .showQueue)
-        default:
-            return AccountDiagnosis(
+        case .healthy:
+            return offline ?? syncing ?? AccountDiagnosis(
                 standing: .healthy, headline: "Working normally",
                 cause: "This account is syncing as it should.", remedy: .syncNow)
         }

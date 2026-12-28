@@ -34,7 +34,7 @@ final class SearchAssistant: NSObject, NSSearchFieldDelegate {
     /// One operator, as the grammar listed it.
     private struct Operator {
         let name: String
-        let values: UInt32
+        let values: QueryValues
         let choices: [String]
         let canonical: Bool
     }
@@ -169,7 +169,7 @@ final class SearchAssistant: NSObject, NSSearchFieldDelegate {
     private struct Token {
         let start: Int
         let len: Int
-        let reading: UInt32
+        let reading: TokenReading
         let suggestion: String
     }
 
@@ -181,7 +181,8 @@ final class SearchAssistant: NSObject, NSSearchFieldDelegate {
         guard ok, let ptr = rows.ptr else { return [] }
         return (0..<rows.len).map {
             Token(
-                start: ptr[$0].start, len: ptr[$0].len, reading: ptr[$0].reading,
+                start: ptr[$0].start, len: ptr[$0].len,
+                reading: TokenReading(crossing: ptr[$0].reading),
                 suggestion: SiftText.string(ptr[$0].suggestion))
         }
     }
@@ -193,7 +194,7 @@ final class SearchAssistant: NSObject, NSSearchFieldDelegate {
         return (0..<rows.len).map {
             let choices = SiftText.string(ptr[$0].choices)
             return Operator(
-                name: SiftText.string(ptr[$0].name), values: ptr[$0].values,
+                name: SiftText.string(ptr[$0].name), values: QueryValues(crossing: ptr[$0].values),
                 choices: choices.isEmpty ? [] : choices.components(separatedBy: "\n"),
                 canonical: ptr[$0].canonical != 0)
         }
@@ -205,7 +206,7 @@ final class SearchAssistant: NSObject, NSSearchFieldDelegate {
 
     // MARK: - What to offer
 
-    private func suggest(typed: String, whole: String, reading: UInt32) -> [Suggestion] {
+    private func suggest(typed: String, whole: String, reading: TokenReading) -> [Suggestion] {
         guard let colon = typed.firstIndex(of: ":") else {
             // An operator being typed. A quote or a dash starts something else.
             let prefix = typed.lowercased()
@@ -221,10 +222,10 @@ final class SearchAssistant: NSObject, NSSearchFieldDelegate {
         var value = String(typed[typed.index(after: colon)...])
         if value.hasPrefix("\"") { value.removeFirst() }
         let lower = value.lowercased()
-        let done = reading == UInt32(SIFT_TOKEN_OPERATOR) && typed == whole
+        let done = reading == .operator && typed == whole
 
         switch op.values {
-        case UInt32(SIFT_QUERY_VALUES_ONE_OF):
+        case .oneOf:
             return op.choices
                 .filter { $0.hasPrefix(lower) && $0 != lower }
                 .map {
@@ -232,7 +233,7 @@ final class SearchAssistant: NSObject, NSSearchFieldDelegate {
                         insert: "\(op.name):\($0) ", label: "\(op.name):\($0)",
                         detail: describe(value: $0, of: op))
                 }
-        case UInt32(SIFT_QUERY_VALUES_FOLDER):
+        case .folder:
             let matching = folders.filter {
                 $0.lowercased().hasPrefix(lower) && $0.lowercased() != lower
             }
@@ -242,14 +243,14 @@ final class SearchAssistant: NSObject, NSSearchFieldDelegate {
                     insert: "\(op.name):\(quoted) ", label: "\(op.name):\(quoted)",
                     detail: "folder")
             }
-        case UInt32(SIFT_QUERY_VALUES_DATE):
+        case .date:
             if done { return [] }
             return [
                 Suggestion(
                     insert: nil, label: "\(op.name):YYYY-MM-DD",
                     detail: "a date, such as \(Self.today())")
             ]
-        default:
+        case .text:
             guard value.isEmpty else { return [] }
             return [Suggestion(insert: nil, label: "\(op.name):", detail: describe(op))]
         }
@@ -268,10 +269,10 @@ final class SearchAssistant: NSObject, NSSearchFieldDelegate {
         case "after": return "received after a date"
         default:
             switch op.values {
-            case UInt32(SIFT_QUERY_VALUES_ONE_OF): return op.choices.joined(separator: " or ")
-            case UInt32(SIFT_QUERY_VALUES_DATE): return "a date, YYYY-MM-DD"
-            case UInt32(SIFT_QUERY_VALUES_FOLDER): return "a folder"
-            default: return "text"
+            case .oneOf: return op.choices.joined(separator: " or ")
+            case .date: return "a date, YYYY-MM-DD"
+            case .folder: return "a folder"
+            case .text: return "text"
             }
         }
     }
@@ -330,31 +331,35 @@ final class SearchAssistant: NSObject, NSSearchFieldDelegate {
             let atCaret = caret.map { token.start <= $0 && $0 <= token.start + token.len } ?? false
             let name = whole.split(separator: ":", maxSplits: 1).first.map(String.init) ?? whole
             switch token.reading {
-            case UInt32(SIFT_TOKEN_UNKNOWN_OPERATOR):
+            case .unknownOperator:
                 var s = "\u{201C}\(name):\u{201D} is not a search operator, so "
                     + "\u{201C}\(whole)\u{201D} is searched as plain text."
                 if !token.suggestion.isEmpty { s += " Did you mean \(token.suggestion):?" }
                 return s
-            case UInt32(SIFT_TOKEN_UNACCEPTED_VALUE):
+            case .unacceptedValue:
                 guard let op = named(name) else { return nil }
-                let takes =
-                    op.values == UInt32(SIFT_QUERY_VALUES_DATE)
-                    ? "a date written YYYY-MM-DD" : op.choices.joined(separator: " or ")
+                let takes: String
+                switch op.values {
+                case .date: takes = "a date written YYYY-MM-DD"
+                case .oneOf: takes = op.choices.joined(separator: " or ")
+                case .folder: takes = "a folder"
+                case .text: takes = "text"
+                }
                 var s = "\(op.name): takes \(takes), so \u{201C}\(whole)\u{201D} is searched as "
                     + "plain text."
                 if !token.suggestion.isEmpty {
                     s += " Did you mean \(op.name):\(token.suggestion)?"
                 }
                 return s
-            case UInt32(SIFT_TOKEN_NEEDS_VALUE):
+            case .needsValue:
                 if atCaret { return nil }
                 return "\u{201C}\(whole)\u{201D} has nothing after the colon, so it is searched "
                     + "as the word \u{201C}\(name)\u{201D}."
-            case UInt32(SIFT_TOKEN_UNCLOSED_QUOTE):
+            case .unclosedQuote:
                 if atCaret { return nil }
                 return "A quote in \u{201C}\(whole)\u{201D} is not closed, so its words are "
                     + "searched separately rather than as a phrase."
-            default:
+            case .text, .phrase, .operator:
                 return nil
             }
         }

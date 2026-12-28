@@ -67,9 +67,8 @@ final class InvitationWordsTests: XCTestCase {
     }
 
     func testEachKindSaysWhichItIs() {
-        let kinds: [InvitationWords.Kind] = [.request, .update, .cancellation]
         XCTAssertEqual(
-            kinds.map(InvitationWords.heading),
+            InvitationKind.allCases.map(InvitationWords.heading),
             ["Invitation", "Updated invitation", "Cancelled event"])
     }
 }

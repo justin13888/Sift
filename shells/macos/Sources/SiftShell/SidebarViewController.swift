@@ -58,7 +58,7 @@ final class SidebarViewController: NSViewController {
         /// D-49's condition for this account, drawn beside it. `nil` for the unified row,
         /// which is not an account and has no condition of its own, and for a folder row,
         /// whose account row already carries it.
-        let condition: SiftCondition?
+        let condition: AccountCondition?
         /// What the account row says about the account at a glance (#250) — `nil` on the rows
         /// that are not accounts.
         var status: AccountStatus?
@@ -83,7 +83,7 @@ final class SidebarViewController: NSViewController {
 
         init(
             title: String, symbol: String, account: SiftId, folder: Int64,
-            condition: SiftCondition?, status: AccountStatus? = nil, record: Account? = nil,
+            condition: AccountCondition?, status: AccountStatus? = nil, record: Account? = nil,
             unread: Int = 0, structural: Bool = false, saved: Int64 = 0,
             search: SavedSearch? = nil, tag: String = "", tagsHeading: Bool = false
         ) {
@@ -672,7 +672,7 @@ extension SidebarViewController: NSOutlineViewDataSource, NSOutlineViewDelegate 
         // the sidebar growing a second badge that says the same thing in a different place.
         // A folder drawn only for the tree's shape is secondary, since nothing in it is held.
         cell.textField?.textColor =
-            (node.condition.map { $0 != Annunciator.healthy } ?? false)
+            (node.condition.map { $0 != .healthy } ?? false)
             ? .systemOrange : node.structural ? .secondaryLabelColor : .labelColor
         cell.imageView?.image = NSImage(
             systemSymbolName: node.symbol, accessibilityDescription: node.title)

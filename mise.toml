@@ -169,7 +169,7 @@ description = "Gate 3 — new dependency edges reviewed rather than absorbed, pl
 run = "cargo xtask deps"
 
 [tasks.header]
-description = "D-60 — the committed C header matches the ABI crate"
+description = "D-60, D-66 — the committed C header and Swift enums match the ABI crate"
 run = "cargo xtask header"
 
 [tasks.trace]
@@ -211,11 +211,11 @@ description = "Rewrite deps/approved.txt from the current dependency graph"
 run = "cargo xtask deps --bless"
 
 [tasks.bless-header]
-description = "Regenerate crates/abi/include/sift.h from the ABI crate"
+description = "Regenerate crates/abi/include/sift.h and the shell's BoundarySets.swift from the ABI crate"
 run = "cargo xtask header --bless"
 
 [tasks.bless]
-description = "Regenerate both committed artefacts (the approved deps and the C header)"
+description = "Regenerate the committed artefacts (the approved deps, the C header and the Swift enums)"
 depends = ["bless-deps", "bless-header"]
 
 [tasks.bless-crypto]
