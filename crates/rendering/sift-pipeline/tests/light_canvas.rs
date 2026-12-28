@@ -489,6 +489,81 @@ fn a_colour_of_an_attribute_or_of_the_engine_is_darkened_like_any_other() {
 }
 
 #[test]
+fn a_colour_behind_a_selector_sift_cannot_evaluate_is_overridden() {
+    // The override outranks every rule of the sender's (D-153), so what is asked is that there
+    // is one, with a legible colour, on each element the rule could match.
+    let overridden = |css: &str, body: &str, handle: &str| {
+        let body = format!("<style>{css}</style>{body}");
+        let out = assert_dark_and_legible(&body);
+        for (property, set) in [("color", "{color"), ("background-color", "background")] {
+            let written = override_for(&out, handle, property);
+            assert_eq!(written.is_some(), css.contains(set), "{body}: {}", out.html);
+        }
+        out
+    };
+    // The first two are #466's.
+    overridden("p:first-child{color:#222}", "<div><p>x</p></div>", "sift-1");
+    let link = "<a href='https://e.test/'>x</a>";
+    overridden("a:link{color:#222}", link, "sift-0");
+    overridden("p+p{color:#222!important}", "<p>w</p><p>x</p>", "sift-1");
+    overridden(":root p{color:#222}", "<p>x</p>", "sift-0");
+    overridden("p:not(.a){background-color:#fff}", "<p>x</p>", "sift-0");
+    overridden("p:not(.a){color:var(--x)}", "<p>x</p>", "sift-0");
+    // Text that only inherits keeps the ink it inherits, and transparent text stays hidden.
+    let out = overridden(
+        "b:first-child{color:#222}",
+        "<p style='color:#800000'><b>x</b></p>",
+        "sift-1",
+    );
+    let written = |handle| override_for(&out, handle, "color");
+    assert_eq!(written("sift-1"), written("sift-0"));
+    let hidden = "<style>p:hover{color:#222}</style><p style='color:transparent'>x</p>";
+    let out = rendered(&html(hidden), true, false);
+    let written = override_for(&out, "sift-0", "color").and_then(parse);
+    assert_eq!(written.map(|ink| ink.a), Some(0.0), "{}", out.html);
+    // Where nothing could be legible the message is light, as without the rule.
+    let grey = "<style>p:hover{color:#fff}p{background-color:#555}</style><p>x</p>";
+    let out = rendered(&html(grey), true, false);
+    assert_eq!(out.canvas, Canvas::Light);
+}
+
+#[test]
+fn a_part_of_an_element_loses_the_senders_colours() {
+    // The third of #466's, and the other parts that text is found in. The ink of the element is
+    // what the part then has, which is what is checked.
+    for (selector, part) in [
+        ("p::first-line", "::first-line"),
+        ("p:first-letter", "::first-letter"),
+        ("p:first-child::marker", "::marker"),
+        ("q::before", "::before"),
+    ] {
+        let css = format!("{selector}{{color:#222!important}}");
+        let out = assert_dark_and_legible(&format!("<style>{css}</style><p>x</p>"));
+        let rule = format!(
+            "<style>@layer sift{{{part}{{color:revert !important;\
+             background-color:revert !important}}}}</style>"
+        );
+        assert!(out.html.ends_with(&rule), "{}", out.html);
+        // Light, the sender's own stands.
+        let light = rendered(
+            &html(&format!("<style>{css}</style><p>x</p>")),
+            false,
+            false,
+        );
+        assert!(light.html.contains(&css) && !light.html.contains("revert"));
+    }
+    let selection = "<style>p::selection{color:#222;background-color:#060606}</style><p>x</p>";
+    let out = assert_dark_and_legible(selection);
+    let system =
+        "::selection{color:HighlightText !important;background-color:Highlight !important}";
+    assert!(out.html.contains(system), "{}", out.html);
+
+    let unnamed = "<style>p::part(x){color:#222}</style><p>x</p>";
+    let out = rendered(&html(unnamed), true, false);
+    assert_eq!(out.transform, TransformOutcome::Withheld { unrepaired: 1 });
+}
+
+#[test]
 fn a_sender_can_neither_join_sifts_layer_nor_name_one_before_it() {
     const RULE: &str = "p{color:#222222!important}";
     for css in [

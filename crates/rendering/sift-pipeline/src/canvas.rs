@@ -14,7 +14,7 @@
 //! name, withholds the whole adaptation, and the reader gets the light original instead:
 //! FR-31's asymmetry, applied to the canvas.
 
-use sift_css::cascade::{Computed, CssError};
+use sift_css::cascade::{Computed, CssError, Stylesheet};
 use sift_css::colour::{Rgb, contrast_ratio, parse};
 use sift_css::transform::{Override, repair_contrast, transform_colour};
 use sift_css::work::Budget;
@@ -186,6 +186,27 @@ pub(crate) fn adapt(
             continue;
         }
 
+        // A rule Sift cannot evaluate may set either colour, so each is written, as what it is
+        // without that rule. It is then the one shown, whichever elements the rule matches.
+        let contested = style.filter(|_| handle(element).is_some());
+        if own_bg.is_none() && contested.is_some_and(Computed::ground_is_contested) {
+            overrides.push(Override {
+                element: index,
+                property: "background-color",
+                value: "transparent".to_owned(),
+            });
+        }
+        if written[index].color.is_none() && contested.is_some_and(Computed::ink_is_contested) {
+            // One of its own with nothing written is a transparent one, and stays so.
+            let own = style.and_then(|style| style.colour("color"));
+            written[index].color = Some(overrides.len());
+            overrides.push(Override {
+                element: index,
+                property: "color",
+                value: own.or(inherited).unwrap_or(foreground).to_css(),
+            });
+        }
+
         // Two kinds of pair. A foreground the transform wrote sits on the nearest background
         // at or above it. A foreground the element only inherits — an ancestor's override, or
         // the canvas's — is checked where the ground under it changes: on an element whose
@@ -243,9 +264,13 @@ pub(crate) struct Applied<'a> {
 }
 
 impl<'a> Applied<'a> {
-    pub(crate) fn new(overrides: &[Override], elements: &'a [Element]) -> Self {
+    pub(crate) fn new(
+        overrides: &[Override],
+        elements: &'a [Element],
+        senders: &Stylesheet,
+    ) -> Self {
         Self {
-            stylesheet: as_stylesheet(overrides, elements),
+            stylesheet: as_stylesheet(overrides, elements, senders),
             outranking: outranking(overrides, elements),
         }
     }
@@ -296,8 +321,10 @@ fn handle(element: &Element) -> Option<&str> {
 /// An element with no handle is skipped rather than addressed approximately. In practice
 /// that is the scaffolding a parser invents — `html`, `head`, `body` — which the sanitizer
 /// unwrapped and which therefore has no appearance of the sender's to transform.
-fn as_stylesheet(overrides: &[Override], elements: &[Element]) -> String {
-    let mut declarations = String::new();
+///
+/// The parts of elements that a rule of the sender's colours come first ([`plain_part`]).
+fn as_stylesheet(overrides: &[Override], elements: &[Element], senders: &Stylesheet) -> String {
+    let mut declarations: String = senders.coloured_parts().map(plain_part).collect();
     for over in overrides {
         let Some(handle) = elements.get(over.element).and_then(handle) else {
             continue;
@@ -311,6 +338,24 @@ fn as_stylesheet(overrides: &[Override], elements: &[Element]) -> String {
         return String::new();
     }
     format!("<style>{}</style>", layered(&declarations))
+}
+
+/// A rule that takes the sender's colours off a pseudo-element, wherever it is.
+///
+/// A first line or a list's marker is then in the ink of its element and on the same ground, and
+/// that is a pair the contrast rule has checked. `revert` goes back to the view's own style, past
+/// every rule of the sender's. Each part has a rule to itself, because an engine drops a whole rule
+/// for one part it does not know.
+///
+/// A selection is the exception. The view shows one through a colour of the system's that no style
+/// states, so it is given the system's pair by name.
+fn plain_part(part: &str) -> String {
+    let (ink, ground) = if part == "::selection" {
+        ("HighlightText", "Highlight")
+    } else {
+        ("revert", "revert")
+    };
+    format!("{part}{{color:{ink} !important;background-color:{ground} !important}}")
 }
 
 /// The inline declarations that would outrank an override: each an element's handle and a property.

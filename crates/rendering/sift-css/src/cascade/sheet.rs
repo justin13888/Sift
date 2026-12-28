@@ -1,10 +1,11 @@
 //! Reading a stylesheet, and a style attribute, into what the cascade resolves.
 
 use super::value::{self, Value};
-use super::{CssError, Viewport};
-use crate::selector::{Index, parse_list};
+use super::{CssError, GROUND, INK, Viewport};
+use crate::selector::{Index, PseudoElement, Reach, Selector, parse_list};
 use crate::work::{Budget, Work};
 use cssparser::{Delimiter, ParseError, Parser, ParserInput, ToCss, Token, TokenSerializationType};
+use std::collections::BTreeSet;
 use std::rc::Rc;
 
 /// One declaration, before the cascade decides whether it applies.
@@ -22,6 +23,11 @@ pub struct Stylesheet {
     /// What each rule declares, in document order, which is the cascade's last tie-break.
     pub(super) rules: Vec<Vec<Declaration>>,
     pub(super) index: Index,
+    /// The rules whose selectors Sift does not model, filed by the elements they could match.
+    /// Only those that set a text or a background colour (D-154).
+    pub(super) contested: Index,
+    parts: BTreeSet<String>,
+    unnamed_part: bool,
 }
 
 impl Stylesheet {
@@ -41,6 +47,43 @@ impl Stylesheet {
         state.budget.check()?;
         Ok(state.sheet)
     }
+
+    /// The pseudo-elements that a rule gives a text or a background colour, each as a selector
+    /// names it.
+    pub fn coloured_parts(&self) -> impl Iterator<Item = &str> {
+        self.parts.iter().map(String::as_str)
+    }
+
+    /// Whether a rule gives one of those colours to a pseudo-element that Sift cannot name.
+    #[must_use]
+    pub const fn colours_an_unnamed_part(&self) -> bool {
+        self.unnamed_part
+    }
+
+    /// File one of the selectors of the last rule by what it may colour.
+    fn file(&mut self, selector: Selector) {
+        let rule = self.rules.len() - 1;
+        let reach = selector.reach();
+        if let Reach::Matches(selector) = reach {
+            self.index.file(selector, rule);
+        } else if sets_a_pair(&self.rules[rule]) {
+            match reach {
+                Reach::AtMost(selector) => self.contested.file(selector, rule),
+                Reach::Part(PseudoElement::Named(part)) => {
+                    self.parts.insert(part);
+                }
+                Reach::Part(PseudoElement::Unnamed) => self.unnamed_part = true,
+                Reach::Matches(_) | Reach::Nothing => {}
+            }
+        }
+    }
+}
+
+/// Whether any of `declarations` is of a colour that a reader's contrast depends on.
+fn sets_a_pair(declarations: &[Declaration]) -> bool {
+    declarations
+        .iter()
+        .any(|d| matches!(d.property, INK | GROUND))
 }
 
 /// Read a style attribute, which is declarations as a rule's block holds them.
@@ -163,11 +206,10 @@ fn parse_style_rule(parser: &mut Parser<'_, '_>, state: &mut State<'_>) {
     if let Ok(selectors) = selectors
         && !declarations.is_empty()
     {
-        let rule = state.sheet.rules.len();
-        for selector in selectors {
-            state.sheet.index.file(selector, rule);
-        }
         state.sheet.rules.push(declarations);
+        for selector in selectors {
+            state.sheet.file(selector);
+        }
     }
 }
 

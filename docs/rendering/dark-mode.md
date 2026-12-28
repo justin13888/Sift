@@ -296,9 +296,9 @@ before. A message without one costs nothing more. In the body view's engine, 20,
 above's, so the two are not to be compared. The pipeline's times are the fastest of five runs and the engine's the
 middle of five, at a load average of about 10. A second set of five was noisier, and gave 0.21 s for both.
 
-**What it does not cover** is a colour Sift's cascade never sees, because there is then no override to win: one set
-through a pseudo-class (#466), and a background only `html` has (#470). One in an attribute such as `bgcolor`
-is read since [D-154](#d-154--a-colour-that-no-readable-rule-sets-is-still-darkened).
+**What it does not cover** is a background only `html` has (#470). A colour that Sift's cascade cannot read would be
+another case, because there would be no override to win, and
+[D-154](#d-154--a-colour-that-no-readable-rule-sets-is-still-darkened) sees to those.
 
 **Contestable because:** a sender who marks a colour `!important` has asked for it by name, and this overrules
 them. FR-31 is opt-in and has a toggle back to the original, and the other choice is text nobody can read.
@@ -306,8 +306,10 @@ them. FR-31 is opt-in and has a toggle back to the original, and the other choic
 ## D-154 — A colour that no readable rule sets is still darkened
 
 **Chosen:** the cascade reads the colour attributes the sanitizer lets through, and below them the colours the
-body view's engine gives links and `mark` by itself.
-**Rejected:** dropping the attributes in the sanitizer; showing a message light wherever it has one.
+body view's engine gives links and `mark` by itself. Where a rule sets a text or a background colour and Sift
+cannot evaluate its selector, every element it could match gets an override.
+**Rejected:** dropping the attributes in the sanitizer; showing a message light wherever it has one of these;
+evaluating every pseudo-class; dropping the rules Sift cannot evaluate.
 
 **Why.** The contrast rule can only check colours the cascade knows of. A white `bgcolor` kept its white under
 text the dark page had made light, and `<font color>` kept the sender's dark text on the dark page. Mail built
@@ -326,6 +328,30 @@ the attributes would change how the message looks with dark mode off.
   its own, Sift had overridden the text and not the yellow, at a contrast of 2.59. Both are now the lowest rank of
   the cascade, below the attributes. A link that nobody coloured is therefore darkened from the engine's own
   blue, where it used to be given the colour of the text around it.
+
+**A selector Sift cannot evaluate may still match**, and used to be taken for one that does not. The engine applied
+`p:first-child{color:#222}`, no override was written, and nothing was there to check.
+
+- **What Sift can read of the last part of such a selector narrows it.** `p.note:first-child` could match any
+  `p.note`, and `:first-child` alone could match anything. Each element it could match gets an override for the
+  colour the rule sets, holding what the element has without that rule. The override outranks the rule under
+  [D-153](#d-153--nothing-of-the-senders-outranks-a-colour-sift-wrote-for-the-dark-page), so it no longer matters
+  which elements the rule matches. The value the sender gave it is not read.
+- **Links are the exception.** `:link` and `:any-link` are links, which Sift can tell, and `:visited` is nothing,
+  because the body view [keeps no history](webview-isolation.md). Mail uses these three more than any other.
+- **A pseudo-element is a part of an element**, and an override of the element does not reach it. Where a rule
+  colours one, such as `::first-line` or `::marker`, Sift adds a rule that takes the sender's colours off that part
+  everywhere, in the same layer. The part is then in its element's ink on its element's ground, which is a pair the
+  contrast rule has checked. A selection gets the system's own two colours instead, because without them the reader
+  could not see what is selected.
+- **One Sift cannot name**, such as `::part(x)`, withholds the transform.
+- **It is counted like the rest of the cascade.** The rules are filed as [D-150](#d-150--darkening-is-refused-for-the-work-it-takes-and-the-message-is-shown-light)
+  has it, each one tried counts towards [L-58](../limits.md), and an element is done with once both its colours
+  are known to be overridden.
+
+**What it costs:** a colour the sender meant for the first paragraph or every other row is lost on the dark page,
+and those take the colours of the ones around them. Evaluating the pseudo-classes about an element's place among
+its siblings would keep them, and can be added one at a time. A drop capital loses a colour of its own too.
 
 **Contestable because:** the engine's colours are written down here, and an engine that changed them would leave
 Sift overriding with a colour made from the old ones. The text would still be readable, since the override is what

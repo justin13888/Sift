@@ -12,10 +12,11 @@
 //!
 //! Email CSS is written to survive a decade of mail clients, so it lives in a narrow band:
 //! type, class, identifier and attribute selectors, joined by descendant and child
-//! combinators. That band is implemented fully. What is deliberately absent —
-//! `:nth-child()`, sibling combinators, `:has()` — is absent because a selector this does
-//! not understand must **fail to match** rather than match approximately, and an honest
-//! non-match is a declaration not applied rather than a wrong colour.
+//! combinators. That band is implemented fully, with the pseudo-classes of links. What is
+//! deliberately absent — `:nth-child()`, sibling combinators, `:has()` — is absent because a
+//! selector this does not understand must **fail to match** rather than match approximately,
+//! and an honest non-match is a declaration not applied rather than a wrong colour. The engine
+//! may still apply it, so what it could match is asked apart, through [`Selector::reach`].
 //!
 //! A selector that is not CSS at all is a different case: an engine then drops the whole
 //! rule, the selectors beside it included, and so does [`parse_list`].
@@ -26,6 +27,10 @@ use std::borrow::Cow;
 use std::cmp::Ordering;
 use std::collections::HashMap;
 
+mod pseudo;
+
+pub use pseudo::{Link, PseudoElement};
+
 /// One compound selector: a tag, and any number of qualifiers on it.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Compound {
@@ -35,7 +40,10 @@ pub struct Compound {
     pub ids: Vec<String>,
     pub classes: Vec<String>,
     pub attributes: Vec<Attribute>,
-    /// Something this implementation does not model, such as a pseudo-class.
+    pub links: Vec<Link>,
+    /// The part of the element it is for, where that is not the element itself.
+    pub pseudo_element: Option<PseudoElement>,
+    /// Something this implementation does not model, such as most pseudo-classes.
     ///
     /// Recorded rather than dropped, because a selector carrying one must **fail to match**:
     /// dropping it would widen the selector to everything it would otherwise have narrowed.
@@ -156,7 +164,8 @@ impl Selector {
         let mut s = Specificity::default();
         for (_, c) in &self.parts {
             s.ids += u32::try_from(c.ids.len()).unwrap_or(0);
-            s.classes += u32::try_from(c.classes.len() + c.attributes.len()).unwrap_or(0);
+            s.classes +=
+                u32::try_from(c.classes.len() + c.attributes.len() + c.links.len()).unwrap_or(0);
             if c.tag.is_some() {
                 s.types += 1;
             }
@@ -167,8 +176,48 @@ impl Selector {
     /// Whether any compound uses something this implementation does not model.
     #[must_use]
     pub fn is_understood(&self) -> bool {
-        !self.parts.iter().any(|(_, c)| c.unsupported)
+        !self
+            .parts
+            .iter()
+            .any(|(_, c)| c.unsupported || c.pseudo_element.is_some())
     }
+
+    /// What a rule with this selector may colour.
+    ///
+    /// Of one this does not model, all that is kept is what its last compound asks for and this
+    /// does model. Every element the selector matches in an engine has that much.
+    #[must_use]
+    pub fn reach(mut self) -> Reach {
+        let visited = |(_, c): &(_, Compound)| c.links.contains(&Link::Visited);
+        if self.parts.iter().any(visited) {
+            return Reach::Nothing;
+        }
+        if self.is_understood() {
+            return Reach::Matches(self);
+        }
+        let Some((_, mut last)) = self.parts.pop() else {
+            return Reach::Nothing;
+        };
+        if let Some(part) = last.pseudo_element {
+            return Reach::Part(part);
+        }
+        last.unsupported = false;
+        Reach::AtMost(Self {
+            parts: vec![(Combinator::Root, last)],
+        })
+    }
+}
+
+/// What a rule may colour, as far as its selector tells.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Reach {
+    /// The elements this selector matches.
+    Matches(Selector),
+    /// None but the elements this selector matches, and perhaps not all of those.
+    AtMost(Selector),
+    /// A part of an element.
+    Part(PseudoElement),
+    Nothing,
 }
 
 /// Why a rule is dropped. An engine gives no reason either.
@@ -265,20 +314,7 @@ pub(crate) fn parse_list<'i>(
                     None => compound.unsupported = true,
                 }
             }
-            // `:hover`, `::before` and `:not(...)`. None is modelled, arguments or not.
-            Token::Colon => {
-                let mut name = parser.next_including_whitespace().cloned();
-                budget.took(Work::Token, 1);
-                if matches!(name, Ok(Token::Colon)) {
-                    name = parser.next_including_whitespace().cloned();
-                    budget.took(Work::Token, 1);
-                }
-                // The parser skips a function's arguments when it reads what follows them.
-                if !matches!(name, Ok(Token::Ident(_) | Token::Function(_))) {
-                    return Err(invalid(parser));
-                }
-                selector.compound(budget).unsupported = true;
-            }
+            Token::Colon => pseudo::parse(parser, selector.compound(budget), budget)?,
             _ => return Err(invalid(parser)),
         }
     }
@@ -461,7 +497,7 @@ impl Compound {
     #[must_use]
     pub fn matches<E: Element>(&self, element: &E, budget: &mut Budget) -> bool {
         budget.took(Work::Look, 1);
-        if self.unsupported {
+        if self.unsupported || self.pseudo_element.is_some() {
             // An honest non-match. Matching approximately would apply declarations the
             // engine beside us will not, and the two documents would then differ.
             return false;
@@ -483,7 +519,9 @@ impl Compound {
             budget.took(Work::Look, comparing(class) * element.classes().len());
             element.classes().iter().any(|k| k == class)
         });
-        if !classes {
+        // Each looks for an attribute, as those below do.
+        budget.took(Work::Look, 8 * self.links.len());
+        if !classes || !self.links.iter().all(|link| link.matches(element)) {
             return false;
         }
         self.attributes.iter().all(|attribute| {

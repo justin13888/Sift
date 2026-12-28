@@ -4,6 +4,7 @@ use cssparser::{Parser, ParserInput};
 use sift_foundation::limits::L9_CSS_DECLARATIONS;
 
 mod bounds;
+mod contested;
 mod hints;
 mod inline;
 mod reference;
@@ -203,6 +204,7 @@ fn selector(text: &str) -> Selector {
 fn matches_plainly(compound: &Compound, node: &Node) -> bool {
     let attributes = Compound {
         attributes: compound.attributes.clone(),
+        links: compound.links.clone(),
         ..Compound::default()
     };
     let tag = compound.tag.as_ref();
