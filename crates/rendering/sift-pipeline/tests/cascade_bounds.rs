@@ -54,6 +54,21 @@ fn a_message_too_costly_to_darken_is_shown_light_and_whole() {
             ),
         ),
         (
+            "L-58, over the rules for pseudo-elements",
+            format!(
+                "<style>{}{{color:red}}</style><p>x</p>",
+                numbered(100_000, "::-webkit-aN", ",")
+            ),
+        ),
+        (
+            "L-58, over those rules and the elements",
+            format!(
+                "<style>{}{{color:red}}</style>{}",
+                numbered(1_000, "::-webkit-aN", ","),
+                "<p>x</p>".repeat(60_000)
+            ),
+        ),
+        (
             "L-58, over the repairs",
             format!(
                 "<style>*{{color:#000;background-color:#555}}</style>{}",

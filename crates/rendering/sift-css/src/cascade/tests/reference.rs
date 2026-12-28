@@ -29,18 +29,51 @@ fn plainly(sheet: &Stylesheet, inline: &[Option<String>], nodes: &[Node]) -> Vec
 
         let mut style = Computed::default();
         for (_, d) in candidates {
-            style.0[d.property] = Some(Rc::clone(&d.value));
+            style.values[d.property] = Some(Rc::clone(&d.value));
         }
-        let above = |place: usize| node.parent.and_then(|p| all[p].0[place].clone());
+        // What an attribute gives, and what the engine does, where nothing above did.
+        let has = |name: &str| node.attribute(name).is_some();
+        let unset = match &*node.tag {
+            "td" if has("bgcolor") => [None, Some("#00ff00")],
+            "font" if has("color") => [Some("#00ff00"), None],
+            "a" if has("href") => [Some("#0000ee"), None],
+            "mark" => [Some("#000000"), Some("#ffff00")],
+            _ => [None, None],
+        };
+        for (place, colour) in unset.into_iter().enumerate() {
+            let read = |colour| {
+                let mut value = value::read(PROPERTIES[place], colour).expect("a colour").1;
+                if &*node.tag == "a" {
+                    value.meaning = Meaning::Link;
+                }
+                value
+            };
+            style.values[place] = style.values[place]
+                .take()
+                .or_else(|| colour.map(|colour| Rc::new(read(colour))));
+        }
+        for filed in sheet.contested.all() {
+            if matches_by_trying_everything(&filed.selector().parts, nodes, at) {
+                for d in &sheet.rules[filed.rule] {
+                    if let Some(contested) = style.contested.get_mut(d.property) {
+                        *contested = true;
+                    }
+                }
+            }
+        }
+        let above = |place: usize| node.parent.and_then(|p| all[p].values[place].clone());
         let word = |value: &Option<Rc<Value>>| value.as_ref().map(|v| v.text.to_lowercase());
-        if let None | Some("inherit" | "unset" | "currentcolor") = word(&style.0[0]).as_deref() {
-            style.0[0] = above(0);
+        if let None | Some("inherit" | "unset" | "currentcolor") = word(&style.values[0]).as_deref()
+        {
+            style.values[0] = above(0);
         } else {
-            style.1 = true;
+            style.own_ink = true;
         }
-        match word(&style.0[1]).as_deref() {
-            Some("inherit") => style.0[1] = above(1),
-            Some("currentcolor") if style.0[0].is_some() => style.0[1] = style.0[0].clone(),
+        match word(&style.values[1]).as_deref() {
+            Some("inherit") => style.values[1] = above(1),
+            Some("currentcolor") if style.values[0].is_some() => {
+                style.values[1] = style.values[0].clone()
+            }
             _ => {}
         }
         all.push(style);
@@ -64,8 +97,9 @@ fn the_cascade_agrees_with_a_plain_one() {
     ];
     let mut seed = 0x5eed_0443;
     let mut from = |items: &[&'static str]| items[next(&mut seed) % items.len()];
-    // How many elements ended up with a colour, and with one their style attribute gave them.
-    let (mut coloured, mut own) = (0, 0);
+    // How many elements ended up with a colour, with one their style attribute gave them, and
+    // with one that something unread may have given them.
+    let (mut coloured, mut own, mut contested) = (0, 0, 0);
     for _ in 0..1_000 {
         let mut css = String::new();
         for _ in 0..12 {
@@ -83,7 +117,7 @@ fn the_cascade_agrees_with_a_plain_one() {
                     let compound = if compound.is_empty() { "*" } else { &compound };
                     selector += &[join, compound].concat();
                 }
-                list.push(selector + from(&["", "", "", "", ":hover"]));
+                list.push(selector + from(&["", "", "", "", ":hover", ":link", ":visited"]));
             }
             css += &format!(
                 "{}{{{}:{}{};{}:{}{}}}",
@@ -101,13 +135,19 @@ fn the_cascade_agrees_with_a_plain_one() {
         for at in 0..15_usize {
             let classes = from(&["", "a", "A", "b", "a b", "a A", "b b a"]);
             nodes.push(Node {
-                tag: from(&["p", "td", "P", "div"]).into(),
+                tag: from(&["p", "p", "td", "P", "div", "font", "a", "mark"]).into(),
                 id: Some(from(&["", "x", "X", "y"]).to_owned()).filter(|id| !id.is_empty()),
                 classes: classes.split_whitespace().map(str::to_owned).collect(),
-                attrs: match from(&["", "t", "u"]) {
-                    "" => vec![],
-                    title => vec![("title".into(), title.into())],
-                },
+                attrs: [
+                    ("title", from(&["", "t", "u"])),
+                    ("bgcolor", from(&["", "lime"])),
+                    ("color", from(&["", "#0f0"])),
+                    ("href", from(&["", "/"])),
+                ]
+                .into_iter()
+                .filter(|(_, value)| !value.is_empty())
+                .map(|(name, value)| (name.into(), value.into()))
+                .collect(),
                 parent: at.checked_sub(from(&["1", "1", "2", "9"]).parse().expect("a number")),
             });
             let property = from(&["", "", "color", "background", "border-color"]);
@@ -123,10 +163,17 @@ fn the_cascade_agrees_with_a_plain_one() {
         let expected = plainly(&sheet, &inline, &nodes);
         assert_eq!(resolved, expected, "{inline:?} under {css}");
         coloured += resolved.iter().filter(|s| !s.is_empty()).count();
+        contested += resolved
+            .iter()
+            .filter(|s| s.contested != [false; 2])
+            .count();
         let without = resolve::<_, &str>(&sheet, &[], &nodes, &mut budget).expect("small");
         own += std::iter::zip(&resolved, &without)
             .filter(|(a, b)| a != b)
             .count();
     }
-    assert!(coloured > 8_000 && own > 2_000, "{coloured} {own}");
+    assert!(
+        coloured > 8_000 && own > 2_000 && contested > 1_000,
+        "{coloured} {own} {contested}"
+    );
 }
