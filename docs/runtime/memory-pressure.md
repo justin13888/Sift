@@ -299,7 +299,7 @@ is derived again when it lands, because the allocator holds freed memory in all 
 the scale corpus added to it. They are not figures for anything later. In particular they come before
 #322 (`407c31a`), which moved the running layer into a crate of its own.
 
-**#322 holds no more memory, and NFR-9 and NFR-56 are still not met in every run after it.** #407 measured
+**#322 uses no more live memory, and NFR-9 and NFR-56 are still not met in every run after it.** #407 measured
 the code just before #322 and the code with it in turn, over one copy of the scale corpus. Totals in MiB,
 in the order they ran, with the median and the highest one-minute load during each run:
 
@@ -314,12 +314,16 @@ in the order they ran, with the median and the highest one-minute load during ea
 | T6 | with | **164.0** | 167.6 | 54.6 | 8 / 44 |
 | T7 | before | 133.2 | 169.6 | 55.0 | 10 / 63 |
 | T8 | with | 131.7 | 169.5 | 56.5 | 10 / 77 |
-| T9, inspected | before | 113.5 | 154.7 | 53.9 | 28 / 54 |
+| T9, inspected, pressure level 2 | before | 113.5 | 154.7 | 53.9 | 28 / 54 |
 | T10, inspected | with | 109.1 | 127.3, see below | none, see below | 10 / 121 |
 | T11, inspected | before | none, see below | none | none | 6 / 8 |
-| T12, inspected | with | 114.8 | 154.7 | **109.0**, see below | 11 / 61 |
+| T12, inspected, pressure level 2 | with | 114.8 | 154.7 | **109.0**, see below | 11 / 61 |
 | T13, inspected | before | 119.5 | 153.1 | **105.8** | 7 / 51 |
 | T14, inspected | with | **157.9** | **197.6** | 69.2 | 10 / 29 |
+
+The script reads the system's memory pressure level when it writes its report, after the last state. It was 2
+for runs T9 and T12, and 1, which is normal, for the other complete runs from T1 to T14. Sift gives memory up
+when the system signals pressure, so those two runs' figures may be lower for it.
 
 In the inspected runs, memory tools read Sift's own process straight after each state was sampled. They
 separate what Sift is using from what it has freed and the allocator still holds:
@@ -327,14 +331,21 @@ separate what Sift is using from what it has freed and the allocator still holds
 - **What Sift is using is the same on both sides.** With the window open it was 78.6 and 80.9 before #322,
   and 78.8, 79.2 and 80.0 with it. With a message shown it was 79.6 and 80.9 before, and 79.7 and 80.9
   with it.
-- **The high figures are freed memory.** Run T14 held 157.9 with 80.0 in use. In run T13 Sift's own process
-  held 113.2 with 80.9 in use, and an engine process made up the rest of the total. Between the two are one
-  freed block of 29.4 and about 17 more in small-block pages, mostly freed space.
-- **Load alone does not cause it.** The load was between 6 and 12 from run T14's launch until its window
-  figure was taken.
+- **In run T14 the excess is freed memory.** It held 157.9 with 80.0 in use. In run T13 Sift's own process
+  held 113.2 with 80.9 in use, and an engine process made up the rest of the total. Between the two are 29.4
+  in freed large-block regions and about 17 more in small-block pages, mostly freed space. T14 is the only run
+  inspected while it was over NFR-9 or NFR-56. Runs C and T6 have no reading of memory in use, so for them the
+  same cause is inferred, not shown.
+- **Load alone does not cause it.** Run T3 had the highest load of all, 248 some minutes before its
+  window figure, and held 116.0. In run T14 Sift's own process already held 158.5 at launch, while the load was
+  between 6 and 12. The load stayed there until about two minutes before the window figure, and had risen to 24
+  or more when that figure was taken, so T14 is not a run at low load throughout.
 
 Whether #322 makes the high state more frequent is not settled. In runs T1 to T14 it was two window figures of
-seven with #322 and none of six before it, which is too few to tell apart.
+seven with #322 and none of six before it, which is too few to tell apart. That count leaves out run C, which
+is over with #322 and is the run that raised the question, and the seven derivation runs, which are all under
+before it but were of an older commit and not taken in turn with these. With them it is three of eight against
+none of thirteen. That leans further towards #322, but it is not a like-for-like count.
 
 A result over a limit is a defect to file, and this one is #461, beside #382 for NFR-8. No limit is raised,
 and none of these runs enters the derivation: their worst results are higher for NFR-9 and NFR-56 and lower
