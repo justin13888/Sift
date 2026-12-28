@@ -3,7 +3,7 @@
 
 use crate::{AccessRefusal, App, settings};
 use sift_block::engine::{Authority, Blocker};
-use sift_foundation::condition::AccountCondition;
+use sift_foundation::condition::{AccountCondition, AttentionReason};
 use sift_foundation::identity::LocalId;
 use sift_foundation::limits::{L42_ACCOUNT_PAGE_CACHE, L48_SHARED_IMAGE_BYTES};
 use sift_observe::cache::{Registry, Report};
@@ -361,39 +361,87 @@ impl App {
             None => {}
         }
 
-        let quarantined = account
-            .queue
-            .entries()
-            .iter()
-            .any(|e| e.state.needs_attention());
-        if quarantined {
-            applicable.push(AccountCondition::Attention);
-        }
-
-        // A watched account with a queue that cannot drain. The intents are safe and the user
-        // has something to do about them, which is exactly what `Attention` means — and saying
-        // nothing would leave a person watching triage pile up with no indication why.
-        if !account.writes_enabled && !account.queue.is_empty() {
+        if attention(account).is_some() {
             applicable.push(AccountCondition::Attention);
         }
 
         Ok(AccountCondition::resolve(&applicable))
     }
 
-    /// The one condition the annunciator draws, across every account, and how many accounts
-    /// are in it.
-    pub fn annunciator(&mut self) -> (AccountCondition, usize) {
+    /// Why an account needs attention, whatever its condition: one that ranks higher hides
+    /// *attention* and not what raised it. `None` where nothing did.
+    ///
+    /// # Errors
+    /// There is no such account.
+    pub fn attention_of(&mut self, name: &str) -> Result<Option<AttentionReason>, String> {
+        Ok(attention(self.account(name)?))
+    }
+
+    /// The one condition the annunciator draws, across every account, with what the surface
+    /// drawing it says and offers beside it.
+    pub fn annunciator(&mut self) -> Annunciator {
         let names: Vec<String> = self
             .account_names()
             .into_iter()
             .map(str::to_owned)
             .collect();
-        let conditions: Vec<AccountCondition> = names
+        let conditions: Vec<(&String, AccountCondition)> = names
             .iter()
-            .filter_map(|n| self.condition_of(n).ok())
+            .filter_map(|n| Some((n, self.condition_of(n).ok()?)))
             .collect();
-        let worst = AccountCondition::resolve(&conditions);
-        let affected = conditions.iter().filter(|c| **c == worst).count();
-        (worst, affected)
+        let condition =
+            AccountCondition::resolve(&conditions.iter().map(|(_, c)| *c).collect::<Vec<_>>());
+        let affected: Vec<&String> = conditions
+            .iter()
+            .filter(|(_, c)| *c == condition)
+            .map(|(n, _)| *n)
+            .collect();
+        let attention = if condition == AccountCondition::Attention {
+            AttentionReason::across(
+                affected
+                    .iter()
+                    .filter_map(|n| self.attention_of(n).ok().flatten()),
+            )
+        } else {
+            None
+        };
+        let paused = names.iter().filter(|n| self.is_paused(n)).count();
+        Annunciator {
+            condition,
+            accounts: affected.len(),
+            attention,
+            offers_pause: names.is_empty() || paused < names.len(),
+            offers_resume: paused > 0,
+        }
     }
+}
+
+/// D-49's one badge, and D-95's pause gesture beside it, across every account.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Annunciator {
+    /// The highest-precedence condition of any account.
+    pub condition: AccountCondition,
+    /// How many accounts are in it.
+    pub accounts: usize,
+    /// Every reason those accounts need attention, where that is the condition.
+    pub attention: Option<AttentionReason>,
+    /// Whether pausing everything would change something. Also true with no account, because
+    /// FR-22's surface always holds one of the two.
+    pub offers_pause: bool,
+    /// Whether resuming everything would change something. Both are true where some accounts are
+    /// paused and some are not, which is the state D-95 says must not be rounded to either.
+    pub offers_resume: bool,
+}
+
+/// What raises *attention* on `account`.
+///
+/// Held counts the whole queue, as [`App::held`] does: a change that stopped cannot be sent by
+/// trying it again either, until writes are allowed.
+fn attention(account: &crate::OpenAccount) -> Option<AttentionReason> {
+    let failed = account
+        .queue
+        .entries()
+        .iter()
+        .any(|e| e.state.needs_attention());
+    AttentionReason::of(failed, !account.writes_enabled && !account.queue.is_empty())
 }

@@ -5,6 +5,7 @@ use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU64};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, Weak};
 
+use sift_foundation::condition::AttentionReason;
 use sift_runtime::worker::Worker;
 use sift_session::Session;
 
@@ -43,8 +44,15 @@ pub struct Init {
     pub ephemeral: bool,
 }
 
-/// What an account's status line says beside its condition.
-type Status = (i64, Option<Unreachable>, Option<Refused>);
+/// What an account's status line says beside its condition, and what a shell offers beside it:
+/// why it needs attention, and whether it is paused.
+type Status = (
+    i64,
+    Option<Unreachable>,
+    Option<Refused>,
+    Option<AttentionReason>,
+    bool,
+);
 
 /// The running layer.
 ///
@@ -120,8 +128,9 @@ pub struct Layer {
     /// callback from firing on every delivery with the same answer.
     pub(crate) conditions: Mutex<BTreeMap<u128, sift_foundation::condition::AccountCondition>>,
     /// What each account's status line last said beside its condition — the minute it last
-    /// synced, why its server is unreachable, and why it refused access — so a change to any is
-    /// pushed like a condition's (#250), and only on a change.
+    /// synced, why its server is unreachable, why it refused access, why it needs attention and
+    /// whether it is paused — so a change to any is pushed like a condition's (#250), and only
+    /// on a change.
     pub(crate) statuses: Mutex<BTreeMap<u128, Status>>,
     /// FR-23's new mail, computed on the worker and waiting for the main-loop hop that
     /// announces it — by account, so that two fires landing before one hop merge into one

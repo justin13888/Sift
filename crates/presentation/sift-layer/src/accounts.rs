@@ -2,7 +2,7 @@
 //! open, a removal, a new password, the set-aside and the refill (#271).
 
 use sift_app::container::OpenRefusal;
-use sift_foundation::condition::AccountCondition;
+use sift_foundation::condition::{AccountCondition, AttentionReason};
 use sift_foundation::identity::AccountId;
 
 use crate::jobs::rearm_accounts;
@@ -24,6 +24,10 @@ pub struct Account {
     pub kind: String,
     /// D-49's condition.
     pub condition: AccountCondition,
+    /// Why it needs attention, whatever its condition: one that ranks higher does not hide this.
+    pub attention: Option<AttentionReason>,
+    /// Whether the user paused it (D-95), whatever its condition.
+    pub paused: bool,
     pub writes_enabled: bool,
     /// How many changes the overlay holds because writes are off.
     pub held: u32,
@@ -152,7 +156,9 @@ impl Layer {
                 .app_mut()
                 .condition_of(&name)
                 .unwrap_or(AccountCondition::Healthy);
+            let attention = session.app_mut().attention_of(&name).unwrap_or(None);
             let app = session.app();
+            let paused = app.is_paused(&name);
             let held = count(app.held(&name));
             let network_offline = app.network_offline();
             let Some((_, account)) = app.accounts().find(|(n, _)| **n == name) else {
@@ -162,6 +168,8 @@ impl Layer {
                 id: account.id,
                 kind: account.kind.clone(),
                 condition,
+                attention,
+                paused,
                 writes_enabled: account.writes_enabled,
                 held,
                 queued: count(account.queue.len()),

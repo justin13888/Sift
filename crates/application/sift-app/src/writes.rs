@@ -152,6 +152,54 @@ impl App {
         Ok(())
     }
 
+    /// Pause every account, or resume every account the user paused — D-95's gesture.
+    ///
+    /// Recorded for every account it changes or for none, so a refusal leaves each as it was. An
+    /// account already in the wanted state is left alone: resuming one that was not paused must
+    /// not start L-17 again for what it holds.
+    ///
+    /// # Errors
+    /// A journal or the registry refused, or there is no container to record it in.
+    pub fn set_all_paused(&mut self, paused: bool) -> Result<(), String> {
+        let changing: Vec<(String, AccountId)> = self
+            .accounts
+            .iter()
+            .filter(|(name, _)| self.is_paused(name) != paused)
+            .map(|(name, account)| (name.clone(), account.id))
+            .collect();
+        if changing.is_empty() {
+            return Ok(());
+        }
+        if self.container.is_none() {
+            return Err(
+                "this session has no container, so a pause would not survive it".to_owned(),
+            );
+        }
+        if !paused {
+            // Before the flag, as for one account: an account resumed on the clock from before
+            // its pause could expire what the pause held.
+            let now = self.clock.wall_millis();
+            for (name, _) in &changing {
+                self.account(name)?.restart_expiry(now)?;
+            }
+        }
+        let ids: Vec<AccountId> = changing.iter().map(|(_, id)| *id).collect();
+        if let Some(container) = self.container.as_mut() {
+            container.set_account_settings(
+                &ids,
+                "sync.paused",
+                if paused { "true" } else { "false" },
+            )?;
+        }
+        if !paused {
+            for (name, _) in &changing {
+                self.account(name)?.flush_wait = AnswerWait::default();
+            }
+        }
+        self.hang_up_streams(false);
+        Ok(())
+    }
+
     /// FR-4 — erase an account: its files, its registry row, and every credential item.
     ///
     /// Provable by enumeration, which is what the registry is for: what it does not list does

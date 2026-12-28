@@ -41,6 +41,7 @@ const fn flags(name: &'static str, prefixes: &'static [&'static str]) -> Set {
 
 const SETS: &[Set] = &[
     set("AccountCondition", &["SiftCondition_"]),
+    set("AccountAttention", &["SIFT_ACCOUNT_ATTENTION_"]),
     set("UnreachableCause", &["SIFT_UNREACHABLE_"]),
     set("RefusedCause", &["SIFT_REFUSED_"]),
     set("OpenRefusal", &["SiftOpenRefusal_"]),

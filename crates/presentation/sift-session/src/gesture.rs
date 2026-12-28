@@ -279,7 +279,8 @@ impl Session {
     ///
     /// # Errors
     /// The identifier is not in the register, the action is unavailable, a required parameter
-    /// is missing, confirmation is required and absent, or the journal refused an intent —
+    /// is missing, confirmation is required and absent, a pause or a resume of every account
+    /// could not be recorded, or the journal refused an intent —
     /// which is the one failure that must not be swallowed, because it means a gesture the
     /// user watched succeed would not survive a restart.
     pub fn invoke(
@@ -296,6 +297,7 @@ impl Session {
         }
 
         let Some(kind) = action.mutates else {
+            self.carry_out(action.id)?;
             return Ok(Gesture {
                 action: action.id,
                 mutates: false,

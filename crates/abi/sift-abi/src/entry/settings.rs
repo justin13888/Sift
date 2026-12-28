@@ -502,6 +502,9 @@ pub unsafe extern "C" fn sift_annunciator(
                 reaches_the_user_without_a_window: u8::from(
                     shown.condition.reaches_the_user_without_a_window(),
                 ),
+                attention: accounts::attention_wire(shown.attention),
+                offers_pause: u8::from(shown.offers_pause),
+                offers_resume: u8::from(shown.offers_resume),
             })
         })
     }
@@ -568,6 +571,15 @@ pub struct SiftAnnunciator {
     /// Whether the user has something to do. `RECOVERING` is the interesting zero.
     pub asks_something_of_the_user: u8,
     pub reaches_the_user_without_a_window: u8,
+    /// Where the condition is [`SiftCondition::ATTENTION`], every reason the accounts in it have,
+    /// as one of the `SIFT_ACCOUNT_ATTENTION_*` values; the `NONE` value otherwise.
+    pub attention: u32,
+    /// Whether `app.pause-sync` would change something. Also one with no account, because
+    /// FR-22's surface always holds one of the two verbs.
+    pub offers_pause: u8,
+    /// Whether `app.resume-sync` would change something. **Both are one where only some accounts
+    /// are paused** (D-95), and a shell then offers both.
+    pub offers_resume: u8,
 }
 
 impl SiftSetting<'static> {

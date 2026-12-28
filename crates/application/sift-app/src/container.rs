@@ -522,6 +522,19 @@ impl Container {
         key: &str,
         value: &str,
     ) -> Result<(), String> {
+        self.set_account_settings(&[id], key, value)
+    }
+
+    /// Record one value of an account setting for several accounts: for all of them, or for none.
+    ///
+    /// # Errors
+    /// As [`Self::set_account_setting`].
+    pub fn set_account_settings(
+        &mut self,
+        ids: &[AccountId],
+        key: &str,
+        value: &str,
+    ) -> Result<(), String> {
         let setting = crate::settings::by_key(key)
             .ok_or_else(|| format!("`{key}` is not a setting this build has"))?;
         if setting.scope != crate::settings::Scope::Account {
@@ -543,14 +556,17 @@ impl Container {
             .parse_like(value)
             .ok_or_else(|| format!("`{value}` is not a value `{key}` can hold"))?;
         crate::settings::admit(key, &parsed)?;
-        self.registry
-            .execute(
-                "INSERT INTO account_setting (account, key, value) VALUES (?1, ?2, ?3)
-                 ON CONFLICT(account, key) DO UPDATE SET value = excluded.value",
-                rusqlite::params![id.as_u128().to_be_bytes().to_vec(), key, value],
-            )
-            .map_err(|e| e.to_string())?;
-        Ok(())
+        let recording = self.registry.transaction().map_err(|e| e.to_string())?;
+        for id in ids {
+            recording
+                .execute(
+                    "INSERT INTO account_setting (account, key, value) VALUES (?1, ?2, ?3)
+                     ON CONFLICT(account, key) DO UPDATE SET value = excluded.value",
+                    rusqlite::params![id.as_u128().to_be_bytes().to_vec(), key, value],
+                )
+                .map_err(|e| e.to_string())?;
+        }
+        recording.commit().map_err(|e| e.to_string())
     }
 
     /// FR-35's overrides, every network the user has given one.

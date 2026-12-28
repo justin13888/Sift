@@ -15,6 +15,7 @@ mod reindex;
 mod removal;
 mod removed_grant;
 mod restart;
+mod standing;
 
 use super::*;
 use sift_credentials::store::CredentialStore as _;

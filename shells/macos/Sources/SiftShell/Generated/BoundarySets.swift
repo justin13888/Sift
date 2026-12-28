@@ -43,6 +43,14 @@ enum AccountCondition: UInt32, BoundarySet {
     case healthy = 9
 }
 
+/// `SIFT_ACCOUNT_ATTENTION_*`.
+enum AccountAttention: UInt32, BoundarySet {
+    case none = 0
+    case failedChange = 1
+    case heldWhileWatching = 2
+    case both = 3
+}
+
 /// `SIFT_UNREACHABLE_*`.
 enum UnreachableCause: UInt32, BoundarySet {
     case none = 0

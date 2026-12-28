@@ -24,6 +24,26 @@
 #include <stdlib.h>
 
 /**
+ * Nothing about the account needs attention.
+ */
+#define SIFT_ACCOUNT_ATTENTION_NONE 0
+
+/**
+ * A change stopped being tried: quarantined under NFR-48, or expired under L-17.
+ */
+#define SIFT_ACCOUNT_ATTENTION_FAILED_CHANGE 1
+
+/**
+ * D-110: changes are queued on an account Sift is only watching, so none is sent.
+ */
+#define SIFT_ACCOUNT_ATTENTION_HELD_WHILE_WATCHING 2
+
+/**
+ * Both of the above. Neither is to be said in place of the other.
+ */
+#define SIFT_ACCOUNT_ATTENTION_BOTH 3
+
+/**
  * The account's server is not unreachable.
  */
 #define SIFT_UNREACHABLE_NONE 0
@@ -971,6 +991,17 @@ typedef struct {
    */
   SiftCondition condition;
   /**
+   * Why the account needs attention — one of the `SIFT_ACCOUNT_ATTENTION_*` values. It says
+   * so whatever the condition is: one that ranks above [`SiftCondition::ATTENTION`] does not
+   * hide it here, and where that is the condition this is never the `NONE` value.
+   */
+  uint32_t attention;
+  /**
+   * Whether the user paused this account (D-95), whatever the condition is: *needs
+   * authentication* and *storage unavailable* outrank a pause and do not lift it.
+   */
+  uint8_t paused;
+  /**
    * Whether Sift may change this mailbox. An account is added watching and nothing else,
    * and this is the flag that says so.
    */
@@ -1620,6 +1651,21 @@ typedef struct {
    */
   uint8_t asks_something_of_the_user;
   uint8_t reaches_the_user_without_a_window;
+  /**
+   * Where the condition is [`SiftCondition::ATTENTION`], every reason the accounts in it have,
+   * as one of the `SIFT_ACCOUNT_ATTENTION_*` values; the `NONE` value otherwise.
+   */
+  uint32_t attention;
+  /**
+   * Whether `app.pause-sync` would change something. Also one with no account, because
+   * FR-22's surface always holds one of the two verbs.
+   */
+  uint8_t offers_pause;
+  /**
+   * Whether `app.resume-sync` would change something. **Both are one where only some accounts
+   * are paused** (D-95), and a shell then offers both.
+   */
+  uint8_t offers_resume;
 } SiftAnnunciator;
 
 /**

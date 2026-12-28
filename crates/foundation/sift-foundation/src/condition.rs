@@ -85,8 +85,9 @@ pub enum AccountCondition {
     /// Provider throttling reaches here only once it stops progress; until then D-87 makes
     /// it transient degradation, which is a notice rather than a condition.
     Degraded,
-    /// A quarantined intent under NFR-48, or a mutation whose failure FR-16 could not
-    /// resolve unambiguously. The user has something to act on.
+    /// A quarantined intent under NFR-48, a mutation whose failure FR-16 could not resolve
+    /// unambiguously, or triage held on an account Sift is only watching (D-110). The user has
+    /// something to act on, and [`AttentionReason`] says which.
     Attention,
     /// Nothing is wrong.
     Healthy,
@@ -153,6 +154,60 @@ impl AccountCondition {
 impl fmt::Display for AccountCondition {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(self.name())
+    }
+}
+
+/// Why an account needs attention: what [`AccountCondition::Attention`] stands for.
+///
+/// The two ask different things of the user, and both can hold at once, so neither is reported
+/// in place of the other.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum AttentionReason {
+    /// A change stopped being tried: quarantined under NFR-48, or expired under L-17.
+    FailedChange,
+    /// D-110: the queue holds changes and Sift may not send any of them yet.
+    HeldWhileWatching,
+    Both,
+}
+
+impl AttentionReason {
+    /// The reason the two facts come to, or `None` where neither holds.
+    #[must_use]
+    pub const fn of(failed_change: bool, held_while_watching: bool) -> Option<Self> {
+        match (failed_change, held_while_watching) {
+            (false, false) => None,
+            (true, false) => Some(Self::FailedChange),
+            (false, true) => Some(Self::HeldWhileWatching),
+            (true, true) => Some(Self::Both),
+        }
+    }
+
+    #[must_use]
+    pub const fn failed_change(self) -> bool {
+        matches!(self, Self::FailedChange | Self::Both)
+    }
+
+    #[must_use]
+    pub const fn held_while_watching(self) -> bool {
+        matches!(self, Self::HeldWhileWatching | Self::Both)
+    }
+
+    /// Every reason that holds in at least one of several accounts.
+    #[must_use]
+    pub fn across(reasons: impl IntoIterator<Item = Self>) -> Option<Self> {
+        let (failed, held) = reasons.into_iter().fold((false, false), |(f, h), r| {
+            (f || r.failed_change(), h || r.held_while_watching())
+        });
+        Self::of(failed, held)
+    }
+
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::FailedChange => "failed-change",
+            Self::HeldWhileWatching => "held-while-watching",
+            Self::Both => "failed-change-and-held-while-watching",
+        }
     }
 }
 
@@ -349,6 +404,27 @@ mod tests {
             AccessRefused
         );
         assert!(AccessRefused.asks_something_of_the_user());
+    }
+
+    #[test]
+    fn neither_attention_reason_hides_the_other() {
+        use AttentionReason::{Both, FailedChange, HeldWhileWatching};
+        assert_eq!(AttentionReason::of(false, false), None);
+        for reason in [FailedChange, HeldWhileWatching, Both] {
+            assert_eq!(
+                AttentionReason::of(reason.failed_change(), reason.held_while_watching()),
+                Some(reason)
+            );
+        }
+        assert_eq!(AttentionReason::across([]), None);
+        assert_eq!(
+            AttentionReason::across([HeldWhileWatching, HeldWhileWatching]),
+            Some(HeldWhileWatching)
+        );
+        assert_eq!(
+            AttentionReason::across([HeldWhileWatching, FailedChange]),
+            Some(Both)
+        );
     }
 
     #[test]

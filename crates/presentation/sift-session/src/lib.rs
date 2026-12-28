@@ -24,6 +24,7 @@
 //! the thread that would have to drain the delivery.
 
 pub mod gesture;
+mod pause;
 mod reading;
 mod tags;
 pub use reading::{Reading, Step};

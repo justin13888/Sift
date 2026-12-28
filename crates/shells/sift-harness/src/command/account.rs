@@ -113,10 +113,20 @@ pub(super) fn account(app: &mut App, args: &[&str]) -> Output {
             app.broker.erase(id).map_err(|e| e.to_string())?;
             credentials_left(name, app.broker.store(), id)
         }
-        ["condition", name] => Ok(vec![format!(
-            "`{name}` condition: {}",
-            app.condition_of(name)?.name()
-        )]),
+        ["condition", name] => {
+            let mut out = vec![format!(
+                "`{name}` condition: {}",
+                app.condition_of(name)?.name()
+            )];
+            // What the one condition can hide, so it is said beside it rather than in it.
+            if let Some(why) = app.attention_of(name)? {
+                out.push(format!("`{name}` attention: {}", why.name()));
+            }
+            if app.is_paused(name) {
+                out.push(format!("`{name}` is paused"));
+            }
+            Ok(out)
+        }
         ["list"] => {
             let mut out = Vec::new();
             for (name, a) in app.accounts() {

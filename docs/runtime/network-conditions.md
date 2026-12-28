@@ -178,6 +178,12 @@ resumes one account, and no rule says what the tray shows. Making it a gesture r
 reflects the accounts rather than remembering a click. **A newly added account is not paused**, which is
 the behaviour a global flag would have got wrong in the direction users notice least and like least.
 
+**The gesture is the core's, and it changes every account or none.** It is one stored change, so a refusal
+leaves each account as it was and is reported to the user. It touches only the accounts it changes: resuming
+one that was never paused would restart [L-17](../limits.md) for changes no pause had held. Where some
+accounts are paused and some are not, the control offers both pause and resume, because either would change
+something.
+
 **What it costs:** the tray must summarize N states into one control, and "some accounts are paused" is a
 state it has to be able to show rather than round to one of the two.
 

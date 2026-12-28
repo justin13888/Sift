@@ -179,6 +179,146 @@ fn an_unreachable_server_reaches_the_row_and_the_shell_with_its_reason() {
     assert_eq!(unsafe { sift_shutdown(app) }, SiftStatus::Ok);
 }
 
+/// #453 — what *attention* stands for and whether an account is paused cross beside its
+/// condition, the gesture over every account is the core's, and the shell is told of a change
+/// to either that leaves the condition as it was.
+#[test]
+fn why_an_account_needs_attention_and_its_pause_cross_beside_its_condition() {
+    use super::accounts::annunciator;
+    use std::sync::atomic::{AtomicU32, Ordering};
+    static TOLD: AtomicU32 = AtomicU32::new(0);
+    extern "C" fn note(_: *mut c_void, _: SiftId, _: u32) {
+        TOLD.fetch_add(1, Ordering::Relaxed);
+    }
+    let told = || TOLD.swap(0, Ordering::Relaxed);
+
+    ephemeral();
+    let mut app: *mut SiftApp = core::ptr::null_mut();
+    let mut callbacks = callbacks();
+    callbacks.account_condition_changed = note;
+    let init = SiftInit {
+        container_root: SiftStr::new(ignored_root()),
+        schedule: run_inline,
+        schedule_context: core::ptr::null_mut(),
+        arm_timer: never_fires,
+        oauth_clients: SiftStr::new(""),
+        registered_schemes: SiftStr::new(""),
+        core_dumps_disabled: 1,
+    };
+    assert_eq!(
+        unsafe { sift_initialize(callbacks, init, &raw mut app) },
+        SiftStatus::Ok
+    );
+    let message = hostile_message(app);
+    let layer = unsafe { layer(app) }.expect("a live layer");
+    let row = |app: *mut SiftApp| {
+        let mut out = SiftRows::new(&[]);
+        assert_eq!(unsafe { sift_accounts(app, &raw mut out) }, SiftStatus::Ok);
+        let row = &unsafe { out.as_slice() }[0];
+        (row.condition, row.attention, row.paused)
+    };
+    let offers = |app: *mut SiftApp| {
+        let shown = annunciator(app);
+        (shown.offers_pause, shown.offers_resume)
+    };
+    assert_eq!(
+        row(app),
+        (SiftCondition::HEALTHY, SIFT_ACCOUNT_ATTENTION_NONE, 0)
+    );
+
+    // Watched, with a change queued; then that change stops, which leaves the condition alone.
+    assert_eq!(
+        unsafe { sift_select(app, &raw const message, 1) },
+        SiftStatus::Ok
+    );
+    assert_eq!(do_action(app, "message.archive"), SiftStatus::Ok);
+    assert_eq!(
+        row(app),
+        (
+            SiftCondition::ATTENTION,
+            SIFT_ACCOUNT_ATTENTION_HELD_WHILE_WATCHING,
+            0
+        )
+    );
+    told();
+    {
+        let mut session = layer.session.lock().expect("session");
+        let account = session.app_mut().account("mail").expect("open");
+        let id = account.queue.entries()[0].id;
+        assert!(account.queue.quarantine(id));
+    }
+    layer.announce_conditions();
+    assert_eq!(told(), 1, "a second reason was not told");
+    layer.announce_conditions();
+    assert_eq!(told(), 0, "nothing changed");
+    assert_eq!(
+        row(app),
+        (SiftCondition::ATTENTION, SIFT_ACCOUNT_ATTENTION_BOTH, 0)
+    );
+    assert_eq!(annunciator(app).attention, SIFT_ACCOUNT_ATTENTION_BOTH);
+
+    // No container yet, so there is nowhere to store a pause: a failure, never a success.
+    assert_eq!(offers(app), (1, 0));
+    assert_eq!(do_action(app, "app.pause-sync"), SiftStatus::Failed);
+    assert_eq!(row(app).2, 0);
+
+    let root = scratch();
+    {
+        let mut session = layer.session.lock().expect("session");
+        let id = session.app_mut().account("mail").expect("open").id;
+        let mut container =
+            sift_app::container::Container::open(&root, &super::saved::InMemory::default())
+                .expect("container");
+        container
+            .register_as(id, "replayed", "mail")
+            .expect("registered");
+        session.app_mut().container = Some(container);
+        // It outranks a pause, so the condition alone never says there is one.
+        session
+            .app_mut()
+            .account("mail")
+            .expect("open")
+            .needs_authentication = true;
+    }
+    layer.announce_conditions();
+    told();
+    assert_eq!(do_action(app, "app.pause-sync"), SiftStatus::Ok);
+    assert_eq!(told(), 1, "a pause behind the condition was not told");
+    assert_eq!(
+        row(app),
+        (
+            SiftCondition::NEEDS_AUTHENTICATION,
+            SIFT_ACCOUNT_ATTENTION_BOTH,
+            1
+        )
+    );
+    assert_eq!(annunciator(app).attention, SIFT_ACCOUNT_ATTENTION_NONE);
+    assert_eq!(offers(app), (0, 1));
+
+    // One account resumed by its own setting is told the same way.
+    let (name, key, value) = ("mail", "sync.paused", "false");
+    assert_eq!(
+        unsafe {
+            sift_set_account_setting(
+                app,
+                name.as_ptr(),
+                name.len(),
+                key.as_ptr(),
+                key.len(),
+                value.as_ptr(),
+                value.len(),
+            )
+        },
+        SiftStatus::Ok
+    );
+    assert_eq!(told(), 1);
+    assert_eq!(do_action(app, "app.pause-sync"), SiftStatus::Ok);
+    assert_eq!(do_action(app, "app.resume-sync"), SiftStatus::Ok);
+    assert_eq!(row(app).2, 0);
+    assert_eq!(offers(app), (1, 0));
+    assert_eq!(unsafe { sift_shutdown(app) }, SiftStatus::Ok);
+}
+
 /// What one `new_mail` call carried, copied out inside the call as D-66 requires.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Announced {
