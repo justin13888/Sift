@@ -138,7 +138,7 @@ final class AccountStatusPopover: NSViewController {
     /// all of them.
     private static func resume(_ account: Account, app: OpaquePointer?) {
         guard let app else { return }
-        _ = SiftText.withBytes(account.name) { namePtr, nameLen in
+        let status = SiftText.withBytes(account.name) { namePtr, nameLen in
             SiftText.withBytes("sync.paused") { keyPtr, keyLen in
                 SiftText.withBytes("false") { valuePtr, valueLen in
                     sift_set_account_setting(
@@ -148,7 +148,8 @@ final class AccountStatusPopover: NSViewController {
             }
         }
         for window in ApplicationShell.shared.windows { window.refreshAccounts() }
-        ApplicationShell.shared.refreshTrayState()
+        ApplicationShell.shared.refreshAnnunciator()
+        if status != Ok { ApplicationShell.shared.pauseNotStored(pausing: false) }
     }
 }
 

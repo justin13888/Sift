@@ -2,7 +2,7 @@
 #MISE description="#283 — every account record against what its sidebar dot, status line and popover must say."
 #
 # Builds the macOS shell, then runs the bundle's own `--probe-account-status` mode: each D-49
-# condition crossed with offline, a running sync, the write posture and a queue, held against an
+# condition crossed with offline, a running sync, the attention reason and a pause, held against an
 # oracle written out apart from the code it checks. Exits non-zero on any disagreement.
 # `AccountStatusProbe.swift` says what it covers.
 #

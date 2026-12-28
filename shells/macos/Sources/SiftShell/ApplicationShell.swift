@@ -298,7 +298,6 @@ final class ApplicationShell: NSObject, NSApplicationDelegate, NSMenuDelegate {
         // here, rather than waited for: the push exists for what changes afterwards, and a
         // shell that only had the push would draw nothing until something did.
         refreshAnnunciator()
-        refreshTrayState()
     }
 
     /// D-36's callback, arriving through the registered URI scheme.

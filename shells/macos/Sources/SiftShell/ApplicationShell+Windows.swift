@@ -81,44 +81,33 @@ extension ApplicationShell {
         return standaloneReaders.contains { $0.window?.isVisible == true }
     }
 
-    /// The tray's one pause control, which is a toggle rather than a second verb.
-    @objc func pauseSync() {
-        invoke(everyAccountPaused() ? "app.resume-sync" : "app.pause-sync")
-    }
+    /// The menus' selectors. They only name the action; `invoke` owns what it does.
+    @objc func pauseSync() { invoke("app.pause-sync") }
+    @objc func resumeSync() { invoke("app.resume-sync") }
 
-    /// Whether every account is paused. **Vacuously false with no accounts**: there is nothing
-    /// paused, and offering to resume nothing is worse than offering to pause nothing.
-    private func everyAccountPaused() -> Bool {
-        guard let app else { return false }
-        let accounts = Account.all(app: app)
-        return !accounts.isEmpty && accounts.allSatisfy { $0.condition == .pausedByUser }
-    }
-
-    /// Pause or resume every account.
-    ///
-    /// **It was invoked across the boundary and did nothing.** `app.pause-sync` is in D-98's
-    /// register with no intent behind it, so the tray item and the menu entry both reported
-    /// success and changed nothing — and there was no account-scoped storage for the flag to
-    /// live in either.
+    /// D-95's gesture over every account, made in the core: stored for all of them or for none.
+    /// A refusal is said, because a menu item that changed nothing looks like one that worked.
     func setPaused(_ paused: Bool) {
         guard let app else { return }
-        let value = paused ? "true" : "false"
-        let key = "sync.paused"
-        for account in Account.all(app: app) {
-            _ = SiftText.withBytes(account.name) { namePtr, nameLen in
-                SiftText.withBytes(key) { keyPtr, keyLen in
-                    SiftText.withBytes(value) { valuePtr, valueLen in
-                        sift_set_account_setting(
-                            UnsafeMutablePointer(app), namePtr, nameLen, keyPtr, keyLen,
-                            valuePtr, valueLen)
-                    }
-                }
-            }
+        var gesture = SiftGesture()
+        let status = SiftText.withBytes(paused ? "app.pause-sync" : "app.resume-sync") { ptr, len in
+            sift_invoke_action(UnsafeMutablePointer(app), ptr, len, nil, 0, 0, &gesture)
         }
-        // The badge is what says it took. D-49 draws the worst condition across every account,
-        // and a pause the user asked for is one of the eight.
+        // The badge is what says it took: D-49 draws the worst condition across every account,
+        // and a pause the person asked for is one.
         for window in windows { window.refreshAccounts() }
-        refreshTrayState()
+        refreshAnnunciator()
+        if status != Ok { pauseNotStored(pausing: paused) }
+    }
+
+    /// Say that a pause or a resume could not be stored, for one account or for all.
+    func pauseNotStored(pausing: Bool) {
+        let words = AttentionWords.notStored(pausing: pausing)
+        let alert = NSAlert()
+        alert.messageText = words.message
+        alert.informativeText = words.detail
+        NSApp.activate(ignoringOtherApps: true)
+        alert.runModal()
     }
 
     /// The menu-bar item, saying what is true of the accounts behind it.
@@ -128,14 +117,16 @@ extension ApplicationShell {
     /// so an envelope that looks identical whether five accounts are healthy or one needs
     /// signing in is a badge that has already failed.
     func refreshStatusItem() {
-        guard let app, let button = statusItem?.button else { return }
-        var out = SiftAnnunciator()
-        guard sift_annunciator(UnsafeMutablePointer(app), &out) == Ok else { return }
-        let state = Annunciator.State(
-            condition: AccountCondition(crossing: out.condition),
-            accounts: out.accounts,
-            asksSomething: out.asks_something_of_the_user != 0,
-            reachesTheUserWithoutAWindow: out.reaches_the_user_without_a_window != 0)
+        guard let app, let button = statusItem?.button,
+            let state = Annunciator.read(app: app)
+        else { return }
+        // The menu offers each verb that would change something, and both where only some
+        // accounts are paused (D-95): one that said "Pause syncing" beside a paused account
+        // would lie about the state it offers to change.
+        for item in statusItem?.menu?.items ?? [] {
+            if item.action == #selector(pauseSync) { item.isHidden = !state.offersPause }
+            if item.action == #selector(resumeSync) { item.isHidden = !state.offersResume }
+        }
         // `healthy` has no appearance, because it draws nothing — which here means the
         // envelope Sift has always had.
         // Set again below where a condition names its accounts; otherwise the image speaks.
@@ -168,16 +159,6 @@ extension ApplicationShell {
         }
     }
 
-    /// The tray offers the verb that is not currently true.
-    ///
-    /// A menu that always says "Pause syncing" beside a paused account is a menu that lies
-    /// about the state it is offering to change.
-    func refreshTrayState() {
-        let paused = everyAccountPaused()
-        let item = statusItem?.menu?.items.first { $0.action == #selector(pauseSync) }
-        item?.title = paused ? "Resume syncing" : "Pause syncing"
-        refreshStatusItem()
-    }
     /// The menu items' selector. It only names the action; `invoke` owns what quitting does.
     @objc func quit() { invoke("app.quit") }
 

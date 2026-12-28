@@ -269,7 +269,6 @@ extension ApplicationShell {
             for window in windows { window.refreshAccounts() }
             settingsWindow?.reload()
             refreshAnnunciator()
-            refreshTrayState()
             removalFailed()
             return
         }
@@ -277,7 +276,6 @@ extension ApplicationShell {
         for window in windows { window.refreshAccounts() }
         settingsWindow?.reload()
         refreshAnnunciator()
-        refreshTrayState()
         // The account-less state is the add-account flow, not an empty inbox.
         if !hasAnyAccount() { beginAddAccount() } else { syncActivationPolicy() }
     }

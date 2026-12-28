@@ -12,7 +12,10 @@ extension ApplicationShell {
         let menu = NSMenu()
         // The minimum FR-22 requires: open, quit, and pause sync.
         menu.addItem(withTitle: "Open Sift", action: #selector(openMainWindow), keyEquivalent: "")
+        // `refreshStatusItem` hides whichever of the two would change nothing.
         menu.addItem(withTitle: "Pause syncing", action: #selector(pauseSync), keyEquivalent: "")
+        menu.addItem(withTitle: "Resume syncing", action: #selector(resumeSync), keyEquivalent: "")
+            .isHidden = true
         menu.addItem(.separator())
         // Background residency, through the platform's own per-user mechanism
         // (`docs/architecture/process-model.md`, Lifecycle). Here rather than in Settings
@@ -88,7 +91,7 @@ extension ApplicationShell {
         alert.runModal()
     }
 
-    /// The application menu. Deliberately the same three verbs as the tray, plus the window
+    /// The application menu. Deliberately the same verbs as the tray, plus the window
     /// commands the platform expects to find here.
     ///
     /// "Quit Sift entirely" is worded identically in both places for the reason FR-25 gives:
@@ -98,6 +101,7 @@ extension ApplicationShell {
         let applicationMenu = NSMenu()
         applicationMenu.addItem(withTitle: "Open Sift", action: #selector(openMainWindow), keyEquivalent: "")
         applicationMenu.addItem(withTitle: "Pause syncing", action: #selector(pauseSync), keyEquivalent: "")
+        applicationMenu.addItem(withTitle: "Resume syncing", action: #selector(resumeSync), keyEquivalent: "")
         applicationMenu.addItem(.separator())
         applicationMenu.addItem(withTitle: "Quit Sift entirely", action: #selector(quit), keyEquivalent: "q")
         for item in applicationMenu.items { item.target = self }
