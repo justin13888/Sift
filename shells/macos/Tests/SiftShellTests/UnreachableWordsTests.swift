@@ -43,6 +43,12 @@ final class UnreachableWordsTests: XCTestCase {
         }
     }
 
+    func testEveryOtherCauseIsHeadedAsNoAnswer() {
+        for cause in UnreachableCause.allCases where cause != .certificateUntrusted {
+            XCTAssertEqual(UnreachableWords.headline(cause), "No answer from the server")
+        }
+    }
+
     /// Every other explanation carries its reason, and names the VPN exactly once.
     func testTheOtherCausesExplainThemselvesAndNameTheVPNOnce() {
         for cause in UnreachableCause.allCases where cause != .certificateUntrusted {

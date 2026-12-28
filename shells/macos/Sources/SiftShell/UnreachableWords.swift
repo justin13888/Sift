@@ -46,8 +46,13 @@ enum UnreachableWords {
 
     /// The account popover's headline.
     static func headline(_ cause: UnreachableCause) -> String {
-        cause == .certificateUntrusted
-            ? "The server\u{2019}s certificate isn\u{2019}t trusted" : "No answer from the server"
+        switch cause {
+        case .certificateUntrusted:
+            return "The server\u{2019}s certificate isn\u{2019}t trusted"
+        case .none, .nameUnresolved, .noAddressAnswered, .noAnswer, .secureConnectionFailed,
+            .closedWithoutAnswer, .noAnswerInTime:
+            return "No answer from the server"
+        }
     }
 
     /// D-96: macOS tells an app nothing about a network that wants a sign-in, and one can look
@@ -68,14 +73,20 @@ enum UnreachableWords {
                 + "or something on this network may be inspecting secure connections. "
                 + networkSignIn + " Otherwise, check "
                 + "the server\u{2019}s certificate or try another network, then try again."
-        case .none, .nameUnresolved, .noAddressAnswered, .noAnswer, .secureConnectionFailed,
-            .closedWithoutAnswer, .noAnswerInTime:
-            return "The network is up, but this account\u{2019}s server isn\u{2019}t answering: "
-                + reason(cause)
-                // The name-resolution reason already says so.
-                + (cause == .nameUnresolved
-                    ? "" : " If it\u{2019}s only reachable on a VPN, is the VPN on?")
-                + (cause == .secureConnectionFailed ? " " + networkSignIn : "")
+        case .nameUnresolved:
+            // The reason already names the VPN.
+            return notAnswering(cause)
+        case .secureConnectionFailed:
+            return notAnswering(cause) + onAVPN + " " + networkSignIn
+        case .none, .noAddressAnswered, .noAnswer, .closedWithoutAnswer, .noAnswerInTime:
+            return notAnswering(cause) + onAVPN
         }
+    }
+
+    private static let onAVPN = " If it\u{2019}s only reachable on a VPN, is the VPN on?"
+
+    private static func notAnswering(_ cause: UnreachableCause) -> String {
+        "The network is up, but this account\u{2019}s server isn\u{2019}t answering: "
+            + reason(cause)
     }
 }

@@ -338,9 +338,13 @@ final class SearchAssistant: NSObject, NSSearchFieldDelegate {
                 return s
             case .unacceptedValue:
                 guard let op = named(name) else { return nil }
-                let takes =
-                    op.values == .date
-                    ? "a date written YYYY-MM-DD" : op.choices.joined(separator: " or ")
+                let takes: String
+                switch op.values {
+                case .date: takes = "a date written YYYY-MM-DD"
+                case .oneOf: takes = op.choices.joined(separator: " or ")
+                case .folder: takes = "a folder"
+                case .text: takes = "text"
+                }
                 var s = "\(op.name): takes \(takes), so \u{201C}\(whole)\u{201D} is searched as "
                     + "plain text."
                 if !token.suggestion.isEmpty {
