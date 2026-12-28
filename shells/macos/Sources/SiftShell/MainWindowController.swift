@@ -380,7 +380,7 @@ final class MainWindowController: NSObject, NSWindowDelegate {
         var seen = Set<String>()
         var words: [String] = []
         for id in accounts {
-            for folder in Folder.all(app: app, account: id) where folder.watched {
+            for folder in Folder.listed(app: app, account: id) ?? [] where folder.watched {
                 for word in [folder.role.lowercased(), folder.name] where !word.isEmpty {
                     if seen.insert(word.lowercased()).inserted { words.append(word) }
                 }

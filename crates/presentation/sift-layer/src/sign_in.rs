@@ -271,7 +271,7 @@ pub(crate) fn sign_in_now(layer: &Layer) {
                 if pending.generation != generation {
                     return;
                 }
-                layer.session.lock().ok().and_then(|mut session| {
+                layer.locked().ok().and_then(|mut session| {
                     session.app_mut().add_checked_password_account(checked).ok()
                 })
             };

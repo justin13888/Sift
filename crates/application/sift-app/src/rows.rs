@@ -14,6 +14,11 @@ use sift_mutations::queue::Overlay;
 use sift_provider::capability::ArchiveSemantics;
 
 use crate::OpenAccount;
+use crate::pending::Pending;
+
+mod walk;
+pub use walk::{Listed, Place, Walk, newest_first, rows_of};
+pub(crate) use walk::{identity, literal, rows_through};
 
 /// One row of the message list.
 ///
@@ -57,15 +62,18 @@ pub struct MessageRow {
 /// # Errors
 /// The store could not be read.
 pub fn message_rows(account: &OpenAccount, limit: u32) -> Result<Vec<MessageRow>, String> {
-    read(
-        account,
-        &format!(
-            "{COLUMNS}
-             ORDER BY m.received_at_millis DESC, m.id DESC
-             LIMIT ?1"
-        ),
-        [i64::from(limit)],
-    )
+    whole(account, Listed::All, limit)
+}
+
+/// One list, read to the end without letting go of anything — for a caller that shares the
+/// application with nobody. A shell's list is read by the same [`Walk`], a step at a time.
+fn whole(account: &OpenAccount, listed: Listed, limit: u32) -> Result<Vec<MessageRow>, String> {
+    let step = u32::try_from(sift_foundation::limits::L59_READ_STEP_ROWS).unwrap_or(u32::MAX);
+    let places = Walk::new(listed.clone(), limit).finish(account, step)?;
+    let ids: Vec<LocalId> = places.iter().map(|p| p.id).collect();
+    let mut rows = rows_of(account, &mut Pending::default(), &listed, &ids)?;
+    rows.sort_by(newest_first);
+    Ok(rows)
 }
 
 /// One folder's rows, in the same order and through the same overlay as [`message_rows`] —
@@ -83,17 +91,7 @@ pub fn folder_rows(
     folder: i64,
     limit: u32,
 ) -> Result<Vec<MessageRow>, String> {
-    read(
-        account,
-        &format!(
-            "{COLUMNS}
-             WHERE EXISTS (SELECT 1 FROM message_location l
-                           WHERE l.message_id = m.id AND l.folder_id = ?2)
-             ORDER BY m.received_at_millis DESC, m.id DESC
-             LIMIT ?1"
-        ),
-        rusqlite::params![i64::from(limit), folder],
-    )
+    whole(account, Listed::Folder(folder), limit)
 }
 
 /// The rows of the messages carrying one tag, in D-55's order — the list a shell draws when a
@@ -111,35 +109,7 @@ pub fn folder_rows(
 /// # Errors
 /// The store could not be read.
 pub fn tag_rows(account: &OpenAccount, tag: &str, limit: u32) -> Result<Vec<MessageRow>, String> {
-    use sift_mutations::intent::Intent;
-    let stored = sift_foundation::normalize::for_display(tag);
-    let mut rows = read_as(
-        account,
-        &format!(
-            "{COLUMNS}
-             WHERE EXISTS (SELECT 1 FROM message_tag mt JOIN tag t ON t.id = mt.tag_id
-                           WHERE mt.message_id = m.id AND t.name = ?2)
-               AND NOT {IN_THE_BIN}
-             ORDER BY m.received_at_millis DESC, m.id DESC
-             LIMIT ?1"
-        ),
-        rusqlite::params![i64::from(limit), stored.as_str()],
-        View::Thread,
-    )?;
-    let overlay = account.queue.overlay();
-    rows.retain(|row| {
-        let last = overlay
-            .for_message(row.id)
-            .iter()
-            .rev()
-            .find_map(|i| match i {
-                Intent::AddTag { name } if name == tag => Some(true),
-                Intent::RemoveTag { name } if name == tag => Some(false),
-                _ => None,
-            });
-        last != Some(false)
-    });
-    Ok(rows)
+    whole(account, Listed::Tag(tag.to_owned()), limit)
 }
 
 /// One row, by identity, read exactly as the list reads it — FR-23's activation.
@@ -200,6 +170,7 @@ pub fn thread_rows(
     let member = conversation_member(account, message)?;
     read_as(
         account,
+        &account.queue.overlay(),
         &format!(
             "{COLUMNS}
              WHERE m.id = ?2
@@ -330,16 +301,16 @@ fn read<P: rusqlite::Params>(
     sql: &str,
     params: P,
 ) -> Result<Vec<MessageRow>, String> {
-    read_as(account, sql, params, View::List)
+    read_as(account, &account.queue.overlay(), sql, params, View::List)
 }
 
 fn read_as<P: rusqlite::Params>(
     account: &OpenAccount,
+    overlay: &Overlay,
     sql: &str,
     params: P,
     view: View,
 ) -> Result<Vec<MessageRow>, String> {
-    let overlay: Overlay = account.queue.overlay();
     let mut stmt = account
         .store
         .store
@@ -387,8 +358,7 @@ fn read_as<P: rusqlite::Params>(
             digest,
             threads,
         ) = row.map_err(|e| e.to_string())?;
-        let bytes: [u8; 16] = key.try_into().map_err(|_| "identity is not 16 bytes")?;
-        let id = LocalId::from_bytes(bytes);
+        let id = identity(&key)?;
 
         // D-51. The overlay is consulted before anything is formatted, because a row it
         // removes is not a row a shell should be told about at all.

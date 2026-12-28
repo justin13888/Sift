@@ -84,4 +84,26 @@ final class SidebarTagTests: XCTestCase {
         state.forgetTags(except: [kept])
         XCTAssertNil(stored, "nothing forgotten, nothing written")
     }
+
+    /// #460: at a launch the accounts are drawn before their tags have been read.
+    func testTagsNotReadYetAreNotTakenForTagsThatAreGone() {
+        var stored: [String]? = nil
+        let kept = SidebarCollapse.tagKey("Kept", account: "acct")
+        var state = SidebarCollapse(stored: [kept], save: { stored = $0 })
+        state.forgetTags(except: nil)
+        XCTAssertNil(stored)
+        XCTAssertFalse(state.isOpen(kept, filtering: false))
+        state.forgetTags(except: [])
+        XCTAssertEqual(stored, [], "an account listed with no tags has none to remember")
+    }
+
+    func testRowsNotReadYetKeepTheOnesDrawnAndAnEmptyListingDrawsNone() {
+        let pending = SidebarListing(listed: nil, drawn: ["Inbox"])
+        XCTAssertEqual(pending.rows, ["Inbox"])
+        XCTAssertFalse(pending.read)
+        let empty = SidebarListing(listed: [], drawn: ["Inbox"])
+        XCTAssertEqual(empty.rows, [])
+        XCTAssertTrue(empty.read)
+        XCTAssertEqual(SidebarListing<String>(listed: nil, drawn: nil).rows, [])
+    }
 }

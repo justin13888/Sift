@@ -368,13 +368,14 @@ struct Tag: Equatable {
         return (0..<rows.len).map { Tag(ptr[$0]) }
     }
 
-    /// Every tag one account's messages carry — what *Add Tag…* offers before a new name.
-    static func all(app: OpaquePointer?, account: SiftId) -> [Tag] {
-        guard let app else { return [] }
+    /// Every tag one account's messages carry — what *Add Tag…* offers before a new name. As
+    /// last read — or `nil` where they have not been, which is never the same as having none
+    /// (D-152).
+    static func listed(app: OpaquePointer?, account: SiftId) -> [Tag]? {
+        guard let app else { return nil }
         var rows = SiftRows_SiftTag()
-        guard sift_account_tags(UnsafeMutablePointer(app), account, &rows) == Ok,
-            let ptr = rows.ptr
-        else { return [] }
+        guard sift_account_tags(UnsafeMutablePointer(app), account, &rows) == Ok else { return nil }
+        guard let ptr = rows.ptr else { return [] }
         return (0..<rows.len).map { Tag(ptr[$0]) }
     }
 }
@@ -399,40 +400,19 @@ struct TagNode: Equatable {
         carried = raw.carried != 0
     }
 
-    /// One account's tags as a tree walked depth first, siblings by name.
-    static func all(app: OpaquePointer?, account: SiftId) -> [TagNode] {
-        guard let app else { return [] }
+    /// One account's tags as a tree walked depth first, siblings by name, as last read — or
+    /// `nil` where they have not been read yet, which is never the same as having none (D-152).
+    static func listed(app: OpaquePointer?, account: SiftId) -> [TagNode]? {
+        guard let app else { return nil }
         var rows = SiftRows_SiftTagNode()
-        guard sift_account_tag_tree(UnsafeMutablePointer(app), account, &rows) == Ok,
-            let ptr = rows.ptr
-        else { return [] }
+        guard sift_account_tag_tree(UnsafeMutablePointer(app), account, &rows) == Ok
+        else { return nil }
+        guard let ptr = rows.ptr else { return [] }
         return (0..<rows.len).map { TagNode(ptr[$0]) }
     }
 }
 
-/// One folder of one account, copied out of the layer's borrowed record (#196).
-///
-/// The identity is D-83's local one, so it means something only beside the account it was
-/// listed for: it is what *Move to Folder…* hands the layer as its parameter, and what a list
-/// observation and a search take as their folder scope.
-struct Folder: Equatable {
-    let id: Int64
-    let name: String
-    /// FR-5's role (`Inbox`, `Archive`, `Sent`, `Trash`, `Spam`, `Drafts`), or empty. The icon
-    /// is chosen by this and never by the name, which is the provider's and may be any language.
-    let role: String
-    /// Whether Sift holds this folder's mail. Only these are drawn in the sidebar; any folder
-    /// may be a destination.
-    let watched: Bool
-    /// The folder it is nested beneath, always listed before it, or zero at the top (#285).
-    let parent: Int64
-    /// How deep it sits in the tree: zero at the top.
-    let depth: Int
-    /// Whether the provider declares it one of its own standard folders.
-    let system: Bool
-    /// How many of the messages Sift holds in it are unread.
-    let unread: Int
-
+extension Folder {
     init(_ raw: SiftFolder) {
         id = raw.id
         name = SiftText.string(raw.name)
@@ -445,25 +425,53 @@ struct Folder: Equatable {
     }
 
     /// Every folder of one account that the provider still enumerates, as a tree walked depth
-    /// first: standard folders first at each level, then the user's by name.
-    static func all(app: OpaquePointer?, account: SiftId) -> [Folder] {
-        guard let app else { return [] }
+    /// first: standard folders first at each level, then the user's by name. As last read — or
+    /// `nil` where they have not been read yet, which is never the same as having none (D-152).
+    static func listed(app: OpaquePointer?, account: SiftId) -> [Folder]? {
+        guard let app else { return nil }
         var rows = SiftRows_SiftFolder()
-        guard sift_folders(UnsafeMutablePointer(app), account, &rows) == Ok, let ptr = rows.ptr
-        else { return [] }
+        guard sift_folders(UnsafeMutablePointer(app), account, &rows) == Ok else { return nil }
+        guard let ptr = rows.ptr else { return [] }
         return (0..<rows.len).map { Folder(ptr[$0]) }
     }
+}
 
-    /// The sidebar's symbol for a folder, by its role.
-    var symbol: String {
-        switch role {
-        case "Inbox": return "tray"
-        case "Archive": return "archivebox"
-        case "Sent": return "paperplane"
-        case "Trash": return "trash"
-        case "Spam": return "xmark.bin"
-        case "Drafts": return "doc"
-        default: return "folder"
+/// What the sidebar lists and counts, read again when a shell asks (D-152): the calls that list
+/// it answer with what was last read, and this is how that is brought up to date.
+enum SidebarRead {
+    /// Every account's folders with their unread counts, and its tags.
+    case mailboxes
+    /// How many messages each smart folder matches. Asked for on its own, because one can pass
+    /// over a whole mailbox and the folders must not wait for it.
+    case savedSearches
+
+    /// Read it again, and run `answered` on the main loop once it has been.
+    ///
+    /// Run whether or not everything could be read: what could not keeps the value it had.
+    func ask(app: OpaquePointer?, answered: @escaping () -> Void) {
+        guard let app else { return }
+        let context = Unmanaged.passRetained(Answer(answered)).toOpaque()
+        let answer: SiftAnswerCallback = { context, _, _, _ in
+            guard let context else { return }
+            // **Receive, record, return** — D-48. What it brings is drawn next turn.
+            let answer = Unmanaged<Answer>.fromOpaque(context).takeRetainedValue()
+            DispatchQueue.main.async { answer.run() }
         }
+        var ticket: UInt64 = 0
+        let asked =
+            switch self {
+            case .mailboxes:
+                sift_request_counts(UnsafeMutablePointer(app), answer, context, &ticket)
+            case .savedSearches:
+                sift_request_saved_search_counts(
+                    UnsafeMutablePointer(app), answer, context, &ticket)
+            }
+        // Refused only where the layer is shutting down, and then never answered.
+        if asked != Ok { Unmanaged<Answer>.fromOpaque(context).release() }
+    }
+
+    private final class Answer {
+        let run: () -> Void
+        init(_ run: @escaping () -> Void) { self.run = run }
     }
 }

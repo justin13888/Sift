@@ -37,12 +37,21 @@
 //! has heard. Only the read state is overlaid. A pending move or archive still counts where the
 //! server has the message until the next sync round moves it, which is a count briefly one too
 //! high rather than a row the list shows and the count denies.
+//!
+//! The server's half is a row the store keeps for every folder (D-152), so reading it costs the
+//! folders and not the mail. The overlay's half looks up each message with a pending change, and
+//! a person can mark a whole mailbox read, so [`Listing`] takes those a bounded step at a time.
 
 use std::collections::{BTreeMap, HashMap};
 
+use sift_foundation::identity::{AccountId, LocalId};
+use sift_foundation::shell_loop::assert_off;
+use sift_mutations::queue::Overlay;
 use sift_provider::adapter::SpecialUse;
 
 use crate::OpenAccount;
+use crate::budget::Budget;
+use crate::pending::Pending;
 
 /// One folder.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -72,40 +81,116 @@ pub struct Folder {
 /// Every folder of one account that the provider still enumerates, as a tree walked depth
 /// first, each level in the module's order.
 ///
+/// Read to the end without letting go of anything, for a caller that shares the application
+/// with nobody. A shell's sidebar is read by the same [`Listing`], a step at a time.
+///
 /// # Errors
 /// The store could not be read.
 pub fn folders(account: &OpenAccount) -> Result<Vec<Folder>, String> {
+    let mut listing = Listing::new(account);
+    loop {
+        if let Some(folders) = listing.step(account, u32::MAX)? {
+            return Ok(folders);
+        }
+    }
+}
+
+/// One account's folders, being read in bounded steps (D-152).
+#[derive(Debug)]
+pub struct Listing {
+    account: AccountId,
+    /// The messages with a pending change, not yet looked up.
+    pending: Vec<LocalId>,
+    overlay: Pending,
+    /// What the overlay makes of each folder's count, over what the server has.
+    corrections: HashMap<i64, i64>,
+}
+
+impl Listing {
+    #[must_use]
+    pub fn new(account: &OpenAccount) -> Self {
+        let mut overlay = Pending::default();
+        Self {
+            account: account.id,
+            pending: overlay.overlay(account).iter().map(|(m, _)| m).collect(),
+            overlay,
+            corrections: HashMap::new(),
+        }
+    }
+
+    /// Whose folders these are.
+    #[must_use]
+    pub const fn account(&self) -> AccountId {
+        self.account
+    }
+
+    /// Look up at most `rows` of the messages with a pending change; once none is left, read
+    /// the folders and answer. An account nothing is pending on is answered by the first step.
+    ///
+    /// A change that settles between two steps is counted as it was pending. The sync that
+    /// settled it ends in a signal, and the next refresh reads it settled.
+    ///
+    /// # Errors
+    /// The store could not be read.
+    pub fn step(
+        &mut self,
+        account: &OpenAccount,
+        rows: u32,
+    ) -> Result<Option<Vec<Folder>>, String> {
+        assert_off("the folder counts' store read");
+        let mut budget = Budget::of(rows);
+        while !self.pending.is_empty()
+            && let Some(rows) = budget.take()
+        {
+            let left = self.pending.len().saturating_sub(rows as usize);
+            let some = self.pending.split_off(left);
+            correct(
+                account,
+                self.overlay.overlay(account),
+                &some,
+                &mut self.corrections,
+            )?;
+        }
+        if !self.pending.is_empty() {
+            return Ok(None);
+        }
+        let mut listed = held(account)?;
+        for folder in &mut listed {
+            if let Some(by) = self.corrections.get(&folder.id) {
+                let unread = i64::from(folder.unread).saturating_add(*by).max(0);
+                folder.unread = u32::try_from(unread).unwrap_or(u32::MAX);
+            }
+        }
+        Ok(Some(tree(listed)))
+    }
+}
+
+/// The folders the provider still enumerates, in no order, each with the server's unread count.
+fn held(account: &OpenAccount) -> Result<Vec<Folder>, String> {
     let mut stmt = account
         .store
         .store
         .prepare(
-            "SELECT id, display_name, special_use, watched, system, parent_id FROM folder
-             WHERE retired = 0",
+            "SELECT f.id, f.display_name, f.special_use, f.watched, f.system, f.parent_id, u.unread
+             FROM folder f JOIN folder_unread u ON u.folder_id = f.id
+             WHERE f.retired = 0",
         )
         .map_err(|e| e.to_string())?;
-    let rows = stmt
-        .query_map([], |r| {
-            Ok(Folder {
-                id: r.get(0)?,
-                name: r.get(1)?,
-                role: r.get::<_, Option<String>>(2)?.filter(|s| !s.is_empty()),
-                watched: r.get::<_, i64>(3)? != 0,
-                system: r.get::<_, i64>(4)? != 0,
-                parent: r.get(5)?,
-                depth: 0,
-                unread: 0,
-            })
+    stmt.query_map([], |r| {
+        Ok(Folder {
+            id: r.get(0)?,
+            name: r.get(1)?,
+            role: r.get::<_, Option<String>>(2)?.filter(|s| !s.is_empty()),
+            watched: r.get::<_, i64>(3)? != 0,
+            system: r.get::<_, i64>(4)? != 0,
+            parent: r.get(5)?,
+            depth: 0,
+            unread: u32::try_from(r.get::<_, i64>(6)?.max(0)).unwrap_or(u32::MAX),
         })
-        .map_err(|e| e.to_string())?;
-    let mut listed = Vec::new();
-    for row in rows {
-        listed.push(row.map_err(|e| e.to_string())?);
-    }
-    let unread = unread(account)?;
-    for folder in &mut listed {
-        folder.unread = unread.get(&folder.id).copied().unwrap_or(0);
-    }
-    Ok(tree(listed))
+    })
+    .map_err(|e| e.to_string())?
+    .collect::<Result<_, _>>()
+    .map_err(|e| e.to_string())
 }
 
 /// Order `listed` as a tree, depth first, each level sorted by [`order`].
@@ -171,42 +256,29 @@ fn order(a: &Folder, b: &Folder) -> core::cmp::Ordering {
         .then_with(|| a.id.cmp(&b.id))
 }
 
-/// Each folder's unread messages as the server has them, walked from the store's
-/// `message_unread` index so only the unread mail is visited. The planner is told so rather than
-/// left to guess — with no statistics it starts from the locations, which is every message —
-/// and `(m.flags & 1) = 0` is spelled exactly as the index's condition, which is what lets it be
-/// named. The bit is `sift_store::flags::READ`.
-const UNREAD_BY_FOLDER: &str =
-    "SELECT l.folder_id, count(*) FROM message m INDEXED BY message_unread
-     CROSS JOIN message_location l ON l.message_id = m.id
-     WHERE (m.flags & 1) = 0
-     GROUP BY l.folder_id";
-
-/// How many unread messages each folder holds, by local identity, D-51's overlay applied.
-fn unread(account: &OpenAccount) -> Result<HashMap<i64, u32>, String> {
-    let store = &account.store.store;
-    let mut counts: HashMap<i64, i64> = HashMap::new();
-    {
-        let mut stmt = store.prepare(UNREAD_BY_FOLDER).map_err(|e| e.to_string())?;
-        let rows = stmt
-            .query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)))
-            .map_err(|e| e.to_string())?;
-        for row in rows {
-            let (folder, n) = row.map_err(|e| e.to_string())?;
-            counts.insert(folder, n);
-        }
+/// Add to `corrections` what D-51's overlay makes of each of `messages`: one more unread, or
+/// one fewer, in every folder it is in, where the user's last word differs from the server's.
+fn correct(
+    account: &OpenAccount,
+    overlay: &Overlay,
+    messages: &[LocalId],
+    corrections: &mut HashMap<i64, i64>,
+) -> Result<(), String> {
+    if messages.is_empty() {
+        return Ok(());
     }
-
-    let overlay = account.queue.overlay();
-    let mut placed = store
-        .prepare(
+    let mut placed = account
+        .store
+        .store
+        .prepare_cached(
             "SELECT l.folder_id, m.flags FROM message m
              JOIN message_location l ON l.message_id = m.id
              WHERE m.id = ?1",
         )
         .map_err(|e| e.to_string())?;
-    for (message, pending) in overlay.iter() {
-        let Some(now_unread) = crate::rows::overlay_read_state(pending) else {
+    for message in messages {
+        let Some(now_unread) = crate::rows::overlay_read_state(overlay.for_message(*message))
+        else {
             continue;
         };
         let rows = placed
@@ -218,14 +290,11 @@ fn unread(account: &OpenAccount) -> Result<HashMap<i64, u32>, String> {
             let (folder, flags) = row.map_err(|e| e.to_string())?;
             let was_unread = !sift_store::flags::is_read(flags);
             if was_unread != now_unread {
-                *counts.entry(folder).or_default() += if now_unread { 1 } else { -1 };
+                *corrections.entry(folder).or_default() += if now_unread { 1 } else { -1 };
             }
         }
     }
-    Ok(counts
-        .into_iter()
-        .map(|(f, n)| (f, u32::try_from(n.max(0)).unwrap_or(u32::MAX)))
-        .collect())
+    Ok(())
 }
 
 /// Whether `folder` is one of this account's folders that the provider still enumerates —
@@ -381,7 +450,6 @@ mod tests {
 
     #[test]
     fn unread_counts_what_is_held_unread_and_a_pending_mark_counts_at_once() {
-        use sift_foundation::identity::LocalId;
         use sift_mutations::intent::Intent;
         let mut app = app();
         let account = app.account("mail").expect("open");
@@ -417,21 +485,24 @@ mod tests {
     }
 
     #[test]
-    fn the_unread_count_walks_only_the_unread_messages() {
-        // Asked on every sidebar redraw: it must not scan a mailbox that is mostly read.
+    fn a_folder_read_looks_up_no_more_than_its_step() {
+        // D-152: a person can mark a whole mailbox read, and the lookup of what is pending is
+        // the one part of this read that grows with that.
+        use sift_mutations::intent::Intent;
         let mut app = app();
-        let store = &app.account("mail").expect("open").store.store;
-        let plan: Vec<String> = store
-            .prepare(&format!("EXPLAIN QUERY PLAN {UNREAD_BY_FOLDER}"))
-            .expect("plan")
-            .query_map([], |r| r.get::<_, String>(3))
-            .expect("rows")
-            .collect::<Result<_, _>>()
-            .expect("plan rows");
-        assert!(
-            plan.iter().any(|step| step.contains("message_unread")),
-            "{plan:?}"
-        );
+        let account = app.account("mail").expect("open");
+        for n in 1..=7 {
+            let id = LocalId::from_u128(n);
+            crate::insert_message(account, id, "new", 100).expect("insert");
+            account.queue.enqueue(n, id, Intent::MarkRead, 0);
+        }
+        let mut listing = Listing::new(account);
+        for _ in 0..2 {
+            assert!(listing.step(account, 3).expect("step").is_none());
+        }
+        let folders = listing.step(account, 3).expect("step").expect("the last");
+        assert_eq!(folders[0].unread, 0);
+        assert_eq!(folders, super::folders(account).expect("at once"));
     }
 
     #[test]
@@ -442,5 +513,32 @@ mod tests {
         assert!(!holds(account, 5).expect("holds"));
         assert!(holds(account, 6).expect("holds"));
         assert!(!holds(account, 99).expect("holds"), "a folder nobody has");
+    }
+    #[test]
+    fn what_is_pending_is_gone_through_once_however_many_steps_it_takes() {
+        // D-152: as a smart folder's count, whose steps are bounded the same way.
+        let mut app = app();
+        let account = app.account("mail").expect("open");
+        for n in 0..40_u64 {
+            let id = account.ids.next();
+            crate::insert_message(account, id, "new", n).expect("insert");
+            account.queue.enqueue(
+                u128::from(n) + 1,
+                id,
+                sift_mutations::intent::Intent::MarkRead,
+                0,
+            );
+        }
+        let mut listing = Listing::new(account);
+        let mut steps = 1;
+        let listed = loop {
+            if let Some(listed) = listing.step(account, 4).expect("step") {
+                break listed;
+            }
+            steps += 1;
+        };
+        assert!(steps > 5, "too few steps to tell");
+        assert_eq!(listing.overlay.made(), 1);
+        assert!(listed.iter().all(|f| f.unread == 0), "{listed:?}");
     }
 }

@@ -329,10 +329,17 @@ for a count or in the background.
 **Chosen:** a smart folder runs its query when it is selected, and only then reaches a server. Its count is
 the **local** search alone, read to at most L-43 in [limits](../limits.md), and computed on the refresh
 that already redraws the folders' unread counts — which a wheel fire under
-[D-25](../runtime/scheduling.md) or a gesture causes. No count is kept between refreshes, so there is no
-cache to budget; and with no window open nothing draws a sidebar, so nothing counts.
+[D-25](../runtime/scheduling.md) or a gesture causes. With no window open nothing draws a sidebar, so
+nothing counts.
+
+**Amended (#460): the count is made off the shell's loop, and the last one is kept to draw from.** Under
+[D-152](../architecture/view-protocol.md) a shell asks for the counts and is answered when they are made,
+and what it lists meanwhile carries the count last made. One number is held for each smart folder,
+replaced by the next refresh and gone when the search is edited or removed, so it is the size of the
+sidebar and needs no budget. It is not the declared cache weighed below: nothing is served from it in
+place of a refresh.
 **Rejected:** a timer per saved search; re-evaluating every saved search on each sync whether or not
-anything shows it; keeping counts or result sets in memory between refreshes; storing the search on the
+anything shows it; keeping result sets in memory, or a count in place of making it again; storing the search on the
 provider as a server-side saved search or filter.
 
 **Why no timer of its own.** Every periodic task goes through the one coalesced scheduler, and a smart

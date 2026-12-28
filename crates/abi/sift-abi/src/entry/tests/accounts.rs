@@ -114,6 +114,12 @@ fn the_selections_tags_and_the_accounts_tags_cross_the_boundary_by_name() {
     let mut rows = SiftRows::<SiftTag<'static>>::empty();
     assert_eq!(
         unsafe { sift_account_tags(app, id, &raw mut rows) },
+        SiftStatus::Failed,
+        "tags nobody has read yet were answered as none (D-152)"
+    );
+    refresh_counts(app);
+    assert_eq!(
+        unsafe { sift_account_tags(app, id, &raw mut rows) },
         SiftStatus::Ok
     );
     assert_eq!(read(&rows), [tag("Receipts"), tag("travel")]);
@@ -167,6 +173,13 @@ fn an_accounts_folders_cross_the_boundary_and_scope_what_takes_one() {
     }
 
     let mut rows = SiftRows::<SiftFolder<'static>>::empty();
+    // D-152: not read yet is an answer of its own, so a shell keeps what it last drew. It is
+    // never an account with no folders.
+    assert_eq!(
+        unsafe { sift_folders(app, id, &raw mut rows) },
+        SiftStatus::Failed
+    );
+    refresh_counts(app);
     assert_eq!(
         unsafe { sift_folders(app, id, &raw mut rows) },
         SiftStatus::Ok
@@ -619,6 +632,7 @@ fn a_folder_move_only_account_crosses_as_a_move_and_wins_a_mixed_selection() {
         },
         SiftStatus::Ok
     );
+    settle(app);
     let _ = unsafe { sift_cancel_observation(app, observation) };
     assert_ne!(ends.oldest_at, u64::MAX, "the account delivered no rows");
     let moves = SiftId::from_u128(ends.oldest);

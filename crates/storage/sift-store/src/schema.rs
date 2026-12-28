@@ -47,7 +47,8 @@ use rusqlite::{Connection, Result as SqlResult};
 /// Version 8 is [`STORE_MIGRATION_V8`]: each folder's parent, and whether it is a standard one.
 /// Version 9 is [`JOURNAL_MIGRATION_V9`]: the `Issued` rows no earlier build settled, dropped.
 /// Version 10 is [`STORE_MIGRATION_V10`]: where each message says to unsubscribe.
-pub const CURRENT_VERSION: u32 = 10;
+/// Version 11 is [`STORE_MIGRATION_V11`]: each folder's unread count, kept as mail changes.
+pub const CURRENT_VERSION: u32 = 11;
 
 /// The oldest version this build can migrate forward from — D-62's migration floor.
 ///
@@ -583,6 +584,83 @@ CREATE TABLE unsubscribe_destination (
 ) STRICT;
 ";
 
+/// Version 11 of the store: each folder's unread count, and the messages carrying a tag (D-152).
+///
+/// A count read by walking the unread mail costs what the unread mail does, and a sidebar asks
+/// for it on every redraw. `folder_unread` holds the answer instead: **one row for every folder,
+/// always**, so a reader never has to tell a count of nothing from a count nobody kept. The
+/// engine keeps it, in the transaction of whatever changed the mail, so no write path can forget
+/// to and none has to know.
+///
+/// It is the server's count. D-51's overlay is applied by whoever reads it.
+///
+/// - A message's read bit moving is one more or one fewer in every folder it is in.
+/// - A location appearing, going, or changing folder counts its message where that is unread.
+/// - A message being deleted is taken out of its folders **before** the row goes. The foreign
+///   key deletes its locations afterwards, and by then nothing can say whether it was unread:
+///   the location's own trigger finds no message and counts nothing, so it is counted once.
+///
+/// Each trigger is a plain `UPDATE` of a row that is there. An insert that updated on conflict
+/// would do its own conflict handling inside a statement that has one already, and ingest writes
+/// locations with `INSERT OR IGNORE`.
+///
+/// `message_tag_carried` answers which tags anything carries, and which messages carry one,
+/// without walking every tagged message.
+pub const STORE_MIGRATION_V11: &str = r"
+CREATE TABLE folder_unread (
+    folder_id   INTEGER PRIMARY KEY REFERENCES folder(id) ON DELETE CASCADE,
+    unread      INTEGER NOT NULL
+) STRICT;
+
+INSERT INTO folder_unread (folder_id, unread)
+    SELECT f.id, coalesce(c.n, 0) FROM folder f LEFT JOIN (
+        SELECT l.folder_id AS id, count(*) AS n FROM message m INDEXED BY message_unread
+        CROSS JOIN message_location l ON l.message_id = m.id
+        WHERE (m.flags & 1) = 0
+        GROUP BY l.folder_id
+    ) c ON c.id = f.id;
+
+CREATE TRIGGER folder_unread_begin AFTER INSERT ON folder BEGIN
+    INSERT INTO folder_unread (folder_id, unread) VALUES (new.id, 0);
+END;
+
+CREATE TRIGGER folder_unread_flags AFTER UPDATE OF flags ON message
+    WHEN (old.flags & 1) <> (new.flags & 1)
+BEGIN
+    UPDATE folder_unread SET unread = unread + (old.flags & 1) - (new.flags & 1)
+        WHERE folder_id IN (SELECT folder_id FROM message_location WHERE message_id = new.id);
+END;
+
+CREATE TRIGGER folder_unread_placed AFTER INSERT ON message_location
+    WHEN EXISTS (SELECT 1 FROM message WHERE id = new.message_id AND (flags & 1) = 0)
+BEGIN
+    UPDATE folder_unread SET unread = unread + 1 WHERE folder_id = new.folder_id;
+END;
+
+CREATE TRIGGER folder_unread_left AFTER DELETE ON message_location
+    WHEN EXISTS (SELECT 1 FROM message WHERE id = old.message_id AND (flags & 1) = 0)
+BEGIN
+    UPDATE folder_unread SET unread = unread - 1 WHERE folder_id = old.folder_id;
+END;
+
+CREATE TRIGGER folder_unread_moved AFTER UPDATE OF folder_id, message_id ON message_location
+BEGIN
+    UPDATE folder_unread SET unread = unread - 1 WHERE folder_id = old.folder_id
+        AND EXISTS (SELECT 1 FROM message WHERE id = old.message_id AND (flags & 1) = 0);
+    UPDATE folder_unread SET unread = unread + 1 WHERE folder_id = new.folder_id
+        AND EXISTS (SELECT 1 FROM message WHERE id = new.message_id AND (flags & 1) = 0);
+END;
+
+CREATE TRIGGER folder_unread_deleted BEFORE DELETE ON message
+    WHEN (old.flags & 1) = 0
+BEGIN
+    UPDATE folder_unread SET unread = unread - 1
+        WHERE folder_id IN (SELECT folder_id FROM message_location WHERE message_id = old.id);
+END;
+
+CREATE INDEX message_tag_carried ON message_tag(tag_id);
+";
+
 /// The columns D-44's settle reads for a held row, in this order: id, thread id, the thread's
 /// remote conversation identifier, `Message-ID`, fallback digest, digest rule version.
 macro_rules! held_select {
@@ -625,6 +703,7 @@ const fn step(version: u32) -> (&'static str, &'static str) {
         8 => ("", STORE_MIGRATION_V8),
         9 => (JOURNAL_MIGRATION_V9, ""),
         10 => ("", STORE_MIGRATION_V10),
+        11 => ("", STORE_MIGRATION_V11),
         _ => ("", ""),
     }
 }
