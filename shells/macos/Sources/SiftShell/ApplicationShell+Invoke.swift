@@ -51,7 +51,7 @@ extension ApplicationShell {
         case "app.pause-sync", "app.resume-sync":
             // D-95's gesture. The core makes it, over every account; here is what is redrawn
             // after it, and what is said where it could not be stored.
-            setPaused(id == "app.pause-sync")
+            if let gesture = PauseGesture(rawValue: id) { make(gesture) }
             return
         case "undo.last-gesture":
             // **Its own entry point, not the register's.** `undo.last-gesture` is in D-98's

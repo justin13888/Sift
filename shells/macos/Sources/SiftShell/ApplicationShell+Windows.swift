@@ -86,23 +86,22 @@ extension ApplicationShell {
     @objc func resumeSync() { invoke("app.resume-sync") }
 
     /// D-95's gesture over every account, made in the core: stored for all of them or for none.
-    /// A refusal is said, because a menu item that changed nothing looks like one that worked.
-    func setPaused(_ paused: Bool) {
+    func make(_ gesture: PauseGesture) {
         guard let app else { return }
-        var gesture = SiftGesture()
-        let status = SiftText.withBytes(paused ? "app.pause-sync" : "app.resume-sync") { ptr, len in
-            sift_invoke_action(UnsafeMutablePointer(app), ptr, len, nil, 0, 0, &gesture)
+        var outcome = SiftGesture()
+        let status = SiftText.withBytes(gesture.rawValue) { ptr, len in
+            sift_invoke_action(UnsafeMutablePointer(app), ptr, len, nil, 0, 0, &outcome)
         }
         // The badge is what says it took: D-49 draws the worst condition across every account,
         // and a pause the person asked for is one.
         for window in windows { window.refreshAccounts() }
         refreshAnnunciator()
-        if status != Ok { pauseNotStored(pausing: paused) }
+        sayOutcome(of: gesture, stored: status == Ok)
     }
 
     /// Say that a pause or a resume could not be stored, for one account or for all.
-    func pauseNotStored(pausing: Bool) {
-        let words = AttentionWords.notStored(pausing: pausing)
+    func sayOutcome(of gesture: PauseGesture, stored: Bool) {
+        guard let words = gesture.alert(stored: stored) else { return }
         let alert = NSAlert()
         alert.messageText = words.message
         alert.informativeText = words.detail
@@ -120,12 +119,13 @@ extension ApplicationShell {
         guard let app, let button = statusItem?.button,
             let state = Annunciator.read(app: app)
         else { return }
-        // The menu offers each verb that would change something, and both where only some
-        // accounts are paused (D-95): one that said "Pause syncing" beside a paused account
-        // would lie about the state it offers to change.
-        for item in statusItem?.menu?.items ?? [] {
-            if item.action == #selector(pauseSync) { item.isHidden = !state.offersPause }
-            if item.action == #selector(resumeSync) { item.isHidden = !state.offersResume }
+        // The menu offers each verb that would change something.
+        if let menu = statusItem?.menu {
+            let shown = PauseGesture.shown(
+                offersPause: state.offersPause, offersResume: state.offersResume)
+            PauseGesture.show(shown, in: menu) {
+                $0 == .pause ? #selector(pauseSync) : #selector(resumeSync)
+            }
         }
         // `healthy` has no appearance, because it draws nothing — which here means the
         // envelope Sift has always had.

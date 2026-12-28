@@ -149,7 +149,7 @@ final class AccountStatusPopover: NSViewController {
         }
         for window in ApplicationShell.shared.windows { window.refreshAccounts() }
         ApplicationShell.shared.refreshAnnunciator()
-        if status != Ok { ApplicationShell.shared.pauseNotStored(pausing: false) }
+        ApplicationShell.shared.sayOutcome(of: .resume, stored: status == Ok)
     }
 }
 

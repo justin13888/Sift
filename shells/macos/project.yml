@@ -182,6 +182,7 @@ targets:
       - path: Sources/SiftShell/Generated/BoundarySets.swift
       - path: Sources/SiftShell/ImageWords.swift
       - path: Sources/SiftShell/InvitationWords.swift
+      - path: Sources/SiftShell/PauseGesture.swift
       - path: Sources/SiftShell/QueueList.swift
       - path: Sources/SiftShell/QueueWords.swift
       - path: Sources/SiftShell/RemovalWords.swift
