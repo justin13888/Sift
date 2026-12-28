@@ -25,6 +25,14 @@ pub(super) struct Revised<T> {
     at: u64,
 }
 
+impl<T> Revised<T> {
+    /// The number `T` has now. What was derived from it at this number still holds while this
+    /// answers the same.
+    pub(super) const fn at(&self) -> u64 {
+        self.at
+    }
+}
+
 /// The next number to give out. One sequence for the process, so that a queue put in another's
 /// place is never taken for it.
 static NEXT: AtomicU64 = AtomicU64::new(1);

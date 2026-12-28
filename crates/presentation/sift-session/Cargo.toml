@@ -20,3 +20,9 @@ sift-app.workspace = true
 # because the action register does — see `gesture.rs`.
 sift-mutations.workspace = true
 rusqlite = { version = "0.41", features = ["bundled"] }
+
+[dev-dependencies]
+# Counting the commits a gesture makes of an account's journal (#469).
+rusqlite = { version = "0.41", features = ["bundled", "hooks"] }
+# Where a refused gesture's line in the diagnostic log is read back from.
+sift-observe.workspace = true

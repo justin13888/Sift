@@ -612,10 +612,11 @@ final class MainWindowController: NSObject, NSWindowDelegate {
         reader.closeBody(.memory)
     }
 
-    /// D-38 — the provider refused a write, and its rows are back (#316). Drawn in every
-    /// window, whatever account it shows: the row may have come back into any of them.
-    func showReconciliationNotice(_ notice: ReconciliationNotice) {
-        refusalBar.show(notice)
+    /// Say that a change did not take: the provider refused it and its rows are back (D-38,
+    /// #316), or it was never made (#469). Drawn in every window, whatever account it shows:
+    /// the row may be in any of them.
+    func showNotice(_ sentence: String) {
+        refusalBar.show(sentence)
     }
 
     /// Whether this window is on screen to draw an in-window notice.

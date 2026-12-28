@@ -542,6 +542,12 @@ exception, and stays until a later build or the user decides it.
 unit"* is unimplementable if five hundred intents carry nothing linking them; the group identifier is
 assigned at the gesture and is what a compensation acts over.
 
+**Amended (#469): the intents of a gesture are enqueued together.** An account's share is one durable
+write however many messages it is over, and what each intent coalesces with is found without searching
+the queue for it, so what a message costs does not grow with the selection. One durable write for each
+message was rejected: it made a gesture over a few thousand take as long as the disk needs for as many
+commits, and left part of it recorded where one was refused.
+
 **What it costs:** two identifiers and a durable write per issue, on the highest-frequency mutation path
 in the product, which is the write rate D-52 already warns sets the flush wakeup rate against NFR-11 and
 NFR-15.
@@ -652,6 +658,26 @@ over it is one undo group (D-85), and the flush cuts it into batches exactly as 
 the search-result form adds nothing to batching, undo or the capability gate, and cannot diverge from
 the selection form in any of them. A hit the user has already acted on since it was drawn is not
 selected again.
+
+**A gesture is recorded for the whole of an account's share of it, or for none (#469).** Each account has
+a journal of its own, and nothing commits to two of them at once, so one account's share is what can be
+made all or nothing. A row the journal refuses, or a disk with no room for the commit, leaves that
+account's queue as it was, and the other accounts are still tried. Everything a gesture has to read is
+read before the first of them is written. What comes of it is then one of two things:
+
+- **Nothing was recorded.** The gesture is refused. The queue is as it was, and so is the gesture before
+  it, which can still be undone.
+- **Something was.** The gesture happened to that much. The rest is reported to the user as not changed,
+  and the undo covers exactly what was recorded. What was recorded is not reversed on its own: it may
+  already be on its way to the server, and FR-38 says why undoing what the user watched happen is worse
+  than leaving it.
+
+An undo is refused in part by the same rule. What it reversed leaves the undo record and what was refused
+stays in it, so asking again reverses the rest and nothing twice.
+
+**What a quit or a crash leaves** is what had been recorded, and the next launch sends it. No undo is
+offered for it then ([D-86](#d-86--the-undo-window-withholds-nothing-and-it-belongs-to-the-layer)); each
+message can still be put back by hand.
 
 ## FR-18, NFR-16, NFR-17 — Crash safety and exactly-once behaviour
 

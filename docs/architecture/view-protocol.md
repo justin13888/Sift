@@ -181,9 +181,10 @@ and the boundary states which:
   most, never for a slow server. A list's rows and a sidebar's counts are not read in the call at all
   ([D-152](#d-152--a-read-as-long-as-the-mailbox-is-asked-and-made-in-steps)), and they hold the session
   for one bounded step at a time.
-- **Write a gesture's own rows.** A triage gesture journals its intent before it returns (D-51), and
-  *always allow this sender* writes one allowance row; each is a single bounded statement in the
-  account's own store, which is why both are answered in the call rather than through a request.
+- **Write a gesture's own rows.** A triage gesture journals its intents before it returns (D-51), as one
+  transaction for each account it is over, and *always allow this sender* writes one allowance row. Each
+  is a write to an account's own files that nothing outside this machine can lengthen, which is why both
+  are answered in the call rather than through a request.
 - **Resolve a save's path.** One check that the directory the platform's chooser just returned is one,
   and at most the disambiguation bound's name probes inside it.
 

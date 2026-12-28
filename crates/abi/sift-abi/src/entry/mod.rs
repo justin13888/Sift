@@ -251,8 +251,10 @@ pub struct SiftGesture {
     /// "0 enqueued" would read as one.
     pub mutated: u8,
     pub enqueued: u32,
-    /// Messages whose account is gone. The rest of a bulk gesture is still the user's, so
-    /// these are skipped rather than fatal.
+    /// Messages left as they were: their account is gone or has no such folder, or its journal
+    /// refused its share of the gesture, which it takes whole or not at all (#469). The rest of
+    /// a bulk gesture is still the user's, so these are skipped rather than fatal, and a shell
+    /// says how many. An undo takes back exactly what was enqueued.
     pub skipped: u32,
     /// Whether the overlay hides it before any round trip — NFR-7's 16 ms.
     pub optimistic: u8,

@@ -227,6 +227,10 @@ Enqueue first costs a durable write inside NFR-7's 16 ms budget for feedback. Th
 *local* application before any network round trip, and a write-ahead append to a store already running in
 that mode is affordable within it; the requirement was never a promise to skip disk.
 
+A gesture over many messages is one enqueue for each account, taken whole or not at all, and the overlay
+follows each account's once it is durable. [FR-17](../mail/mutations.md#fr-17--bulk-operations) states
+what a refusal, a quit or a crash part way leaves, and what can then be undone.
+
 ## When the machine fails
 
 Four situations are not covered anywhere else in this set, and each needs an answer before the code that

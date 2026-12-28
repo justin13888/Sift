@@ -54,21 +54,7 @@ extension ApplicationShell {
             if let gesture = PauseGesture(rawValue: id) { make(gesture) }
             return
         case "undo.last-gesture":
-            // **Its own entry point, not the register's.** `undo.last-gesture` is in D-98's
-            // set and has no intent behind it, so invoking it across the boundary returned
-            // success and reversed nothing — which is what the undo toast was wired to. The
-            // reversal acts over D-85's undo group rather than over a message, so a bulk
-            // operation reverses as the one gesture FR-17 promises.
-            guard let app else { return }
-            var reversal = SiftGesture()
-            if sift_undo_last(UnsafeMutablePointer(app), &reversal) != Ok {
-                // Nothing to reverse, or nothing about it was reversible. D-98's rule for an
-                // action that is not available is silence, not an alert announcing a
-                // capability the user does not have.
-                NSSound.beep()
-                return
-            }
-            for window in windows { window.refreshChrome() }
+            undoLastGesture()
             return
         case "app.add-account":
             // **The one gesture that was bound to nothing.** It reached the register, crossed
@@ -255,24 +241,7 @@ extension ApplicationShell {
         default:
             break
         }
-        guard let app else { return }
-        var gesture = SiftGesture()
-        let status = SiftText.withBytes(id) { ptr, len in
-            sift_invoke_action(
-                UnsafeMutablePointer(app), ptr, len, nil, 0, 0, &gesture)
-        }
-        guard status == Ok else {
-            // D-98 hides an unavailable action, so reaching one through a key equivalent that
-            // the platform matched before the menu rebuilt is the case left over. Saying
-            // nothing is the right answer: the action is absent, and an alert would announce
-            // a capability the user does not have.
-            NSSound.beep()
-            return
-        }
-        // The list is an observation, so the optimistic effect arrives through D-48's hop
-        // rather than being applied here. The chrome is not an observation, so it is asked
-        // once, here, where something is known to have happened.
-        for window in windows { window.refreshChrome() }
+        perform(id)
     }
 
     /// FR-41's handoff: the message, in the user's own mail application.
@@ -383,15 +352,7 @@ extension ApplicationShell {
             // An empty tag is not a tag. Refused here rather than sent, because the layer
             // would refuse it and the refusal would arrive as a beep with no cause.
             guard !tag.isEmpty else { return }
-            var gesture = SiftGesture()
-            let status = SiftText.withBytes(id) { idPtr, idLen in
-                SiftText.withBytes(tag) { tagPtr, tagLen in
-                    sift_invoke_action(
-                        UnsafeMutablePointer(app), idPtr, idLen, tagPtr, tagLen, 0, &gesture)
-                }
-            }
-            if status != Ok { NSSound.beep() }
-            for window in self.windows { window.refreshChrome() }
+            self.perform(id, parameter: tag)
         }
         // The sheet is up; its control is where the person is going next.
         DispatchQueue.main.async { host.makeFirstResponder(control) }
@@ -444,27 +405,14 @@ extension ApplicationShell {
             guard response == .alertFirstButtonReturn, let self,
                 let chosen = picker.selectedItem?.representedObject as? NSNumber
             else { return }
-            let id = "message.move-to-folder"
-            let parameter = String(chosen.int64Value)
-            var gesture = SiftGesture()
-            let status = SiftText.withBytes(id) { idPtr, idLen in
-                SiftText.withBytes(parameter) { folderPtr, folderLen in
-                    sift_invoke_action(
-                        UnsafeMutablePointer(app), idPtr, idLen, folderPtr, folderLen, 0,
-                        &gesture)
-                }
-            }
-            // A destination the layer refused is skipped rather than an error, so nothing
-            // enqueued is the failure to report.
-            if status != Ok || gesture.enqueued == 0 { NSSound.beep() }
-            for window in self.windows { window.refreshChrome() }
+            self.perform("message.move-to-folder", parameter: String(chosen.int64Value))
         }
         DispatchQueue.main.async { host.makeFirstResponder(picker) }
     }
 
     /// FR-14's one confirmation, as a sheet on the window that asked.
     private func confirmPermanentDelete() {
-        guard let app, let host = windows.first?.hostWindow else {
+        guard let host = windows.first?.hostWindow else {
             NSSound.beep()
             return
         }
@@ -478,13 +426,7 @@ extension ApplicationShell {
         alert.alertStyle = .critical
         alert.beginSheetModal(for: host) { [weak self] response in
             guard response == .alertFirstButtonReturn, let self else { return }
-            var gesture = SiftGesture()
-            let id = "message.permanently-delete"
-            let status = SiftText.withBytes(id) { ptr, len in
-                sift_invoke_action(UnsafeMutablePointer(app), ptr, len, nil, 0, 1, &gesture)
-            }
-            if status != Ok { NSSound.beep() }
-            for window in self.windows { window.refreshChrome() }
+            self.perform("message.permanently-delete", confirmed: true)
         }
     }
 

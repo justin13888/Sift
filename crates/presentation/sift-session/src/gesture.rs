@@ -33,6 +33,8 @@ use sift_provider::capability::{Capabilities, JunkReporting};
 
 use crate::Session;
 
+mod carry;
+
 /// D-86's undo record. **In the layer, not the shell.**
 ///
 /// A window shell is destroyed when its window closes, in a product that runs with no window
@@ -96,8 +98,9 @@ pub struct Gesture {
     pub undo_group: u128,
     /// What was durably enqueued, in selection order.
     pub enqueued: Vec<LocalId>,
-    /// What was not, and why. A message whose account is gone is skipped rather than fatal:
-    /// the rest of a bulk gesture is still the user's.
+    /// What was not, and why, in the same order. A message whose account is gone, or whose
+    /// account's journal refused its share (#469), is skipped rather than fatal: the rest of a
+    /// bulk gesture is still the user's.
     pub skipped: Vec<(LocalId, String)>,
     /// Whether the overlay hides it before any round trip.
     pub optimistic: bool,
@@ -215,12 +218,7 @@ impl Session {
     #[must_use]
     pub fn selection_has_flagged(&self) -> bool {
         self.app().selection.iter().any(|&message| {
-            let Some(owner) = self
-                .app()
-                .owner_of(message)
-                .cloned()
-                .or_else(|| self.app().owner_of_stored(message))
-            else {
+            let Some(owner) = self.owner(message) else {
                 return false;
             };
             self.app()
@@ -271,220 +269,10 @@ impl Session {
         action::palette(&self.action_context(&capabilities))
     }
 
-    /// Invoke an action over the current selection.
-    ///
-    /// `parameter` carries what the gesture supplies and the register does not — a folder for
-    /// a move, a name for a tag. `confirmed` answers FR-14's single exception, and is ignored
-    /// by every action that does not require it.
-    ///
-    /// # Errors
-    /// The identifier is not in the register, the action is unavailable, a required parameter
-    /// is missing, confirmation is required and absent, a pause or a resume of every account
-    /// could not be recorded, or the journal refused an intent —
-    /// which is the one failure that must not be swallowed, because it means a gesture the
-    /// user watched succeed would not survive a restart.
-    pub fn invoke(
-        &mut self,
-        id: &str,
-        parameter: Option<&str>,
-        confirmed: bool,
-        now: u64,
-    ) -> Result<Gesture, String> {
-        let action =
-            action::by_id(id).ok_or_else(|| format!("no action `{id}` in the register"))?;
-        if let Some(why) = self.why_unavailable(id) {
-            return Err(format!("`{id}` is not available: {}", why.explain()));
-        }
-
-        let Some(kind) = action.mutates else {
-            self.carry_out(action.id)?;
-            return Ok(Gesture {
-                action: action.id,
-                mutates: false,
-                intent: None,
-                undo_group: 0,
-                enqueued: Vec::new(),
-                skipped: Vec::new(),
-                optimistic: false,
-            });
-        };
-
-        let intent = build(kind, parameter)?;
-        if intent.requires_confirmation() && !confirmed {
-            // FR-14's single exception. **Confirmed before it is issued** rather than undone
-            // after, and never applied optimistically ahead of the server — because there is
-            // nothing to undo once it has happened.
-            return Err(format!("`{id}` requires confirmation before it is issued"));
-        }
-
-        // At the gesture rather than per message: FR-17's bulk operation is one undoable unit.
-        let undo_group = self.app_mut().next_intent_id();
-        let junk_reporting = self.selection_junk_reporting();
-        let mut enqueued = Vec::new();
-        let mut skipped = Vec::new();
-        let mut origins: Vec<(LocalId, Intent, Option<i64>)> = Vec::new();
-
-        for message in self.app().selection.clone() {
-            let Some(owner) = self
-                .app()
-                .owner_of(message)
-                .cloned()
-                .or_else(|| self.app().owner_of_stored(message))
-            else {
-                skipped.push((message, "no account holds this message".to_owned()));
-                continue;
-            };
-            // **A destination is a folder of this message's own account** (#196). D-83's
-            // identity is local to one account, so the number a picker offered for one names a
-            // different folder, or none, in another — and a selection may span accounts.
-            if let Intent::MoveTo { folder } = &intent {
-                let folder = *folder;
-                let account = self.app_mut().account(&owner)?;
-                if !sift_app::folder::holds(account, folder)? {
-                    skipped.push((
-                        message,
-                        format!("`{owner}` has no folder {folder} to move this message to"),
-                    ));
-                    continue;
-                }
-            }
-            let account = self.app_mut().account(&owner)?;
-            // **Where it was, captured now.** FR-15 reverses an archive by moving the message
-            // back, and "back" is a fact that only exists before the gesture: once the overlay
-            // hides the row and the provider applies the change, nothing says where it came
-            // from. Read here, or the most common destructive action in the product has no
-            // undo at all — which is exactly what the first run of this showed.
-            let restore_to = origin(account, message);
-            // Journal first, store second — D-74's ordering. The reverse loses a mutation the
-            // user watched succeed.
-            self.app_mut()
-                .enqueue_intent(&owner, message, &intent, undo_group, now)?;
-            origins.push((message, intent.clone(), restore_to));
-            enqueued.push(message);
-        }
-
-        // The record is kept only where there is something to take back. A gesture that
-        // enqueued nothing has nothing to compensate, and offering undo for it would be a
-        // control that does nothing.
-        if !enqueued.is_empty() {
-            self.undoable = Some(Undoable {
-                undo_group,
-                action: action.id,
-                intent: intent.name(),
-                messages: enqueued.len(),
-                at_millis: now,
-                timed: intent.removes_from_view(),
-                junk_reporting,
-            });
-            self.undone.clear();
-            self.undone = origins;
-        }
-
-        Ok(Gesture {
-            action: action.id,
-            mutates: true,
-            intent: Some(intent.name()),
-            undo_group,
-            enqueued,
-            skipped,
-            optimistic: intent.applies_optimistically(),
-        })
-    }
-
     /// What could be undone right now, if anything.
     #[must_use]
     pub fn undoable(&self) -> Option<&Undoable> {
         self.undoable.as_ref()
-    }
-
-    /// FR-15 — reverse the last gesture.
-    ///
-    /// **Executed as the compensation, never as a queue retraction.** The original may already
-    /// have reached the server; a design that tries to cancel in flight has two outcomes to
-    /// reason about, and one that always compensates has one.
-    ///
-    /// Nothing is withheld to make this cheap. D-86 rejected holding the intent back for the
-    /// duration of the window, because that reintroduces a race at the end of every window
-    /// against a flush that may already have started — on the most frequent destructive action
-    /// in the product. The saving arrives anyway: intents flush on the scheduler's tick, and an
-    /// archive and its compensation inside one interval collapse under the coalescing rule that
-    /// already exists.
-    ///
-    /// **What a compensation restores is local state, never a remote side effect.** Reporting
-    /// not-junk returns the message and tells the provider it was wrong; it cannot un-train the
-    /// classifier, and this must not be described as promising that.
-    ///
-    /// # Errors
-    /// There is nothing to undo, the intent has no compensation, or the journal refused one.
-    pub fn undo_last(&mut self, now: u64) -> Result<Gesture, String> {
-        let record = self.undoable.clone().ok_or("there is nothing to undo")?;
-        if self.undone.is_empty() {
-            return Err("there is nothing to undo".to_owned());
-        }
-        // Cloned rather than taken: a failed undo must leave the record standing. Consuming it
-        // on the way *in* means a compensation that could not be built also destroys the only
-        // affordance for building it, and the user is told there is nothing to undo about a
-        // gesture they just watched happen.
-        let undone = self.undone.clone();
-
-        // The undo is its own gesture with its own group, because it is its own thing that
-        // happened — and because undoing an undo is a redo, which falls out for free.
-        let undo_group = self.app_mut().next_intent_id();
-        let mut enqueued = Vec::new();
-        let mut skipped = Vec::new();
-        let mut name = "";
-
-        for (message, original, restore_to) in undone {
-            // `restore_to` was read at the gesture, before the overlay hid the row. A
-            // compensation that moved mail to a folder nobody chose would be worse than one
-            // that did not run, so an intent with no recorded origin is reported rather than
-            // guessed at.
-            let Some(compensation) = original.compensation(restore_to) else {
-                skipped.push((
-                    message,
-                    format!("`{}` has no compensation", original.name()),
-                ));
-                continue;
-            };
-            name = compensation.name();
-            let Some(owner) = self
-                .app()
-                .owner_of(message)
-                .cloned()
-                .or_else(|| self.app().owner_of_stored(message))
-            else {
-                skipped.push((message, "no account holds this message".to_owned()));
-                continue;
-            };
-            // An undone archive is a move back, and the folder is the whole of it — carried as
-            // the intent's parameter.
-            self.app_mut()
-                .enqueue_intent(&owner, message, &compensation, undo_group, now)?;
-            enqueued.push(message);
-        }
-
-        if enqueued.is_empty() {
-            // The record stands, so the user can be told why rather than told nothing.
-            return Err(format!(
-                "`{}` could not be undone: {}",
-                record.intent,
-                skipped
-                    .first()
-                    .map_or("nothing was reversible", |(_, why)| why.as_str())
-            ));
-        }
-        // Only now: the gesture has been reversed, so there is nothing left to reverse.
-        self.undoable = None;
-        self.undone.clear();
-        Ok(Gesture {
-            action: "undo.last-gesture",
-            mutates: true,
-            intent: Some(name),
-            undo_group,
-            enqueued,
-            skipped,
-            optimistic: true,
-        })
     }
 }
 
