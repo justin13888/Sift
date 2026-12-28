@@ -49,6 +49,7 @@ use sift_foundation::shell_loop::assert_off;
 use sift_provider::adapter::SpecialUse;
 
 use crate::OpenAccount;
+use crate::budget::Budget;
 
 /// One folder.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -132,12 +133,14 @@ impl Listing {
         rows: u32,
     ) -> Result<Option<Vec<Folder>>, String> {
         assert_off("the folder counts' store read");
-        let left = self.pending.len().saturating_sub(rows.max(1) as usize);
-        correct(
-            account,
-            &self.pending.split_off(left),
-            &mut self.corrections,
-        )?;
+        let mut budget = Budget::of(rows);
+        while !self.pending.is_empty()
+            && let Some(rows) = budget.take()
+        {
+            let left = self.pending.len().saturating_sub(rows as usize);
+            let some = self.pending.split_off(left);
+            correct(account, &some, &mut self.corrections)?;
+        }
         if !self.pending.is_empty() {
             return Ok(None);
         }

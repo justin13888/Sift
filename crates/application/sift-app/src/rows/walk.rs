@@ -15,6 +15,7 @@ use sift_foundation::shell_loop::assert_off;
 
 use super::{COLUMNS, IN_THE_BIN, MessageRow, View, read_as};
 use crate::OpenAccount;
+use crate::budget::Budget;
 
 /// Which of an account's messages a list holds.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -95,6 +96,8 @@ pub struct Walk {
     after: Option<Place>,
     /// Whether the list's own index has been asked if it names few enough to take at once.
     asked: bool,
+    /// The whole list, where that is few enough, of which these have not been placed yet.
+    few: Option<Vec<LocalId>>,
     found: Vec<Place>,
     done: bool,
 }
@@ -107,6 +110,7 @@ impl Walk {
             limit: limit as usize,
             after: None,
             asked: false,
+            few: None,
             found: Vec::new(),
             done: limit == 0,
         }
@@ -123,7 +127,8 @@ impl Walk {
         self.found
     }
 
-    /// Pass at most `rows` entries of the order, and keep those that are in the list.
+    /// Pass at most `rows` entries of the order, and fewer where they are slow to read, and
+    /// keep those that are in the list.
     ///
     /// # Errors
     /// The store could not be read.
@@ -133,13 +138,24 @@ impl Walk {
             return Ok(());
         }
         let rows = rows.max(1);
+        let mut budget = Budget::of(rows);
         if !self.asked {
             self.asked = true;
-            if self.take_whole(account, rows)? {
-                self.done = true;
-                return Ok(());
+            self.few = self.name_all(account, rows)?;
+        }
+        while !self.done
+            && let Some(some) = budget.take()
+        {
+            match self.few.take() {
+                Some(few) => self.place(account, few, some)?,
+                None => self.pass(account, some)?,
             }
         }
+        Ok(())
+    }
+
+    /// Pass the next `rows` entries of the order.
+    fn pass(&mut self, account: &OpenAccount, rows: u32) -> Result<(), String> {
         let passing = match self.listed {
             // Nothing is passed over, so nothing past the window is worth reading.
             Listed::All => rows.min(
@@ -196,48 +212,72 @@ impl Walk {
         Ok(())
     }
 
-    /// Take the whole list at once, where its own index names at most `rows` messages. Passing
-    /// a mailbox to find the forty messages of an old folder is the walk's worst case, and the
-    /// index that says there are forty can say which.
-    fn take_whole(&mut self, account: &OpenAccount, rows: u32) -> Result<bool, String> {
+    /// The whole list, where its own index names at most `rows` messages. Passing a mailbox to
+    /// find the forty messages of an old folder is the walk's worst case, and the index that
+    /// says there are forty can say which.
+    fn name_all(&self, account: &OpenAccount, rows: u32) -> Result<Option<Vec<LocalId>>, String> {
         let Some(named) = self.listed.named() else {
-            return Ok(false);
+            return Ok(None);
         };
-        let store = &account.store.store;
-        let (predicate, value) = self.listed.predicate();
-        let many: bool = store
-            .prepare_cached(&format!("SELECT count(*) > ?3 FROM ({named})"))
-            .and_then(|mut stmt| {
-                stmt.query_row(
-                    rusqlite::params![value, i64::from(rows) + 1, i64::from(rows)],
-                    |r| r.get(0),
-                )
+        let (_, value) = self.listed.predicate();
+        let keys = account
+            .store
+            .store
+            .prepare_cached(named)
+            .map_err(|e| e.to_string())?
+            .query_map(rusqlite::params![value, i64::from(rows) + 1], |r| {
+                r.get::<_, Vec<u8>>(0)
             })
+            .map_err(|e| e.to_string())?
+            .collect::<Result<Vec<_>, _>>()
             .map_err(|e| e.to_string())?;
-        if many {
-            return Ok(false);
+        if keys.len() > rows as usize {
+            return Ok(None);
         }
-        let mut stmt = store
-            .prepare_cached(&format!(
+        keys.iter()
+            .map(|key| identity(key))
+            .collect::<Result<_, _>>()
+            .map(Some)
+    }
+
+    /// Find where `rows` of the `few` stand, and leave the rest for later.
+    fn place(
+        &mut self,
+        account: &OpenAccount,
+        mut few: Vec<LocalId>,
+        rows: u32,
+    ) -> Result<(), String> {
+        let some = few.split_off(few.len().saturating_sub(rows as usize));
+        let (predicate, value) = self.listed.predicate();
+        let ids: Vec<String> = some.iter().map(literal).collect();
+        let mut stmt = account
+            .store
+            .store
+            .prepare(&format!(
                 "SELECT m.id, m.received_at_millis FROM message m
-                 WHERE m.id IN ({named}) AND {predicate}"
+                 WHERE m.id IN ({}) AND {predicate}",
+                ids.join(", ")
             ))
             .map_err(|e| e.to_string())?;
-        let named = stmt
-            .query_map(rusqlite::params![value, i64::from(rows)], |r| {
+        let placed = stmt
+            .query_map([value], |r| {
                 Ok((r.get::<_, Vec<u8>>(0)?, r.get::<_, i64>(1)?))
             })
             .map_err(|e| e.to_string())?;
-        for row in named {
+        for row in placed {
             let (key, received_millis) = row.map_err(|e| e.to_string())?;
             self.found.push(Place {
                 received_millis,
                 id: identity(&key)?,
             });
         }
-        self.found.sort_unstable_by(|a, b| b.cmp(a));
-        self.found.truncate(self.limit);
-        Ok(true)
+        self.done = few.is_empty();
+        self.few = Some(few);
+        if self.done {
+            self.found.sort_unstable_by(|a, b| b.cmp(a));
+            self.found.truncate(self.limit);
+        }
+        Ok(())
     }
 
     /// Walk to the end in steps of `rows`, for a caller with nobody to let in between them.

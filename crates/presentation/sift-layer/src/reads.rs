@@ -6,8 +6,8 @@
 //! The stores are opened exclusively (D-76), so there is no second connection to read through
 //! and every read takes the one session. A read moved to a thread and still made under one
 //! hold leaves the shell's loop waiting for the same length of time, on a lock instead of on a
-//! disk. So each read here is taken in steps of at most L-59 rows, and the session is let go of
-//! after every one.
+//! disk. So each read here is taken in steps of at most L-59 rows and about a frame, and the
+//! session is let go of after every one.
 //!
 //! Letting go is not enough either: a mutex is not a queue, and a thread that takes it again at
 //! once usually wins. Everybody else therefore takes the session through [`Layer::locked`],

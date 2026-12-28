@@ -361,7 +361,8 @@ does not.
 **Why in steps.** [D-76](../storage/data-model.md) opens each store exclusively, so there is one
 connection and one session to reach it through, and a second connection is not to be had. A read moved to
 a worker and made under one hold therefore leaves the loop waiting exactly as long, on a lock instead of
-on a disk. So a step examines at most [L-59](../limits.md) rows, and between two steps anyone else may
+on a disk. So a step examines at most [L-59](../limits.md) rows, and stops sooner once it has held the
+session for a frame, because how long a row takes is the disk's to say. Between two steps anyone else may
 have the session. **The shell's loop goes first**: a step does not begin while another caller is waiting,
 because a lock is not a queue and the thread that just let go of one tends to win it back.
 
@@ -401,7 +402,7 @@ bounded read more. Every write that adds, moves, marks or removes a message also
 counts last read are held in memory: one row for each row the sidebar draws, replaced by the next reading
 and dropped with the account, so it is the size of what is on screen and not a cache.
 
-**Contestable because:** L-59 bounds rows and not time, and one kind of step is not bounded by it — the
+**Contestable because:** one kind of step is bounded by neither the rows nor the frame — the
 full-text index answers a smart folder's words for one account in a single statement. If the wait for
 that is felt, the answer is to bound what a count asks of the index, not to widen this lane.
 

@@ -22,6 +22,7 @@ pub mod attention;
 pub mod authorize;
 pub mod body;
 pub mod body_cache;
+pub mod budget;
 pub mod container;
 pub mod diagnostics;
 pub mod document;

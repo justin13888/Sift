@@ -26,6 +26,7 @@ use sift_index::query::{Query, Term};
 
 use super::matching::{self, seen_as_asked};
 use super::narrow::Source;
+use crate::budget::Budget;
 use crate::rows::{Listed, Place, identity, literal, rows_of};
 use crate::saved::Count;
 use crate::{App, OpenAccount};
@@ -99,7 +100,8 @@ impl App {
 }
 
 impl Counting {
-    /// Examine at most `rows` of what is left, and answer once the count is known.
+    /// Examine at most `rows` of what is left, and fewer where they are slow to read, and
+    /// answer once the count is known.
     ///
     /// # Errors
     /// The one account it was asked of is gone, or a store could not be read.
@@ -156,24 +158,36 @@ impl Counting {
                 return Ok(());
             }
         }
-        let Some(from) = self.from.as_mut() else {
-            return Ok(());
-        };
-        let Some(first) = from.front_mut() else {
-            self.next_account();
-            return Ok(());
-        };
-        let (ids, more) = first.take(account, &self.query, rows)?;
-        if !more {
-            from.pop_front();
+        let mut budget = Budget::of(rows);
+        while self.matched.len() < ENOUGH
+            && let Some(some) = budget.take()
+        {
+            let Some(first) = self.from.as_mut().and_then(VecDeque::front_mut) else {
+                self.next_account();
+                break;
+            };
+            let (ids, more) = first.take(account, &self.query, some)?;
+            if !more && let Some(from) = self.from.as_mut() {
+                from.pop_front();
+            }
+            self.weigh(account, &asked, &ids)?;
         }
-        if from.is_empty() {
+        if self.from.as_ref().is_some_and(VecDeque::is_empty) {
             self.next_account();
         }
+        Ok(())
+    }
+
+    /// Ask each of `ids` what the query asks, and keep those that match.
+    fn weigh(
+        &mut self,
+        account: &OpenAccount,
+        asked: &matching::Asked,
+        ids: &[String],
+    ) -> Result<(), String> {
         if ids.is_empty() {
             return Ok(());
         }
-
         let mut sql = format!(
             "SELECT m.id FROM message m WHERE m.id IN ({})",
             ids.join(", ")
@@ -188,7 +202,7 @@ impl Counting {
             .prepare(&sql)
             .map_err(|e| e.to_string())?;
         let keys = stmt
-            .query_map(rusqlite::params_from_iter(asked.values), |r| {
+            .query_map(rusqlite::params_from_iter(&asked.values), |r| {
                 r.get::<_, Vec<u8>>(0)
             })
             .map_err(|e| e.to_string())?
@@ -201,16 +215,9 @@ impl Counting {
                 satisfying.push(id);
             }
         }
-        // No more rows than would settle the count at once: a common query is met by its first
-        // hundred, and reading the rest of the step's rows would say nothing.
-        for some in satisfying.chunks(ENOUGH) {
-            for row in rows_of(account, &Listed::All, some)? {
-                if seen_as_asked(&self.query, &row) {
-                    self.matched.insert(row.id);
-                }
-            }
-            if self.matched.len() >= ENOUGH {
-                break;
+        for row in rows_of(account, &Listed::All, &satisfying)? {
+            if self.matched.len() < ENOUGH && seen_as_asked(&self.query, &row) {
+                self.matched.insert(row.id);
             }
         }
         Ok(())

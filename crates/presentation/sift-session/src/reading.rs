@@ -16,6 +16,7 @@
 
 use std::collections::{BTreeMap, VecDeque};
 
+use sift_app::budget::Budget;
 use sift_app::rows::{Listed, MessageRow, Place, Walk, newest_first, rows_of};
 use sift_foundation::identity::{AccountId, LocalId};
 use sift_presentation::change::diff_by;
@@ -107,7 +108,7 @@ impl Session {
         })
     }
 
-    /// Examine at most `rows` more. After [`Step::Nothing`] or [`Step::Changed`] the reading is
+    /// Examine at most `rows` more, and fewer where they are slow to read. After [`Step::Nothing`] or [`Step::Changed`] the reading is
     /// spent.
     ///
     /// # Errors
@@ -143,13 +144,17 @@ impl Session {
             }
             return Ok(Step::More);
         }
-        let rows = rows.max(1) as usize;
-        let warm = reading.read >= reading.found.len() || reading.in_view >= reading.limit;
-        if !warm && reading.found.len() > rows {
-            let end = reading.read.saturating_add(rows);
-            let next = &reading.found[reading.read..end.min(reading.found.len())];
-            reading.in_view += self.in_view(&reading.listed, next)?.len();
-            reading.read = end;
+        let cold = |r: &Reading| r.read < r.found.len() && r.in_view < r.limit;
+        if cold(reading) {
+            let mut budget = Budget::of(rows);
+            while cold(reading)
+                && let Some(some) = budget.take()
+            {
+                let end = reading.read.saturating_add(some as usize);
+                let next = &reading.found[reading.read..end.min(reading.found.len())];
+                reading.in_view += self.in_view(&reading.listed, next)?.len();
+                reading.read = end;
+            }
             return Ok(Step::More);
         }
         let mut fresh = Vec::new();

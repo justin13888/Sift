@@ -296,7 +296,8 @@ pub const L44_REBUILD_STEP_ENTRIES: u64 = 200;
 ///
 /// Each step is one hold of the application, so this bounds how long a shell action waits
 /// behind a read, however large the folder or the match set. The rows past it wait for the next
-/// step, which any waiting shell action goes ahead of.
+/// step, which any waiting shell action goes ahead of. A step over a slow disk ends sooner, once
+/// it has held for a frame.
 pub const L59_READ_STEP_ROWS: u64 = 50;
 
 /// L-45 · Bytes of a message's calendar part read for its invitation summary — FR-45.
