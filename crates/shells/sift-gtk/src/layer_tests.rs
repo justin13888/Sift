@@ -61,6 +61,10 @@ fn slot<T: Send + 'static>() -> (Arc<Mutex<Option<T>>>, impl Fn(T) + Send + Sync
 /// a process that ended first would leave the layer's scratch directory behind (#472). The layer
 /// drops its host after its session, whose directory that is, so the loop's channel closes only
 /// once the directory is gone.
+///
+/// No test fails every time without this wait: only #137's check for leftovers can notice, and
+/// only in the runs that lose the race. What is proved every time is the drop order it relies
+/// on, by `sift-layer`'s own test of a read as the layer's last holder.
 fn quit(layer: Arc<Layer>, posts: &Receiver<u64>) {
     layer.shut_down();
     drop(layer);
