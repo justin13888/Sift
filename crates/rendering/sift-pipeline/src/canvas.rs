@@ -59,14 +59,17 @@ impl Canvas {
     /// own. The dark page is `!important` and [`layered`] instead, because a sender's light page
     /// left in place under transformed text is exactly the illegible pairing the contrast rule
     /// refuses.
+    ///
+    /// A page that is not dark is stated on `html` alone, and `body` is clear over it. On `body`
+    /// as well, it would cover the background of a sender who gives `html` one (D-155).
     #[must_use]
     pub fn stylesheet(&self) -> String {
         match self {
             Self::Light => "<style>:root{color-scheme:light}\
-                 html,body{background-color:#ffffff;color:#000000}</style>"
+                 html{background-color:#ffffff;color:#000000}</style>"
                 .to_owned(),
             Self::System => "<style>:root{color-scheme:light dark}\
-                 html,body{background-color:Canvas;color:CanvasText}</style>"
+                 html{background-color:Canvas;color:CanvasText}</style>"
                 .to_owned(),
             Self::Dark {
                 background,
@@ -95,8 +98,9 @@ pub(crate) struct Adapted {
 /// Apply the contrast rule to the transform's overrides.
 ///
 /// `elements` and `computed` are in step, in document order. The canvas is derived from the
-/// sender's own page — the resolved style of the parser's `body`, else `html` — transformed
-/// like any other colour, so a sender who painted their page a tint keeps a tint.
+/// sender's own page: `body`'s text colour, and the ground that `body`'s background makes over
+/// `html`'s and over white. Both are transformed like any other colour, so a sender who painted
+/// their page a tint keeps a tint.
 ///
 /// # Errors
 /// The repairs took the message past L-58.
@@ -107,13 +111,9 @@ pub(crate) fn adapt(
     threshold: f64,
     budget: &mut Budget,
 ) -> Result<Adapted, CssError> {
-    let page = ["body", "html"]
-        .iter()
-        .find_map(|tag| elements.iter().position(|e| e.tag == *tag));
-    let declared = |property: &str| {
-        page.and_then(|i| computed.get(i))
-            .and_then(|style| style.colour(property))
-            .filter(|c| c.a > 0.0)
+    let of_page = |tag: &str, property: &str| {
+        let at = elements.iter().position(|e| e.tag == tag)?;
+        computed.get(at)?.colour(property).filter(|c| c.a > 0.0)
     };
     let white = Rgb {
         r: 1.0,
@@ -127,14 +127,24 @@ pub(crate) fn adapt(
         b: 0.0,
         a: 1.0,
     };
-    let background = transform_colour(declared("background-color").unwrap_or(white));
-    let mut foreground = transform_colour(declared("color").unwrap_or(black));
+    // Where one of the two has no background, or one Sift cannot name, the page is what lies
+    // beneath it. The dark page is written over both, so nothing of theirs is left to show.
+    let ground = ["html", "body"]
+        .iter()
+        .filter_map(|tag| of_page(tag, "background-color"))
+        .fold(white, |beneath, colour| over(colour, beneath));
+    let background = transform_colour(ground);
+    let mut foreground = transform_colour(of_page("body", "color").unwrap_or(black));
 
     let mut unrepaired = 0;
     match repair_contrast(foreground, background, threshold, budget) {
         Some(repaired) => foreground = repaired,
         None => unrepaired += 1,
     }
+
+    // The page's own elements have no handle, so no override of theirs is ever written. What they
+    // paint is the canvas, and text on the page is checked against that.
+    overrides.retain(|over| elements.get(over.element).and_then(handle).is_some());
 
     let mut written = vec![Written::default(); elements.len()];
     for (at, over) in overrides.iter().enumerate() {
@@ -235,11 +245,7 @@ pub(crate) fn adapt(
                     }),
                 }
             }
-            // Counted only where the element is one stage 7 can address. A scaffolding
-            // element's foreground is the canvas's, and was counted above; its background
-            // is never written, so the ground under it is not the one checked here.
-            None if handle(element).is_some() => unrepaired += 1,
-            None => {}
+            None => unrepaired += 1,
         }
     }
     budget.check()?;
@@ -283,6 +289,17 @@ impl<'a> Applied<'a> {
             demote(&document, &self.outranking)
         };
         [canvas.stylesheet(), document, self.stylesheet].concat()
+    }
+}
+
+/// The colour that `top` makes over `beneath`, which is opaque.
+fn over(top: Rgb, beneath: Rgb) -> Rgb {
+    let mix = |top_part: f64, part: f64| top_part * top.a + part * (1.0 - top.a);
+    Rgb {
+        r: mix(top.r, beneath.r),
+        g: mix(top.g, beneath.g),
+        b: mix(top.b, beneath.b),
+        a: 1.0,
     }
 }
 

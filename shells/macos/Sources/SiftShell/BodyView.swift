@@ -287,6 +287,8 @@ final class BodyView: NSView {
     /// its own on a light page, and a sender's dark text on a dark window is the defect that
     /// rule removes. The core's render stage states the page it chose at the top of `html`,
     /// which comes later and so wins — dark only where the transform ran and stayed legible.
+    /// Its colours are on `html` alone, as the core's are: on `body` as well, they would cover the
+    /// background of a sender who gives `html` one (D-155).
     static func document(for html: String) -> String {
         """
             <!doctype html><html><head><meta charset="utf-8">
@@ -299,8 +301,8 @@ final class BodyView: NSView {
             base-uri 'none'">
             <style>
               :root{color-scheme:light}
+              html{color:#000000;background-color:#ffffff}
               html,body{margin:0;padding:16px;font:-apple-system-body;\
-              color:#000000;background-color:#ffffff;\
               word-break:break-word;overflow-wrap:anywhere}
               img{max-width:100%;height:auto}
               table{max-width:100%}

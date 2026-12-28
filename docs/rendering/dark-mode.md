@@ -1,6 +1,6 @@
 # Dark mode
 
-**Owns:** D-27, D-150, D-153, D-154, FR-31, FR-32, NFR-47.
+**Owns:** D-27, D-150, D-153, D-154, D-155, FR-31, FR-32, NFR-47.
 
 The application shell follows the system light or dark appearance natively — free in both toolkits, no
 decision needed. **Message bodies are the hard part**, and this document is about them.
@@ -42,7 +42,8 @@ honouring them means giving each the page it was written for.
 
 **The page goes dark only where the reader asked for dark and the result stays legible — the contrast
 rule.** When the transform runs, the page becomes the transformed equivalent of the sender's own page
-(white, where they declared none), and every foreground the transform produced is checked against the
+([what `html` and `body` show together](#d-155--the-page-is-what-html-and-body-show-together), and white where
+they declared none), and every foreground the transform produced is checked against the
 ground it actually sits on: its own background, else its nearest ancestor's, else the page. Text that
 sets no colour of its own is no exception: the colour it inherits — an ancestor's, or the page's — is
 checked against every background the transform rewrote beneath it, not only against the page. Each is
@@ -296,8 +297,7 @@ before. A message without one costs nothing more. In the body view's engine, 20,
 above's, so the two are not to be compared. The pipeline's times are the fastest of five runs and the engine's the
 middle of five, at a load average of about 10. A second set of five was noisier, and gave 0.21 s for both.
 
-**What it does not cover** is a background only `html` has (#470). A colour that Sift's cascade cannot read would be
-another case, because there would be no override to win, and
+**What it does not cover** is a colour that Sift's cascade cannot read, because there would be no override to win.
 [D-154](#d-154--a-colour-that-no-readable-rule-sets-is-still-darkened) sees to those.
 
 **Contestable because:** a sender who marks a colour `!important` has asked for it by name, and this overrules
@@ -356,6 +356,29 @@ its siblings would keep them, and can be added one at a time. A drop capital los
 **Contestable because:** the engine's colours are written down here, and an engine that changed them would leave
 Sift overriding with a colour made from the old ones. The text would still be readable, since the override is what
 is shown and what is checked.
+
+## D-155 — The page is what `html` and `body` show together
+
+**Chosen:** the sender's page is `body`'s background over `html`'s, over white. The dark page is made from that one
+colour and written to both. A page that is not dark is stated on `html` alone.
+**Rejected:** the background of `body`, or of `html` only where there is no `body`; showing a message light
+wherever `html` has a background.
+
+**Why.** Sift read `html`'s background only where a document had no `body`, and a parsed one always does. So
+`html{background-color:#000}` under white text gave a page made from white, with text made from white on it, at a
+contrast of 1. The check did not notice, because it took the text to be on `html`'s own background, transformed,
+and no such ground was on the page.
+
+- **What the reader would see through is what counts.** An opaque `body` hides `html`. A translucent one is mixed
+  with it, and `html`'s with white. One with no background, or with one Sift cannot name, shows what is beneath.
+- **The ground that is checked is the ground that is given.** No override is written for `html` or `body`, so the
+  contrast rule takes none into account, and text on the page is checked against the page's own two colours.
+- **The light page had the same defect the other way round.** Its white was stated on both, so the white of `body`
+  lay over the sender's black `html`, and their white text could not be seen with dark mode off either. Stated on
+  `html` alone, it gives way to either background of the sender's. The body view's own base style does the same.
+
+**Contestable because:** `body` can be smaller than the window, and a sender who gives the two different colours
+sees a border of `html`'s around it. The dark page has one colour for both and loses that border.
 
 ## The pass
 
