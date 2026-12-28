@@ -1,5 +1,5 @@
-//! The colours that no rule Sift can evaluate gives an element (D-154), and a page whose background
-//! is `html`'s (D-155).
+//! The colours that no rule Sift can evaluate gives an element (D-154), and the page under
+//! an `html` that has a background (D-155).
 
 use super::*;
 use sift_css::cascade::COLOUR_ATTRIBUTES;
@@ -190,16 +190,45 @@ fn a_part_of_an_element_loses_the_senders_colours() {
     assert_eq!(out.transform, TransformOutcome::Withheld { unrepaired: 1 });
 }
 
+/// Render `body` dark on a page made from `ground`, and hold its last element's text legible there.
+fn assert_dark_page_from(body: &str, ground: &str) -> Rendered {
+    let out = rendered(&html(body), true, false);
+    let Canvas::Dark { background, .. } = &out.canvas else {
+        panic!("{body}: {:?}", out.transform);
+    };
+    let ground = transform_colour(parse(ground).expect("a colour"));
+    assert_eq!(*background, ground.to_css(), "{body}");
+    let (ink, shown_on) = shown(&out);
+    let ratio = contrast_ratio(ink, shown_on);
+    assert!(ratio >= contrast_threshold(false), "{body}: {ratio}");
+    assert_light_is_white(body);
+    out
+}
+
 #[test]
-fn the_dark_page_is_made_from_bodys_background_and_text_is_checked_on_it() {
-    let of = |colour: &str| transform_colour(parse(colour).expect("a colour")).to_css();
+fn the_dark_page_is_made_from_bodys_background_whatever_html_has() {
     for (css, ground) in [
-        ("p{color:#222}", "#fff"),
+        // #470's, as reported, and the same page with its text coloured higher up.
+        ("html{background-color:#000}p{color:#fff}", "#fff"),
+        ("html{background-color:#000;color:#fff}", "#fff"),
+        ("html{background-color:#000}body{color:#fff}", "#fff"),
+        // Ordinary mail on a pale grey.
+        ("html{background-color:#f5f5f5}", "#fff"),
+        ("html{background-color:#f5f5f5}p{color:#222}", "#fff"),
+        // One that paints little or nothing, or that Sift cannot name or be sure of.
+        ("html{background-color:transparent}", "#fff"),
+        ("html{background-color:initial}", "#fff"),
+        ("html{background-color:inherit}", "#fff"),
+        ("html{background-color:unset}", "#fff"),
+        ("html{background-color:rgba(0,0,0,.05)}", "#fff"),
+        ("html{background-color:var(--x)}p{color:#fff}", "#fff"),
+        (":root{background-color:#000}p{color:#fff}", "#fff"),
+        (
+            "html{background-color:#000}p{color:#fff}@media tty{p{color:#000}}",
+            "#fff",
+        ),
+        // `body` has one.
         ("body{background-color:#000;color:#fff}", "#000"),
-        ("body{background-color:var(--x)}", "#fff"),
-        // A fifth of black over white.
-        ("body{background-color:rgba(0,0,0,.2)}", "#cccccc"),
-        // One of `html`'s is no part of it, and so is not what text is checked on.
         (
             "html{background-color:#fff}body{background-color:#000;color:#fff}",
             "#000",
@@ -208,71 +237,54 @@ fn the_dark_page_is_made_from_bodys_background_and_text_is_checked_on_it() {
             "html{background-color:#000}body{background-color:#fff}p{color:#fff}",
             "#fff",
         ),
+        // A fifth of black over white, and of white over it.
+        ("body{background-color:rgba(0,0,0,.2)}", "#cccccc"),
         (
-            "html{background-color:var(--x)}body{background-color:#fff}",
+            "html{background-color:#000;color:#fff}body{background-color:rgba(255,255,255,.2)}",
             "#fff",
         ),
-        // And one that paints nothing, or white, is not there or no different.
-        ("html{background-color:transparent}", "#fff"),
-        ("html{background-color:initial}", "#fff"),
-        ("html{background-color:inherit}", "#fff"),
-        ("html{background-color:unset}", "#fff"),
-        ("html{background-color:rgba(0,0,0,0)}", "#fff"),
-        ("html{background-color:#fff}p{color:#ccc}", "#fff"),
+        // Or has none that Sift can name.
+        (
+            "html{background-color:#000;color:#fff}body{background-color:var(--x)}",
+            "#fff",
+        ),
     ] {
-        let body = format!("<style>{css}</style><p>x</p>");
-        let out = rendered(&html(&body), true, false);
-        let (ink, shown_on) = shown(&out);
-        let ratio = contrast_ratio(ink, shown_on);
-        assert!(ratio >= contrast_threshold(false), "{css}: {ratio}");
-        let Canvas::Dark { background, .. } = out.canvas else {
-            panic!("{css}: {:?}", out.transform);
-        };
-        assert_eq!(background, of(ground), "{css}");
-        assert_light_is_white(&body);
+        assert_dark_page_from(&format!("<style>{css}</style><p>x</p>"), ground);
     }
 }
 
 #[test]
-fn a_background_that_only_html_has_keeps_the_message_light() {
-    let under = |css: &str, body: &str| format!("<style>html{{{css}}}</style>{body}");
-    let black = |body: &str| under("background-color:#000", body);
-    let grey = |body: &str| under("background-color:#222", body);
-    for body in [
-        // #470's, as reported, whose text is as light as its sender made it.
-        "<style>html{background-color:#000}p{color:#fff}</style><p>x</p>".to_owned(),
+fn text_whose_white_ground_is_lost_or_does_not_cover_it_stays_readable_over_a_dark_html() {
+    for (of_html, body) in [
         // `body` was white, and the sanitizer drops that (#473).
-        black("<body bgcolor='#ffffff'><p>x</p></body>"),
-        grey("<body style='background-color:#fff;color:#222'><p>x</p></body>"),
-        // The box of what is behind the text in the tree does not cover it.
-        grey("<span style='background-color:#fff'><div>x</div></span>"),
-        grey(
-            "<div style='background-color:#fff'><div style='float:left'>x</div></div>\
-             <p>x</p>",
+        ("#000", "<body bgcolor='#ffffff'><p>x</p></body>"),
+        (
+            "#222",
+            "<body style='background-color:#fff;color:#222'><p>x</p></body>",
         ),
-        grey(
+        // The box of what is behind the text in the tree does not cover it.
+        (
+            "#222",
+            "<span style='background-color:#fff'><div>x</div></span>",
+        ),
+        (
+            "#222",
+            "<p>x</p><div style='background-color:#fff'><div style='float:left'>x</div></div>",
+        ),
+        (
+            "#222",
             "<div style='background-color:#fff;width:300px'>\
              <table width=600><tr><td>x</td></tr></table></div>",
         ),
-        // Any that paints, however little, and any that Sift cannot be sure of.
-        under("background-color:rgba(0,0,0,.05)", "<p>x</p>"),
-        under("background-color:var(--x)", "<p>x</p>"),
-        under("background-color:currentcolor", "<p>x</p>"),
-        "<style>:root{background-color:#000}</style><p>x</p>".to_owned(),
-        // `body` has none where it paints nothing, or where Sift cannot name it.
-        black("<style>body{background-color:transparent}</style><p>x</p>"),
-        black("<style>body{background-color:var(--x)}</style><p>x</p>"),
     ] {
-        let out = rendered(&html(&body), true, false);
-        assert_eq!(
-            out.transform,
-            TransformOutcome::Withheld { unrepaired: 1 },
-            "{body}"
-        );
-        // It is then what it is with dark mode off.
-        assert_eq!(out.canvas, Canvas::Light, "{body}");
-        assert!(!out.html.contains("@layer"), "{body}: {}", out.html);
-        assert_light_is_white(&body);
+        let body = format!("<style>html{{background-color:{of_html}}}</style>{body}");
+        let out = assert_dark_page_from(&body, "#fff");
+        // The white behind it is made the colour of the page, so it reads the same off the box.
+        let Canvas::Dark { background, .. } = &out.canvas else {
+            unreachable!("asserted above");
+        };
+        let (_, shown_on) = shown(&out);
+        assert_eq!(shown_on.to_css(), *background, "{body}");
     }
 }
 

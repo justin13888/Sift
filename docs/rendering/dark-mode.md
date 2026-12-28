@@ -42,14 +42,14 @@ honouring them means giving each the page it was written for.
 
 **The page goes dark only where the reader asked for dark and the result stays legible — the contrast
 rule.** When the transform runs, the page becomes the transformed equivalent of the sender's own page
-(`body`'s background, and white where they declared none), and every foreground the transform produced is checked against the
+([`body`'s background](#d-155--the-dark-page-is-made-from-bodys-background-whatever-html-has), and white where
+they declared none), and every foreground the transform produced is checked against the
 ground it actually sits on: its own background, else its nearest ancestor's, else the page. Text that
 sets no colour of its own is no exception: the colour it inherits — an ancestor's, or the page's — is
 checked against every background the transform rewrote beneath it, not only against the page. Each is
 repaired as step 5 repairs a pair. **One foreground that cannot be repaired withholds the whole
 adaptation**, and so does one whose colour or ground is
-[a value Sift cannot name](#d-150--darkening-is-refused-for-the-work-it-takes-and-the-message-is-shown-light),
-or a page whose background [only `html` has](#d-155--a-background-that-only-html-has-keeps-the-message-light).
+[a value Sift cannot name](#d-150--darkening-is-refused-for-the-work-it-takes-and-the-message-is-shown-light).
 The reader is then shown the light original on the light page. It is the asymmetry above,
 applied one level up: a dark page with an unreadable line on it is a defect Sift made, and the light
 original is merely the message as sent. A withheld transform is surfaced, not silent, and counts against
@@ -376,12 +376,12 @@ take 1.1 s against 0.35 s light. Each is the middle of five runs, at a load aver
 Sift overriding with a colour made from the old ones. The text would still be readable, since the override is what
 is shown and what is checked.
 
-## D-155 — A background that only `html` has keeps the message light
+## D-155 — The dark page is made from `body`'s background, whatever `html` has
 
 **Chosen:** the dark page is made from `body`'s background over white, and text on the page is checked against that
-page. Where `body` has no background and `html` has one other than white, the transform is withheld and the message
-is shown light. The light page is Sift's white, on `body` as well as `html`, whatever the sender gave `html`.
-**Rejected:** making the page from `html`'s background; darkening such a message on a page made from white; letting
+page and repaired on it. A background that `html` has is no part of the dark page and changes nothing about the
+light one, which is Sift's white on `body` as well as `html`.
+**Rejected:** making the page from `html`'s background; showing a message light where only `html` has one; letting
 `html` show on the light page wherever Sift works out that its text can be read there.
 
 **Why.** Sift took text on the page to be on `html`'s own background, transformed, and gave it a page made from
@@ -389,31 +389,26 @@ white. So `html{background-color:#000}` under white text became text made from w
 a contrast of 1, and the check did not notice.
 
 - **The ground that is checked is the ground that is given.** No override is written for `html` or `body`, so the
-  contrast rule takes none into account. Text on the page is checked against the page's own two colours.
+  contrast rule takes none into account. Text on the page is checked against the page's own two colours, so it is
+  legible there whatever colours the sender chose it for.
 - **What only `html` has is not known to be the page.** The sanitizer takes out what a sender gave `body` in an
   attribute, a `style` or a `background` shorthand, and keeps what they gave `html` in a stylesheet. So the black
   behind a white `body` can be all that is left, as it is of
   `<style>html{background-color:#000}</style><body bgcolor="#ffffff">`. Sift cannot tell that message from one
-  whose page is black.
-- **Anything Sift cannot resolve counts as a background.** That is a colour it cannot name on `html`, or a rule it
-  cannot evaluate that may give `html` one, `:root` included. A `body` whose colour it cannot name has none. An
-  `html` that is transparent, by whatever word, has none either, and opaque white is what the page is made from
-  anyway.
-- **The light page does not change for it.** Working out whether `html` could show there was tried, and it made
+  whose page is black, and a page made from the black would be a light one.
+- **Showing such a message light was tried.** It turned dark mode off for ordinary mail with a pale grey `html`,
+  which darkens well, and it left white text meant for a black `html` on Sift's white.
+- **The light page does not change.** Working out whether `html` could show there was tried too, and it made
   messages harder to read that were fine on white. Where a box lies does not follow from the tree, so Sift cannot
   say what is behind each text without laying the message out.
 
-**This is deliberately conservative, and #473 replaces it.** Once the sanitizer keeps the colours a sender gave
-`<body>`, Sift knows the page they meant, and can make both the light page and the dark one from it.
+**What it costs:** a page that its sender made dark or tinted through `html` alone gets the default dark page, and a
+sender's border of `html`'s colour around a `body` of another is lost there. With dark mode off, white text meant for
+a black `html` is still white on Sift's white, until the sanitizer keeps the colours a sender gave `<body>` (#473).
 
-**What it costs:** a message with a background on `html` alone is light with dark mode on, even where it would have
-darkened well, and counts against NFR-47. White text meant for a black `html` is still white on Sift's white, as it
-is with dark mode off, where darkening could have made it readable. A sender's border of `html`'s colour around a
-`body` of another is lost on the dark page.
-
-**Contestable because:** a page made from white, with its text checked against it, would be legible for these
-messages too. It would also be a page the sender did not choose under colours that were chosen for another, and it
-would be thrown away when #473 lands.
+**Contestable because:** the page is one the sender did not choose, under text whose colours they chose for another.
+The repair makes it legible, and not what they designed. Once #473 has landed Sift knows the page they meant, and can
+make both pages from it.
 
 ## The pass
 
