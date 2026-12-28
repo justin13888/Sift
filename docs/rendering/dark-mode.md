@@ -1,6 +1,6 @@
 # Dark mode
 
-**Owns:** D-27, D-150, FR-31, FR-32, NFR-47.
+**Owns:** D-27, D-150, D-153, FR-31, FR-32, NFR-47.
 
 The application shell follows the system light or dark appearance natively — free in both toolkits, no
 decision needed. **Message bodies are the hard part**, and this document is about them.
@@ -32,7 +32,8 @@ the transform, under the rule below.
 light scheme — whenever the transform did not run: not requested, or [refused](#d-150--darkening-is-refused-for-the-work-it-takes-and-the-message-is-shown-light). That is the page
 most mail was written for, so it is the sender's appearance shown faithfully rather than an adaptation.
 The page is stated by the pipeline's render stage, **ahead of** the sender's own styles and at no greater
-weight, so a sender who did declare a page background keeps it.
+weight, so a sender who did declare a page background keeps it. The dark page below is the exception: it
+[outranks the sender's](#d-153--nothing-of-the-senders-outranks-a-colour-sift-wrote-for-the-dark-page).
 
 Where the sender declared their own dark mode (FR-32), the page **follows the system's scheme** instead,
 whether or not the reader asked for dark: the body view evaluates the sender's scheme query against the
@@ -196,8 +197,8 @@ system colours and every named colour are resolved, so that ordinary mail does n
 
 **An unknown colour given to the page itself is no reason to withhold.** The dark page states its own text and
 ground colours over the sender's, so text that only inherits the page's gets a colour Sift chose. That ends
-where anything between the page and the text sets the unknown colour, and where the sender's declaration for the
-page's text is `!important`, because that one can win.
+where anything between the page and the text sets the unknown colour. An `!important` on the page's own colour
+changes nothing, because [the dark page outranks it](#d-153--nothing-of-the-senders-outranks-a-colour-sift-wrote-for-the-dark-page).
 
 **What the cascade keeps is what its consumers read**, which today is the colours the transform rewrites. This
 is not the colour-only subset that D-27 rejects: every selector, importance and media query is resolved whatever
@@ -240,11 +241,10 @@ square of the number of rules. The figures below suggest that it files rules by 
 for that attribute's value on every element. Only those two were measured, and its source was not read.
 
 - **No `id` of the sender's survives**, on any element, so none can be taken for a handle. A rule of theirs that
-  names a handle is dropped, because by naming it twice it would outrank the override.
-- **An `id` outranks more of the sender's rules than an attribute did.** Before, an ordinary `!important` rule
-  with a tag and an attribute in its selector won over the override, and left dark text on the dark page. What
-  can still win is an `!important` in a style attribute, or in a rule with an `id` of its own that matches,
-  which takes something like `:not(#a)`. That is older than the handle, and is tracked as #459.
+  names a handle is dropped, so that none can be aimed at one element by it.
+- **The `id` is not what makes an override win.** It outranks more of the sender's rules than the attribute did,
+  but not all of them. [D-153](#d-153--nothing-of-the-senders-outranks-a-colour-sift-wrote-for-the-dark-page) is
+  what settles that.
 - **What it costs:** a sender's rule that asks only for the presence of an `id`, or its absence, now finds one on
   every element, where it used to find none. So does one that matches only the part every handle shares, such as
   `[id^="sift-"]`.
@@ -262,6 +262,46 @@ ones, at a load average of 8 to 15. The two dark pages differ in nothing but the
 
 For the larger ones the darkened page takes a fifth to a third longer than the light one. The steps in the
 first table were counted again with the new handle, and did not change.
+
+## D-153 — Nothing of the sender's outranks a colour Sift wrote for the dark page
+
+**Chosen:** the dark page's own colours and every override are `!important` in one cascade layer, declared in
+the first stylesheet of the page. Where Sift overrides an element's text or background colour, an `!important`
+on that colour in the element's own `style` attribute is taken off, and its value is left.
+**Rejected:** more `id`s in the override's selector; writing the override into the `style` attribute; taking
+every `!important` out of the message; showing a message light wherever the sender used one.
+
+**Why.** The contrast rule checks the colours Sift wrote. That means something only if those are the colours the
+reader gets, and an `!important` of the sender's could put its own there instead: `#222222` text on the `#060606`
+page, from a transform that reported it ran. A `style` attribute with `!important` is also an ordinary way for a
+sender to stop a mail client recolouring their text, so this was not rare mail.
+
+- **A layer settles it for stylesheets.** Among `!important` rules, one in a layer outranks every one outside a
+  layer, whatever the selectors, and the first layer declared outranks the others. More `id`s would only
+  have moved the point at which a sender's selector wins.
+- **No sender can use it.** [The sanitizer](sanitizer-invariants.md#the-stylesheet-element-classified) lets no
+  `@layer` through, so Sift's is the only one on the page and nothing of theirs is in it.
+- **A `style` attribute outranks a layer**, so there the mark has to go. Written into the attribute instead, an
+  override could not be told from the sender's own style, and the
+  [debug view](../runtime/observability.md) could not show what the transform did.
+- **Only a colour that Sift overrides loses its mark.** Any other `!important` may be holding the sender's layout
+  against another rule of theirs. A border keeps its mark, and with it the sender's colour: no text sits on it,
+  and the same declaration often sets its width and style.
+- **The light page is not in the layer.** There the sender's own page is meant to win.
+
+**What it costs.** A message with such a mark is parsed and written once more, by the sanitizer's own parser and
+serializer. With 20,000 paragraphs that all have two, the pipeline took 0.20 s with dark mode on, against 0.16 s
+before. A message without one costs nothing more. In the body view's engine, 20,000 darkened paragraphs took
+0.15 s with the layer and 0.15 s with the same rules outside it. Those are 40,000 overrides, twice the table
+above's, so the two are not to be compared. The pipeline's times are the fastest of five runs and the engine's the
+middle of five, at a load average of about 10. A second set of five was noisier, and gave 0.21 s for both.
+
+**What it does not cover** is a colour Sift's cascade never sees, because there is then no override to win: one set
+through a pseudo-class (#466), one in an attribute such as `bgcolor` (#467), and a background only `html` has
+(#470).
+
+**Contestable because:** a sender who marks a colour `!important` has asked for it by name, and this overrules
+them. FR-31 is opt-in and has a toggle back to the original, and the other choice is text nobody can read.
 
 ## The pass
 

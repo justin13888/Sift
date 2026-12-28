@@ -69,6 +69,12 @@ because the per-sender allowlist and the network policy tier both change without
 [capability token](webview-isolation.md) of D-28 is applied at the pipeline's bind stage, once a view
 exists. I2 is satisfied at *S*, before any token is minted.
 
+**One later stage writes the document again.** Where the dark transform overrides an inline colour, the
+sender's `!important` on it is [taken off](dark-mode.md#d-153--nothing-of-the-senders-outranks-a-colour-sift-wrote-for-the-dark-page).
+That is done by *P* and *W* over the sanitized document and removes nothing else, and its output is held to the
+invariants as *S*'s own is: *S* leaves it exactly as it is, which is I6 and I8, and it has the same visible text,
+which is I9.
+
 ## I7 is a bound on time, so no check waits for the finished tree
 
 The tokenizer compares each attribute of a tag with every one before it, so a single tag costs time in
@@ -265,7 +271,9 @@ for the tree builder. Two rules follow:
 
 - **No at-rule keyword reaches the output except the two that open a conditional group**, wherever it
   stands, including where an engine would ignore it. I2 then does not depend on Sift and the engine
-  agreeing about where a rule ends.
+  agreeing about where a rule ends. A cascade layer of the sender's goes with the rest, which is what lets
+  the dark page keep [one of its own](dark-mode.md#d-153--nothing-of-the-senders-outranks-a-colour-sift-wrote-for-the-dark-page)
+  that nothing of theirs can join or come before.
 - **A value that its own text does not close is dropped.** An open bracket or string would take in whatever
   the rebuild writes after it.
 

@@ -75,10 +75,10 @@ pub(super) fn stamp(tag: &str, attrs: &RefCell<Vec<html5ever::Attribute>>, state
 
 /// The removal of a rule whose selectors name a handle.
 ///
-/// Such a rule can be made to outrank an override, which has one `id`, by naming two. The case of
-/// the name is ignored, which is stricter than the body view needs: its page is in standards mode,
-/// where `#SIFT-1` matches no handle. It keeps the rule from depending on that mode, and costs only
-/// what is listed beside such a name.
+/// The handle is Sift's, so no rule of a sender's may aim at an element by it. An override would
+/// outrank such a rule anyway (D-153). The case of the name is ignored, which is stricter than the
+/// body view needs: its page is in standards mode, where `#SIFT-1` matches no handle. It keeps the
+/// rule from depending on that mode, and costs only what is listed beside such a name.
 pub(super) fn named_in(selectors: &str) -> Option<Removal> {
     // Every token that names one starts with this, whatever is escaped after it.
     if !selectors.contains('#') {

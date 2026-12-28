@@ -11,7 +11,7 @@
 use sift_block::origin::{Authentication, Origin};
 use sift_broker::broker::Broker;
 use sift_css::cascade::{Stylesheet, Viewport, resolve};
-use sift_css::colour::{contrast_ratio, contrast_threshold, parse};
+use sift_css::colour::{Rgb, contrast_ratio, contrast_threshold, parse};
 use sift_css::selector::Element;
 use sift_css::work::Budget;
 use sift_pipeline::{Canvas, Context, Rendered, Selected, TransformOutcome, render};
@@ -88,7 +88,7 @@ fn corpus_message(name: &str) -> Selected {
 fn foreground_overrides(out: &Rendered) -> Vec<String> {
     out.html
         .split("}#sift-")
-        .flat_map(|rest| rest.split("<style>#sift-"))
+        .flat_map(|rest| rest.split("@layer sift{#sift-"))
         .filter_map(|rest| rest.split_once("{color:"))
         .filter(|(handle, _)| handle.bytes().all(|b| b.is_ascii_digit()))
         .filter_map(|(_, rest)| rest.split(" !important").next())
@@ -321,29 +321,131 @@ impl Element for Shown<'_> {
     }
 }
 
+/// The text and the ground that the finished page shows its last element in, resolved as the
+/// view resolves it.
+///
+/// Sift's cascade knows no layers. But all that a layer does here is put Sift's `!important`
+/// above every `!important` of the sender's sheets, so those are read as ordinary ones, and one
+/// in a `style` attribute still outranks everything.
+fn shown(out: &Rendered) -> (Rgb, Rgb) {
+    let page = document::read(&out.html);
+    let mut css = String::new();
+    // One line for each `<style>`.
+    for sheet in page.stylesheet.lines() {
+        match sheet.split_once("@layer sift{") {
+            Some((before, rules)) => {
+                css.push_str(before);
+                css.push_str(rules.strip_suffix('}').expect("the layer ends the sheet"));
+            }
+            None => css.push_str(&sheet.replace("!important", "")),
+        }
+    }
+    let nodes: Vec<Shown<'_>> = page.elements.iter().map(Shown).collect();
+    let inline: Vec<_> = page
+        .elements
+        .iter()
+        .map(|e| e.inline_style.clone())
+        .collect();
+    let budget = &mut Budget::default();
+    let sheet = Stylesheet::parse(&css, Viewport::default(), budget).expect("small");
+    let styles = resolve(&sheet, &inline, &nodes, budget).expect("small");
+
+    let last = page.elements.iter().rposition(|e| e.tag != "style");
+    let ink = styles[last.expect("an element")].colour("color");
+    let ground = std::iter::successors(last, |at| page.elements[*at].parent)
+        .filter_map(|at| styles[at].colour("background-color"))
+        .find(|ground| ground.a > 0.0);
+    (ink.expect("an ink"), ground.expect("a ground"))
+}
+
+/// Render `body` dark, and hold what the finished page shows to the contrast threshold.
+fn assert_dark_and_legible(body: &str) -> Rendered {
+    let out = rendered(&html(body), true, false);
+    assert!(
+        matches!(out.transform, TransformOutcome::Ran { .. }),
+        "{body}: {:?}",
+        out.transform
+    );
+    let (ink, ground) = shown(&out);
+    let ratio = contrast_ratio(ink, ground);
+    assert!(
+        ratio >= contrast_threshold(false) && ground.to_oklab().l < 0.5,
+        "{body}: {ink:?} on {ground:?} is {ratio}: {}",
+        out.html
+    );
+    out
+}
+
 #[test]
-fn a_senders_important_rule_does_not_outrank_an_override() {
-    // An override is one `id`. By any other attribute, the first two of these outranked it, and
-    // the reader got the sender's dark text on the dark page. No rule can name the `id` itself.
+fn no_important_of_the_senders_outranks_the_dark_page_or_an_override() {
+    // #459. The first five are the reported ones.
+    for body in [
+        "<p style=\"color:#222222 !important\">x</p>",
+        "<style>p:not(#a):not(#b){color:#222222!important}p{color:#222222}</style><p>x</p>",
+        "<style>body{color:#222222!important}</style>x",
+        "<style>body{background-color:#ffffff!important}</style><p>x</p>",
+        "<style>body{color:#222222!important;background-color:#ffffff!important}</style><p>x</p>",
+        "<style>html{color:#222222!important;background-color:#fff!important}</style><p>x</p>",
+        "<style>html:not(#a) body:not(#b){color:#222!important}</style><p>x</p>",
+        "<body style=\"color:#222!important;background-color:#fff!important\"><p>x</p>",
+        "<body dir=rtl style=\"color:#222!important\">x",
+        "<p style=\"background-color:#ffffff!important\">x</p>",
+        "<p style=\"color:#222!important;background-color:#fff ! IMPORTANT\">x</p>",
+        "<style>p{background-color:#fff}</style>\
+         <p style=\"background-color:transparent!important\">x</p>",
+        // The repair writes an ink on the `div`, which had asked for its parent's.
+        "<div style=\"background-color:#999999;color:inherit!important\"><p>x</p></div>",
+    ] {
+        assert_dark_and_legible(body);
+    }
     for rule in ["div p[title]", "p[title][align]", "p", "#sift-1#sift-1"] {
         let body = format!(
             "<style>{rule}{{color:#222222!important}}p{{color:#222222}}</style>\
              <div><p title=t align=left>x</p></div>"
         );
-        let out = rendered(&html(&body), true, false);
-        let written = override_for(&out, "sift-1", "color").expect("an override");
-        assert!(parse(written).expect("a colour").to_oklab().l > 0.5);
+        let out = assert_dark_and_legible(&body);
+        let written = override_for(&out, "sift-1", "color").and_then(parse);
+        assert_eq!(written, Some(shown(&out).0), "{rule}: {}", out.html);
+    }
+}
 
-        // The finished page, resolved as the view resolves it.
-        let page = document::read(&out.html);
-        let nodes: Vec<Shown<'_>> = page.elements.iter().map(Shown).collect();
-        let budget = &mut Budget::default();
-        let sheet = Stylesheet::parse(&page.stylesheet, Viewport::default(), budget);
-        let sheet = sheet.expect("small");
-        let shown = resolve::<_, &str>(&sheet, &[], &nodes, budget).expect("small");
-        let p = page.elements.iter().position(|e| e.tag == "p");
-        let ink = shown[p.expect("a paragraph")].get("color");
-        assert_eq!(ink, Some(written), "{rule}: {}", out.html);
+#[test]
+fn a_sender_can_neither_join_sifts_layer_nor_name_one_before_it() {
+    const RULE: &str = "p{color:#222222!important}";
+    for css in [
+        format!("@layer sift{{{RULE}}}"),
+        format!("@layer mine,sift;@layer mine{{{RULE}}}"),
+        format!("@layer{{{RULE}}}"),
+        format!("@LAYER sift{{{RULE}}}"),
+        format!("@\\6c ayer sift{{{RULE}}}"),
+        format!("@media screen{{@layer sift{{{RULE}}}}}"),
+        format!("@supports (color:red){{@layer mine;@layer mine{{{RULE}}}}}"),
+        format!("@import 'x' layer(sift);{RULE}"),
+        format!("}}@layer sift{{{RULE}}}"),
+    ] {
+        let body = format!("<style>{css}p{{color:#222222}}</style><p>x</p>");
+        let out = assert_dark_and_legible(&body);
+        // The canvas's and the overrides', and the first thing in the page is the canvas.
+        assert_eq!(out.html.to_lowercase().matches("layer").count(), 2, "{css}");
+        assert!(out.html.starts_with(&out.canvas.stylesheet()), "{css}");
+    }
+}
+
+#[test]
+fn an_important_that_no_override_competes_with_is_left_as_it_was() {
+    let loud = "margin:0!important;border:1px solid #ccc!important;color:#222!important";
+    let body = format!("<p style=\"{loud}\">&lt;x&gt;</p>");
+    let out = assert_dark_and_legible(&body);
+    let quiet = loud.replace("#222!important", "#222");
+    let expected = format!("<p style=\"{quiet}\" id=\"sift-0\">&lt;x&gt;</p>");
+    assert!(out.html.contains(&expected), "{}", out.html);
+
+    // Light, or withheld, and the sender's page is as they sent it.
+    let withheld = format!("<div style=\"background-color:#555555\">{body}</div>");
+    for (body, dark) in [(&body, false), (&withheld, true)] {
+        let out = rendered(&html(body), dark, false);
+        assert_eq!(out.canvas, Canvas::Light);
+        assert!(out.html.contains(loud), "{}", out.html);
     }
 }
 
@@ -386,14 +488,16 @@ fn a_colour_sift_cannot_name_withholds_the_dark_page() {
 
 #[test]
 fn an_unknown_ink_of_the_page_is_the_canvas_and_only_there() {
-    // The dark canvas gives `html` and `body` an ink of its own, `!important`, so what they were
-    // given is not what text under them inherits (D-150).
+    // The dark canvas gives `html` and `body` an ink of its own, above any `!important` of the
+    // sender's, so what they were given is not what text under them inherits (D-153).
     let outcome = |body: &str| rendered(&html(body), true, false).transform;
     for body in [
         "<style>body{color:var(--x)}</style><p>x</p>",
         "<style>html{color:oklch(20% 0 0)}</style><div><p>x</p></div>",
         "<style>html,body{color:var(--x)}p{color:inherit}</style><p>x</p>",
         "<style>html{color:var(--x)!important}</style><p>x</p>",
+        "<style>body{color:oklch(20% 0 0)!important}</style><p>x</p>",
+        "<style>html{color:var(--x)}body{color:inherit!important}</style><p>x</p>",
         // A ground of the element's own is checked against the page's ink.
         "<style>body{color:var(--x)}p{background-color:#fff}</style><p>x</p>",
     ] {
@@ -409,9 +513,6 @@ fn an_unknown_ink_of_the_page_is_the_canvas_and_only_there() {
         "<style>body,p{color:var(--x)}</style><p>x</p>",
         "<style>body{color:var(--x)}</style><div style=\"color:var(--y)\"><p>x</p></div>",
         "<style>*{color:var(--x)}</style><p>x</p>",
-        // Not the canvas's: the sender's comes later and is as strong.
-        "<style>body{color:oklch(20% 0 0)!important}</style><p>x</p>",
-        "<style>html{color:var(--x)}body{color:inherit!important}</style><p>x</p>",
         "<style>body{color:var(--x)}p{background-color:currentColor}</style><p>x</p>",
         // No ground can be legible with the page's ink and this one's.
         "<style>body{color:var(--x)}p{background-color:#555}</style><p>x</p>",

@@ -34,11 +34,13 @@
 pub mod allowlist;
 pub mod audit;
 mod css;
+mod demote;
 pub mod document;
 mod dom;
 pub mod sanitize;
 mod serialize;
 
+pub use demote::demote;
 pub use sanitize::{SanitizeError, Sanitized, sanitize};
 
 /// Whether a document's own stylesheets declare a dark mode — FR-32's input.

@@ -30,16 +30,13 @@ fn plainly(sheet: &Stylesheet, inline: &[Option<String>], nodes: &[Node]) -> Vec
         let mut style = Computed::default();
         for (_, d) in candidates {
             style.0[d.property] = Some(Rc::clone(&d.value));
-            if d.property == 0 {
-                style.1.important = d.important;
-            }
         }
         let above = |place: usize| node.parent.and_then(|p| all[p].0[place].clone());
         let word = |value: &Option<Rc<Value>>| value.as_ref().map(|v| v.text.to_lowercase());
         if let None | Some("inherit" | "unset" | "currentcolor") = word(&style.0[0]).as_deref() {
             style.0[0] = above(0);
         } else {
-            style.1.own = true;
+            style.1 = true;
         }
         match word(&style.0[1]).as_deref() {
             Some("inherit") => style.0[1] = above(1),
