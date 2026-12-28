@@ -194,8 +194,13 @@ pub struct SiftFolder<'a> {
 /// first in a fixed order, then the provider's other standard folders, then the rest by name
 /// regardless of case. A retired folder (D-83) is not listed, because it is not somewhere a
 /// message can go. The rows are borrowed like every other row array here, and the text behind
-/// them lives in the layer until the next call replaces it. An account this installation does
-/// not hold is an error.
+/// them lives in the layer until the next call replaces it.
+///
+/// **As last read, by the refresh [`sift_request_counts`] asks for** (D-152): this reads no
+/// store and waits for nothing. [`SiftStatus::Failed`] is an account whose folders have not been
+/// read yet, or one this installation does not hold. **It is not an account with no folders**,
+/// which is `Ok` and no rows: a shell keeps drawing what it last drew, and forgets nothing it
+/// remembers about them.
 ///
 /// # Safety
 /// `app` and `out` must be valid.
@@ -208,17 +213,69 @@ pub unsafe extern "C" fn sift_folders(
     unsafe {
         guard_out(out, || {
             let handle = handle(app)?;
-            handle
-                .folders
-                .lend(handle.layer.folders(account.account())?, SiftFolder::of)
+            handle.folders.lend(
+                handle.layer.folders(account.account()).ok_or(Failed)?,
+                SiftFolder::of,
+            )
         })
+    }
+}
+
+/// Read every account's folders, their unread counts and its tags again, off the shell's loop
+/// — what [`sift_folders`] and [`sift_account_tag_tree`] then answer with (D-152).
+///
+/// **Returns at once.** The answer arrives through `callback` once, on the shell's main loop,
+/// its account always zero: the moment to call those two and draw what they say. `Ok` means
+/// everything was read. `Failed` and `Panicked` mean something was not; that keeps the value it
+/// had, and the rest is new, so a shell draws in every case.
+///
+/// **A shell asks when something may have changed them** — a list was delivered, a gesture was
+/// made, an account's condition moved — and never on a timer of its own. Asks made while an
+/// earlier one has not begun are answered together by one reading; one made while a reading is
+/// running is answered by the next. `Failed` from this call itself means the layer is shutting
+/// down, and the callback is never called.
+///
+/// # Safety
+/// `app` and `ticket` must be valid; `context` must stay valid until the callback for this
+/// ticket has returned.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sift_request_counts(
+    app: *mut SiftApp,
+    callback: SiftAnswerCallback,
+    context: *mut c_void,
+    ticket: *mut u64,
+) -> SiftStatus {
+    unsafe {
+        guard_out(ticket, || {
+            layer(app)?.request_counts(counted(callback, context))
+        })
+    }
+}
+
+/// A refresh's answer, as the callback carries it. It names no account.
+pub(super) fn counted(
+    callback: SiftAnswerCallback,
+    context: *mut c_void,
+) -> impl FnOnce(u64, sift_layer::CountAnswer) + Send + 'static {
+    use sift_layer::CountAnswer;
+    let answer = answered(callback, context);
+    move |ticket, read| {
+        answer(
+            ticket,
+            match read {
+                CountAnswer::Read => AccountAnswer::Done(None),
+                CountAnswer::Failed => AccountAnswer::Failed,
+                CountAnswer::Panicked => AccountAnswer::Panicked,
+            },
+        );
     }
 }
 
 /// The answer to account work a shell asked for — [`sift_request_open`],
 /// [`sift_request_authorization`], [`sift_request_forget_account`] and
-/// [`sift_request_set_password`] — delivered on the shell's main loop (D-48), exactly once for
-/// the ticket the call wrote (#271).
+/// [`sift_request_set_password`] — and to a refresh of the counts, [`sift_request_counts`] and
+/// [`sift_request_saved_search_counts`]. Delivered on the shell's main loop (D-48), exactly once
+/// for the ticket the call wrote (#271).
 ///
 /// `status` is [`SiftStatus::Ok`] where the work was done, and otherwise
 /// [`SiftStatus::Failed`] or [`SiftStatus::Panicked`]. `account` is the account the work

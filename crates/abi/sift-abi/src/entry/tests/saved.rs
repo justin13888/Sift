@@ -147,6 +147,14 @@ fn saved_searches_cross_with_their_scope_and_count_and_are_kept_in_the_registry(
     assert_eq!(save(app, "x", "invoice", SiftId::from_u128(7), 0), None);
     assert_eq!(save(app, " ", "invoice", SiftId::from_u128(0), 0), None);
 
+    // Listed as soon as it is kept, and uncounted until it has been counted (D-152).
+    let (ids, rows) = saved(app);
+    assert_eq!(ids, [everywhere, inbox]);
+    assert!(
+        rows.iter().all(|r| (r.4, r.5, r.6) == (0, 0, 1)),
+        "{rows:?}"
+    );
+    refresh_counts(app);
     let (ids, rows) = saved(app);
     assert_eq!(ids, [everywhere, inbox]);
     assert_eq!(
@@ -185,6 +193,13 @@ fn saved_searches_cross_with_their_scope_and_count_and_are_kept_in_the_registry(
         unsafe { sift_move_saved_search(app, inbox, 0) },
         SiftStatus::Ok
     );
+    let (_, rows) = saved(app);
+    assert_eq!(
+        rows[0].6, 1,
+        "the old query's count crossed as the new one's"
+    );
+    assert_eq!((rows[1].4, rows[1].6), (1, 0), "the other lost its count");
+    refresh_counts(app);
     let (ids, rows) = saved(app);
     assert_eq!(ids, [inbox, everywhere], "the move did not cross");
     assert_eq!(
@@ -226,6 +241,7 @@ fn saved_searches_cross_with_their_scope_and_count_and_are_kept_in_the_registry(
             .execute("DELETE FROM folder WHERE id = 2", [])
             .expect("removed");
     }
+    refresh_counts(app);
     let (ids, rows) = saved(app);
     assert_eq!(ids, [inbox, filed]);
     assert_eq!(

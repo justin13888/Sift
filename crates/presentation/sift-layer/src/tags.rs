@@ -24,12 +24,11 @@ impl Layer {
         self.of_account(account, Session::account_tags)
     }
 
-    /// The same as a tree, by the separator the names use.
-    ///
-    /// # Errors
-    /// As [`Layer::account_tags`].
-    pub fn account_tag_tree(&self, account: AccountId) -> Result<Vec<TagNode>, Failed> {
-        self.of_account(account, Session::account_tag_tree)
+    /// The same as a tree, by the separator the names use — as last read, and `None` where it
+    /// has not been, as [`Layer::folders`] is.
+    #[must_use]
+    pub fn account_tag_tree(&self, account: AccountId) -> Option<Vec<TagNode>> {
+        self.published_tags(account)
     }
 
     fn of_account<T>(

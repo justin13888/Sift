@@ -486,12 +486,11 @@ extern "C" fn collect_windows(
 }
 
 #[test]
-fn re_observing_for_a_sidebar_row_delivers_that_scope_and_an_empty_one_delivers_nothing() {
+fn re_observing_for_a_sidebar_row_delivers_that_scope_and_an_empty_one_says_so() {
     // #249: the sidebar shows another mailbox by cancelling the list's observation and
     // registering one anchored on the account or folder clicked. What arrives has to be
-    // that scope's rows and no other's — and a scope holding nothing must deliver nothing,
-    // because that is the contract the shell relies on to start a new list from empty
-    // rather than leave the last mailbox on screen.
+    // that scope's rows and no other's — and a scope holding nothing must say so, because that
+    // is how the shell knows to stop showing the last mailbox.
     let app = start(run_inline, ignored_root());
     let name = "mail";
     let mut account = SiftId::from_u128(0);
@@ -501,6 +500,7 @@ fn re_observing_for_a_sidebar_row_delivers_that_scope_and_an_empty_one_delivers_
     );
     sync_and_settle(app, name);
 
+    refresh_counts(app);
     // Folders by role, as a shell picks its icons — never by name or by number.
     let mut listed = SiftRows::<SiftFolder<'static>>::empty();
     assert_eq!(
@@ -564,6 +564,7 @@ fn re_observing_for_a_sidebar_row_delivers_that_scope_and_an_empty_one_delivers_
             },
             SiftStatus::Ok
         );
+        settle(app);
         assert!(
             windows.len() <= before + 1,
             "one registration delivered more than once"
@@ -592,11 +593,12 @@ fn re_observing_for_a_sidebar_row_delivers_that_scope_and_an_empty_one_delivers_
         "Sent is not exactly the message recorded there"
     );
 
-    // Nothing in the bin, so nothing arrives — the shell, not the layer, empties the list.
+    // Nothing in the bin, and the shell is told so: until it is, it cannot tell an empty
+    // folder from one still being read (D-152).
     assert_eq!(
         show(account, trash),
-        None,
-        "an empty folder delivered a window"
+        Some(vec![]),
+        "an empty folder delivered no first window"
     );
 
     // And back to the whole account after a folder, which is a fresh window rather than a

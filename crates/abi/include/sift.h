@@ -1105,8 +1105,9 @@ typedef struct {
 /**
  * The answer to account work a shell asked for — [`sift_request_open`],
  * [`sift_request_authorization`], [`sift_request_forget_account`] and
- * [`sift_request_set_password`] — delivered on the shell's main loop (D-48), exactly once for
- * the ticket the call wrote (#271).
+ * [`sift_request_set_password`] — and to a refresh of the counts, [`sift_request_counts`] and
+ * [`sift_request_saved_search_counts`]. Delivered on the shell's main loop (D-48), exactly once
+ * for the ticket the call wrote (#271).
  *
  * `status` is [`SiftStatus::Ok`] where the work was done, and otherwise
  * [`SiftStatus::Failed`] or [`SiftStatus::Panicked`]. `account` is the account the work
@@ -2248,8 +2249,9 @@ typedef struct {
    */
   uint8_t more;
   /**
-   * One where it could not be counted: its account or folder is gone, or the store refused.
-   * `matches` and `more` are zero, and a shell draws no count rather than a zero.
+   * One where there is no count: it has not been counted since it was made or changed, its
+   * account or folder is gone, or the store refused. `matches` and `more` are zero, and a
+   * shell draws no count rather than a zero.
    */
   uint8_t uncounted;
 } SiftSavedSearch;
@@ -2472,13 +2474,42 @@ SiftStatus sift_accounts(SiftApp *app, SiftRows_SiftAccount *out);
  * first in a fixed order, then the provider's other standard folders, then the rest by name
  * regardless of case. A retired folder (D-83) is not listed, because it is not somewhere a
  * message can go. The rows are borrowed like every other row array here, and the text behind
- * them lives in the layer until the next call replaces it. An account this installation does
- * not hold is an error.
+ * them lives in the layer until the next call replaces it.
+ *
+ * **As last read, by the refresh [`sift_request_counts`] asks for** (D-152): this reads no
+ * store and waits for nothing. [`SiftStatus::Failed`] is an account whose folders have not been
+ * read yet, or one this installation does not hold. **It is not an account with no folders**,
+ * which is `Ok` and no rows: a shell keeps drawing what it last drew, and forgets nothing it
+ * remembers about them.
  *
  * # Safety
  * `app` and `out` must be valid.
  */
 SiftStatus sift_folders(SiftApp *app, SiftId account, SiftRows_SiftFolder *out);
+
+/**
+ * Read every account's folders, their unread counts and its tags again, off the shell's loop
+ * — what [`sift_folders`] and [`sift_account_tag_tree`] then answer with (D-152).
+ *
+ * **Returns at once.** The answer arrives through `callback` once, on the shell's main loop,
+ * its account always zero: the moment to call those two and draw what they say. `Ok` means
+ * everything was read. `Failed` and `Panicked` mean something was not; that keeps the value it
+ * had, and the rest is new, so a shell draws in every case.
+ *
+ * **A shell asks when something may have changed them** — a list was delivered, a gesture was
+ * made, an account's condition moved — and never on a timer of its own. Asks made while an
+ * earlier one has not begun are answered together by one reading; one made while a reading is
+ * running is answered by the next. `Failed` from this call itself means the layer is shutting
+ * down, and the callback is never called.
+ *
+ * # Safety
+ * `app` and `ticket` must be valid; `context` must stay valid until the callback for this
+ * ticket has returned.
+ */
+SiftStatus sift_request_counts(SiftApp *app,
+                               SiftAnswerCallback callback,
+                               void *context,
+                               uint64_t *ticket);
 
 /**
  * Open the container the launch named, and everything the last run left in it — on the
@@ -3332,10 +3363,11 @@ SiftStatus sift_set_window_present(SiftApp *app, uint8_t present);
  * and zero is the whole account (#196). A folder under the unified anchor is an error: its
  * identity means something only within one account.
  *
- * **A new observation's window starts empty**, and every delivery is a change against the
- * window last delivered — so the first fills it, and a scope that holds nothing delivers
- * nothing at all. A shell that re-observes to show another account or folder starts its list
- * from empty rather than keeping the rows of the observation it cancelled (#249).
+ * **The rows are read off the shell's loop, and arrive some turns after this returns**
+ * (D-152). The first delivery is the whole window, and is made even where the scope holds
+ * nothing, so a shell that re-observes to show another account or folder knows when to stop
+ * drawing the rows of the observation it cancelled (#249). Every one after it is made only
+ * where something changed.
  *
  * # Safety
  * `app` and `out` must be valid.
@@ -3966,7 +3998,11 @@ SiftStatus sift_account_tags(SiftApp *app, SiftId account, SiftRows_SiftTag *out
  * that name, with `carried` zero.
  *
  * The rows are borrowed like every other row array here. Their text lives in the layer until
- * the next call to this replaces it. An account this installation does not hold is an error.
+ * the next call to this replaces it.
+ *
+ * **As last read, by the refresh [`sift_request_counts`] asks for** (D-152), and
+ * [`SiftStatus::Failed`] where that has not read this account yet or no such account is held,
+ * exactly as [`sift_folders`] says it.
  *
  * # Safety
  * `app` and `out` must be valid.
@@ -4014,10 +4050,9 @@ SiftStatus sift_selection_junk_reporting(SiftApp *app, SiftJunkReporting *out);
 /**
  * FR-44 — every saved search, in the user's order, each with its count (D-130).
  *
- * **The count is computed here, by this call**, as the local search alone read to L-43; the
- * server is never asked, nothing is kept between calls, and nothing is armed. A shell asks on
- * the refresh that already redraws its folders' unread counts — after a wheel fire, or a
- * gesture — so a smart folder costs no wakeup of its own.
+ * The searches are read here, so the call after one is made, renamed or moved shows it. **The
+ * counts are as last read**, by the refresh [`sift_request_saved_search_counts`] asks for
+ * (D-152): this reads no mail.
  *
  * The rows are borrowed like every other row array here, and the text behind them lives in
  * the layer until the next call replaces it.
@@ -4026,6 +4061,26 @@ SiftStatus sift_selection_junk_reporting(SiftApp *app, SiftJunkReporting *out);
  * `app` and `out` must be valid.
  */
 SiftStatus sift_saved_searches(SiftApp *app, SiftRows_SiftSavedSearch *out);
+
+/**
+ * Count every saved search again, off the shell's loop — what [`sift_saved_searches`] then
+ * answers with (D-130, D-152).
+ *
+ * [`sift_request_counts`] in every respect but what is read, and asked at the same moments. It
+ * is a call of its own because the two do not take the same time: a folder's count is a row,
+ * and a saved search can pass over a mailbox, so folders waiting for this would be drawn when
+ * the slowest search ended.
+ *
+ * Each count is the local search alone, read to L-43. The server is never asked and nothing is
+ * armed, so a smart folder costs no wakeup of its own.
+ *
+ * # Safety
+ * As [`sift_request_counts`].
+ */
+SiftStatus sift_request_saved_search_counts(SiftApp *app,
+                                            SiftAnswerCallback callback,
+                                            void *context,
+                                            uint64_t *ticket);
 
 /**
  * FR-44 — keep a search as a smart folder, last in the order, and write its identity.

@@ -84,6 +84,12 @@ fn an_accounts_tags_cross_as_a_tree_nested_by_its_declared_separator() {
     let mut rows = SiftRows::<SiftTagNode<'static>>::empty();
     assert_eq!(
         unsafe { sift_account_tag_tree(app, id, &raw mut rows) },
+        SiftStatus::Failed,
+        "tags nobody has read yet were answered as none (D-152)"
+    );
+    refresh_counts(app);
+    assert_eq!(
+        unsafe { sift_account_tag_tree(app, id, &raw mut rows) },
         SiftStatus::Ok
     );
     let read: Vec<(String, String, u32, u8)> = unsafe { rows.as_slice() }
@@ -140,6 +146,7 @@ fn a_tags_observation_lists_what_carries_it_and_follows_a_removal() {
                 &raw mut observation,
             )
         };
+        settle(app);
         (status, observation)
     };
 
@@ -179,6 +186,7 @@ fn a_tags_observation_lists_what_carries_it_and_follows_a_removal() {
         },
         SiftStatus::Ok
     );
+    settle(app);
     assert_eq!(window, [41]);
 
     for o in [observation, parent_observation] {

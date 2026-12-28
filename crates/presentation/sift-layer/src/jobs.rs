@@ -7,6 +7,7 @@ use crate::bodies::{serve_bodies, serve_waiting};
 use crate::flush::flush_now;
 use crate::layer::{Held, Layer};
 use crate::post::{Task, ensure_timer, hasten_timer, post};
+use crate::reads::read_now;
 use crate::search::search_now;
 use crate::sign_in::sign_in_now;
 use crate::work::Job;
@@ -17,7 +18,7 @@ use crate::work::Job;
 /// account, so a set that changed without re-arming leaves an account nothing polls — which
 /// is invisible, because the other accounts keep firing and the wheel looks alive.
 pub(crate) fn rearm_accounts(layer: &Layer) {
-    if let Ok(mut session) = layer.session.lock() {
+    if let Ok(mut session) = layer.locked() {
         session.app_mut().arm_periodic();
     }
     ensure_timer(layer);
@@ -81,6 +82,10 @@ pub(crate) fn run_job(layer: &Layer, job: Job) {
         Job::Filter => {
             sift_alloc::tagged(Subsystem::Broker, || build_filter_now(layer));
         }
+        // The lists and the counts are the store's to read, whatever draws them.
+        Job::Reads => {
+            sift_alloc::tagged(Subsystem::Presentation, || read_now(layer));
+        }
         // **Not under the session, and not reported.** It touches nothing the session holds —
         // the account is already gone — so taking the lock would only make a gesture wait on
         // a provider for no reason. The outcome has nowhere to go: the call that asked
@@ -136,7 +141,7 @@ fn fire(layer: &Layer) {
     let _rearm = Rearm(layer);
 
     let (due, engine) = {
-        let Ok(mut session) = layer.session.lock() else {
+        let Ok(mut session) = layer.locked() else {
             return;
         };
         // The fire may have walked the governor back to L0, which is when the filter engine
@@ -184,7 +189,7 @@ fn fire(layer: &Layer) {
 /// A thread that cannot be started is handed back as a hold that did not happen, so the
 /// account is not left marked as holding one.
 fn open_streams(layer: &Layer) {
-    let openings = match layer.session.lock() {
+    let openings = match layer.locked() {
         Ok(mut session) => session.app_mut().streams_to_open(),
         Err(_) => return,
     };
@@ -232,7 +237,7 @@ fn hold_on_thread<T: Send + Sync + 'static>(
 /// A stream's hold came back: record it, and where it rang, bring the platform timer forward
 /// to the sync it armed — as a read dwell does (#261).
 fn stream_ended(layer: &Layer, rang: sift_app::Rang) {
-    let armed = match layer.session.lock() {
+    let armed = match layer.locked() {
         Ok(mut session) => session.app_mut().stream_ended(rang),
         Err(_) => return,
     };
@@ -257,7 +262,7 @@ fn sync_now(layer: &Layer, name: &str) {
 /// the claim is given back.
 pub(crate) fn ask_filter_build(layer: &Layer) {
     if !layer.dispatch(Job::Filter)
-        && let Ok(mut session) = layer.session.lock()
+        && let Ok(mut session) = layer.locked()
     {
         let _ = session.app_mut().finish_filter_build(None);
     }
@@ -273,7 +278,7 @@ fn build_filter_now(layer: &Layer) {
         .ok()
         .map(Box::new);
     let (discarded, answered) = {
-        let Ok(mut session) = layer.session.lock() else {
+        let Ok(mut session) = layer.locked() else {
             return;
         };
         let app = session.app_mut();

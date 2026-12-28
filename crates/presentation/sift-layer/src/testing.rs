@@ -70,7 +70,7 @@ impl<'a> Testing<'a> {
         Held::new(self.layer)
     }
 
-    /// Wait for the worker to finish what it was handed, on both lanes. `false` where one did
+    /// Wait for the workers to finish what they were handed, on every lane. `false` where one did
     /// not within `limit` of being waited for.
     #[must_use]
     pub fn settle(&self, limit: Duration) -> bool {
@@ -79,6 +79,8 @@ impl<'a> Testing<'a> {
             &self.layer.account_worker,
             &self.layer.worker,
             &self.layer.account_worker,
+            // The reads last: every other lane ends in a signal that asks for them.
+            &self.layer.reads_worker,
         ]
         .into_iter()
         .all(|lane| lane.get().is_some_and(|worker| worker.wait_idle(limit)))
@@ -90,6 +92,14 @@ impl<'a> Testing<'a> {
         let held = self.layer.accounts.lock();
         assert!(self.layer.dispatch(Job::Accounts), "a live layer");
         held
+    }
+
+    /// Call `between` before every held step of the reads lane, on its thread, with nothing held.
+    ///
+    /// # Panics
+    /// The hook is poisoned.
+    pub fn between_reads(&self, between: impl Fn() + Send + Sync + 'static) {
+        *self.layer.between_reads.lock().expect("between") = Some(std::sync::Arc::new(between));
     }
 
     /// Say a launch's open was refused, over `root`.

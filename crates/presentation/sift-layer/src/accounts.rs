@@ -176,18 +176,14 @@ impl Layer {
         Ok(gathered)
     }
 
-    /// Every folder of one account, as a tree walked depth first (#196).
+    /// Every folder of one account, as a tree walked depth first (#196) — **as last read**, by
+    /// the refresh [`Layer::request_counts`] asks for, so this waits for nothing (D-152).
     ///
-    /// # Errors
-    /// No such account is held, or its store could not be read.
-    pub fn folders(&self, account: AccountId) -> Result<Vec<sift_app::folder::Folder>, Failed> {
-        let session = self.locked()?;
-        let (_, open) = session
-            .app()
-            .accounts()
-            .find(|(_, a)| a.id == account)
-            .ok_or(Failed)?;
-        Ok(sift_app::folder::folders(open)?)
+    /// `None` where it has not been read yet, or no such account is held. That is not an
+    /// account with no folders, and a shell must not draw it as one.
+    #[must_use]
+    pub fn folders(&self, account: AccountId) -> Option<Vec<sift_app::folder::Folder>> {
+        self.published_folders(account)
     }
 
     /// Add an account backed by D-65's recorded corpus rather than by a socket — the fixture
@@ -359,7 +355,7 @@ fn forget_through<L: sift_app::Locked>(
 ) -> Result<AccountId, Failed> {
     let wanted = account.as_u128();
     let forgetting = {
-        let mut session = layer.session.lock()?;
+        let mut session = layer.locked()?;
         let name = label_of(session.app(), account).ok_or(Failed)?;
         session.app_mut().begin_forget(&name)?
     };
@@ -382,7 +378,8 @@ fn forget_through<L: sift_app::Locked>(
             return Err(why.into());
         }
     };
-    let cancelled = layer.session.lock()?.cancel_anchored(account);
+    let cancelled = layer.locked()?.cancel_anchored(account);
+    layer.unpublish(account);
     {
         let mut sinks = layer.sinks.lock()?;
         for observation in &cancelled {
@@ -485,8 +482,9 @@ pub(crate) fn open_now(layer: &Layer) -> Result<(), Failed> {
         // and the core-dump readback the shell measured. **Never a refused launch:** a log
         // Sift cannot write is a missing diagnostic, not a missing application.
         let _ = app.open_diagnostic_log(launch.core_dumps_disabled);
-        let mut session = layer.session.lock()?;
+        let mut session = layer.locked()?;
         *session.app_mut() = app;
+        layer.unpublish_all();
     }
     // The wheel learns the accounts the container held. Through the shell, so only while it is
     // here.
@@ -589,8 +587,17 @@ mod tests {
     }
 
     fn idle(layer: &Layer) {
-        let worker = layer.worker.get().expect("a worker");
-        assert!(worker.wait_idle(Duration::from_secs(30)));
+        for lane in [&layer.worker, &layer.reads_worker] {
+            let worker = lane.get().expect("a worker");
+            assert!(worker.wait_idle(Duration::from_secs(30)));
+        }
+    }
+
+    /// Turn the loop, and again once the lists that asked for have been read.
+    fn redraw(layer: &Layer, shell: &Loop) {
+        shell.turn();
+        idle(layer);
+        shell.turn();
     }
 
     #[test]
@@ -615,7 +622,7 @@ mod tests {
                 drawn.lock().expect("rows").push(window.len());
             })
             .expect("observing");
-        shell.turn();
+        redraw(&layer, &shell);
         let full = *rows.lock().expect("rows").last().expect("drawn");
         assert!(full > 0, "an empty list proves nothing");
         let timers = shell.take_timers();
@@ -637,7 +644,7 @@ mod tests {
                                 crate::run_scheduled(ticket);
                             }
                             idle(&layer);
-                            shell.turn();
+                            redraw(&layer, &shell);
                             assert_eq!(rows.lock().expect("rows").last(), Some(&0));
                             assert!(shell.take_timers().is_empty());
                         }),
@@ -650,7 +657,7 @@ mod tests {
         assert!(refused.is_err(), "answered as done");
         assert_eq!(layer.account_count(), 1, "not listed again");
 
-        shell.turn();
+        redraw(&layer, &shell);
         assert_eq!(
             rows.lock().expect("rows").last(),
             Some(&full),

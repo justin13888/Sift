@@ -123,6 +123,8 @@ fn invoking_an_action_enqueues_a_gesture_and_hides_the_row_before_any_round_trip
             &raw mut observation,
         )
     };
+    settle(app);
+    assert_ne!(ends.oldest_at, u64::MAX, "no rows were delivered");
     assert_ne!(
         ends.oldest,
         message.to_u128(),
@@ -234,13 +236,11 @@ fn a_delivery_reaches_the_shells_callback_and_carries_its_observation() {
             &raw mut observation,
         )
     };
-    // With no accounts there is nothing to deliver, so the callback must NOT have fired:
-    // a delivery is a change, and an empty application has none.
-    assert_eq!(
-        SEEN.load(Ordering::SeqCst),
-        0,
-        "an empty application delivered a batch"
-    );
+    settle(app);
+    // With no accounts the window holds nothing, and the first one arrives all the same: it is
+    // what tells a shell the list is empty rather than still being read (D-152).
+    assert!(observation.is_valid());
+    assert_eq!(SEEN.load(Ordering::SeqCst), observation.0);
     let _ = unsafe { sift_shutdown(app) };
 }
 

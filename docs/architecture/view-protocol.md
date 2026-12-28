@@ -2,7 +2,7 @@
 
 What crosses the shell boundary, and under what contract.
 
-**Owns:** D-48, D-66, D-67.
+**Owns:** D-48, D-66, D-67, D-152.
 
 [Shell boundary](shell-boundary.md) settles *that* the boundary is a narrow C ABI and argues why
 ([D-17](shell-boundary.md)). [Presentation layer](presentation-layer.md) settles what the layer beneath it
@@ -178,17 +178,29 @@ and the boundary states which:
 - **Take the session.** [D-122](lifecycle.md) guarantees no job holds it across a provider round trip
   — a sync, a flush and a server search each hold it only for their store steps — so a selection, a
   thread, a query check, a gesture or the next keystroke's local search waits for a store step at
-  most, never for a slow server.
+  most, never for a slow server. A list's rows and a sidebar's counts are not read in the call at all
+  ([D-152](#d-152--a-read-as-long-as-the-mailbox-is-asked-and-made-in-steps)), and they hold the session
+  for one bounded step at a time.
 - **Write a gesture's own rows.** A triage gesture journals its intent before it returns (D-51), and
   *always allow this sender* writes one allowance row; each is a single bounded statement in the
   account's own store, which is why both are answered in the call rather than through a request.
 - **Resolve a save's path.** One check that the directory the platform's chooser just returned is one,
   and at most the disambiguation bound's name probes inside it.
 
+- **Read what a key or a stated count bounds.** One message's row, one thread's rows up to the number
+  asked for, and the probe that says whether an account's store still answers are each a lookup whose
+  length does not grow with the mailbox, and the person is waiting for that answer and nothing else. The
+  lists the installation itself holds — its accounts, its saved searches, its settings — are as long as
+  the person made them.
+
+**What this does not cover yet is the search** (#464). A keystroke's local search, the page after it and
+*select every hit* still run in the call, over the whole mailbox. They are the exception, not an example
+of the rule.
+
 **The rule is checked, not hoped for.** The thread that initializes the boundary is the shell's loop
 by D-48's second rule, and in a debug build — every test — a provider round trip made on that thread
 fails, as does a call the boundary declares blocking (a granted resource's fetch and reads, which a
-shell makes off the engine's thread). A release build checks nothing. **Amended (#271):** there are
+shell makes off the engine's thread), and as does any of D-152's reads. A release build checks nothing. **Amended (#271):** there are
 no exceptions — opening the container, completing a browser sign-in, removing an account and storing a
 new password are requests (below), and the guard fails each of them made on the loop.
 
@@ -297,6 +309,72 @@ part that needs writing down.
 its context without cancelling first, which remains undefined behaviour that no mechanism here detects.
 The honest position is that this boundary depends on the shell obeying a protocol, and narrowing the
 protocol is the only defence available at a C ABI.
+
+## D-152 — A read as long as the mailbox is asked, and made in steps
+
+**Chosen:** the rows of a list, the folders' unread counts, an account's tags and the smart folders'
+counts are never read on the shell's loop. They are read on a lane of the pool of their own, **a bounded
+step at a time**, and the session is let go of after every step. A list's rows arrive as they always did,
+through its observation. The sidebar's counts are **asked for**, by a request answered once on the loop,
+and the calls that list folders, tags and smart folders then return what was last read, at once. The
+number of unread messages in a folder is **kept by the store as mail changes**, in the transaction that
+changes it, and is not counted when it is asked for.
+**Rejected:** the reads left in the call; the same reads moved to a worker and each made under one hold;
+a second, read-only connection to each store; one request for every count; a count computed in memory
+and adjusted as mail changes; a timer that refreshes the counts.
+
+**Why off the loop.** D-48 delivers on the shell's loop, and that was read as permission to *read* there.
+A disk that is slow, asleep or busy then holds the window still for as long as the read takes, and the
+read is longest when nothing is in memory — at launch, and after the shed that [memory
+pressure](../runtime/memory-pressure.md) makes on purpose. The delivery belongs to the loop; the read
+does not.
+
+**Why in steps.** [D-76](../storage/data-model.md) opens each store exclusively, so there is one
+connection and one session to reach it through, and a second connection is not to be had. A read moved to
+a worker and made under one hold therefore leaves the loop waiting exactly as long, on a lock instead of
+on a disk. So a step examines at most [L-59](../limits.md) rows, and between two steps anyone else may
+have the session. **The shell's loop goes first**: a step does not begin while another caller is waiting,
+because a lock is not a queue and the thread that just let go of one tends to win it back.
+
+**Why the store keeps the unread counts.** Counting them reads every unread message in the mailbox, for a
+number that changes by one. A count the store maintains inside the transaction that changed the mail can
+never disagree with the mail after a crash, is one row to read, and is right whoever wrote the change —
+sync, a gesture's reconciliation, or a retention pass. What a person has done and the provider has not
+yet confirmed is still laid over it when it is read ([D-51](../mail/mutations.md)).
+
+**What a shell must honour:**
+
+- **A request is answered once, whatever happens**, and the answer means *ask the listing calls again*.
+  It says only whether everything could be read. What could not keeps its last value.
+- **Asks are joined.** Those waiting for the same reading are answered by it together; one made while it
+  runs is answered by the next, which sees what changed meanwhile. A shell needs no order of its own.
+- **Not read yet is not empty.** An account whose folders nobody has read says so, and it is a different
+  answer from an account with none. A shell shows the account, keeps drawing what it last drew beneath
+  it, and forgets nothing it remembers about rows it was not shown. A count nobody has made is absent,
+  never zero.
+- **An observation's first window always arrives**, even where it holds nothing. A person who chose
+  another folder is otherwise left looking at the last one's rows with no way to tell an empty folder
+  from one still being read. Every window after it arrives only where something changed.
+- **The folders and the smart folders are asked for separately**, because one is a row each and the other
+  can pass over a mailbox. Asked together, every folder would wait for the slowest search.
+- **A shell asks when something may have changed**, and never on a timer.
+
+**Order and stopping.** Lists come before counts, and again between two steps of a count, because a
+person who chose a folder is waiting for its rows. Only the latest window of an observation is kept for
+the loop, so a loop that was away is handed one delivery. A cancelled observation is delivered nothing,
+as D-48 says, though its read may still be in progress. An account removed during a read ends that read,
+and a quit waits for no step ([D-70](lifecycle.md)).
+
+**What it costs.** A list shows its rows some turns after it is asked for rather than on the next, and a
+long read takes slightly longer in steps than whole. Mail that changes between two steps could be read
+half before and half after, so the last step of a list reads its whole window again under one hold — one
+bounded read more. Every write that adds, moves, marks or removes a message also updates a count. And the
+counts last read are held in memory: one row for each row the sidebar draws, replaced by the next reading
+and dropped with the account, so it is the size of what is on screen and not a cache.
+
+**Contestable because:** L-59 bounds rows and not time, and one kind of step is not bounded by it — the
+full-text index answers a smart folder's words for one account in a single statement. If the wait for
+that is felt, the answer is to bound what a count asks of the index, not to widen this lane.
 
 ## Change notifications
 

@@ -99,6 +99,7 @@ impl Session {
     /// # Errors
     /// There is no such account, or its store could not be read.
     pub fn account_tag_tree(&self, account: &str) -> Result<Vec<TagNode>, String> {
+        sift_foundation::shell_loop::assert_off("the tag tree's store read");
         let hierarchy = self
             .app()
             .accounts()

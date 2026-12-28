@@ -7,7 +7,8 @@
 //! the boundary, which is the one place a test cannot easily reach.
 //!
 //! So it holds none. A caller registers what it wants watched, mutates the application
-//! through this type, and asks [`Session::poll`] what changed. `poll` returns the batches;
+//! through this type, and asks what changed — [`Session::poll`] all at once, or a [`Reading`] a
+//! bounded step at a time. Either returns the batches;
 //! *delivering* them is the boundary's job, because the boundary is where D-48's main-loop
 //! hop and its non-reentrancy rule live. The whole of this crate is therefore ordinary safe
 //! Rust that a test can drive directly.
@@ -23,7 +24,9 @@
 //! the thread that would have to drain the delivery.
 
 pub mod gesture;
+mod reading;
 mod tags;
+pub use reading::{Reading, Step};
 pub use tags::{Tag, TagNode};
 
 use std::collections::BTreeMap;
@@ -31,7 +34,8 @@ use std::collections::BTreeMap;
 use sift_app::App;
 use sift_app::rows::MessageRow;
 use sift_foundation::identity::AccountId;
-use sift_presentation::change::{Batch, diff_by};
+use sift_foundation::limits::L59_READ_STEP_ROWS;
+use sift_presentation::change::Batch;
 
 /// Which observation a delivery belongs to. Never reused within a session.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -95,6 +99,10 @@ struct Registration {
     /// The window as the shell last saw it. The diff is against this rather than against a
     /// requery, because a requery would say what the world holds and not what changed.
     window: Vec<MessageRow>,
+    /// Whether its window has been read once. The first is handed over even where it holds
+    /// nothing, because until then a shell cannot tell a list that is empty from one still
+    /// being read.
+    read: bool,
 }
 
 /// The application, plus what is being watched over it.
@@ -156,6 +164,7 @@ impl Session {
                 watching,
                 generation: Generation(0),
                 window: Vec::new(),
+                read: false,
             },
         );
         ObservationId(id)
@@ -229,116 +238,36 @@ impl Session {
     /// looking at, and a registry that answered with the window every time would repaint the
     /// list on every unrelated commit.
     ///
+    /// **For a caller that shares the application with nobody.** It reads every window in one
+    /// hold; a shell's are read by the same [`Reading`], a step at a time (D-152).
+    ///
     /// # Errors
     /// The store could not be read. The registration is left holding the window it had, so a
     /// transient failure is a delivery that did not happen rather than a window that was
     /// emptied — a list that blanked itself on a locked database would be the worse answer.
     pub fn poll(&mut self) -> Result<Vec<Delivery>, String> {
+        let rows = u32::try_from(L59_READ_STEP_ROWS).unwrap_or(u32::MAX);
         let mut out = Vec::new();
-        let ids: Vec<u64> = self.observations.keys().copied().collect();
-
-        for id in ids {
-            let Some(registration) = self.observations.get(&id) else {
+        for id in self.observed().into_iter().rev() {
+            let Some(mut reading) = self.begin_read(id) else {
                 continue;
             };
-            let fresh = match &registration.watching {
-                Watching::Messages {
-                    account,
-                    folder,
-                    limit,
-                } => self.project_messages(*account, *folder, *limit)?,
-                Watching::Tagged {
-                    account,
-                    tag,
-                    limit,
-                } => self.project_tagged(*account, tag, *limit)?,
-            };
-
-            let Some(registration) = self.observations.get_mut(&id) else {
-                continue;
-            };
-            // The extractor form, because `MessageRow` is the application layer's type and
-            // `Identified` is this layer's trait — no crate may implement one for the other.
-            //
-            // Content is the digest combined with the ordering key and the overlay's opinion,
-            // so a row whose pending intents changed is an update even where nothing the
-            // server holds moved. A shell that was not told would draw a stale badge.
-            let batch = diff_by(
-                &registration.window,
-                &fresh,
-                |r| r.id.as_u128(),
-                |r| {
-                    let mut c = r.digest ^ r.received_millis;
-                    c ^= u64::from(r.unread) << 1;
-                    c ^= u64::from(r.flagged) << 2;
-                    c ^= u64::from(r.has_attachments) << 3;
-                    c ^= (r.pending.len() as u64) << 4;
-                    c ^= u64::from(r.thread_count) << 8;
-                    // Above the thread count's 32 bits: a correction mark coming or going is
-                    // an update to the row (#334).
-                    c ^= u64::from(r.corrected) << 40;
-                    c
-                },
-            );
-            if batch.is_empty() {
-                continue;
+            loop {
+                match self.step(&mut reading, rows)? {
+                    Step::More => {}
+                    Step::Nothing => break,
+                    Step::Changed(delivery) => {
+                        // A first window that holds nothing is news to a shell waiting for it,
+                        // and not to a caller whose answer this is.
+                        if !delivery.batch.is_empty() {
+                            out.push(delivery);
+                        }
+                        break;
+                    }
+                }
             }
-            registration.window = fresh;
-            out.push(Delivery {
-                observation: ObservationId(id),
-                generation: registration.generation,
-                batch,
-                window: registration.window.clone(),
-            });
         }
         Ok(out)
-    }
-
-    /// The rows one observation is looking at.
-    ///
-    /// Where no account is named this is the unified inbox — D-4 — and the merge is the
-    /// presentation layer's own, over the same comparator the per-account read used, because
-    /// "the same comparator" is a requirement rather than an implementation detail.
-    fn project_messages(
-        &self,
-        account: Option<AccountId>,
-        folder: Option<i64>,
-        limit: u32,
-    ) -> Result<Vec<MessageRow>, String> {
-        let mut merged: Vec<MessageRow> = Vec::new();
-        for (_, open) in self.app.accounts() {
-            if account.is_some_and(|wanted| wanted != open.id) {
-                continue;
-            }
-            merged.extend(match folder.filter(|_| account.is_some()) {
-                Some(folder) => sift_app::rows::folder_rows(open, folder, limit)?,
-                None => sift_app::rows::message_rows(open, limit)?,
-            });
-        }
-        // D-55, applied across accounts as well as within one. Identity breaks ties so the
-        // order is total — without that, two messages sharing a millisecond would swap
-        // places between polls and the diff would report a move nobody caused.
-        merged.sort_by(|a, b| {
-            b.received_millis
-                .cmp(&a.received_millis)
-                .then_with(|| b.id.cmp(&a.id))
-        });
-        merged.truncate(limit as usize);
-        Ok(merged)
-    }
-
-    /// The rows one tag's observation is looking at (#341): the account's messages carrying
-    /// it, in the same order. An account no longer held lists nothing.
-    fn project_tagged(
-        &self,
-        account: AccountId,
-        tag: &str,
-        limit: u32,
-    ) -> Result<Vec<MessageRow>, String> {
-        match self.app.accounts().find(|(_, open)| open.id == account) {
-            Some((_, open)) => sift_app::rows::tag_rows(open, tag, limit),
-            None => Ok(Vec::new()),
-        }
     }
 }
 
@@ -532,5 +461,139 @@ mod tests {
         let back = s.poll().expect("poll");
         assert_eq!(back[0].observation, observed);
         assert_eq!(back[0].window[0].id, message);
+    }
+
+    #[test]
+    fn an_observations_first_window_is_handed_over_even_where_it_holds_nothing() {
+        // #460: rows arrive some turns after they are asked for, so a shell that has just
+        // been shown another mailbox cannot tell an empty one from one still being read,
+        // unless it is told once.
+        let mut s = session();
+        let observed = s.observe(Watching::Messages {
+            account: None,
+            folder: None,
+            limit: 50,
+        });
+        let first = read(&mut s, observed, 10, |_| {}).expect("the first window");
+        assert!(first.window.is_empty());
+        assert!(read(&mut s, observed, 10, |_| {}).is_none(), "told twice");
+    }
+
+    /// Read `observation` in steps of `rows`, calling `between` after each one that was not
+    /// the last.
+    fn read(
+        s: &mut Session,
+        observation: ObservationId,
+        rows: u32,
+        mut between: impl FnMut(&mut Session),
+    ) -> Option<Delivery> {
+        let mut reading = s.begin_read(observation).expect("live");
+        for _ in 0..10_000 {
+            match s.step(&mut reading, rows).expect("step") {
+                Step::More => between(s),
+                Step::Nothing => return None,
+                Step::Changed(delivery) => return Some(delivery),
+            }
+        }
+        panic!("the read never ended");
+    }
+
+    /// Two accounts of thirty messages each, interleaved, and a unified list of the first
+    /// `limit`.
+    fn unified(limit: u32) -> (Session, ObservationId) {
+        let mut s = session();
+        for (name, base) in [("a", 0_u128), ("b", 1_000)] {
+            s.app_mut().add_account(name, "rich").expect("account");
+            let account = s.app_mut().account(name).expect("open");
+            for n in 1..=30_u32 {
+                let id = sift_foundation::identity::LocalId::from_u128(base + u128::from(n));
+                sift_app::insert_message(account, id, name, u64::from(n)).expect("insert");
+            }
+        }
+        let observed = s.observe(Watching::Messages {
+            account: None,
+            folder: None,
+            limit,
+        });
+        (s, observed)
+    }
+
+    #[test]
+    fn a_window_read_in_steps_is_the_window_one_read_gives() {
+        use sift_mutations::intent::Intent;
+        let hide = |s: &mut Session| {
+            // Hidden rows give their places to the rows after them, across accounts.
+            let account = s.app_mut().account("a").expect("open");
+            for n in 25..=30_u32 {
+                let id = sift_foundation::identity::LocalId::from_u128(u128::from(n));
+                account.queue.enqueue(u128::from(n), id, Intent::Archive, 0);
+            }
+        };
+        for limit in [1, 10, 59, 200] {
+            let (mut s, _) = unified(limit);
+            hide(&mut s);
+            let whole = s.poll().expect("poll").remove(0).window;
+            assert!(!whole.is_empty());
+            for rows in [1, 4, 200] {
+                let (mut s, observed) = unified(limit);
+                hide(&mut s);
+                let window = read(&mut s, observed, rows, |_| {}).expect("rows").window;
+                assert_eq!(
+                    window.iter().map(|r| r.id).collect::<Vec<_>>(),
+                    whole.iter().map(|r| r.id).collect::<Vec<_>>(),
+                    "{limit} in steps of {rows}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_message_put_away_during_a_read_is_not_in_what_it_delivers() {
+        // D-51 across the steps: the row the person archived a moment ago would otherwise come
+        // back, for as long as it took the next read to take it away again.
+        use sift_mutations::intent::Intent;
+        let (mut s, observed) = unified(10);
+        let top = sift_foundation::identity::LocalId::from_u128(1_030);
+        let mut steps = 0;
+        let window = read(&mut s, observed, 4, |s| {
+            steps += 1;
+            // Once the rows have begun to be read, which is after the last place is found.
+            if steps == 7 {
+                let account = s.app_mut().account("b").expect("open");
+                account.queue.enqueue(1, top, Intent::Archive, 0);
+            }
+        })
+        .expect("rows")
+        .window;
+        assert!(steps >= 7, "the read ended before anything was put away");
+        assert!(window.iter().all(|row| row.id != top));
+        assert_eq!(window.len(), 10);
+    }
+
+    #[test]
+    fn a_read_cancelled_between_two_steps_delivers_nothing() {
+        let (mut s, observed) = unified(10);
+        assert!(
+            read(&mut s, observed, 4, |s| {
+                s.cancel(observed);
+            })
+            .is_none()
+        );
+    }
+
+    #[test]
+    fn an_account_removed_between_two_steps_leaves_its_rows_out() {
+        let (mut s, observed) = unified(20);
+        let mut steps = 0;
+        let window = read(&mut s, observed, 4, |s| {
+            steps += 1;
+            if steps == 3 {
+                s.forget_account("a").expect("forgotten");
+            }
+        })
+        .expect("rows")
+        .window;
+        assert_eq!(window.len(), 20);
+        assert!(window.iter().all(|row| row.subject == "b"));
     }
 }

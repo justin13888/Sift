@@ -29,13 +29,14 @@ use crate::bodies::deliver_bodies;
 use crate::flush::deliver_flushes;
 use crate::jobs::run_tick;
 use crate::layer::Layer;
+use crate::reads::{deliver_counts, deliver_windows};
 use crate::search::deliver_search;
 use crate::sign_in::deliver_sign_in;
 
 /// The scheduled work a ticket names.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Task {
-    /// Deliver whatever the session has to say.
+    /// Say what changed about the accounts, and ask for the lists to be read again.
     Deliver,
     /// A wheel fire came due. Hand its work to the worker, which re-arms when it is done.
     Tick,
@@ -49,6 +50,10 @@ pub(crate) enum Task {
     Flushed,
     /// Account work a shell asked for finished on the worker. Answer it (#271).
     Accounted,
+    /// A list was read. Hand its window to the observation that asked (D-152).
+    Listed,
+    /// The counts a sidebar draws were read. Answer whoever asked (D-152).
+    Counted,
 }
 
 /// One ticket's work, and the layer it is for.
@@ -132,8 +137,9 @@ pub fn run_scheduled(ticket: u64) {
             deliver_bodies(layer);
         }
         Task::Flushed => {
-            // A flush lends its adapter, settles intents and may have been refused: the list
-            // and the returned account first, then the answer that reports on them.
+            // A flush lends its adapter, settles intents and may have been refused: the
+            // returned account first, then the answer that reports on it. The list follows
+            // once it has been read.
             deliver(layer);
             deliver_flushes(layer);
         }
@@ -143,11 +149,13 @@ pub fn run_scheduled(ticket: u64) {
             deliver_sign_in(layer);
         }
         Task::Accounted => {
-            // An account added, removed or opened is a list and a condition to deliver before
-            // the answer that says so.
+            // An account added, removed or opened is a condition to announce before the answer
+            // that says so. Its list follows once it has been read.
             deliver(layer);
             deliver_accounts(layer);
         }
+        Task::Listed => deliver_windows(layer),
+        Task::Counted => deliver_counts(layer),
     }
 }
 
@@ -172,7 +180,7 @@ pub(crate) fn ensure_timer(layer: &Layer) {
         return;
     }
     let next = {
-        match layer.session.lock() {
+        match layer.locked() {
             Ok(session) => session.app().next_wake(),
             // Release the claim. Holding it would leave the flag true with no timer behind
             // it, and nothing would ever arm one again.

@@ -87,15 +87,17 @@ fn a_refusal_the_panels_flush_met_reaches_the_shell_as_a_notice() {
     // #334: both rows the refusal put back cross the boundary marked, and the one the reader
     // rendered loses its mark while the other keeps it.
     let marked = || -> Vec<u128> {
-        let mut session = layer.session.lock().expect("session");
-        let open = session.app_mut().account(name).expect("open");
-        sift_app::rows::message_rows(open, 100)
-            .expect("rows")
-            .iter()
-            .map(row_of)
-            .filter(|row| row.corrected != 0)
-            .map(|row| row.id.to_u128())
-            .collect()
+        as_a_job(|| {
+            let mut session = layer.session.lock().expect("session");
+            let open = session.app_mut().account(name).expect("open");
+            sift_app::rows::message_rows(open, 100)
+                .expect("rows")
+                .iter()
+                .map(row_of)
+                .filter(|row| row.corrected != 0)
+                .map(|row| row.id.to_u128())
+                .collect()
+        })
     };
     let mut expected: Vec<u128> = selected.iter().map(|id| id.to_u128()).collect();
     let mut found = marked();
@@ -121,6 +123,7 @@ fn a_refusal_the_panels_flush_met_reaches_the_shell_as_a_notice() {
         },
         SiftStatus::Ok
     );
+    settle(app);
     let delivered = || {
         deliveries
             .lock()
@@ -139,6 +142,7 @@ fn a_refusal_the_panels_flush_met_reaches_the_shell_as_a_notice() {
         SiftStatus::Ok
     );
     assert_eq!(marked(), vec![selected[1].to_u128()]);
+    settle(app);
     assert!(
         deliveries.lock().expect("deliveries").len() > before,
         "the mark went and the shell was not told"

@@ -92,7 +92,11 @@ pub struct SiftTagNode<'a> {
 /// that name, with `carried` zero.
 ///
 /// The rows are borrowed like every other row array here. Their text lives in the layer until
-/// the next call to this replaces it. An account this installation does not hold is an error.
+/// the next call to this replaces it.
+///
+/// **As last read, by the refresh [`sift_request_counts`] asks for** (D-152), and
+/// [`SiftStatus::Failed`] where that has not read this account yet or no such account is held,
+/// exactly as [`sift_folders`] says it.
 ///
 /// # Safety
 /// `app` and `out` must be valid.
@@ -105,7 +109,10 @@ pub unsafe extern "C" fn sift_account_tag_tree(
     unsafe {
         guard_out(out, || {
             let handle = handle(app)?;
-            let nodes = handle.layer.account_tag_tree(account.account())?;
+            let nodes = handle
+                .layer
+                .account_tag_tree(account.account())
+                .ok_or(Failed)?;
             handle.tag_tree.lend(nodes, SiftTagNode::of)
         })
     }

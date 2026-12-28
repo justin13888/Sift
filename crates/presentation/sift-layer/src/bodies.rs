@@ -171,7 +171,7 @@ fn request(
     ask: impl FnOnce(&mut sift_app::App, u64) -> bool,
 ) -> Result<u64, Failed> {
     let (ticket, queued, answered) = {
-        let mut session = layer.session.lock()?;
+        let mut session = layer.locked()?;
         let mut sinks = layer.bodies.lock()?;
         sinks.next += 1;
         let ticket = sinks.next;
@@ -191,7 +191,7 @@ fn request(
     };
     if queued && !layer.dispatch(Job::Bodies) {
         // Nothing will serve it, which happens only once the layer is shutting down.
-        if let Ok(mut session) = layer.session.lock() {
+        if let Ok(mut session) = layer.locked() {
             session.app_mut().withdraw_body(ticket);
         }
     }
@@ -222,7 +222,7 @@ struct Ready {
 /// [`deliver`](crate::announce::deliver) gives.
 pub(crate) fn deliver_bodies(layer: &Layer) {
     let replies: Vec<Ready> = {
-        let Ok(mut session) = layer.session.lock() else {
+        let Ok(mut session) = layer.locked() else {
             return;
         };
         let answered = session.app_mut().take_answered();
