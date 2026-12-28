@@ -260,21 +260,26 @@ plain integer, over which no `switch` is ever complete. So the generator that wr
 writes each closed set as a Swift enum, committed and held to the ABI crate by
 [D-60](../build/workspace.md)'s drift check. Three things then hold on macOS:
 
-- **A value added to a set stops the macOS build** at each place that handles the set and has no answer
-  for it.
-- **A set cannot cross unnoticed.** A constant the generator cannot place in a set fails it.
-- **The shell cannot go round the enums.** A gate rejects a header constant of any set in the shell's own
-  code.
+- **A value added to a set stops the macOS build** at each place that decides over the whole set and has
+  no answer for it.
+- **A set cannot cross unnoticed.** A constant the generator cannot place in a set fails it, and so does a
+  C enumeration other than the call status.
+- **The shell cannot name a value by its header constant.** A gate rejects one of any set in the shell's
+  own code.
 
 A number outside its set stops the shell at once. The two sides ship in one binary, so such a number is a
 defect in one of them, and wording it as some other state is the fallback refused above. The other
 direction is unchanged: a value the shell hands over arrives as an integer, and the layer refuses one it
 does not know.
 
-**Three things are not checked, and review still carries them:**
+**Five things are not checked, and review still carries them:**
 
 - A catch-all branch written over one of the enums. The compiler accepts it, and it hides the next value
   as an integer would have.
+- An equality test against one value of an enum. It is right where the question is whether this is that one
+  value, and wrong where every other value is then given the same words, because a new value takes them
+  without stopping the build.
+- A raw field compared with a literal number, which names no constant for the gate to find.
 - The status every call returns. A shell compares it with the outcomes it acts on and treats every other
   as a failure.
 - A set that crosses as a string, such as a gesture's intent or a folder's role (#462).
