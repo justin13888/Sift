@@ -364,7 +364,8 @@ does not.
 connection and one session to reach it through, and a second connection is not to be had. A read moved to
 a worker and made under one hold therefore leaves the loop waiting exactly as long, on a lock instead of
 on a disk. So a step examines at most [L-59](../limits.md) rows, and stops sooner once it has held the
-session for a frame, because how long a row takes is the disk's to say. Between two steps anyone else may
+session for a frame, because how long a row takes is the disk's to say. Four things are outside both,
+and are named at the end of this decision. Between two steps anyone else may
 have the session. **The shell's loop goes first**: a step does not begin while another caller is waiting,
 because a lock is not a queue and the thread that just let go of one tends to win it back.
 
@@ -407,11 +408,13 @@ bounded read more. Every write that adds, moves, marks or removes a message also
 counts last read are held in memory: one row for each row the sidebar draws, replaced by the next reading
 and dropped with the account, so it is the size of what is on screen and not a cache.
 
-**Contestable because:** two things a step can do are bounded by neither the rows nor the frame. The
-full-text index answers a smart folder's words for one account in a single statement. And a read has to
-go through everything pending on an account once, to know what of it applies: at the start, and again
-after a change to what is pending, never at every step. The first grows with the mailbox and is the
-longer. If the wait for it is felt, the answer is to bound what a count asks of the index, not to widen
+**Contestable because:** four things a step can do are bounded by neither the rows nor the frame. The
+full-text index answers a smart folder's words for one account in a single statement. A read, whether of
+a list or of a count, has to go through everything pending on each account it reads, to know what of it
+applies: once, and again only after a change to what is pending, never at every step. An account's tags
+are listed whole, with one lookup for each. And a list's last step reads its whole window, as above,
+which grows with the window and not with the mailbox. The first grows with the mailbox and is the
+longest. If the wait for it is felt, the answer is to bound what a count asks of the index, not to widen
 this lane.
 
 ## Change notifications

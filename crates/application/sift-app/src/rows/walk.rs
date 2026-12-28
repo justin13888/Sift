@@ -17,6 +17,7 @@ use sift_mutations::queue::Overlay;
 use super::{COLUMNS, IN_THE_BIN, MessageRow, View, read_as};
 use crate::OpenAccount;
 use crate::budget::Budget;
+use crate::pending::Pending;
 
 /// Which of an account's messages a list holds.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -296,17 +297,21 @@ impl Walk {
 /// **Asked again of the store as it is**, not taken from the walk that found them: a message
 /// moved or deleted since is not in the list, whatever a step before that saw.
 ///
+/// `pending` is the caller's to keep, so that one asking many times goes through what is
+/// pending once and not at every ask (L-59).
+///
 /// # Errors
 /// The store could not be read.
 pub fn rows_of(
     account: &OpenAccount,
+    pending: &mut Pending,
     listed: &Listed,
     ids: &[LocalId],
 ) -> Result<Vec<MessageRow>, String> {
-    rows_through(account, &account.queue.overlay(), listed, ids)
+    rows_through(account, pending.overlay(account), listed, ids)
 }
 
-/// [`rows_of`], through an overlay the caller has already, for one that asks many times.
+/// [`rows_of`], through an overlay the caller has already borrowed.
 pub(crate) fn rows_through(
     account: &OpenAccount,
     overlay: &Overlay,

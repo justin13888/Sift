@@ -14,6 +14,7 @@ use sift_mutations::queue::Overlay;
 use sift_provider::capability::ArchiveSemantics;
 
 use crate::OpenAccount;
+use crate::pending::Pending;
 
 mod walk;
 pub use walk::{Listed, Place, Walk, newest_first, rows_of};
@@ -70,7 +71,7 @@ fn whole(account: &OpenAccount, listed: Listed, limit: u32) -> Result<Vec<Messag
     let step = u32::try_from(sift_foundation::limits::L59_READ_STEP_ROWS).unwrap_or(u32::MAX);
     let places = Walk::new(listed.clone(), limit).finish(account, step)?;
     let ids: Vec<LocalId> = places.iter().map(|p| p.id).collect();
-    let mut rows = rows_of(account, &listed, &ids)?;
+    let mut rows = rows_of(account, &mut Pending::default(), &listed, &ids)?;
     rows.sort_by(newest_first);
     Ok(rows)
 }

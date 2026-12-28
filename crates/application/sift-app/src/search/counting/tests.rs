@@ -170,7 +170,8 @@ fn what_is_pending_is_gone_through_once_and_again_only_where_it_changed() {
         steps += 1;
     }
     assert_eq!(
-        counting.pending.made, 1,
+        counting.pending.made(),
+        1,
         "made again though nothing changed"
     );
 
@@ -188,7 +189,7 @@ fn what_is_pending_is_gone_through_once_and_again_only_where_it_changed() {
         steps += 1;
     }
     assert!(steps > 20, "too few steps to tell");
-    assert_eq!(counting.pending.made, 2);
+    assert_eq!(counting.pending.made(), 2);
     assert_eq!(
         counting.matched.len(),
         before,

@@ -538,7 +538,7 @@ mod tests {
             steps += 1;
         };
         assert!(steps > 5, "too few steps to tell");
-        assert_eq!(listing.overlay.made, 1);
+        assert_eq!(listing.overlay.made(), 1);
         assert!(listed.iter().all(|f| f.unread == 0), "{listed:?}");
     }
 }

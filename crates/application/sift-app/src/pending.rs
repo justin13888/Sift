@@ -12,13 +12,11 @@ use crate::OpenAccount;
 
 /// One account's overlay, as current as the last time it was asked for.
 #[derive(Debug, Default)]
-pub(crate) struct Pending {
+pub struct Pending {
     /// Whose it is and of which state of their queue. `None` before the first.
     of: Option<(AccountId, Revision)>,
     overlay: Overlay,
-    /// How many times it was made, for a test to hold down.
-    #[cfg(test)]
-    pub(crate) made: usize,
+    made: usize,
 }
 
 impl Pending {
@@ -28,11 +26,15 @@ impl Pending {
         if self.of != now {
             self.overlay = account.queue.overlay();
             self.of = now;
-            #[cfg(test)]
-            {
-                self.made += 1;
-            }
+            self.made += 1;
         }
         &self.overlay
+    }
+
+    /// How many times it was made: once for a read, and once more for each change to what is
+    /// pending that the read met. What a test holds down.
+    #[must_use]
+    pub const fn made(&self) -> usize {
+        self.made
     }
 }

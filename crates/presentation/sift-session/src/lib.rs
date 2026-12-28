@@ -571,6 +571,50 @@ mod tests {
     }
 
     #[test]
+    fn a_read_goes_through_what_is_pending_once_and_again_only_where_it_changed() {
+        // D-152, L-59: made again at every step, the overlay would make each cost what is
+        // pending, which can be a whole mailbox marked read.
+        use sift_mutations::intent::Intent;
+        let (mut s, observed) = unified(40);
+        let ids = ["a", "b"].map(|name| s.app_mut().account(name).expect("open").id);
+        let mark = |s: &mut Session, n: u128| {
+            let id = sift_foundation::identity::LocalId::from_u128(n);
+            let account = s.app_mut().account("a").expect("open");
+            account.queue.enqueue(n, id, Intent::MarkRead, 0);
+        };
+        mark(&mut s, 30);
+        let mut reading = s.begin_read(observed).expect("live");
+        let (mut reads, mut changed) = (0, false);
+        let window = loop {
+            match s.step(&mut reading, 1).expect("step") {
+                Step::More => {}
+                Step::Nothing => panic!("nothing was read"),
+                Step::Changed(delivery) => break delivery.window,
+            }
+            let made = ids.map(|id| reading.times_pending_made(id));
+            if made[0] == 0 {
+                continue;
+            }
+            reads += 1;
+            assert!(
+                made[0] <= 1 + usize::from(changed) && made[1] <= 1,
+                "{made:?}"
+            );
+            if reads == 10 {
+                mark(&mut s, 29);
+                changed = true;
+            }
+        };
+        assert!(changed && reads > 20, "too few steps to tell");
+        assert_eq!(ids.map(|id| reading.times_pending_made(id)), [2, 1]);
+        let unread = |n: u128| {
+            let id = sift_foundation::identity::LocalId::from_u128(n);
+            window.iter().find(|r| r.id == id).expect("listed").unread
+        };
+        assert_eq!([unread(30), unread(29), unread(28)], [false, false, true]);
+    }
+
+    #[test]
     fn a_read_cancelled_between_two_steps_delivers_nothing() {
         let (mut s, observed) = unified(10);
         assert!(

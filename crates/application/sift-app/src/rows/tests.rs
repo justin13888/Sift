@@ -548,7 +548,8 @@ fn a_list_read_in_steps_is_the_list_one_statement_reads() {
                     .expect("walked");
                 assert!(places.is_sorted_by(|a, b| a > b), "{listed:?} out of order");
                 let ids: Vec<LocalId> = places.iter().map(|p| p.id).collect();
-                let mut rows = rows_of(account, &listed, &ids).expect("rows");
+                let mut rows =
+                    rows_of(account, &mut Pending::default(), &listed, &ids).expect("rows");
                 rows.sort_by(newest_first);
                 assert_eq!(rows, whole, "{listed:?}, {limit} in steps of {step}");
             }

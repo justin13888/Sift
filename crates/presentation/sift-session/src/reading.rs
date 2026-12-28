@@ -17,6 +17,7 @@
 use std::collections::{BTreeMap, VecDeque};
 
 use sift_app::budget::Budget;
+use sift_app::pending::Pending;
 use sift_app::rows::{Listed, MessageRow, Place, Walk, newest_first, rows_of};
 use sift_foundation::identity::{AccountId, LocalId};
 use sift_presentation::change::diff_by;
@@ -39,6 +40,16 @@ pub struct Reading {
     /// How many of `found` have had their row read, and how many of those are in view.
     read: usize,
     in_view: usize,
+    /// What is pending on each account whose rows were read, kept from step to step.
+    pending: BTreeMap<AccountId, Pending>,
+}
+
+#[cfg(test)]
+impl Reading {
+    /// How many times what is pending on `account` was gone through.
+    pub(crate) fn times_pending_made(&self, account: AccountId) -> usize {
+        self.pending.get(&account).map_or(0, Pending::made)
+    }
 }
 
 /// What one step of a [`Reading`] came to.
@@ -105,11 +116,12 @@ impl Session {
             listed,
             read: 0,
             in_view: 0,
+            pending: BTreeMap::new(),
         })
     }
 
-    /// Examine at most `rows` more, and fewer where they are slow to read. After [`Step::Nothing`] or [`Step::Changed`] the reading is
-    /// spent.
+    /// Examine at most `rows` more, and fewer where they are slow to read. After
+    /// [`Step::Nothing`] or [`Step::Changed`] the reading is spent.
     ///
     /// # Errors
     /// The store could not be read. The registration is left holding the window it had, so a
@@ -152,7 +164,8 @@ impl Session {
             {
                 let end = reading.read.saturating_add(some as usize);
                 let next = &reading.found[reading.read..end.min(reading.found.len())];
-                reading.in_view += self.in_view(&reading.listed, next)?.len();
+                let rows = self.in_view(&reading.listed, &mut reading.pending, next)?;
+                reading.in_view += rows.len();
                 reading.read = end;
             }
             return Ok(Step::More);
@@ -164,7 +177,7 @@ impl Session {
             if fresh.len() >= reading.limit {
                 break;
             }
-            fresh.extend(self.in_view(&reading.listed, some)?);
+            fresh.extend(self.in_view(&reading.listed, &mut reading.pending, some)?);
         }
         fresh.truncate(reading.limit);
         Ok(self
@@ -176,6 +189,7 @@ impl Session {
     fn in_view(
         &self,
         listed: &Listed,
+        pending: &mut BTreeMap<AccountId, Pending>,
         places: &[(Place, AccountId)],
     ) -> Result<Vec<MessageRow>, String> {
         let mut by_account: BTreeMap<AccountId, Vec<LocalId>> = BTreeMap::new();
@@ -186,7 +200,12 @@ impl Session {
         for (account, ids) in by_account {
             // An account removed since is one whose rows are gone.
             if let Some((_, open)) = self.app.accounts().find(|(_, open)| open.id == account) {
-                rows.extend(rows_of(open, listed, &ids)?);
+                rows.extend(rows_of(
+                    open,
+                    pending.entry(account).or_default(),
+                    listed,
+                    &ids,
+                )?);
             }
         }
         rows.sort_by(newest_first);
