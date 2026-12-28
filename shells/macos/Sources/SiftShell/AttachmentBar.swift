@@ -124,33 +124,17 @@ final class AttachmentBar: NSView {
 
         // FR-10's warning, stated in the list rather than only at the moment of opening — a
         // user deciding whether to save should be told before they decide, not after.
-        let warning = NSTextField(labelWithString: AttachmentBar.why(attachment.warning))
+        let warning = NSTextField(labelWithString: AttachmentWords.warning(attachment.warning))
         warning.font = .preferredFont(forTextStyle: .caption1)
         warning.textColor = .systemOrange
         warning.lineBreakMode = .byWordWrapping
-        warning.setAccessibilityLabel("Warning. \(AttachmentBar.why(attachment.warning))")
+        warning.setAccessibilityLabel("Warning. \(AttachmentWords.warning(attachment.warning))")
 
         let column = NSStackView(views: [row, warning])
         column.orientation = .vertical
         column.alignment = .leading
         column.spacing = 2
         return column
-    }
-
-    /// The three sources, said separately. "This is a program" and "this says it is a document
-    /// and is named like a program" are different sentences, and the second is the one worth
-    /// reading — a sender who labels an executable as a document has told you something.
-    private static func why(_ bits: UInt32) -> String {
-        let found = AttachmentWarning.members(of: bits)
-        // The disagreement first: it is the one worth reading.
-        let reasons: [String] = found.reversed().compactMap { warning in
-            switch warning {
-            case .disagrees: return "its declared type and its name disagree"
-            case .extension: return "its name ends in an extension the system will execute"
-            case .declared: return found.count == 1 ? "it is a program" : nil
-            }
-        }
-        return "Careful — " + reasons.joined(separator: ", and ") + "."
     }
 
     private static func bytes(_ n: UInt64) -> String {
@@ -280,7 +264,7 @@ final class AttachmentBar: NSView {
         }
         if warning != 0 {
             if marked { parts.append("Saved.") }
-            parts.append("\(AttachmentBar.why(warning)) Sift will not open it for you.")
+            parts.append("\(AttachmentWords.warning(warning)) Sift will not open it for you.")
         }
         if !parts.isEmpty {
             AttachmentBar.report(parts.joined(separator: " "), on: window)
