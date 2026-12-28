@@ -58,7 +58,11 @@ struct SidebarCollapse {
     /// Forget every remembered tag row not in `live`, the tag keys of every row now listed: a
     /// removed account's, a deleted tag's, and any an earlier build wrote by name. Saves only
     /// where something was forgotten.
-    mutating func forgetTags(except live: Set<String>) {
+    ///
+    /// `live` is `nil` where some account's tags have not been read yet (D-152). That is no
+    /// listing of what there is, so nothing is forgotten by it.
+    mutating func forgetTags(except live: Set<String>?) {
+        guard let live else { return }
         let stale = keys.filter { Self.isTagKey($0) && !live.contains($0) }
         guard !stale.isEmpty else { return }
         keys.subtract(stale)
@@ -92,6 +96,20 @@ enum SidebarTags {
     /// `nodes` and everything beneath them, each before its children.
     static func walk<Row>(_ nodes: [Row], children: (Row) -> [Row]) -> [Row] {
         nodes.flatMap { [$0] + walk(children($0), children: children) }
+    }
+}
+
+/// What an account's rows are drawn from while the layer is still reading them (D-152).
+struct SidebarListing<Row> {
+    let rows: [Row]
+    /// Whether these are what the layer listed, rather than what was drawn before.
+    let read: Bool
+
+    /// `listed` where the layer has read them, an empty listing included; otherwise what the
+    /// account was `drawn` with, which for one never drawn is nothing.
+    init(listed: [Row]?, drawn: [Row]?) {
+        rows = listed ?? drawn ?? []
+        read = listed != nil
     }
 }
 

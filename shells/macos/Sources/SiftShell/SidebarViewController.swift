@@ -80,6 +80,10 @@ final class SidebarViewController: NSViewController {
         /// The heading an account's tags sit under (#341).
         let tagsHeading: Bool
         var children: [Node] = []
+        /// What an account row's folders and tags were last drawn from: empty until they have
+        /// been read, and empty on every other row.
+        var folders: [Folder] = []
+        var tags: [TagNode] = []
 
         init(
             title: String, symbol: String, account: SiftId, folder: Int64,
@@ -198,7 +202,13 @@ final class SidebarViewController: NSViewController {
         view = effect
     }
 
-    /// Fill from what the layer holds.
+    /// Fill from what the layer holds, and have it read again.
+    func reload(app: OpaquePointer?) {
+        draw(app: app)
+        refreshCounts(app: app)
+    }
+
+    /// Draw what the layer last read (D-152).
     ///
     /// **The accounts are asked for rather than assumed.** This used to be one hardcoded row
     /// that ignored the argument it was handed, so an account a person had signed in to was
@@ -209,8 +219,15 @@ final class SidebarViewController: NSViewController {
     /// those are the ones whose mail Sift holds, and any folder a watched one is nested in, for
     /// the shape of the tree (#285). An unwatched folder would draw an empty list that looks
     /// like an empty folder; it is still a destination for *Move to Folder…*.
-    func reload(app: OpaquePointer?) {
+    ///
+    /// **An account whose folders or tags have not been read yet keeps the ones it was drawn
+    /// with**, and at a launch is drawn on its own until they have been. Neither is an account
+    /// that has none, so nothing remembered about its rows is forgotten and the selection does
+    /// not move off them.
+    private func draw(app: OpaquePointer?) {
         let previous = selected()
+        let drawn = roots.filter(\.isAccount)
+        var pending = false
         self.app = app
         // D-4's unified inbox is above the accounts rather than inside one: putting it under
         // an account would be filing it under one of the things it exists to combine.
@@ -237,18 +254,23 @@ final class SidebarViewController: NSViewController {
                 title: account.name, symbol: "person.crop.circle", account: account.id, folder: 0,
                 condition: account.condition, status: AccountStatus.of(account, now: now),
                 record: account)
-            node.children = Self.tree(of: Folder.all(app: app, account: account.id), in: account.id)
-            if let tags = Self.tags(TagNode.all(app: app, account: account.id), in: account.id) {
-                node.children.append(tags)
-            }
+            let before = drawn.first { $0.account.same(as: account.id) }
+            let folders = SidebarListing(
+                listed: Folder.listed(app: app, account: account.id), drawn: before?.folders)
+            let tags = SidebarListing(
+                listed: TagNode.listed(app: app, account: account.id), drawn: before?.tags)
+            if !folders.read || !tags.read { pending = true }
+            node.folders = folders.rows
+            node.tags = tags.rows
+            node.children = Self.tree(of: node.folders, in: account.id)
+            if let tags = Self.tags(node.tags, in: account.id) { node.children.append(tags) }
             roots.append(node)
         }
         // A removed account's tags, and a deleted tag, are not remembered past the listing that
-        // no longer has them. Without a layer nothing was listed, so nothing is forgotten.
-        if app != nil {
-            let all = SidebarTags.walk(roots, children: \.children)
-            collapsed.forgetTags(except: Set(all.filter { !$0.tag.isEmpty }.map(\.key)))
-        }
+        // no longer has them. Without a layer, or with an account not read yet, there is no
+        // such listing, so nothing is forgotten.
+        let live = SidebarTags.walk(roots, children: \.children).filter { !$0.tag.isEmpty }
+        collapsed.forgetTags(except: app == nil || pending ? nil : Set(live.map(\.key)))
         redraw(holding: previous)
     }
 
@@ -324,7 +346,9 @@ final class SidebarViewController: NSViewController {
                 : nil)
             ?? (query.isEmpty ? 0 : nil)
         if let target {
-            restoring = false
+            // The window is told only where this puts it somewhere else. A redraw that a count
+            // brought must not start the list again, or end the search the person is reading.
+            restoring = told && node(at: target)?.at(current) == true
             outline.selectRowIndexes([target], byExtendingSelection: false)
         } else {
             outline.deselectAll(nil)
@@ -338,6 +362,8 @@ final class SidebarViewController: NSViewController {
     /// What the list is showing, as the sidebar last told it — held apart from the outline's
     /// selection, which a filter can hide.
     private var current: Place = (.zero, 0, 0, "")
+    /// Whether the sidebar has told the list anything yet.
+    private var told = false
 
     /// Redraw each account's status line in place (#250) — the account's condition, or what is
     /// said beside it, changed.
@@ -375,41 +401,56 @@ final class SidebarViewController: NSViewController {
         refreshCounts(app: app)
     }
 
-    /// Redraw each folder's unread count and each smart folder's count in place (#285, FR-44),
-    /// coalesced: the list redelivers on every change it shows, and one redraw a second is all
+    /// Read each folder's unread count and each smart folder's count again (#285, FR-44),
+    /// coalesced: the list redelivers on every change it shows, and one reading a second is all
     /// a count needs. This is the only place a smart folder is counted (D-130): a gesture or a
     /// wheel fire's sync asks, and nothing asks on a timer of its own.
     func countsMayHaveChanged(app: OpaquePointer?) {
         countRefresh.request { [weak self] in self?.refreshCounts(app: app) }
     }
 
+    /// Ask for both kinds of count, and redraw each when it has been read. Until then what is
+    /// drawn is what was last read.
     private func refreshCounts(app: OpaquePointer?) {
+        SidebarRead.mailboxes.ask(app: app) { [weak self] in self?.redrawFolders() }
+        SidebarRead.savedSearches.ask(app: app) { [weak self] in self?.redrawSearches() }
+    }
+
+    /// Redraw each smart folder's count in place.
+    private func redrawSearches() {
         let searches = SavedSearch.all(app: app)
         let drawn: [Node] = roots.first(where: { $0.saved == -1 })?.children ?? []
         guard searches.map(\.id) == drawn.map(\.saved) else {
-            // A smart folder was added, removed or moved in another window: a reload's job.
-            reload(app: app)
+            // A smart folder was added, removed or moved in another window: a redraw's job.
+            draw(app: app)
             return
         }
         for (node, search) in zip(drawn, searches) where node.search?.countText != search.countText {
             node.search = search
             reloadRow(of: node)
         }
+    }
+
+    /// Redraw each folder's unread count in place, or everything where a sync brought or took
+    /// away a folder or a tag.
+    private func redrawFolders() {
         for account in roots where account.isAccount {
-            // A tag a sync brought or took away changes the tree's shape: a reload's job (#341).
-            let tags = TagNode.all(app: app, account: account.account)
+            // Not read, so what is drawn is still the last that was.
+            guard let folders = Folder.listed(app: app, account: account.account),
+                let tags = TagNode.listed(app: app, account: account.account)
+            else { continue }
+            // A change to either tree's shape is a redraw's job (#341).
             let drawn = SidebarTags.walk(account.children, children: \.children)
                 .filter { !$0.tag.isEmpty }.map { (value: $0.tag, structural: $0.structural) }
-            guard
+            guard Folder.sameTree(folders, account.folders),
                 !SidebarTags.changed(
                     listed: tags.map { (value: $0.value, carried: $0.carried) }, drawn: drawn)
             else {
-                reload(app: app)
+                draw(app: app)
                 return
             }
             let counts = Dictionary(
-                Folder.all(app: app, account: account.account).map { ($0.id, $0.unread) },
-                uniquingKeysWith: { first, _ in first })
+                folders.map { ($0.id, $0.unread) }, uniquingKeysWith: { first, _ in first })
             func visit(_ nodes: [Node]) {
                 for node in nodes {
                     if let unread = counts[node.folder], unread != node.unread {
@@ -651,6 +692,7 @@ extension SidebarViewController: NSOutlineViewDataSource, NSOutlineViewDelegate 
         // No row selected is a filter hiding the one that was, never a choice of somewhere else.
         guard !restoring, let node = node(at: outline.selectedRow) else { return }
         current = node.place
+        told = true
         if let search = node.search {
             onSelectSaved?(search)
         } else {

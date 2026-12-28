@@ -396,15 +396,24 @@ extension ApplicationShell {
     /// **The message's own account's folders, and only those.** A folder's identity is local to
     /// one account, so a destination offered from another would name some other folder — the
     /// layer refuses one it does not hold, and this never offers one.
-    private func promptForFolder() {
+    ///
+    /// Where nobody has read that account's folders yet, as in the first moments after a launch,
+    /// they are asked for and this is asked again with them, once.
+    private func promptForFolder(asking: Bool = true) {
         guard let app, let host = windows.first?.hostWindow,
             let row = windows.first?.selectedRow
         else {
             NSSound.beep()
             return
         }
-        let folders = Folder.all(app: app, account: row.account)
-        guard !folders.isEmpty else {
+        let listed = Folder.listed(app: app, account: row.account)
+        if listed == nil, asking {
+            SidebarRead.mailboxes.ask(app: app) { [weak self] in
+                self?.promptForFolder(asking: false)
+            }
+            return
+        }
+        guard let folders = listed, !folders.isEmpty else {
             NSSound.beep()
             return
         }

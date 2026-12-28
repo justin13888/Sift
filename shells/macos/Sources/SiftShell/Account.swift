@@ -399,13 +399,14 @@ struct TagNode: Equatable {
         carried = raw.carried != 0
     }
 
-    /// One account's tags as a tree walked depth first, siblings by name.
-    static func all(app: OpaquePointer?, account: SiftId) -> [TagNode] {
-        guard let app else { return [] }
+    /// One account's tags as a tree walked depth first, siblings by name, as last read — or
+    /// `nil` where they have not been read yet, which is never the same as having none (D-152).
+    static func listed(app: OpaquePointer?, account: SiftId) -> [TagNode]? {
+        guard let app else { return nil }
         var rows = SiftRows_SiftTagNode()
-        guard sift_account_tag_tree(UnsafeMutablePointer(app), account, &rows) == Ok,
-            let ptr = rows.ptr
-        else { return [] }
+        guard sift_account_tag_tree(UnsafeMutablePointer(app), account, &rows) == Ok
+        else { return nil }
+        guard let ptr = rows.ptr else { return [] }
         return (0..<rows.len).map { TagNode(ptr[$0]) }
     }
 }
@@ -445,13 +446,22 @@ struct Folder: Equatable {
     }
 
     /// Every folder of one account that the provider still enumerates, as a tree walked depth
-    /// first: standard folders first at each level, then the user's by name.
-    static func all(app: OpaquePointer?, account: SiftId) -> [Folder] {
-        guard let app else { return [] }
+    /// first: standard folders first at each level, then the user's by name. As last read — or
+    /// `nil` where they have not been read yet, which is never the same as having none (D-152).
+    static func listed(app: OpaquePointer?, account: SiftId) -> [Folder]? {
+        guard let app else { return nil }
         var rows = SiftRows_SiftFolder()
-        guard sift_folders(UnsafeMutablePointer(app), account, &rows) == Ok, let ptr = rows.ptr
-        else { return [] }
+        guard sift_folders(UnsafeMutablePointer(app), account, &rows) == Ok else { return nil }
+        guard let ptr = rows.ptr else { return [] }
         return (0..<rows.len).map { Folder(ptr[$0]) }
+    }
+
+    /// Whether two listings draw the same tree, whatever is unread in it.
+    static func sameTree(_ one: [Folder], _ other: [Folder]) -> Bool {
+        one.elementsEqual(other) {
+            $0.id == $1.id && $0.name == $1.name && $0.role == $1.role
+                && $0.watched == $1.watched && $0.parent == $1.parent
+        }
     }
 
     /// The sidebar's symbol for a folder, by its role.
@@ -465,5 +475,45 @@ struct Folder: Equatable {
         case "Drafts": return "doc"
         default: return "folder"
         }
+    }
+}
+
+/// What the sidebar lists and counts, read again when a shell asks (D-152): the calls that list
+/// it answer with what was last read, and this is how that is brought up to date.
+enum SidebarRead {
+    /// Every account's folders with their unread counts, and its tags.
+    case mailboxes
+    /// How many messages each smart folder matches. Asked for on its own, because one can pass
+    /// over a whole mailbox and the folders must not wait for it.
+    case savedSearches
+
+    /// Read it again, and run `answered` on the main loop once it has been.
+    ///
+    /// Run whether or not everything could be read: what could not keeps the value it had.
+    func ask(app: OpaquePointer?, answered: @escaping () -> Void) {
+        guard let app else { return }
+        let context = Unmanaged.passRetained(Answer(answered)).toOpaque()
+        let answer: SiftAnswerCallback = { context, _, _, _ in
+            guard let context else { return }
+            // **Receive, record, return** — D-48. What it brings is drawn next turn.
+            let answer = Unmanaged<Answer>.fromOpaque(context).takeRetainedValue()
+            DispatchQueue.main.async { answer.run() }
+        }
+        var ticket: UInt64 = 0
+        let asked =
+            switch self {
+            case .mailboxes:
+                sift_request_counts(UnsafeMutablePointer(app), answer, context, &ticket)
+            case .savedSearches:
+                sift_request_saved_search_counts(
+                    UnsafeMutablePointer(app), answer, context, &ticket)
+            }
+        // Refused only where the layer is shutting down, and then never answered.
+        if asked != Ok { Unmanaged<Answer>.fromOpaque(context).release() }
+    }
+
+    private final class Answer {
+        let run: () -> Void
+        init(_ run: @escaping () -> Void) { self.run = run }
     }
 }

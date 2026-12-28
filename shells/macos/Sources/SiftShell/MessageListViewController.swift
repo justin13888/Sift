@@ -493,22 +493,24 @@ final class MessageListViewController: NSViewController {
             }
         if status == Ok { observation = handle }
 
-        // **The rows on screen belong to the observation just cancelled (#249).** The layer's
-        // first delivery is a diff against an empty window, and an empty diff is not delivered
-        // — so an account with nothing synced yet, or a folder with nothing in it, delivers
-        // nothing at all, and a list that kept its rows went on showing the last mailbox as if
-        // the sidebar click had done nothing.
+        // **The rows on screen belong to the observation just cancelled (#249).** They are
+        // replaced by the first delivery, which arrives some turns from now (D-152) and arrives
+        // even where the new list is empty. Most are read within a frame or two, so the old rows
+        // stand until then rather than blinking.
         //
-        // Emptied after the first delivery's turn rather than now: the hop that carries it was
-        // posted to this loop inside the call above, so a scope that has rows replaces the list
-        // in one step instead of blanking it for a frame first.
+        // Not for longer than a person takes to notice, though: over a slow disk, or a store
+        // that cannot be read at all, a list that kept them would look as if the sidebar click
+        // had done nothing.
         awaitingFirst = true
         let registered = observation
-        DispatchQueue.main.async { [weak self] in
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.staleRowsStand) { [weak self] in
             guard let self, self.awaitingFirst, self.observation == registered else { return }
             self.received([])
         }
     }
+
+    /// How long another mailbox's rows may stand while this one's are read.
+    private static let staleRowsStand: TimeInterval = 0.2
 
     /// Whether the current observation has yet to deliver. Its first delivery is a whole
     /// mailbox replacing another, not an update to the one on screen.
