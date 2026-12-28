@@ -91,7 +91,7 @@ extension ApplicationShell {
     private func everyAccountPaused() -> Bool {
         guard let app else { return false }
         let accounts = Account.all(app: app)
-        return !accounts.isEmpty && accounts.allSatisfy { $0.condition == Annunciator.pausedByUser }
+        return !accounts.isEmpty && accounts.allSatisfy { $0.condition == .pausedByUser }
     }
 
     /// Pause or resume every account.
@@ -132,7 +132,7 @@ extension ApplicationShell {
         var out = SiftAnnunciator()
         guard sift_annunciator(UnsafeMutablePointer(app), &out) == Ok else { return }
         let state = Annunciator.State(
-            condition: out.condition,
+            condition: AccountCondition(crossing: out.condition),
             accounts: out.accounts,
             asksSomething: out.asks_something_of_the_user != 0,
             reachesTheUserWithoutAWindow: out.reaches_the_user_without_a_window != 0)
@@ -155,8 +155,8 @@ extension ApplicationShell {
         button.toolTip = words.title
         // #250 — an unreachable or refusing server is one account's, so the menu-bar item
         // names which.
-        if state.condition == Annunciator.serverUnreachable
-            || state.condition == Annunciator.accessRefused
+        if state.condition == .serverUnreachable
+            || state.condition == .accessRefused
         {
             let names = Account.all(app: app)
                 .filter { $0.condition == state.condition }
@@ -362,12 +362,13 @@ extension ApplicationShell {
         // D-56: the layer returns identified states and **this shell supplies every word**.
         // No user-visible string crosses the boundary, which is what makes NFR-51's locale
         // awareness and the second shell possible without the layer knowing a language.
-        let reason = refused.flatMap { status == Panicked ? nil : Self.refusalText($0.reason) }
+        let refusal = refused.map { OpenRefusal(crossing: $0.reason) }
+        let reason = refusal.flatMap { status == Panicked ? nil : Self.refusalText($0) }
         alert.messageText = status == Panicked
             ? "Sift could not start, and the failure was not one it anticipated."
             : reason ?? "Sift could not start."
         let setAside = reason != nil && refused?.can_set_aside == 1
-            && refused?.reason == SiftOpenRefusal(SiftOpenRefusal_REGISTRY)
+            && refusal == .registry
         var informative = reason == nil
             ? "No mail has been changed or lost."
             : "Sift could not start. No mail has been changed or lost."
@@ -377,7 +378,7 @@ extension ApplicationShell {
                 + " Sift\u{2019}s folder, not deleted."
             alert.addButton(withTitle: "Set Aside and Start")
             alert.addButton(withTitle: "Not Now")
-        } else if refused?.reason == SiftOpenRefusal(SiftOpenRefusal_REGISTRY) {
+        } else if refusal == .registry {
             informative += " Accounts\u{2019} mail is stored beside it, so Sift leaves"
                 + " everything where it is."
         }
@@ -386,21 +387,21 @@ extension ApplicationShell {
     }
 
     /// What refused the open, in the shell's words (D-56). `nil` for none the layer named.
-    private static func refusalText(_ reason: SiftOpenRefusal) -> String? {
+    private static func refusalText(_ reason: OpenRefusal) -> String? {
         switch reason {
-        case SiftOpenRefusal(SiftOpenRefusal_ROOT):
+        case .root:
             return "Sift could not make its folder."
-        case SiftOpenRefusal(SiftOpenRefusal_CREDENTIAL_STORE):
+        case .credentialStore:
             return "Sift could not read its key from your keychain."
-        case SiftOpenRefusal(SiftOpenRefusal_REGISTRY):
+        case .registry:
             return "Sift could not open the file that records your accounts."
-        case SiftOpenRefusal(SiftOpenRefusal_ACCOUNT_KEY):
+        case .accountKey:
             return "Sift could not read an account\u{2019}s key from your keychain."
-        case SiftOpenRefusal(SiftOpenRefusal_ACCOUNT_STORE):
+        case .accountStore:
             return "Sift could not open an account\u{2019}s stored mail."
-        case SiftOpenRefusal(SiftOpenRefusal_JOURNAL):
+        case .journal:
             return "Sift could not read an account\u{2019}s waiting changes."
-        default:
+        case .none:
             return nil
         }
     }

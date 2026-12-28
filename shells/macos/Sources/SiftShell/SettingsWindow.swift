@@ -132,8 +132,13 @@ final class SettingsWindow: NSWindowController {
         // `sift_settings` reports the installation table. An account row's value is that
         // account's, so it is read per account rather than repeated from one of them.
         let value = account.map { held(key, of: $0) } ?? SiftText.string(row.value)
+        let flag: Bool
+        switch SettingKind(crossing: row.kind) {
+        case .flag: flag = true
+        case .number, .text: flag = false
+        }
         let control = SettingsControl.of(
-            key: key, value: value, flag: row.kind == UInt32(SIFT_SETTING_FLAG),
+            key: key, value: value, flag: flag,
             securityState: row.security_state != 0)
 
         switch control {

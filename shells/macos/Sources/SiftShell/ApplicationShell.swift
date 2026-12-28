@@ -222,10 +222,10 @@ final class ApplicationShell: NSObject, NSApplicationDelegate, NSMenuDelegate {
             // is there would look like the person's mail had gone. What refused is named, and
             // a registry with nothing beside it to lose can be set aside from the alert (#231).
             var refused = SiftOpenRefused(
-                reason: SiftOpenRefusal(SiftOpenRefusal_NONE), can_set_aside: 0)
+                reason: OpenRefusal.none.rawValue, can_set_aside: 0)
             if sift_open_refusal(UnsafeMutablePointer(handle), &refused) != Ok {
                 refused = SiftOpenRefused(
-                    reason: SiftOpenRefusal(SiftOpenRefusal_NONE), can_set_aside: 0)
+                    reason: OpenRefusal.none.rawValue, can_set_aside: 0)
             }
             if present(startupFailure: status, refused: refused) {
                 setAsideRegistry(handle)

@@ -9,9 +9,15 @@
 //! decides nothing in the shell. It must carry [`MARKER`], the line the core's own generated
 //! header has, and one without it fails: a person wrote it, and it belongs beside the rest.
 //!
+//! The same walk holds D-66: a value of a closed set is named through the enum generated for it,
+//! never through the header's own constant. A `switch` over the constants is one over integers,
+//! which needs a `default:`, and that is where a new value would go unnoticed.
+//!
 //! **It does not see a decision written inside a view.** Finding one would mean guessing from
 //! the code, and a guess that is wrong on ordinary work gets the gate switched off.
 
+use super::strip_comment;
+use crate::header::sets::{MARKER, names_a_value};
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
@@ -20,8 +26,6 @@ const LIST: &str = "shells/macos/README.md";
 const HEADING: &str = "## Decisions the shell still makes";
 /// The one directory under [`SOURCES`] that holds generated files.
 const GENERATED: &str = "Generated";
-/// The line a file in [`GENERATED`] carries as a comment, as `crates/abi/cbindgen.toml` has it.
-const MARKER: &str = "GENERATED FROM crates/abi/sift-abi. Do not edit.";
 /// What may become of a decision. Each is followed by its reason, or by its issue.
 const OUTCOMES: &[&str] = &["Moves", "Stays", "Waits"];
 
@@ -37,6 +41,7 @@ pub(super) fn check(findings: &mut Vec<String>) -> Result<usize, String> {
     let files = swift_files(&root.join(SOURCES))?;
     let lines = listed(&list)?;
     findings.extend(unmarked(&files));
+    findings.extend(files.iter().flat_map(|f| f.raw.iter().cloned()));
     findings.extend(unreasoned(&lines));
     let listed = lines.into_iter().map(|l| l.name).collect();
     findings.extend(compare(&files, &listed));
@@ -49,6 +54,8 @@ struct Source {
     decides: bool,
     /// It is in [`GENERATED`] and does not say a tool wrote it.
     unmarked: bool,
+    /// Where it names a value of a closed set by the header's constant.
+    raw: Vec<String>,
 }
 
 /// Every Swift file under `root` but the generated ones that say so.
@@ -77,6 +84,7 @@ fn swift_files(root: &Path) -> Result<Vec<Source>, String> {
                     // One in the wrong place is told to move, and is asked about there.
                     decides: !unmarked && decides(&name, &text),
                     unmarked,
+                    raw: raw_constants(&name, &text),
                     name,
                 });
             }
@@ -84,6 +92,27 @@ fn swift_files(root: &Path) -> Result<Vec<Source>, String> {
     }
     out.sort_by(|a, b| a.name.cmp(&b.name));
     Ok(out)
+}
+
+/// Each use in `text` of a header constant that has a generated enum (D-66).
+fn raw_constants(name: &str, text: &str) -> Vec<String> {
+    text.lines()
+        .enumerate()
+        .flat_map(|(n, line)| {
+            strip_comment(line)
+                .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+                .filter(|word| names_a_value(word))
+                .map(move |word| {
+                    format!(
+                        "{SOURCES}/{name}:{}: `{word}` is an integer to Swift, so a `switch` \
+                         over it cannot be checked (D-66)\n  Use the enum for its set in \
+                         {SOURCES}/{GENERATED}/BoundarySets.swift, with a `case` for each value \
+                         and no `default:`.",
+                        n + 1
+                    )
+                })
+        })
+        .collect()
 }
 
 /// Whether a comment in `text` is [`MARKER`] and nothing else.
@@ -224,6 +253,31 @@ mod tests {
             name: name.to_owned(),
             decides: decides(name, text),
             unmarked: false,
+            raw: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn a_value_of_a_closed_set_is_named_through_its_enum() {
+        for bad in [
+            "case UInt32(SIFT_REFUSED_OTHER): return 1",
+            "let c = SiftCondition(SiftCondition_HEALTHY)",
+            "if bits & UInt32(SIFT_WARN_DECLARED) != 0 {",
+        ] {
+            let found = raw_constants("View.swift", &format!("import CSift\n{bad}\n"));
+            assert!(
+                found.len() == 1 && found[0].contains("View.swift:2"),
+                "{bad}"
+            );
+        }
+        for good in [
+            "case .other: return 1",
+            "// one of `SIFT_REFUSED_OTHER`",
+            "var handle = SiftObservation(SiftObservation_NONE)",
+            "guard environment[\"SIFT_FIXTURES\"] != nil else { return }",
+            "let condition: SiftCondition",
+        ] {
+            assert!(raw_constants("View.swift", good).is_empty(), "{good}");
         }
     }
 

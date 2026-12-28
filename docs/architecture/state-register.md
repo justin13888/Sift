@@ -128,9 +128,12 @@ owns that choice, and the same holds for the actions of [D-98](ui-surface.md) an
 [D-101](ui-surface.md). The rule reaches the Linux shell in full when it ships: it does not ship while a
 state here has no rendering in it.
 
-**A test holds this table and the core's own list of states equal, and nothing yet checks a rendering.**
-[D-66](view-protocol.md) asks for that too, that an unrendered state fail the build. The macOS build does
-not do it today (#456), so a row added here is not proof that a shell draws it.
+**A test holds this table and the core's own list of states equal. A rendering is checked only where the
+state crosses as one of a closed set of values**, which the account conditions and their causes do. Adding
+a value to such a set stops the macOS build until the shell handles it, under
+[D-66](view-protocol.md#an-unknown-discriminant-is-a-build-failure-not-a-runtime-case), which says what
+that leaves out. A state that crosses any other way, as a count, a flag or a string, is not checked, so its
+row here is not proof that a shell draws it.
 
 ## Related
 

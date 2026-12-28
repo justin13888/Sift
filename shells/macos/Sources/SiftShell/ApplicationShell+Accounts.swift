@@ -26,7 +26,7 @@ extension ApplicationShell {
         }
         guard let app,
             let named = Account.all(app: app).first(where: { $0.id.same(as: account) }),
-            named.condition == Annunciator.needsAuthentication
+            named.condition == .needsAuthentication
         else {
             raiseNextReauthenticationPrompt()
             return

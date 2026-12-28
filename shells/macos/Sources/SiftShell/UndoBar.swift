@@ -80,7 +80,7 @@ final class UndoBar: NSView {
         let what = SiftText.string(record.intent)
         let subject =
             record.messages == 1 ? "1 message" : "\(record.messages) messages"
-        let verb = UndoBar.verb(what, junk: record.junk_reporting)
+        let verb = UndoBar.verb(what, junk: JunkReporting(crossing: record.junk_reporting))
         label.stringValue = "\(verb) \(subject) · \(seconds)s"
         setAccessibilityLabel("\(label.stringValue). Undo available.")
         // Said once, when it appears — not on each tick of the countdown. The message has just
@@ -98,8 +98,13 @@ final class UndoBar: NSView {
     ///
     /// A junk report is worded by what its accounts declared when it ran (D-40, #313): a native
     /// report was a report, and a folder move only was the move it is.
-    private static func verb(_ intent: String, junk: SiftJunkReporting) -> String {
-        let report = junk == ActionRegister.nativeReport
+    private static func verb(_ intent: String, junk: JunkReporting) -> String {
+        let report: Bool
+        switch junk {
+        case .nativeReport: report = true
+        // With neither, the layer offers no junk action, so there is nothing of it to undo.
+        case .folderMoveOnly, .none: report = false
+        }
         switch intent {
         case "archive": return "Archived"
         case "delete-to-trash": return "Moved to Trash"

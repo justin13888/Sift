@@ -45,13 +45,7 @@ final class InvitationCard: NSView {
         }
         guard ok else { return }
 
-        let kind: InvitationWords.Kind =
-            switch event.kind {
-            case UInt32(SIFT_INVITATION_UPDATE): .update
-            case UInt32(SIFT_INVITATION_CANCELLATION): .cancellation
-            default: .request
-            }
-        let heading = InvitationWords.heading(kind)
+        let heading = InvitationWords.heading(InvitationKind(crossing: event.kind))
         add(heading, font: .preferredFont(forTextStyle: .caption1), color: .secondaryLabelColor)
         add(text(event.title) ?? "(no title)", font: .preferredFont(forTextStyle: .headline))
         add(
@@ -92,11 +86,11 @@ final class InvitationCard: NSView {
 
     private func moment(_ value: SiftMoment) -> InvitationWords.Moment? {
         let date = Date(timeIntervalSince1970: TimeInterval(value.millis) / 1000)
-        switch value.form {
-        case UInt32(SIFT_MOMENT_INSTANT): return .instant(date)
-        case UInt32(SIFT_MOMENT_DAY): return .day(date)
-        case UInt32(SIFT_MOMENT_CLOCK): return .clock(date, zone: text(value.zone))
-        default: return nil
+        switch MomentForm(crossing: value.form) {
+        case .instant: return .instant(date)
+        case .day: return .day(date)
+        case .clock: return .clock(date, zone: text(value.zone))
+        case .none: return nil
         }
     }
 }

@@ -5,18 +5,18 @@ import CSift
 /// installation's network settings in the same form.
 extension SettingsWindow {
     /// FR-35's choices, in menu order. The tag is what `sift_set_network_override` takes.
-    private static let overrideChoices: [(title: String, tag: UInt32)] = [
-        ("Automatic", UInt32(SIFT_OVERRIDE_NONE)),
-        ("Unrestricted — fetch ahead freely", UInt32(SIFT_TIER_UNRESTRICTED)),
-        ("Conservative — fetch bodies when opened", UInt32(SIFT_TIER_CONSERVATIVE)),
-        ("Minimal — inbox headers only", UInt32(SIFT_TIER_MINIMAL)),
+    private static let overrideChoices: [(title: String, tag: NetworkOverride)] = [
+        ("Automatic", .none),
+        ("Unrestricted — fetch ahead freely", .unrestricted),
+        ("Conservative — fetch bodies when opened", .conservative),
+        ("Minimal — inbox headers only", .minimal),
     ]
 
     func makeNetworkOverride() -> NSPopUpButton {
         let menu = NSPopUpButton(frame: .zero, pullsDown: false)
         for choice in SettingsWindow.overrideChoices {
             menu.addItem(withTitle: choice.title)
-            menu.lastItem?.tag = Int(choice.tag)
+            menu.lastItem?.tag = Int(choice.tag.rawValue)
         }
         menu.target = self
         menu.action = #selector(overrideChosen(_:))
@@ -58,19 +58,22 @@ extension SettingsWindow {
             networkNote.stringValue = ""
             return
         }
-        networkLine.stringValue = NetworkReport.words(forTier: tier)
+        networkLine.stringValue = NetworkReport.words(forTier: PolicyTier(crossing: tier))
 
-        var held = UInt32(SIFT_OVERRIDE_UNAVAILABLE)
+        var held = NetworkOverride.unavailable.rawValue
         _ = sift_network_override(UnsafeMutablePointer(app), &held)
-        if held == UInt32(SIFT_OVERRIDE_UNAVAILABLE) {
+        switch NetworkOverride(crossing: held) {
+        case .unavailable:
             // Nothing to remember an answer by: no path, or a gateway whose hardware address
             // the system does not hold. Low Data Mode is the platform's own correction.
-            networkOverride.selectItem(withTag: Int(SIFT_OVERRIDE_NONE))
+            networkOverride.selectItem(withTag: Int(NetworkOverride.none.rawValue))
             networkOverride.isEnabled = false
             networkNote.stringValue =
                 "This network can't be recognised again, so it can't be given its own setting. "
                 + "Mark it Low Data Mode in System Settings to use the least data."
-        } else {
+        case .none, .unrestricted, .conservative, .minimal,
+            // Tiers detection reaches and nobody chooses: the core keeps none of them here.
+            .offlinePortal, .offlineNoPath, .paused:
             networkOverride.selectItem(withTag: Int(held))
             networkOverride.isEnabled = true
             networkNote.stringValue =

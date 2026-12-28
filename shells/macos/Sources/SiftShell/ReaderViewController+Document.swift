@@ -208,7 +208,7 @@ extension ReaderViewController {
         else { return }
         let arrival = UnsubscribeArrival(
             opensAgain: permitsMore, known: opened.hasUnsubscribe, declared: declaresUnsubscribe,
-            raw: raw, sealed: opened.sealed != UInt32(SIFT_SEALED_NONE))
+            raw: raw, sealed: SealedState(crossing: opened.sealed) != .none)
         if arrival.step == .openAgain {
             render(row, app: app)
             return
@@ -256,15 +256,15 @@ extension ReaderViewController {
     /// stops.
     private static let throttleRetries = 3
 
-    private func attend(_ state: UInt32) {
+    private func attend(_ state: ReaderAttention) {
         guard let attending else { return }
-        _ = sift_reader_attention(UnsafeMutablePointer(attending.app), attending.message, state)
+        _ = sift_reader_attention(UnsafeMutablePointer(attending.app), attending.message, state.rawValue)
     }
 
     /// The reader moved away from the message it was attending to, or closed: the dwell is
     /// cancelled.
     func leave() {
-        attend(UInt32(SIFT_ATTENTION_LEFT))
+        attend(.left)
         attending = nil
     }
 
@@ -285,16 +285,14 @@ extension ReaderViewController {
         if let attending, !attending.message.same(as: row.id) { leave() }
         attending = (row.id, app)
         // A render in a window that is not key starts nothing until it becomes key.
-        if view.window?.isKeyWindow != true { attend(UInt32(SIFT_ATTENTION_UNFOCUSED)) }
-        attend(UInt32(SIFT_ATTENTION_RENDERED))
+        if view.window?.isKeyWindow != true { attend(.unfocused) }
+        attend(.rendered)
     }
 
     @objc func windowKeyChanged(_ notification: Notification) {
         guard let window = notification.object as? NSWindow, window === view.window else { return }
         attend(
-            UInt32(
-                notification.name == NSWindow.didBecomeKeyNotification
-                    ? SIFT_ATTENTION_FOCUSED : SIFT_ATTENTION_UNFOCUSED))
+            notification.name == NSWindow.didBecomeKeyNotification ? .focused : .unfocused)
     }
 
     /// The window closed or the reader was taken out of it: whatever it was attending to, it

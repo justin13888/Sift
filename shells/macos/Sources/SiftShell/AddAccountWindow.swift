@@ -516,40 +516,42 @@ final class AddAccountWindow: NSWindowController {
     }
 
     /// Sift's words for a sign-in the server did not accept — D-56 keeps them here, out of the
-    /// core, which says only which of its closed set of outcomes it was.
-    static func signInFailure(_ outcome: UInt32, host: String, kind: String) -> String {
+    /// core, which says only which of its closed set of outcomes it was. `nil` for the one it did.
+    static func signInFailure(_ outcome: SignInOutcome, host: String, kind: String) -> String? {
         switch outcome {
-        case UInt32(SIFT_SIGN_IN_NAME_UNRESOLVED):
+        case .added:
+            return nil
+        case .nameUnresolved:
             return """
                 Sift could not find \(host). Check the address, or connect to the VPN or network \
                 that reaches it.
                 """
-        case UInt32(SIFT_SIGN_IN_UNREACHABLE):
+        case .unreachable:
             return """
                 Sift found \(host) but could not connect to it. The server may be down, or only \
                 reachable from another network.
                 """
-        case UInt32(SIFT_SIGN_IN_CERTIFICATE_UNTRUSTED):
+        case .certificateUntrusted:
             return """
                 The certificate \(host) presented is not trusted by this Mac, so Sift did not \
                 send your password. If the server uses its own certificate, trust it in \
                 Keychain Access first.
                 """
-        case UInt32(SIFT_SIGN_IN_NOT_A_SERVER):
+        case .notAServer:
             return """
                 \(host) answered, but not as a \(kind) server. Check the address \u{2014} it is \
                 the server's own address, not a web page.
                 """
-        case UInt32(SIFT_SIGN_IN_PASSWORD_REFUSED):
+        case .passwordRefused:
             return "\(host) refused that user name and password. Check them and try again."
-        case UInt32(SIFT_SIGN_IN_SERVER_TROUBLE):
+        case .serverTrouble:
             return "\(host) is having trouble of its own right now. Try again in a few minutes."
-        case UInt32(SIFT_SIGN_IN_NOT_STORED):
+        case .notStored:
             return """
                 \(host) accepted the sign-in, but Sift could not save the account. Try again, \
                 or choose another name for it.
                 """
-        default:
+        case .failed:
             return "Sift could not connect to \(host). Check the address and try again."
         }
     }
