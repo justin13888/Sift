@@ -94,6 +94,9 @@ fn a_link_and_a_mark_have_the_engines_colours_unless_something_gives_them_others
     assert_eq!(of(3), (Some("#000000"), Some("#ffff00")));
     assert_eq!(of(4), (Some("#000000"), None));
     assert!(!c[1].inherits_ink() && c[2].inherits_ink());
+    assert!(c[1].is_plain_link() && !c[2].is_plain_link() && !c[3].is_plain_link());
+    // The same blue from the sender is a colour of theirs.
+    assert!(!resolve_css("a{color:#0000ee}", &nodes, &[])[1].is_plain_link());
 
     let c = resolve_css("*{color:red;background-color:blue}", &nodes, &[]);
     for style in &c {

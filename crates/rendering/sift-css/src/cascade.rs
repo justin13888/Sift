@@ -144,6 +144,15 @@ impl Computed {
         self.value(property).is_some_and(|v| v.colour().is_none())
     }
 
+    /// Whether the text is in the colour the body view's engine gives a link that nothing
+    /// coloured. On a dark page the engine has another for it.
+    #[must_use]
+    pub fn is_plain_link(&self) -> bool {
+        self.values[INK]
+            .as_ref()
+            .is_some_and(|ink| ink.meaning == Meaning::Link)
+    }
+
     /// Whether the element's `color` is its parent's, by inheritance or because it asks for it.
     #[must_use]
     pub const fn inherits_ink(&self) -> bool {

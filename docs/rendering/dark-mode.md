@@ -326,8 +326,12 @@ the attributes would change how the message looks with dark mode off.
   colour can be admitted unread.
 - **A link and a `mark` have colours no sender wrote.** `mark` is black on yellow. In a paragraph with a colour of
   its own, Sift had overridden the text and not the yellow, at a contrast of 2.59. Both are now the lowest rank of
-  the cascade, below the attributes. A link that nobody coloured is therefore darkened from the engine's own
-  blue, where it used to be given the colour of the text around it.
+  the cascade, below the attributes.
+- **A link that nobody coloured keeps the engine's dark blue where that reads well.** The engine has a second
+  colour for links on a dark page, `#9e9eff`. On the usual one its contrast is 8.48, and the light page's blue
+  transformed has 4.59. So the check begins from the engine's, and only where that falls short, as on a ground
+  that is still light, is it repaired like any other. In a paragraph with a colour of its own a link used to
+  take that colour, and now looks like a link there too.
 
 **A selector Sift cannot evaluate may still match**, and used to be taken for one that does not. The engine applied
 `p:first-child{color:#222}`, no override was written, and nothing was there to check.

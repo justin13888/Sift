@@ -41,7 +41,13 @@ fn plainly(sheet: &Stylesheet, inline: &[Option<String>], nodes: &[Node]) -> Vec
             _ => [None, None],
         };
         for (place, colour) in unset.into_iter().enumerate() {
-            let read = |colour| value::read(PROPERTIES[place], colour).expect("a colour").1;
+            let read = |colour| {
+                let mut value = value::read(PROPERTIES[place], colour).expect("a colour").1;
+                if &*node.tag == "a" {
+                    value.meaning = Meaning::Link;
+                }
+                value
+            };
             style.values[place] = style.values[place]
                 .take()
                 .or_else(|| colour.map(|colour| Rc::new(read(colour))));

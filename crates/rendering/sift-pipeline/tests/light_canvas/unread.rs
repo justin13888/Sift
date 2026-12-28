@@ -86,6 +86,36 @@ fn a_colour_of_an_attribute_or_of_the_engine_is_darkened_like_any_other() {
 }
 
 #[test]
+fn a_link_nobody_coloured_keeps_the_engines_dark_colour_where_that_reads_well() {
+    let link = "<a href='https://e.test/'>x</a>";
+    let cell = |ground: &str| {
+        let row = format!("<tr><td bgcolor='{ground}'>{link}</td></tr>");
+        (format!("<table>{row}</table>"), "sift-4")
+    };
+    let ink = |(body, handle): &(String, &str)| {
+        let out = rendered(&html(body), true, false);
+        assert!(matches!(out.transform, TransformOutcome::Ran { .. }));
+        let (ink, ground) = shown(&out);
+        assert!(contrast_ratio(ink, ground) >= contrast_threshold(false));
+        override_for(&out, handle, "color").map(str::to_owned)
+    };
+    for message in [
+        (link.to_owned(), "sift-0"),
+        (format!("<p style='color:#222'>{link}</p>"), "sift-1"),
+        cell("#ffffff"),
+    ] {
+        assert_eq!(ink(&message).as_deref(), Some("#9e9eff"), "{message:?}");
+    }
+    // It does not on a ground that is still light, and is repaired there. A sender's own blue is
+    // darkened like any other colour.
+    let own = "<a href='https://e.test/' style='color:#0000ee'>x</a>".to_owned();
+    for message in [cell("#222222"), (own, "sift-0")] {
+        let ink = ink(&message);
+        assert!(ink.is_some() && ink.as_deref() != Some("#9e9eff"));
+    }
+}
+
+#[test]
 fn a_colour_behind_a_selector_sift_cannot_evaluate_is_overridden() {
     // The override outranks every rule of the sender's (D-153), so what is asked is that there
     // is one, with a legible colour, on each element the rule could match.

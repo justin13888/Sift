@@ -35,11 +35,10 @@ impl Defaults {
     pub(super) fn new() -> Self {
         let named = |r, g, b| {
             let a = 1.0;
-            Rc::new(Value::of(Rgb { r, g, b, a }))
+            Rc::new(Value::of(Meaning::Colour(Rgb { r, g, b, a })))
         };
         Self {
-            // `#0000ee`.
-            link: named(0.0, 0.0, 238.0 / 255.0),
+            link: Rc::new(Value::of(Meaning::Link)),
             mark_ink: named(0.0, 0.0, 0.0),
             mark_ground: named(1.0, 1.0, 0.0),
         }
@@ -58,7 +57,8 @@ impl Defaults {
                 .find(|(tag, _, property)| is(tag) && *property == PROPERTIES[place])?;
             let written = element.attribute(name)?;
             budget.took(Work::Name, written.len());
-            Some(Rc::new(Value::of(legacy_colour(written)?)))
+            let colour = Meaning::Colour(legacy_colour(written)?);
+            Some(Rc::new(Value::of(colour)))
         };
         let ink = attribute(INK).or_else(|| {
             if is("a") && element.attribute("href").is_some() {
@@ -74,11 +74,13 @@ impl Defaults {
 
 impl Value {
     /// A colour that no declaration wrote.
-    fn of(colour: Rgb) -> Self {
-        Self {
-            text: colour.to_css().into(),
-            meaning: Meaning::Colour(colour),
-        }
+    fn of(meaning: Meaning) -> Self {
+        let mut value = Self {
+            text: Box::default(),
+            meaning,
+        };
+        value.text = value.colour().map(Rgb::to_css).unwrap_or_default().into();
+        value
     }
 }
 
