@@ -348,7 +348,7 @@ final class SidebarViewController: NSViewController {
         if let target {
             // The window is told only where this puts it somewhere else. A redraw that a count
             // brought must not start the list again, or end the search the person is reading.
-            restoring = told && node(at: target)?.at(current) == true
+            restoring = !SidebarModel.tells(told: told, stays: node(at: target)?.at(current) == true)
             outline.selectRowIndexes([target], byExtendingSelection: false)
         } else {
             outline.deselectAll(nil)

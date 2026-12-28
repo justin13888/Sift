@@ -215,7 +215,7 @@ does not. The other lines are kept by hand.
 | `ReaderViewController+Document.swift` | When to ask again for a message the provider throttled | Moves: #454 |
 | `SearchAssistant.swift` | What completes the word being typed in a search | Moves: #452. The words for each operator stay |
 | `SettingsTopic.swift` | Which tab a setting is on | Stays. D-101 assigns the tabs in its table and has each shell carry them |
-| `SidebarModel.swift` | Which rows are open, what a filter keeps, where the arrow keys go, when a refresh is worth drawing, and what an account's rows are drawn from until they have been read | Stays. It is the state of one sidebar, and a toolkit's own tree may supply part of it |
+| `SidebarModel.swift` | Which rows are open, what a filter keeps, where the arrow keys go, when a refresh is worth drawing, what an account's rows are drawn from until they have been read, and when another mailbox's rows leave the list | Stays. It is the state of one sidebar, and a toolkit's own tree may supply part of it |
 | `SidebarModel.swift` | How a collapsed tag is remembered without its name, which comes from mail, reaching plaintext preferences (D-22), and when a remembered tag is forgotten, such as once its account is removed (FR-4) | Waits. The rule is the same on any toolkit, so a second shell must not write its own. It is right and tested on macOS, where moving it would change nothing |
 | `SidebarViewController.swift` | Which folders have to be shown so that a watched one has its parents | Waits. The core already gives the order and depth, and nothing is wrong with it on macOS |
 | `StaleAnswer.swift` | Which layer a late answer's document is closed against | Stays. It follows the lifetime of one reader |

@@ -368,13 +368,14 @@ struct Tag: Equatable {
         return (0..<rows.len).map { Tag(ptr[$0]) }
     }
 
-    /// Every tag one account's messages carry — what *Add Tag…* offers before a new name.
-    static func all(app: OpaquePointer?, account: SiftId) -> [Tag] {
-        guard let app else { return [] }
+    /// Every tag one account's messages carry — what *Add Tag…* offers before a new name. As
+    /// last read — or `nil` where they have not been, which is never the same as having none
+    /// (D-152).
+    static func listed(app: OpaquePointer?, account: SiftId) -> [Tag]? {
+        guard let app else { return nil }
         var rows = SiftRows_SiftTag()
-        guard sift_account_tags(UnsafeMutablePointer(app), account, &rows) == Ok,
-            let ptr = rows.ptr
-        else { return [] }
+        guard sift_account_tags(UnsafeMutablePointer(app), account, &rows) == Ok else { return nil }
+        guard let ptr = rows.ptr else { return [] }
         return (0..<rows.len).map { Tag(ptr[$0]) }
     }
 }
@@ -411,29 +412,7 @@ struct TagNode: Equatable {
     }
 }
 
-/// One folder of one account, copied out of the layer's borrowed record (#196).
-///
-/// The identity is D-83's local one, so it means something only beside the account it was
-/// listed for: it is what *Move to Folder…* hands the layer as its parameter, and what a list
-/// observation and a search take as their folder scope.
-struct Folder: Equatable {
-    let id: Int64
-    let name: String
-    /// FR-5's role (`Inbox`, `Archive`, `Sent`, `Trash`, `Spam`, `Drafts`), or empty. The icon
-    /// is chosen by this and never by the name, which is the provider's and may be any language.
-    let role: String
-    /// Whether Sift holds this folder's mail. Only these are drawn in the sidebar; any folder
-    /// may be a destination.
-    let watched: Bool
-    /// The folder it is nested beneath, always listed before it, or zero at the top (#285).
-    let parent: Int64
-    /// How deep it sits in the tree: zero at the top.
-    let depth: Int
-    /// Whether the provider declares it one of its own standard folders.
-    let system: Bool
-    /// How many of the messages Sift holds in it are unread.
-    let unread: Int
-
+extension Folder {
     init(_ raw: SiftFolder) {
         id = raw.id
         name = SiftText.string(raw.name)
@@ -454,27 +433,6 @@ struct Folder: Equatable {
         guard sift_folders(UnsafeMutablePointer(app), account, &rows) == Ok else { return nil }
         guard let ptr = rows.ptr else { return [] }
         return (0..<rows.len).map { Folder(ptr[$0]) }
-    }
-
-    /// Whether two listings draw the same tree, whatever is unread in it.
-    static func sameTree(_ one: [Folder], _ other: [Folder]) -> Bool {
-        one.elementsEqual(other) {
-            $0.id == $1.id && $0.name == $1.name && $0.role == $1.role
-                && $0.watched == $1.watched && $0.parent == $1.parent
-        }
-    }
-
-    /// The sidebar's symbol for a folder, by its role.
-    var symbol: String {
-        switch role {
-        case "Inbox": return "tray"
-        case "Archive": return "archivebox"
-        case "Sent": return "paperplane"
-        case "Trash": return "trash"
-        case "Spam": return "xmark.bin"
-        case "Drafts": return "doc"
-        default: return "folder"
-        }
     }
 }
 

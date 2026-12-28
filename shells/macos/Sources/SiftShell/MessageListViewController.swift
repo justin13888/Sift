@@ -503,14 +503,13 @@ final class MessageListViewController: NSViewController {
         // had done nothing.
         awaitingFirst = true
         let registered = observation
-        DispatchQueue.main.asyncAfter(deadline: .now() + Self.staleRowsStand) { [weak self] in
-            guard let self, self.awaitingFirst, self.observation == registered else { return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + StaleRows.stand) { [weak self] in
+            guard let self,
+                StaleRows.go(awaiting: self.awaitingFirst, asked: registered, showing: self.observation)
+            else { return }
             self.received([])
         }
     }
-
-    /// How long another mailbox's rows may stand while this one's are read.
-    private static let staleRowsStand: TimeInterval = 0.2
 
     /// Whether the current observation has yet to deliver. Its first delivery is a whole
     /// mailbox replacing another, not an update to the one on screen.

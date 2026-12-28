@@ -327,32 +327,40 @@ extension ApplicationShell {
     /// and says so with a beep rather than an empty sheet.
     ///
     /// **Add is a combo box**: the account's existing tags to choose from, and still a field,
-    /// because creating a tag by naming it is part of FR-37.
-    private func promptForTag(_ id: String) {
+    /// because creating a tag by naming it is part of FR-37. Where nobody has read that account's
+    /// tags yet, they are asked for and this is asked again with them, once, as for a folder. If
+    /// they still cannot be listed the sheet says so, and typing one works all the same.
+    private func promptForTag(_ id: String, asking: Bool = true) {
         guard let app, let host = windows.first?.hostWindow else {
             NSSound.beep()
             return
         }
         let adding = id == "message.add-tag"
+        let account = adding ? windows.first?.selectedRow?.account : nil
+        let offered: [Tag]? = if let account { Tag.listed(app: app, account: account) } else { [] }
+        if offered == nil, asking {
+            SidebarRead.mailboxes.ask(app: app) { [weak self] in
+                self?.promptForTag(id, asking: false)
+            }
+            return
+        }
         let alert = NSAlert()
         alert.messageText = adding ? "Add a tag" : "Remove a tag"
-        alert.informativeText = adding
-            ? "The tag is applied to every message in the selection. Choose one or type a new one."
-            : "The tag is removed from every message in the selection that has it."
+        alert.informativeText =
+            adding ? TagWords.adding(listed: offered != nil) : TagWords.removing
         let chosen: () -> String?
         let control: NSView
         if adding {
-            let offered = windows.first?.selectedRow.map { Tag.all(app: app, account: $0.account) }
-                ?? []
+            let tags = offered ?? []
             let box = NSComboBox(frame: NSRect(x: 0, y: 0, width: 240, height: 26))
             box.placeholderString = "Tag"
             box.completes = true
-            box.addItems(withObjectValues: offered.map(\.name))
+            box.addItems(withObjectValues: tags.map(\.name))
             control = box
             // A listed name stands for its value; anything else is a new tag, as typed.
             chosen = {
                 let typed = box.stringValue
-                if let tag = offered.first(where: { $0.name == typed }) { return tag.value }
+                if let tag = tags.first(where: { $0.name == typed }) { return tag.value }
                 return typed.trimmingCharacters(in: .whitespacesAndNewlines)
             }
         } else {
