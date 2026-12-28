@@ -46,6 +46,7 @@ mod flush;
 mod journal;
 mod network;
 mod open_account;
+mod pending;
 mod pressure;
 mod push;
 mod reach;

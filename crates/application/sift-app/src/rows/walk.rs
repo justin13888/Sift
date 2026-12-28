@@ -12,6 +12,7 @@
 use rusqlite::types::Value;
 use sift_foundation::identity::LocalId;
 use sift_foundation::shell_loop::assert_off;
+use sift_mutations::queue::Overlay;
 
 use super::{COLUMNS, IN_THE_BIN, MessageRow, View, read_as};
 use crate::OpenAccount;
@@ -302,6 +303,16 @@ pub fn rows_of(
     listed: &Listed,
     ids: &[LocalId],
 ) -> Result<Vec<MessageRow>, String> {
+    rows_through(account, &account.queue.overlay(), listed, ids)
+}
+
+/// [`rows_of`], through an overlay the caller has already, for one that asks many times.
+pub(crate) fn rows_through(
+    account: &OpenAccount,
+    overlay: &Overlay,
+    listed: &Listed,
+    ids: &[LocalId],
+) -> Result<Vec<MessageRow>, String> {
     use sift_mutations::intent::Intent;
     assert_off("a message list's store read");
     if ids.is_empty() {
@@ -312,6 +323,7 @@ pub fn rows_of(
     let ids: Vec<String> = ids.iter().map(literal).collect();
     let mut rows = read_as(
         account,
+        overlay,
         &format!(
             "{COLUMNS} WHERE m.id IN ({}) AND {predicate}",
             ids.join(", ")
@@ -320,7 +332,6 @@ pub fn rows_of(
         listed.view(),
     )?;
     if let Listed::Tag(tag) = listed {
-        let overlay = account.queue.overlay();
         rows.retain(|row| {
             let last = overlay
                 .for_message(row.id)

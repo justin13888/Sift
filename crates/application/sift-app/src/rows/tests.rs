@@ -505,6 +505,7 @@ fn a_list_read_in_steps_is_the_list_one_statement_reads() {
     let one_statement = |predicate: &str, view: View, limit: u32| {
         read_as(
             account,
+            &account.queue.overlay(),
             &format!(
                 "{COLUMNS} WHERE {predicate}
                  ORDER BY m.received_at_millis DESC, m.id DESC LIMIT {limit}"

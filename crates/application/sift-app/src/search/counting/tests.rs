@@ -155,3 +155,75 @@ fn an_account_removed_during_a_count_is_left_out_of_it() {
         "a search of an account that is gone was counted"
     );
 }
+
+#[test]
+fn what_is_pending_is_gone_through_once_and_again_only_where_it_changed() {
+    // D-152, L-59: a step costs what it examines. Made again at every step, the overlay would
+    // make each cost what is pending, which can be a whole mailbox marked read.
+    let mut app = mail();
+    let mut counting = app
+        .begin_count("is:unread", Some("small"), None)
+        .expect("begun");
+    let mut steps = 0;
+    for _ in 0..4 {
+        assert_eq!(counting.step(&app, 1).expect("step"), None);
+        steps += 1;
+    }
+    assert_eq!(
+        counting.pending.made, 1,
+        "made again though nothing changed"
+    );
+
+    // Everything is marked read between two steps, and the rest of the count sees that.
+    let account = app.account("small").expect("open");
+    // Twice, because marking read what is pending unread only takes that back.
+    for round in [1_000_u128, 2_000] {
+        let rows = crate::rows::message_rows(account, 100).expect("rows");
+        for (row, id) in rows.iter().filter(|row| row.unread).zip(round..) {
+            account.queue.enqueue(id, row.id, Intent::MarkRead, 0);
+        }
+    }
+    let before = counting.matched.len();
+    while counting.step(&app, 1).expect("step").is_none() {
+        steps += 1;
+    }
+    assert!(steps > 20, "too few steps to tell");
+    assert_eq!(counting.pending.made, 2);
+    assert_eq!(
+        counting.matched.len(),
+        before,
+        "counted what was marked read"
+    );
+    assert_eq!(
+        count(&app, "is:unread", Some("small"), None, 7),
+        Count {
+            matches: 0,
+            more: false
+        }
+    );
+}
+
+#[test]
+fn a_count_says_whether_its_scope_is_gone_or_its_store_refused() {
+    // The first has no count from now on. The second keeps the one it had.
+    let mut app = mail();
+    let begin = |app: &App, account, folder| app.begin_count("lunch", account, folder).err();
+    for (account, folder) in [
+        (Some("nobody"), None),
+        (Some("small"), Some(99)),
+        (None, Some(2)),
+    ] {
+        let why = begin(&app, account, folder);
+        assert!(matches!(why, Some(Uncounted::Gone(_))), "{why:?}");
+    }
+    let mut counting = app.begin_count("lunch", None, None).expect("begun");
+    assert_eq!(counting.step(&app, 50), Ok(None));
+    let store = &app.account("large").expect("open").store.store;
+    store
+        .execute_batch("ALTER TABLE message RENAME TO away; ALTER TABLE folder RENAME TO off;")
+        .expect("renamed");
+    let why = counting.step(&app, 50);
+    assert!(matches!(why, Err(Uncounted::Refused(_))), "{why:?}");
+    let why = begin(&app, Some("large"), Some(2));
+    assert!(matches!(why, Some(Uncounted::Refused(_))), "{why:?}");
+}

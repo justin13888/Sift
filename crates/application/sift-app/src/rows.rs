@@ -17,7 +17,7 @@ use crate::OpenAccount;
 
 mod walk;
 pub use walk::{Listed, Place, Walk, newest_first, rows_of};
-pub(crate) use walk::{identity, literal};
+pub(crate) use walk::{identity, literal, rows_through};
 
 /// One row of the message list.
 ///
@@ -169,6 +169,7 @@ pub fn thread_rows(
     let member = conversation_member(account, message)?;
     read_as(
         account,
+        &account.queue.overlay(),
         &format!(
             "{COLUMNS}
              WHERE m.id = ?2
@@ -299,16 +300,16 @@ fn read<P: rusqlite::Params>(
     sql: &str,
     params: P,
 ) -> Result<Vec<MessageRow>, String> {
-    read_as(account, sql, params, View::List)
+    read_as(account, &account.queue.overlay(), sql, params, View::List)
 }
 
 fn read_as<P: rusqlite::Params>(
     account: &OpenAccount,
+    overlay: &Overlay,
     sql: &str,
     params: P,
     view: View,
 ) -> Result<Vec<MessageRow>, String> {
-    let overlay: Overlay = account.queue.overlay();
     let mut stmt = account
         .store
         .store

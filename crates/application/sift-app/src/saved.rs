@@ -40,6 +40,24 @@ pub struct Count {
     pub more: bool,
 }
 
+/// Why a saved search has no count to give.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Uncounted {
+    /// The account or the folder it is narrowed to is gone. It has no count, and counting it
+    /// again finds none.
+    Gone(String),
+    /// A store could not be read. Whatever it was last counted at still stands.
+    Refused(String),
+}
+
+impl From<Uncounted> for String {
+    fn from(why: Uncounted) -> Self {
+        match why {
+            Uncounted::Gone(why) | Uncounted::Refused(why) => why,
+        }
+    }
+}
+
 impl App {
     /// Every saved search, in the user's order. None in scratch mode, which keeps nothing.
     ///
@@ -141,9 +159,9 @@ impl App {
     /// go of the application in between.
     ///
     /// # Errors
-    /// Its account or folder is gone.
-    pub fn begin_saved_count(&self, saved: &Saved) -> Result<Counting, String> {
-        let account = self.scope_name(saved)?;
+    /// Its account or folder is gone, or the store refused to say.
+    pub fn begin_saved_count(&self, saved: &Saved) -> Result<Counting, Uncounted> {
+        let account = self.scope_name(saved).map_err(Uncounted::Gone)?;
         self.begin_count(&saved.query, account.as_deref(), saved.folder)
     }
 

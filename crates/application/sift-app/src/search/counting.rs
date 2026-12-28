@@ -7,6 +7,10 @@
 //! search's own predicates ([`matching::asked`]) and the overlay's opinion, and lets go of the
 //! application before the next.
 //!
+//! A step costs what it examines, whatever is pending. The overlay is made once and again only
+//! where what is pending has changed ([`Pending`]), and a statement names only those of its own
+//! candidates that the overlay has an opinion about.
+//!
 //! What it counts is what the search would list, and a test holds the two together.
 //!
 //! # The one statement a step does not bound
@@ -23,12 +27,14 @@ use sift_foundation::identity::{AccountId, LocalId};
 use sift_foundation::limits::L43_SAVED_SEARCH_COUNT;
 use sift_foundation::shell_loop::assert_off;
 use sift_index::query::{Query, Term};
+use sift_mutations::queue::Overlay;
 
 use super::matching::{self, seen_as_asked};
 use super::narrow::Source;
 use crate::budget::Budget;
-use crate::rows::{Listed, Place, identity, literal, rows_of};
-use crate::saved::Count;
+use crate::pending::Pending;
+use crate::rows::{Listed, Place, identity, literal, overlay_read_state, rows_through};
+use crate::saved::{Count, Uncounted};
 use crate::{App, OpenAccount};
 
 /// One query's count, being taken.
@@ -42,6 +48,8 @@ pub struct Counting {
     scoped: bool,
     /// Where the account being counted has its candidates from. `None` before its first step.
     from: Option<VecDeque<Candidates>>,
+    /// The overlay of the account being counted. The next account's takes its place.
+    pending: Pending,
     /// The matches so far. Never more than L-43 and one: the one past it is what says there
     /// are more. By identity, because a message in two of a query's folders is one match.
     matched: BTreeSet<LocalId>,
@@ -59,7 +67,7 @@ impl core::fmt::Debug for Counting {
 
 /// One index a query's candidates are taken from, and how far into it the count has got.
 enum Candidates {
-    /// The messages the overlay names, whose read state is the user's rather than the store's.
+    /// The messages the user marked unread, which the store may still hold as read.
     Named(Vec<LocalId>),
     /// The full-text index's matches, by its own document numbers.
     Documents(Vec<i64>),
@@ -81,19 +89,30 @@ impl App {
         input: &str,
         account: Option<&str>,
         folder: Option<i64>,
-    ) -> Result<Counting, String> {
-        self.check_folder(account, folder)?;
-        let accounts = self
-            .scope(account)?
-            .iter()
-            .filter_map(|name| self.accounts.get(name).map(|a| a.id))
-            .collect();
+    ) -> Result<Counting, Uncounted> {
+        let gone = |what: String| Err(Uncounted::Gone(what));
+        let accounts = match account {
+            None if folder.is_some() => return gone("a folder is one account's".to_owned()),
+            None => self.accounts.values().map(|open| open.id).collect(),
+            Some(name) => {
+                let Some(open) = self.accounts.get(name) else {
+                    return gone(format!("no account `{name}`"));
+                };
+                if let Some(folder) = folder
+                    && !crate::folder::holds(open, folder).map_err(Uncounted::Refused)?
+                {
+                    return gone(format!("`{name}` has no folder {folder}"));
+                }
+                VecDeque::from([open.id])
+            }
+        };
         Ok(Counting {
             query: Query::parse(input),
             folder,
             accounts,
             scoped: account.is_some(),
             from: None,
+            pending: Pending::default(),
             matched: BTreeSet::new(),
         })
     }
@@ -105,16 +124,20 @@ impl Counting {
     ///
     /// # Errors
     /// The one account it was asked of is gone, or a store could not be read.
-    pub fn step(&mut self, app: &App, rows: u32) -> Result<Option<Count>, String> {
+    pub fn step(&mut self, app: &App, rows: u32) -> Result<Option<Count>, Uncounted> {
         assert_off("a smart folder's count");
         let Some(&id) = self.accounts.front() else {
             return Ok(Some(self.counted()));
         };
         match app.accounts.values().find(|a| a.id == id) {
-            None if self.scoped => return Err(format!("no account {id}")),
+            None if self.scoped => {
+                return Err(Uncounted::Gone(format!("no account {id}")));
+            }
             // Removed since the count began: its mail is not what the query matches now.
             None => self.next_account(),
-            Some(account) => self.examine(account, rows.max(1))?,
+            Some(account) => self
+                .examine(account, rows.max(1))
+                .map_err(Uncounted::Refused)?,
         }
         let known = self.matched.len() >= ENOUGH || self.accounts.is_empty();
         Ok(known.then(|| self.counted()))
@@ -134,43 +157,22 @@ impl Counting {
     }
 
     fn examine(&mut self, account: &OpenAccount, rows: u32) -> Result<(), String> {
-        let overlay = account.queue.overlay();
-        let pending: Vec<LocalId> = overlay.iter().map(|(m, _)| m).collect();
-        let pending_literals = pending.iter().map(literal).collect::<Vec<_>>().join(", ");
-        // Asked again at every step rather than kept: the overlay is part of the predicates,
-        // and what a person does between two steps is in it.
-        let Some(asked) =
-            matching::asked(account, &self.query, None, self.folder, &pending_literals)?
-        else {
-            self.next_account();
-            return Ok(());
-        };
         if self.from.is_none() {
-            let text = matching::scopes(&self.query);
-            self.from = Some(if text.is_empty() {
-                candidates(&asked.sources, pending)
-            } else {
-                let documents = documents(account, &matching::every_scope(&text))?;
-                VecDeque::from([Candidates::Documents(documents)])
-            });
-            // The index's own list is a step's work.
-            if !text.is_empty() {
-                return Ok(());
-            }
+            // Finding where to look is a step's work: the index's own list, or the overlay.
+            return self.begin_account(account);
         }
         let mut budget = Budget::of(rows);
         while self.matched.len() < ENOUGH
             && let Some(some) = budget.take()
         {
             let Some(first) = self.from.as_mut().and_then(VecDeque::front_mut) else {
-                self.next_account();
                 break;
             };
             let (ids, more) = first.take(account, &self.query, some)?;
             if !more && let Some(from) = self.from.as_mut() {
                 from.pop_front();
             }
-            self.weigh(account, &asked, &ids)?;
+            self.weigh(account, &ids)?;
         }
         if self.from.as_ref().is_some_and(VecDeque::is_empty) {
             self.next_account();
@@ -178,19 +180,48 @@ impl Counting {
         Ok(())
     }
 
+    /// Find where the account's candidates are taken from, or that it can have none.
+    fn begin_account(&mut self, account: &OpenAccount) -> Result<(), String> {
+        let Some(asked) = matching::asked(account, &self.query, None, self.folder, "")? else {
+            self.next_account();
+            return Ok(());
+        };
+        let text = matching::scopes(&self.query);
+        self.from = Some(if text.is_empty() {
+            candidates(&asked.sources, self.pending.overlay(account))
+        } else {
+            let documents = documents(account, &matching::every_scope(&text))?;
+            VecDeque::from([Candidates::Documents(documents)])
+        });
+        Ok(())
+    }
+
     /// Ask each of `ids` what the query asks, and keep those that match.
-    fn weigh(
-        &mut self,
-        account: &OpenAccount,
-        asked: &matching::Asked,
-        ids: &[String],
-    ) -> Result<(), String> {
-        if ids.is_empty() {
+    fn weigh(&mut self, account: &OpenAccount, ids: &[LocalId]) -> Result<(), String> {
+        let overlay = self.pending.overlay(account);
+        // Those the user has marked, whose stored read state is not the answer, are let past
+        // the statement's own test of it. One marked against the query needs no reading at all.
+        let (mut asking, mut marked) = (Vec::with_capacity(ids.len()), Vec::new());
+        for id in ids {
+            if let Some(unread) = overlay_read_state(overlay.for_message(*id)) {
+                if !admits(&self.query, unread) {
+                    continue;
+                }
+                marked.push(literal(id));
+            }
+            asking.push(literal(id));
+        }
+        if asking.is_empty() {
             return Ok(());
         }
+        // Asked again rather than kept: what a person did since the last step is in it.
+        let marked = marked.join(", ");
+        let Some(asked) = matching::asked(account, &self.query, None, self.folder, &marked)? else {
+            return Ok(());
+        };
         let mut sql = format!(
             "SELECT m.id FROM message m WHERE m.id IN ({})",
-            ids.join(", ")
+            asking.join(", ")
         );
         for clause in &asked.clauses {
             sql.push_str(" AND ");
@@ -215,7 +246,7 @@ impl Counting {
                 satisfying.push(id);
             }
         }
-        for row in rows_of(account, &Listed::All, &satisfying)? {
+        for row in rows_through(account, overlay, &Listed::All, &satisfying)? {
             if self.matched.len() < ENOUGH && seen_as_asked(&self.query, &row) {
                 self.matched.insert(row.id);
             }
@@ -224,10 +255,18 @@ impl Counting {
     }
 }
 
+/// Whether a message that reads as `unread` is one the query's read-state terms admit.
+fn admits(query: &Query, unread: bool) -> bool {
+    query
+        .terms
+        .iter()
+        .all(|term| !matches!(term, Term::Unread(want) if *want != unread))
+}
+
 /// Where a query with no text finds its candidates: the smallest thing that names them all.
 /// A folder where it names one, the unread mail where it asks for that, and every message
 /// otherwise.
-fn candidates(sources: &[Source], pending: Vec<LocalId>) -> VecDeque<Candidates> {
+fn candidates(sources: &[Source], overlay: &Overlay) -> VecDeque<Candidates> {
     for source in sources {
         if let Source::Folders(folders) = source {
             return folders
@@ -237,8 +276,13 @@ fn candidates(sources: &[Source], pending: Vec<LocalId>) -> VecDeque<Candidates>
         }
     }
     if sources.contains(&Source::Unread) {
+        let marked = overlay
+            .iter()
+            .filter(|(_, intents)| overlay_read_state(intents) == Some(true))
+            .map(|(id, _)| id)
+            .collect();
         VecDeque::from([
-            Candidates::Named(pending),
+            Candidates::Named(marked),
             Candidates::Unread { after: None },
         ])
     } else {
@@ -260,13 +304,13 @@ fn documents(account: &OpenAccount, expression: &str) -> Result<Vec<i64>, String
 }
 
 impl Candidates {
-    /// The next `rows` of them as a statement's literals, and whether any may be left.
+    /// The next `rows` of them, and whether any may be left.
     fn take(
         &mut self,
         account: &OpenAccount,
         query: &Query,
         rows: u32,
-    ) -> Result<(Vec<String>, bool), String> {
+    ) -> Result<(Vec<LocalId>, bool), String> {
         let store = &account.store.store;
         let want = rows as usize;
         let keyed = |sql: &str, values: &[Value]| -> Result<Vec<(i64, LocalId)>, String> {
@@ -286,7 +330,7 @@ impl Candidates {
         let found = match self {
             Self::Named(ids) => {
                 let taken = ids.split_off(ids.len().saturating_sub(want));
-                return Ok((taken.iter().map(literal).collect(), !ids.is_empty()));
+                return Ok((taken, !ids.is_empty()));
             }
             Self::Documents(documents) => {
                 let taken = documents.split_off(documents.len().saturating_sub(want));
@@ -306,7 +350,7 @@ impl Candidates {
                     .map_err(|e| e.to_string())?;
                 let ids = found
                     .iter()
-                    .map(|key| identity(key).map(|id| literal(&id)))
+                    .map(|key| identity(key))
                     .collect::<Result<_, _>>()?;
                 return Ok((ids, !documents.is_empty()));
             }
@@ -357,7 +401,7 @@ impl Candidates {
             }
         };
         let more = found.len() >= want;
-        Ok((found.iter().map(|(_, id)| literal(id)).collect(), more))
+        Ok((found.into_iter().map(|(_, id)| id).collect(), more))
     }
 }
 

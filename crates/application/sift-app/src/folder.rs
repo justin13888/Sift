@@ -46,10 +46,12 @@ use std::collections::{BTreeMap, HashMap};
 
 use sift_foundation::identity::{AccountId, LocalId};
 use sift_foundation::shell_loop::assert_off;
+use sift_mutations::queue::Overlay;
 use sift_provider::adapter::SpecialUse;
 
 use crate::OpenAccount;
 use crate::budget::Budget;
+use crate::pending::Pending;
 
 /// One folder.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -99,6 +101,7 @@ pub struct Listing {
     account: AccountId,
     /// The messages with a pending change, not yet looked up.
     pending: Vec<LocalId>,
+    overlay: Pending,
     /// What the overlay makes of each folder's count, over what the server has.
     corrections: HashMap<i64, i64>,
 }
@@ -106,9 +109,11 @@ pub struct Listing {
 impl Listing {
     #[must_use]
     pub fn new(account: &OpenAccount) -> Self {
+        let mut overlay = Pending::default();
         Self {
             account: account.id,
-            pending: account.queue.overlay().iter().map(|(m, _)| m).collect(),
+            pending: overlay.overlay(account).iter().map(|(m, _)| m).collect(),
+            overlay,
             corrections: HashMap::new(),
         }
     }
@@ -139,7 +144,12 @@ impl Listing {
         {
             let left = self.pending.len().saturating_sub(rows as usize);
             let some = self.pending.split_off(left);
-            correct(account, &some, &mut self.corrections)?;
+            correct(
+                account,
+                self.overlay.overlay(account),
+                &some,
+                &mut self.corrections,
+            )?;
         }
         if !self.pending.is_empty() {
             return Ok(None);
@@ -250,13 +260,13 @@ fn order(a: &Folder, b: &Folder) -> core::cmp::Ordering {
 /// one fewer, in every folder it is in, where the user's last word differs from the server's.
 fn correct(
     account: &OpenAccount,
+    overlay: &Overlay,
     messages: &[LocalId],
     corrections: &mut HashMap<i64, i64>,
 ) -> Result<(), String> {
     if messages.is_empty() {
         return Ok(());
     }
-    let overlay = account.queue.overlay();
     let mut placed = account
         .store
         .store
@@ -503,5 +513,32 @@ mod tests {
         assert!(!holds(account, 5).expect("holds"));
         assert!(holds(account, 6).expect("holds"));
         assert!(!holds(account, 99).expect("holds"), "a folder nobody has");
+    }
+    #[test]
+    fn what_is_pending_is_gone_through_once_however_many_steps_it_takes() {
+        // D-152: as a smart folder's count, whose steps are bounded the same way.
+        let mut app = app();
+        let account = app.account("mail").expect("open");
+        for n in 0..40_u64 {
+            let id = account.ids.next();
+            crate::insert_message(account, id, "new", n).expect("insert");
+            account.queue.enqueue(
+                u128::from(n) + 1,
+                id,
+                sift_mutations::intent::Intent::MarkRead,
+                0,
+            );
+        }
+        let mut listing = Listing::new(account);
+        let mut steps = 1;
+        let listed = loop {
+            if let Some(listed) = listing.step(account, 4).expect("step") {
+                break listed;
+            }
+            steps += 1;
+        };
+        assert!(steps > 5, "too few steps to tell");
+        assert_eq!(listing.overlay.made, 1);
+        assert!(listed.iter().all(|f| f.unread == 0), "{listed:?}");
     }
 }
