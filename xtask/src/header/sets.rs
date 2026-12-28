@@ -6,7 +6,7 @@
 //! header, and a value with no `case` in the shell does not compile.
 //!
 //! **To add a set, add a line to [`SETS`].** A constant in the header that no line covers fails
-//! the generator, so a new set cannot cross without one.
+//! the generator, and so does a C enum other than [`STATUS`], so a new set cannot cross without one.
 
 use std::fmt::Write as _;
 
@@ -68,6 +68,10 @@ const SETS: &[Set] = &[
 /// Constants that name one value of an open range, such as a handle's zero.
 const NOT_SETS: &[&str] = &["SiftObservation_", "Generation_"];
 
+/// The one C enum the header may hold: what every call returns. Swift imports a C enum as an open
+/// one, so a set declared as an enum would escape the check a set of constants gets.
+const STATUS: &str = "SiftStatus";
+
 /// Whether `name` is one of the header's constants for a value of a set.
 pub(crate) fn names_a_value(name: &str) -> bool {
     SETS.iter()
@@ -77,6 +81,7 @@ pub(crate) fn names_a_value(name: &str) -> bool {
 
 /// The Swift file, from the generated header.
 pub(super) fn swift(header: &str) -> Result<String, String> {
+    only_the_status_is_an_enum(header)?;
     let values = values(header)?;
     let mut out = format!("// {MARKER}\n{PREAMBLE}");
     for set in SETS {
@@ -144,6 +149,35 @@ extension BoundaryFlags {
     }
 }
 ";
+
+/// Refuse any C enum but [`STATUS`]. A Rust enum with no fixed width is written as a `typedef enum`
+/// whose name comes last, and one with a width as an `enum` whose name comes first.
+fn only_the_status_is_an_enum(header: &str) -> Result<(), String> {
+    let refuse = |name: &str| {
+        Err(format!(
+            "`{name}` crosses the boundary as a C enum, which Swift does not hold a `switch` to \
+             (D-66).\n\
+             Make it constants in crates/abi/sift-abi, with a line in SETS in \
+             xtask/src/header/sets.rs."
+        ))
+    };
+    let mut lines = header.lines();
+    while let Some(line) = lines.next() {
+        if line == "enum" || line.starts_with("enum ") {
+            return refuse(line["enum".len()..].trim_matches([' ', '{']));
+        }
+        if line.starts_with("typedef enum") {
+            let name = lines
+                .find_map(|l| l.strip_prefix('}'))
+                .unwrap_or_default()
+                .trim_matches([' ', ';']);
+            if name != STATUS {
+                return refuse(name);
+            }
+        }
+    }
+    Ok(())
+}
 
 /// Every constant in the header that names a value of a set, in the header's order.
 fn values(header: &str) -> Result<Vec<(&str, u32)>, String> {
@@ -248,6 +282,20 @@ mod tests {
     fn a_constant_of_no_known_set_fails_rather_than_being_left_out() {
         let found = swift(&format!("{HEADER}#define SIFT_NOVEL_THING 0\n")).unwrap_err();
         assert!(found.contains("SIFT_NOVEL_THING"), "{found}");
+    }
+
+    #[test]
+    fn a_c_enum_other_than_the_status_fails_rather_than_being_left_out() {
+        assert!(HEADER.contains("} SiftStatus;"));
+        for novel in [
+            "typedef enum {\n  One = 0,\n} SiftNovel;\n",
+            "enum SiftNovel {\n  One = 0,\n};\ntypedef uint32_t SiftNovel;\n",
+        ] {
+            for header in [format!("{HEADER}{novel}"), format!("{novel}{HEADER}")] {
+                let found = swift(&header).unwrap_err();
+                assert!(found.contains("`SiftNovel`"), "{found}");
+            }
+        }
     }
 
     #[test]
