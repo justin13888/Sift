@@ -338,7 +338,7 @@ the attributes would change how the message looks with dark mode off.
   [D-153](#d-153--nothing-of-the-senders-outranks-a-colour-sift-wrote-for-the-dark-page), so it no longer matters
   which elements the rule matches. The value the sender gave it is not read.
 - **Links are the exception.** `:link` and `:any-link` are links, which Sift can tell, and `:visited` is nothing,
-  because the body view [keeps no history](webview-isolation.md). Mail uses these three more than any other.
+  because the body view [keeps no history](webview-isolation.md).
 - **A pseudo-element is a part of an element**, and an override of the element does not reach it. Where a rule
   colours one, such as `::first-line` or `::marker`, Sift adds a rule that takes the sender's colours off that part
   everywhere, in the same layer. The part is then in its element's ink on its element's ground, which is a pair the
@@ -352,6 +352,12 @@ the attributes would change how the message looks with dark mode off.
 **What it costs:** a colour the sender meant for the first paragraph or every other row is lost on the dark page,
 and those take the colours of the ones around them. Evaluating the pseudo-classes about an element's place among
 its siblings would keep them, and can be added one at a time. A drop capital loses a colour of its own too.
+
+In time it costs what the overrides it writes cost. In the body view's engine, 20,000 paragraphs under
+`p{color:#222}` took 0.16 s before this decision and 0.15 s after it, with 20,000 overrides each time. Under a
+`p:first-child` rule for both colours, which now has 40,000 overrides and had none, they took 0.13 s before and
+0.18 s after. Each is the middle of five runs, the better of two sets, on a machine so busy (a load average above
+300) that they show the size of the cost and no more.
 
 **Contestable because:** the engine's colours are written down here, and an engine that changed them would leave
 Sift overriding with a colour made from the old ones. The text would still be readable, since the override is what
