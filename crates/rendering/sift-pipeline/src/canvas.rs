@@ -18,8 +18,19 @@ use sift_css::cascade::{Computed, CssError};
 use sift_css::colour::{Rgb, contrast_ratio, parse};
 use sift_css::transform::{Override, repair_contrast, transform_colour};
 use sift_css::work::Budget;
+use sift_sanitize::demote;
 use sift_sanitize::document::Element;
 use sift_sanitize::sanitize::{ELEMENT_HANDLE, is_handle};
+use std::collections::HashSet;
+
+/// `rules` in the one cascade layer of the page, which holds all that Sift makes `!important`.
+///
+/// Among `!important` rules a layer outranks everything outside it, whatever the selectors, and
+/// the first layer named outranks the rest. None of a sender's `@layer`s survives the sanitizer,
+/// so there is no other, and nothing of theirs is in this one (D-153).
+fn layered(rules: &str) -> String {
+    format!("@layer sift{{{rules}}}")
+}
 
 /// The page under the body.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -45,8 +56,9 @@ impl Canvas {
     ///
     /// First, and at ordinary importance for the light and system pages, so a sender's own
     /// `body` rule comes later and wins: the canvas is for bodies with no background of their
-    /// own. The dark page is `!important` instead, because a sender's light page left in place
-    /// under transformed text is exactly the illegible pairing the contrast rule refuses.
+    /// own. The dark page is `!important` and [`layered`] instead, because a sender's light page
+    /// left in place under transformed text is exactly the illegible pairing the contrast rule
+    /// refuses.
     #[must_use]
     pub fn stylesheet(&self) -> String {
         match self {
@@ -60,8 +72,11 @@ impl Canvas {
                 background,
                 foreground,
             } => format!(
-                "<style>:root{{color-scheme:dark}}html,body{{background-color:{background} \
-                 !important;color:{foreground} !important}}</style>"
+                "<style>:root{{color-scheme:dark}}{}</style>",
+                layered(&format!(
+                    "html,body{{background-color:{background} !important;\
+                     color:{foreground} !important}}"
+                ))
             ),
         }
     }
@@ -151,17 +166,13 @@ pub(crate) fn adapt(
         let ground = own_bg.or(behind);
         painted.push((own_fg.or(inherited), ground));
 
-        // The canvas states its ink on the page itself, `!important`, so it is what text there
-        // inherits whatever the sender gave the page. Only an `!important` of theirs may outrank it.
+        // The canvas states its ink on the page itself, above anything the sender gave the page,
+        // so it is what text there inherits.
         let style = computed.get(index);
-        let page_ink = style.is_some_and(|style| {
-            if handle(element).is_none() && matches!(element.tag.as_str(), "html" | "body") {
-                !style.has_important_ink()
-            } else {
-                let above = element.parent.and_then(|p| in_page_ink.get(p));
-                style.inherits_ink() && above == Some(&true)
-            }
-        });
+        let is_page = handle(element).is_none() && matches!(element.tag.as_str(), "html" | "body");
+        let above = element.parent.and_then(|p| in_page_ink.get(p));
+        let page_ink =
+            is_page || (style.is_some_and(Computed::inherits_ink) && above == Some(&true));
         in_page_ink.push(page_ink);
 
         // The sender's text or ground is a colour the view may show and Sift cannot name, so
@@ -222,6 +233,34 @@ pub(crate) fn adapt(
     })
 }
 
+/// What stage 7 does to a document to show the transform's overrides. Nothing, by default.
+#[derive(Debug, Default)]
+pub(crate) struct Applied<'a> {
+    /// See [`as_stylesheet`].
+    stylesheet: String,
+    /// See [`outranking`].
+    outranking: HashSet<(&'a str, &'static str)>,
+}
+
+impl<'a> Applied<'a> {
+    pub(crate) fn new(overrides: &[Override], elements: &'a [Element]) -> Self {
+        Self {
+            stylesheet: as_stylesheet(overrides, elements),
+            outranking: outranking(overrides, elements),
+        }
+    }
+
+    /// The finished page: the canvas, the document, and the overrides.
+    pub(crate) fn into_page(self, document: String, canvas: &Canvas) -> String {
+        let document = if self.outranking.is_empty() {
+            document
+        } else {
+            demote(&document, &self.outranking)
+        };
+        [canvas.stylesheet(), document, self.stylesheet].concat()
+    }
+}
+
 /// Where the overrides hold what the transform wrote for one element.
 #[derive(Clone, Copy, Default)]
 struct Written {
@@ -250,13 +289,14 @@ fn handle(element: &Element) -> Option<&str> {
 /// selector guessed from its tag and classes. A guessed selector would apply to elements the
 /// transform never examined, which is how a dark mode ends up inverting half a document.
 ///
-/// The handle is an `id`, so an override also outranks a rule of the sender's that is
-/// `!important`, unless that rule has an `id` in its own selector. None of theirs can have this one.
+/// The rules are [`layered`], so an override outranks every rule of the sender's. The handle is an
+/// `id` for the body view's sake: it takes time in proportion to the square of the message for
+/// rules that name another attribute (D-150).
 ///
 /// An element with no handle is skipped rather than addressed approximately. In practice
 /// that is the scaffolding a parser invents — `html`, `head`, `body` — which the sanitizer
 /// unwrapped and which therefore has no appearance of the sender's to transform.
-pub(crate) fn as_stylesheet(overrides: &[Override], elements: &[Element]) -> String {
+fn as_stylesheet(overrides: &[Override], elements: &[Element]) -> String {
     let mut declarations = String::new();
     for over in overrides {
         let Some(handle) = elements.get(over.element).and_then(handle) else {
@@ -270,5 +310,26 @@ pub(crate) fn as_stylesheet(overrides: &[Override], elements: &[Element]) -> Str
     if declarations.is_empty() {
         return String::new();
     }
-    format!("<style>{declarations}</style>")
+    format!("<style>{}</style>", layered(&declarations))
+}
+
+/// The inline declarations that would outrank an override: each an element's handle and a property.
+///
+/// An `!important` in a `style` attribute outranks every stylesheet, layered or not. Only the two
+/// colours a reader's contrast depends on are looked for. A border holds no text, and `border`
+/// also gives it its width and its style, which are the sender's.
+fn outranking<'a>(
+    overrides: &[Override],
+    elements: &'a [Element],
+) -> HashSet<(&'a str, &'static str)> {
+    overrides
+        .iter()
+        .filter(|over| matches!(over.property, "color" | "background-color"))
+        .filter_map(|over| {
+            let element = elements.get(over.element)?;
+            // No escape can stand for the `!`.
+            element.inline_style.as_ref().filter(|s| s.contains('!'))?;
+            Some((handle(element)?, over.property))
+        })
+        .collect()
 }

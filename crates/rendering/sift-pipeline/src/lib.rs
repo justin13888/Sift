@@ -39,10 +39,12 @@ mod canvas;
 
 pub use canvas::Canvas;
 
+use canvas::Applied;
 use sift_block::engine::{Authority, Decision};
 use sift_block::origin::Origin;
 use sift_broker::broker::{Broker, Position};
 use sift_broker::token::Token;
+use sift_sanitize::document::Document;
 use sift_sanitize::sanitize::{FetchingPosition, Removal, SanitizeError};
 
 /// What stage 2 chose — the seam between "what the provider gave us" and "what gets
@@ -249,19 +251,16 @@ pub fn render(selected: &Selected, context: &mut Context<'_>) -> Result<Rendered
     // over the *sanitized* document rather than the sender's — the cascade resolves against
     // what will actually be rendered.
     let document = sift_sanitize::document::read(&sanitized.html);
-    let (transform, overrides, canvas) =
+    let (transform, applied, canvas) =
         dark_transform(&document, context.dark, context.increased_contrast);
     stages.push("transform");
 
     // ---- 7. Render. The canvas goes first, so a sender's own page background comes later
-    // and wins. The overrides are appended as a last stylesheet rather than written into the
-    // elements: an author-origin declaration Sift added would be indistinguishable from one
-    // the sender wrote, and FR-33 could not then show what the transform did.
-    let mut html = canvas.stylesheet();
-    html.push_str(&bound);
-    if !overrides.is_empty() {
-        html.push_str(&overrides);
-    }
+    // and wins, unless the page is dark. The overrides are appended as a last stylesheet rather
+    // than written into the elements: an author-origin declaration Sift added would be
+    // indistinguishable from one the sender wrote, and FR-33 could not then show what the
+    // transform did.
+    let html = applied.into_page(bound, &canvas);
     stages.push("render");
 
     Ok(Rendered {
@@ -302,10 +301,10 @@ fn decide(authority: Option<&Authority>, url: &str, source_domain: &str) -> Deci
 /// technically-inverted") — against the ground each foreground actually sits on, the canvas
 /// included, which is the contrast rule [`canvas`] owns.
 fn dark_transform(
-    document: &sift_sanitize::document::Document,
+    document: &Document,
     enabled: bool,
     increased_contrast: bool,
-) -> (TransformOutcome, String, Canvas) {
+) -> (TransformOutcome, Applied<'_>, Canvas) {
     if !enabled {
         // The system's page for a sender who declared their own dark mode whether or not the
         // reader asked for dark: the view evaluates their scheme query against the system
@@ -315,7 +314,7 @@ fn dark_transform(
         } else {
             Canvas::Light
         };
-        return (TransformOutcome::NotRequested, String::new(), canvas);
+        return (TransformOutcome::NotRequested, Applied::default(), canvas);
     }
     // Q-15's assumption: the body view is pinned to a fixed layout width, so the resolved
     // cascade does not depend on a viewport the transform cannot see. It is also D-50's
@@ -327,21 +326,26 @@ fn dark_transform(
     if sift_sanitize::transform_input_declares_dark_mode_in(&document.stylesheet) {
         return (
             TransformOutcome::SenderDeclaredTheirOwn,
-            String::new(),
+            Applied::default(),
             Canvas::System,
         );
     }
-    darken(document, viewport, increased_contrast)
-        .unwrap_or_else(|_| (TransformOutcome::CssRefused, String::new(), Canvas::Light))
+    darken(document, viewport, increased_contrast).unwrap_or_else(|_| {
+        (
+            TransformOutcome::CssRefused,
+            Applied::default(),
+            Canvas::Light,
+        )
+    })
 }
 
 /// Resolve the cascade and transform what it resolves to, all inside one budget: L-9 and L-58
 /// are over the message, not over any one step.
 fn darken(
-    document: &sift_sanitize::document::Document,
+    document: &Document,
     viewport: sift_css::cascade::Viewport,
     increased_contrast: bool,
-) -> Result<(TransformOutcome, String, Canvas), sift_css::cascade::CssError> {
+) -> Result<(TransformOutcome, Applied<'_>, Canvas), sift_css::cascade::CssError> {
     use sift_css::cascade::{CssError, Stylesheet, resolve};
     use sift_css::transform::{Skipped, run};
 
@@ -362,12 +366,16 @@ fn darken(
         Err(Skipped::SenderDeclaredDarkMode) => {
             return Ok((
                 TransformOutcome::SenderDeclaredTheirOwn,
-                String::new(),
+                Applied::default(),
                 Canvas::System,
             ));
         }
         Err(Skipped::NotEnabled) => {
-            return Ok((TransformOutcome::NotRequested, String::new(), Canvas::Light));
+            return Ok((
+                TransformOutcome::NotRequested,
+                Applied::default(),
+                Canvas::Light,
+            ));
         }
     };
     let adapted = canvas::adapt(
@@ -382,7 +390,7 @@ fn darken(
             TransformOutcome::Withheld {
                 unrepaired: adapted.unrepaired,
             },
-            String::new(),
+            Applied::default(),
             Canvas::Light,
         ));
     }
@@ -390,7 +398,7 @@ fn darken(
         TransformOutcome::Ran {
             overrides: adapted.overrides.len(),
         },
-        canvas::as_stylesheet(&adapted.overrides, &document.elements),
+        Applied::new(&adapted.overrides, &document.elements),
         adapted.canvas,
     ))
 }
@@ -704,7 +712,8 @@ Content-Type: text/html\r\n\
         // The `<p>` alone, and by an `id`: an engine tries a rule that asks for any other
         // attribute on every element, which made the body view's work quadratic (#449).
         assert!(out.html.contains("<p id=\"sift-0\">x</p>"), "{}", out.html);
-        let (_, appended) = out.html.rsplit_once("<style>").expect("the overrides");
+        let (_, appended) = out.html.rsplit_once("{#").expect("the overrides");
+        let appended = format!("#{appended}");
         let selectors: Vec<&str> = appended
             .split('}')
             .filter_map(|rule| Some(rule.split_once('{')?.0))
