@@ -225,18 +225,97 @@ fn the_dark_page_is_made_from_what_html_and_body_show_together() {
             "html{background-color:#000;color:#fff}body{background-color:transparent}",
             "#000",
         ),
-        (
-            "html{background-color:#000;color:#fff}body{background-color:var(--x)}",
-            "#000",
-        ),
         ("html{background-color:var(--x)}", "#fff"),
         ("p{color:#222}", "#fff"),
+        // An `html` that does not show on the light page is no part of this one.
+        ("html{background-color:#000}", "#fff"),
+        (
+            "html{background-color:#000;color:#fff}body{background-color:var(--x)}",
+            "#fff",
+        ),
     ] {
         assert_eq!(page(css), of(ground), "{css}");
     }
-    // Light, the page is stated where a background of the sender's `html` is not covered by it.
-    for canvas in [Canvas::Light, Canvas::System] {
-        assert!(!canvas.stylesheet().contains("body"));
+}
+
+/// Render `body` with dark mode off: the page it is given, and the contrast of its last element.
+fn light(body: &str) -> (Canvas, f64) {
+    let out = rendered(&html(body), false, false);
+    let (ink, ground) = shown(&out);
+    (out.canvas, contrast_ratio(ink, ground))
+}
+
+#[test]
+fn an_html_that_would_make_text_unreadable_does_not_show_on_the_light_page() {
+    // On each of these the text is legible with the page's white on `body`, and the sender's
+    // `html` is of another colour. What they gave `body` is lost to the sanitizer in most (#473).
+    for body in [
+        // The two that were reported: 1.00 and 1.32 with `html` showing.
+        "<style>html{background-color:#000}</style><body bgcolor='#ffffff'><p>x</p></body>",
+        "<style>html{background-color:#222}</style>\
+         <body style='background-color:#fff;color:#222'><p>x</p></body>",
+        "<style>html{background-color:#000}body{background:#fff url(x.png)}</style><p>x</p>",
+        "<style>html{background-color:#000}.b{background-color:#fff}</style><body class=b><p>x</p>",
+        // Here it is the background of `html` that is lost, and its white text that is left.
+        "<style>html{background:#000;color:#fff}</style><p>x</p>",
+        "<style>html{color:#fff}</style><p>x</p>",
+        "<style>html{background-color:#000}</style><p>x</p>",
+        // One text of several, and one that Sift cannot be sure of.
+        "<style>html{background-color:#000}b{color:#fff}</style><b>w</b><p>x</p>",
+        "<style>html{background-color:#000}p{color:#fff}</style><p>w</p>\
+         <a href='https://e.test/'>x</a>",
+        "<style>html{background-color:#000}p{color:#fff}p:first-child{color:#000}</style>\
+         <div><p style='color:#000'>x</p></div>",
+    ] {
+        let (canvas, ratio) = light(body);
+        assert_eq!(canvas, Canvas::Light, "{body}");
+        assert!(ratio >= contrast_threshold(false), "{body}: {ratio}");
+        // Nor is the dark page made from it.
+        let out = assert_dark_and_legible(body);
+        let Canvas::Dark { background, .. } = &out.canvas else {
+            panic!("{body}: {:?}", out.canvas);
+        };
+        let white = transform_colour(parse("#fff").expect("a colour"));
+        assert_eq!(*background, white.to_css(), "{body}");
+    }
+}
+
+#[test]
+fn an_html_that_every_text_can_be_read_on_shows_on_the_light_page() {
+    for css in [
+        // #470's, whose text was white on Sift's white.
+        "html{background-color:#000}p{color:#fff}",
+        "html{background-color:#000;color:#fff}",
+        "html{background-color:#000}body{color:#fff}",
+        "html{background-color:#ffc}",
+    ] {
+        let (canvas, ratio) = light(&format!("<style>{css}</style><p>x</p>"));
+        assert_eq!(canvas, Canvas::Html, "{css}");
+        assert!(ratio >= contrast_threshold(false), "{css}: {ratio}");
+    }
+    // Text that is hard to read either way is no reason against it, where it is no harder.
+    let faint = "<style>html{background-color:#000}p{color:#fff}b{color:#777}</style>";
+    assert_eq!(light(&format!("{faint}<p><b>x</b>x</p>")).0, Canvas::Html);
+    // Nor does it show where Sift cannot tell what applies, or what a colour is.
+    for css in [
+        "@media tty{p{color:#000}}",
+        "p::first-line{color:#000}",
+        "p:hover{color:#000}",
+        "b{color:var(--x)}",
+    ] {
+        let css = format!("html{{background-color:#000}}p{{color:#fff}}{css}");
+        let body = html(&format!("<style>{css}</style><p>x<b>x</b></p>"));
+        assert_eq!(rendered(&body, false, false).canvas, Canvas::Light, "{css}");
+    }
+}
+
+#[test]
+fn a_message_too_costly_to_judge_keeps_the_light_page() {
+    let list = "p,".repeat(1_000_000);
+    let css = format!("html{{background-color:#000}}{list}p{{color:#fff}}");
+    let body = html(&format!("<style>{css}</style><p>x</p>"));
+    for dark in [false, true] {
+        assert_eq!(rendered(&body, dark, false).canvas, Canvas::Light);
     }
 }
 

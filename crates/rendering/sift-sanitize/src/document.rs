@@ -30,6 +30,8 @@ pub struct Element {
     pub parent: Option<usize>,
     /// The `style` attribute, which the cascade treats as its own origin.
     pub inline_style: Option<String>,
+    /// Whether a reader sees text of its own, rather than only of an element inside it.
+    pub has_text: bool,
 }
 
 impl Element {
@@ -154,6 +156,7 @@ fn walk(handle: &Handle, parent: Option<usize>, out: &mut Document, visible: boo
                 attributes,
                 parent,
                 tag: tag.clone(),
+                has_text: false,
             };
             out.elements.push(element);
             here = Some(out.elements.len() - 1);
@@ -180,6 +183,11 @@ fn walk(handle: &Handle, parent: Option<usize>, out: &mut Document, visible: boo
     {
         out.visible_text.push_str(&contents.borrow());
         out.searchable_text.push_str(&contents.borrow());
+        if let Some(parent) = parent
+            && !contents.borrow().trim().is_empty()
+        {
+            out.elements[parent].has_text = true;
+        }
     }
 
     for child in handle.children.borrow().iter() {
@@ -233,6 +241,14 @@ mod tests {
         let d = read("<style>p{content:'not text'}</style><p>the text</p>");
         assert!(d.visible_text.contains("the text"));
         assert!(!d.visible_text.contains("not text"), "{:?}", d.visible_text);
+    }
+
+    #[test]
+    fn an_element_has_text_only_where_some_is_its_own_and_seen() {
+        let d = read("<style>p{color:red}</style><div> <p>x <b>y</b></p>\n<i>&nbsp;</i></div>");
+        let with_text = d.elements.iter().filter(|e| e.has_text);
+        let tags: Vec<&str> = with_text.map(|e| e.tag.as_str()).collect();
+        assert_eq!(tags, ["p", "b"]);
     }
 
     #[test]

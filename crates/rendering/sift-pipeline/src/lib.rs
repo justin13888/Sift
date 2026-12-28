@@ -305,47 +305,44 @@ fn dark_transform(
     enabled: bool,
     increased_contrast: bool,
 ) -> (TransformOutcome, Applied<'_>, Canvas) {
-    if !enabled {
-        // The system's page for a sender who declared their own dark mode whether or not the
-        // reader asked for dark: the view evaluates their scheme query against the system
-        // either way, and their dark rules expect a dark page under them.
-        let canvas = if sift_sanitize::transform_input_declares_dark_mode_in(&document.stylesheet) {
-            Canvas::System
+    // FR-32 is read off the **sanitized** stylesheet rather than the sender's. Honouring a
+    // declaration that did not survive would leave the message untransformed for a reason
+    // nothing in it explains.
+    if sift_sanitize::transform_input_declares_dark_mode_in(&document.stylesheet) {
+        // The system's page whether or not the reader asked for dark: the view evaluates their
+        // scheme query against the system either way, and their dark rules expect a dark page
+        // under them.
+        let outcome = if enabled {
+            TransformOutcome::SenderDeclaredTheirOwn
         } else {
-            Canvas::Light
+            TransformOutcome::NotRequested
         };
-        return (TransformOutcome::NotRequested, Applied::default(), canvas);
+        return (outcome, Applied::default(), Canvas::System);
+    }
+    let light = if canvas::html_shows(document) {
+        Canvas::Html
+    } else {
+        Canvas::Light
+    };
+    if !enabled {
+        return (TransformOutcome::NotRequested, Applied::default(), light);
     }
     // Q-15's assumption: the body view is pinned to a fixed layout width, so the resolved
     // cascade does not depend on a viewport the transform cannot see. It is also D-50's
     // stated retreat if the non-script height mechanism fails, so one mechanism serves both.
     let viewport = sift_css::cascade::Viewport::default();
-    // FR-32 is read off the **sanitized** stylesheet rather than the sender's. Honouring a
-    // declaration that did not survive would leave the message untransformed for a reason
-    // nothing in it explains.
-    if sift_sanitize::transform_input_declares_dark_mode_in(&document.stylesheet) {
-        return (
-            TransformOutcome::SenderDeclaredTheirOwn,
-            Applied::default(),
-            Canvas::System,
-        );
-    }
-    darken(document, viewport, increased_contrast).unwrap_or_else(|_| {
-        (
-            TransformOutcome::CssRefused,
-            Applied::default(),
-            Canvas::Light,
-        )
-    })
+    darken(document, viewport, increased_contrast, &light)
+        .unwrap_or_else(|_| (TransformOutcome::CssRefused, Applied::default(), light))
 }
 
 /// Resolve the cascade and transform what it resolves to, all inside one budget: L-9 and L-58
-/// are over the message, not over any one step.
-fn darken(
-    document: &Document,
+/// are over the message, not over any one step. `light` is the page it is shown on otherwise.
+fn darken<'a>(
+    document: &'a Document,
     viewport: sift_css::cascade::Viewport,
     increased_contrast: bool,
-) -> Result<(TransformOutcome, Applied<'_>, Canvas), sift_css::cascade::CssError> {
+    light: &Canvas,
+) -> Result<(TransformOutcome, Applied<'a>, Canvas), sift_css::cascade::CssError> {
     use sift_css::cascade::{CssError, Stylesheet, resolve};
     use sift_css::transform::{Skipped, run};
 
@@ -374,7 +371,7 @@ fn darken(
             return Ok((
                 TransformOutcome::NotRequested,
                 Applied::default(),
-                Canvas::Light,
+                light.clone(),
             ));
         }
     };
@@ -382,6 +379,7 @@ fn darken(
         &document.elements,
         &computed,
         transformed.overrides,
+        light,
         sift_css::colour::contrast_threshold(increased_contrast),
         &mut budget,
     )?;
@@ -392,7 +390,7 @@ fn darken(
         return Ok((
             TransformOutcome::Withheld { unrepaired },
             Applied::default(),
-            Canvas::Light,
+            light.clone(),
         ));
     }
     Ok((

@@ -379,9 +379,10 @@ is shown and what is checked.
 ## D-155 — The page is what `html` and `body` show together
 
 **Chosen:** the sender's page is `body`'s background over `html`'s, over white. The dark page is made from that one
-colour and written to both. A page that is not dark is stated on `html` alone.
+colour and written to both. With dark mode off, Sift's white covers `html`, and gives way to it only where every
+text can be read on it. An `html` that does not show there is no part of the dark page either.
 **Rejected:** the background of `body`, or of `html` only where there is no `body`; showing a message light
-wherever `html` has a background.
+wherever `html` has a background; letting `html` show on the light page whatever it does to the text.
 
 **Why.** Sift read `html`'s background only where a document had no `body`, and a parsed one always does. So
 `html{background-color:#000}` under white text gave a page made from white, with text made from white on it, at a
@@ -389,12 +390,29 @@ contrast of 1. The check did not notice, because it took the text to be on `html
 and no such ground was on the page.
 
 - **What the reader would see through is what counts.** An opaque `body` hides `html`. A translucent one is mixed
-  with it, and `html`'s with white. One with no background, or with one Sift cannot name, shows what is beneath.
+  with it, and `html`'s with white. One with no background shows what is beneath.
 - **The ground that is checked is the ground that is given.** No override is written for `html` or `body`, so the
   contrast rule takes none into account, and text on the page is checked against the page's own two colours.
 - **The light page had the same defect the other way round.** Its white was stated on both, so the white of `body`
   lay over the sender's black `html`, and their white text could not be seen with dark mode off either. Stated on
-  `html` alone, it gives way to either background of the sender's. The body view's own base style does the same.
+  `html` alone, it gives way to either background of the sender's. The body view's own base style is on `html`
+  alone for that reason, and the core's page comes over it.
+- **It gives way only where no text is the worse for it.** The sanitizer takes out what a sender gave `body` in an
+  attribute, a `style` or a `background` shorthand, and keeps what they gave `html` in a stylesheet. So the black
+  behind a white `body` can be all that is left. Under
+  `<style>html{background-color:#000}</style><body bgcolor="#ffffff">` the text would go from a contrast of 21 to 1.
+  Sift therefore works out the contrast of each text on both pages. `html` shows where each one is legible on it,
+  or no harder to read than on the white. No text that could be read on the white is lost.
+- **Where Sift cannot tell, the white stays.** That is a colour it cannot name, a selector it cannot evaluate, a
+  colour on a pseudo-element, any at-rule, or a message past L-9 or [L-58](../limits.md). A sender with a dark mode
+  of their own has the system's page, which covers `html` too.
+- **It is a stopgap.** The full answer is to keep what the sender gave `body`, which is #473. The page can then be
+  stated on `html` alone, and the comparison goes.
+
+**What it costs:** some of the messages above stay as they were, white text on Sift's white. One link in the
+engine's own blue is enough, because blue is hard to read on black. A stylesheet that names `html` and has no
+at-rule is read once more with dark mode off, and resolved twice more where it gives `html` a colour, up to
+L-58 again.
 
 **Contestable because:** `body` can be smaller than the window, and a sender who gives the two different colours
 sees a border of `html`'s around it. The dark page has one colour for both and loses that border.

@@ -23,6 +23,24 @@ use sift_sanitize::document::Element;
 use sift_sanitize::sanitize::{ELEMENT_HANDLE, is_handle};
 use std::collections::HashSet;
 
+mod html_shows;
+
+pub(crate) use html_shows::html_shows;
+
+const WHITE: Rgb = Rgb {
+    r: 1.0,
+    g: 1.0,
+    b: 1.0,
+    a: 1.0,
+};
+
+const BLACK: Rgb = Rgb {
+    r: 0.0,
+    g: 0.0,
+    b: 0.0,
+    a: 1.0,
+};
+
 /// `rules` in the one cascade layer of the page, which holds all that Sift makes `!important`.
 ///
 /// Among `!important` rules a layer outranks everything outside it, whatever the selectors, and
@@ -36,8 +54,10 @@ fn layered(rules: &str) -> String {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Canvas {
     /// White ground, black ink, light scheme — the page most mail was written for. The
-    /// default whenever the transform did not run.
+    /// default whenever the transform did not run. It covers a background of the sender's `html`.
     Light,
+    /// The light page with the sender's `html` showing, where [`html_shows()`] says it may.
+    Html,
     /// The sender declared their own dark mode (FR-32), so the page follows the system's
     /// scheme: the sender's dark rules expect a dark page under them, and their light rules a
     /// light one.
@@ -60,22 +80,29 @@ impl Canvas {
     /// left in place under transformed text is exactly the illegible pairing the contrast rule
     /// refuses.
     ///
-    /// A page that is not dark is stated on `html` alone, and `body` is clear over it. On `body`
-    /// as well, it would cover the background of a sender who gives `html` one (D-155).
+    /// Stated on `body` as well as `html`, a page covers what a sender gave `html`. Stated on
+    /// `html` alone it does not (D-155).
     #[must_use]
     pub fn stylesheet(&self) -> String {
+        format!("<style>{}</style>", self.rules())
+    }
+
+    fn rules(&self) -> String {
         match self {
-            Self::Light => "<style>:root{color-scheme:light}\
-                 html{background-color:#ffffff;color:#000000}</style>"
+            Self::Light => ":root{color-scheme:light}\
+                 html,body{background-color:#ffffff;color:#000000}"
                 .to_owned(),
-            Self::System => "<style>:root{color-scheme:light dark}\
-                 html{background-color:Canvas;color:CanvasText}</style>"
+            Self::Html => ":root{color-scheme:light}\
+                 html{background-color:#ffffff;color:#000000}"
+                .to_owned(),
+            Self::System => ":root{color-scheme:light dark}\
+                 html,body{background-color:Canvas;color:CanvasText}"
                 .to_owned(),
             Self::Dark {
                 background,
                 foreground,
             } => format!(
-                "<style>:root{{color-scheme:dark}}{}</style>",
+                ":root{{color-scheme:dark}}{}",
                 layered(&format!(
                     "html,body{{background-color:{background} !important;\
                      color:{foreground} !important}}"
@@ -98,9 +125,9 @@ pub(crate) struct Adapted {
 /// Apply the contrast rule to the transform's overrides.
 ///
 /// `elements` and `computed` are in step, in document order. The canvas is derived from the
-/// sender's own page: `body`'s text colour, and the ground that `body`'s background makes over
-/// `html`'s and over white. Both are transformed like any other colour, so a sender who painted
-/// their page a tint keeps a tint.
+/// sender's own page as `light` has it: `body`'s text colour, and the ground that `body`'s
+/// background makes over white, with `html`'s between them where that shows. Both are transformed
+/// like any other colour, so a sender who painted their page a tint keeps a tint.
 ///
 /// # Errors
 /// The repairs took the message past L-58.
@@ -108,6 +135,7 @@ pub(crate) fn adapt(
     elements: &[Element],
     computed: &[Computed],
     mut overrides: Vec<Override>,
+    light: &Canvas,
     threshold: f64,
     budget: &mut Budget,
 ) -> Result<Adapted, CssError> {
@@ -115,26 +143,18 @@ pub(crate) fn adapt(
         let at = elements.iter().position(|e| e.tag == tag)?;
         computed.get(at)?.colour(property).filter(|c| c.a > 0.0)
     };
-    let white = Rgb {
-        r: 1.0,
-        g: 1.0,
-        b: 1.0,
-        a: 1.0,
-    };
-    let black = Rgb {
-        r: 0.0,
-        g: 0.0,
-        b: 0.0,
-        a: 1.0,
-    };
-    // Where one of the two has no background, or one Sift cannot name, the page is what lies
+    // Where one of them has no background, or one Sift cannot name, the page is what lies
     // beneath it. The dark page is written over both, so nothing of theirs is left to show.
-    let ground = ["html", "body"]
+    let showing: &[&str] = match light {
+        Canvas::Html => &["html", "body"],
+        _ => &["body"],
+    };
+    let ground = showing
         .iter()
         .filter_map(|tag| of_page(tag, "background-color"))
-        .fold(white, |beneath, colour| over(colour, beneath));
+        .fold(WHITE, |beneath, colour| over(colour, beneath));
     let background = transform_colour(ground);
-    let mut foreground = transform_colour(of_page("body", "color").unwrap_or(black));
+    let mut foreground = transform_colour(of_page("body", "color").unwrap_or(BLACK));
 
     let mut unrepaired = 0;
     match repair_contrast(foreground, background, threshold, budget) {
