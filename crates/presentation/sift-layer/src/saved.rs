@@ -19,8 +19,8 @@ pub struct CountedSearch {
     pub account: Option<AccountId>,
     /// The folder of that account it is narrowed to, or `None` for all of them.
     pub folder: Option<i64>,
-    /// `None` where it has not been counted since it was made or changed, and where it could
-    /// not be: its account or folder is gone, say.
+    /// `None` where it has not been counted since it was made or changed, and where its account
+    /// or folder is gone. A store that refused a later count leaves the last one here.
     pub count: Option<Count>,
 }
 

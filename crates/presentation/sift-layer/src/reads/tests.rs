@@ -149,6 +149,7 @@ fn every_list_and_count_is_read_off_the_shells_loop_and_handed_over_on_it() {
 
     assert_eq!(layer.folders(account), None, "listed before it was read");
     assert_eq!(layer.account_tag_tree(account), None);
+    assert_eq!(layer.account_tags(account), None);
     let (_, windows) = observed(&layer, None);
     let answers = Answers::default();
     layer.request_counts(answering(&answers)).expect("asked");
@@ -165,6 +166,7 @@ fn every_list_and_count_is_read_off_the_shells_loop_and_handed_over_on_it() {
     let folders = layer.folders(account).expect("listed");
     assert!(folders.iter().any(|f| f.unread > 0), "{folders:?}");
     assert!(layer.account_tag_tree(account).is_some());
+    assert!(layer.account_tags(account).is_some());
     let threads = threads.lock().expect("threads");
     assert!(threads.len() > 5);
     assert!(
@@ -194,6 +196,9 @@ fn each_of_these_reads_refuses_the_shells_loop() {
     });
     refused("a tag tree", &|s| {
         let _ = s.account_tag_tree("mail");
+    });
+    refused("an account's tags", &|s| {
+        let _ = s.account_tags("mail");
     });
     refused("a smart folder's count", &|s| {
         let saved = Saved {

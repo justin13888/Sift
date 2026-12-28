@@ -222,10 +222,11 @@ pub unsafe extern "C" fn sift_folders(
 }
 
 /// Read every account's folders, their unread counts and its tags again, off the shell's loop
-/// — what [`sift_folders`] and [`sift_account_tag_tree`] then answer with (D-152).
+/// — what [`sift_folders`], [`sift_account_tags`] and [`sift_account_tag_tree`] then answer with
+/// (D-152).
 ///
 /// **Returns at once.** The answer arrives through `callback` once, on the shell's main loop,
-/// its account always zero: the moment to call those two and draw what they say. `Ok` means
+/// its account always zero: the moment to call those and draw what they say. `Ok` means
 /// everything was read. `Failed` and `Panicked` mean something was not; that keeps the value it
 /// had, and the rest is new, so a shell draws in every case.
 ///

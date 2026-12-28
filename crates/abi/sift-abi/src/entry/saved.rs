@@ -23,9 +23,10 @@ pub struct SiftSavedSearch<'a> {
     pub matches: u32,
     /// One where more match than `matches` says — L-43 reached, so a shell draws a floor.
     pub more: u8,
-    /// One where there is no count: it has not been counted since it was made or changed, its
-    /// account or folder is gone, or the store refused. `matches` and `more` are zero, and a
-    /// shell draws no count rather than a zero.
+    /// One where there is no count: it has not been counted since it was made or changed, or its
+    /// account or folder is gone. `matches` and `more` are zero, and a shell draws no count
+    /// rather than a zero. A store that refused a later count is not one of these: the last
+    /// count stands, and the refresh is answered `Failed`.
     pub uncounted: u8,
 }
 
@@ -62,6 +63,10 @@ pub unsafe extern "C" fn sift_saved_searches(
 /// is a call of its own because the two do not take the same time: a folder's count is a row,
 /// and a saved search can pass over a mailbox, so folders waiting for this would be drawn when
 /// the slowest search ended.
+///
+/// `Failed` means a store refused at least one of them, which keeps the count it had, as
+/// [`sift_request_counts`] says. A search whose account or folder is gone is not a failure: it is
+/// read, and found to have nothing to count.
 ///
 /// Each count is the local search alone, read to L-43. The server is never asked and nothing is
 /// armed, so a smart folder costs no wakeup of its own.

@@ -46,7 +46,13 @@ pub unsafe extern "C" fn sift_selection_tags(
 ///
 /// What *Add Tag…* offers before a person types a new name. A tag a pending addition is
 /// applying is included; one no stored message carries is not. Ordered and borrowed as
-/// [`sift_selection_tags`]'s rows are. An account this installation does not hold is an error.
+/// [`sift_selection_tags`]'s rows are.
+///
+/// **As last read, by the refresh [`sift_request_counts`] asks for** (D-152): this reads no
+/// store and waits for nothing. [`SiftStatus::Failed`] is an account whose tags have not been
+/// read yet, or one this installation does not hold. **It is not an account with no tags**,
+/// which is `Ok` and no rows: a shell that offers what this lists asks for a refresh first, and
+/// says so where there is still nothing to list.
 ///
 /// # Safety
 /// `app` and `out` must be valid.
@@ -59,9 +65,10 @@ pub unsafe extern "C" fn sift_account_tags(
     unsafe {
         guard_out(out, || {
             let handle = handle(app)?;
-            handle
-                .tags
-                .lend(handle.layer.account_tags(account.account())?, SiftTag::of)
+            handle.tags.lend(
+                handle.layer.account_tags(account.account()).ok_or(Failed)?,
+                SiftTag::of,
+            )
         })
     }
 }

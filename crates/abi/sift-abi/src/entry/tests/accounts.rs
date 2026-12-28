@@ -114,6 +114,12 @@ fn the_selections_tags_and_the_accounts_tags_cross_the_boundary_by_name() {
     let mut rows = SiftRows::<SiftTag<'static>>::empty();
     assert_eq!(
         unsafe { sift_account_tags(app, id, &raw mut rows) },
+        SiftStatus::Failed,
+        "tags nobody has read yet were answered as none (D-152)"
+    );
+    refresh_counts(app);
+    assert_eq!(
+        unsafe { sift_account_tags(app, id, &raw mut rows) },
         SiftStatus::Ok
     );
     assert_eq!(read(&rows), [tag("Receipts"), tag("travel")]);

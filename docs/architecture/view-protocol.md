@@ -193,9 +193,11 @@ and the boundary states which:
   lists the installation itself holds — its accounts, its saved searches, its settings — are as long as
   the person made them.
 
-**What this does not cover yet is the search** (#464). A keystroke's local search, the page after it and
-*select every hit* still run in the call, over the whole mailbox. They are the exception, not an example
-of the rule.
+**What this does not cover yet is the search** (#464) **and a selection as long as one** (#468). A
+keystroke's local search, the page after it and *select every hit* still run in the call, over the whole
+mailbox. What is then asked of the selection — the tags it carries, whether a message in it is flagged —
+is a lookup for each message selected, which is nothing for the few a person picks and is not for every
+hit. They are the exceptions, not examples of the rule.
 
 **The rule is checked, not hoped for.** The thread that initializes the boundary is the shell's loop
 by D-48's second rule, and in a debug build — every test — a provider round trip made on that thread
@@ -375,12 +377,15 @@ yet confirmed is still laid over it when it is read ([D-51](../mail/mutations.md
 **What a shell must honour:**
 
 - **A request is answered once, whatever happens**, and the answer means *ask the listing calls again*.
-  It says only whether everything could be read. What could not keeps its last value.
+  It says only whether everything could be read. What a store refused keeps its last value, and the
+  answer says something failed. What is gone was read: a smart folder whose account or folder no longer
+  exists loses its count, and that is not a failure.
 - **Asks are joined.** Those waiting for the same reading are answered by it together; one made while it
   runs is answered by the next, which sees what changed meanwhile. A shell needs no order of its own.
 - **Not read yet is not empty.** An account whose folders nobody has read says so, and it is a different
   answer from an account with none. A shell shows the account, keeps drawing what it last drew beneath
-  it, and forgets nothing it remembers about rows it was not shown. A count nobody has made is absent,
+  it, and forgets nothing it remembers about rows it was not shown. One that offers a list to choose from
+  asks for it first, and says so where it still cannot be listed. A count nobody has made is absent,
   never zero.
 - **An observation's first window always arrives**, even where it holds nothing. A person who chose
   another folder is otherwise left looking at the last one's rows with no way to tell an empty folder
@@ -402,9 +407,12 @@ bounded read more. Every write that adds, moves, marks or removes a message also
 counts last read are held in memory: one row for each row the sidebar draws, replaced by the next reading
 and dropped with the account, so it is the size of what is on screen and not a cache.
 
-**Contestable because:** one kind of step is bounded by neither the rows nor the frame — the
-full-text index answers a smart folder's words for one account in a single statement. If the wait for
-that is felt, the answer is to bound what a count asks of the index, not to widen this lane.
+**Contestable because:** two things a step can do are bounded by neither the rows nor the frame. The
+full-text index answers a smart folder's words for one account in a single statement. And a read has to
+go through everything pending on an account once, to know what of it applies: at the start, and again
+after a change to what is pending, never at every step. The first grows with the mailbox and is the
+longer. If the wait for it is felt, the answer is to bound what a count asks of the index, not to widen
+this lane.
 
 ## Change notifications
 

@@ -2249,9 +2249,10 @@ typedef struct {
    */
   uint8_t more;
   /**
-   * One where there is no count: it has not been counted since it was made or changed, its
-   * account or folder is gone, or the store refused. `matches` and `more` are zero, and a
-   * shell draws no count rather than a zero.
+   * One where there is no count: it has not been counted since it was made or changed, or its
+   * account or folder is gone. `matches` and `more` are zero, and a shell draws no count
+   * rather than a zero. A store that refused a later count is not one of these: the last
+   * count stands, and the refresh is answered `Failed`.
    */
   uint8_t uncounted;
 } SiftSavedSearch;
@@ -2489,10 +2490,11 @@ SiftStatus sift_folders(SiftApp *app, SiftId account, SiftRows_SiftFolder *out);
 
 /**
  * Read every account's folders, their unread counts and its tags again, off the shell's loop
- * — what [`sift_folders`] and [`sift_account_tag_tree`] then answer with (D-152).
+ * — what [`sift_folders`], [`sift_account_tags`] and [`sift_account_tag_tree`] then answer with
+ * (D-152).
  *
  * **Returns at once.** The answer arrives through `callback` once, on the shell's main loop,
- * its account always zero: the moment to call those two and draw what they say. `Ok` means
+ * its account always zero: the moment to call those and draw what they say. `Ok` means
  * everything was read. `Failed` and `Panicked` mean something was not; that keeps the value it
  * had, and the rest is new, so a shell draws in every case.
  *
@@ -3981,7 +3983,13 @@ SiftStatus sift_selection_tags(SiftApp *app, SiftRows_SiftTag *out);
  *
  * What *Add Tag…* offers before a person types a new name. A tag a pending addition is
  * applying is included; one no stored message carries is not. Ordered and borrowed as
- * [`sift_selection_tags`]'s rows are. An account this installation does not hold is an error.
+ * [`sift_selection_tags`]'s rows are.
+ *
+ * **As last read, by the refresh [`sift_request_counts`] asks for** (D-152): this reads no
+ * store and waits for nothing. [`SiftStatus::Failed`] is an account whose tags have not been
+ * read yet, or one this installation does not hold. **It is not an account with no tags**,
+ * which is `Ok` and no rows: a shell that offers what this lists asks for a refresh first, and
+ * says so where there is still nothing to list.
  *
  * # Safety
  * `app` and `out` must be valid.
@@ -4070,6 +4078,10 @@ SiftStatus sift_saved_searches(SiftApp *app, SiftRows_SiftSavedSearch *out);
  * is a call of its own because the two do not take the same time: a folder's count is a row,
  * and a saved search can pass over a mailbox, so folders waiting for this would be drawn when
  * the slowest search ended.
+ *
+ * `Failed` means a store refused at least one of them, which keeps the count it had, as
+ * [`sift_request_counts`] says. A search whose account or folder is gone is not a failure: it is
+ * read, and found to have nothing to count.
  *
  * Each count is the local search alone, read to L-43. The server is never asked and nothing is
  * armed, so a smart folder costs no wakeup of its own.

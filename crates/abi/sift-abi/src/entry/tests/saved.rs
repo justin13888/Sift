@@ -80,20 +80,9 @@ fn save(app: *mut SiftApp, name: &str, query: &str, account: SiftId, folder: i64
     (status == SiftStatus::Ok).then_some(id)
 }
 
-#[test]
-fn saved_searches_cross_with_their_scope_and_count_and_are_kept_in_the_registry() {
-    // FR-44 across the boundary: what a shell draws as a smart folder, and the scope it hands
-    // back to `sift_search` when one is selected.
-    let root = scratch();
-    let app = start(drop_it, ignored_root());
-    // Scratch mode keeps nothing, and the boundary says so rather than listing a search that
-    // the next launch will not have.
-    assert_eq!(
-        save(app, "Unread", "is:unread", SiftId::from_u128(0), 0),
-        None
-    );
-    assert!(saved(app).0.is_empty());
-
+/// One account, `mail`, registered in a container at `root` that keeps saved searches, with an
+/// invoice in its inbox.
+fn registered(app: *mut SiftApp, root: &std::path::Path) -> SiftId {
     let name = "mail";
     let mut account = SiftId::from_u128(0);
     assert_eq!(
@@ -106,7 +95,7 @@ fn saved_searches_cross_with_their_scope_and_count_and_are_kept_in_the_registry(
         // Registered under the identity the account was added with, as a launch would have
         // it: the registry holds a scope to the accounts it lists.
         let mut opened =
-            sift_app::container::Container::open(&root, &InMemory::default()).expect("container");
+            sift_app::container::Container::open(root, &InMemory::default()).expect("container");
         let identity = AccountId::from_u128(account.to_u128());
         opened
             .register_as(identity, "replayed", name)
@@ -139,6 +128,25 @@ fn saved_searches_cross_with_their_scope_and_count_and_are_kept_in_the_registry(
             )
             .expect("location");
     }
+    account
+}
+
+#[test]
+fn saved_searches_cross_with_their_scope_and_count_and_are_kept_in_the_registry() {
+    // FR-44 across the boundary: what a shell draws as a smart folder, and the scope it hands
+    // back to `sift_search` when one is selected.
+    let root = scratch();
+    let app = start(drop_it, ignored_root());
+    // Scratch mode keeps nothing, and the boundary says so rather than listing a search that
+    // the next launch will not have.
+    assert_eq!(
+        save(app, "Unread", "is:unread", SiftId::from_u128(0), 0),
+        None
+    );
+    assert!(saved(app).0.is_empty());
+
+    let name = "mail";
+    let account = registered(app, &root);
 
     let everywhere = save(app, "Invoices", "invoice", SiftId::from_u128(0), 0).expect("saved");
     let inbox = save(app, "Inbox bills", "from:billing", account, 1).expect("saved");
@@ -261,5 +269,78 @@ fn saved_searches_cross_with_their_scope_and_count_and_are_kept_in_the_registry(
         rows[0].6, 0,
         "a countable smart folder crossed as uncounted"
     );
+    assert_eq!(unsafe { sift_shutdown(app) }, SiftStatus::Ok);
+}
+
+#[test]
+fn a_smart_folder_a_store_refused_to_count_keeps_its_count_and_one_whose_folder_is_gone_has_none() {
+    // D-152: what could not be read keeps its last value, and the answer says something could
+    // not. A folder that is gone was read well enough: there is nothing left to count.
+    let root = scratch();
+    let app = start(run_inline, ignored_root());
+    let account = registered(app, &root);
+    let invoices = save(app, "Invoices", "is:unread", account, 0).expect("saved");
+    let inbox = save(app, "Inbox", "is:unread", account, 1).expect("saved");
+    let refresh = || {
+        let answers: &'static AccountAnswers = Box::leak(Box::default());
+        let mut ticket = 0;
+        assert_eq!(
+            unsafe {
+                sift_request_saved_search_counts(
+                    app,
+                    heard_answer,
+                    answers.context(),
+                    &raw mut ticket,
+                )
+            },
+            SiftStatus::Ok
+        );
+        settle(app);
+        answers.wait(ticket).status
+    };
+    let store = |statement: &str| {
+        let layer = unsafe { layer(app) }.expect("a layer");
+        let mut session = layer.session.lock().expect("the session");
+        let account = session.app_mut().account("mail").expect("open");
+        account
+            .store
+            .store
+            .execute_batch(statement)
+            .expect("changed");
+    };
+    // Each by identity: how many it matches, and whether it has no count.
+    let counts = || {
+        let (ids, rows) = saved(app);
+        assert_eq!(ids, [invoices, inbox]);
+        [(rows[0].4, rows[0].6), (rows[1].4, rows[1].6)]
+    };
+
+    store("ALTER TABLE message RENAME TO away");
+    assert_eq!(refresh(), SiftStatus::Failed);
+    assert_eq!(
+        counts(),
+        [(0, 1), (0, 1)],
+        "never counted, so nothing to keep"
+    );
+    store("ALTER TABLE away RENAME TO message");
+    assert_eq!(refresh(), SiftStatus::Ok);
+    assert_eq!(counts(), [(1, 0), (1, 0)]);
+
+    // The folder's own rows can be read and the mail cannot, so both searches are refused.
+    store("ALTER TABLE message RENAME TO away");
+    assert_eq!(refresh(), SiftStatus::Failed);
+    assert_eq!(counts(), [(1, 0), (1, 0)], "a refusal took a count away");
+
+    // One is refused and the other's folder is gone, in one refresh.
+    store("UPDATE folder SET retired = 1 WHERE id = 1");
+    assert_eq!(refresh(), SiftStatus::Failed);
+    assert_eq!(counts(), [(1, 0), (0, 1)]);
+    store("ALTER TABLE away RENAME TO message");
+    assert_eq!(
+        refresh(),
+        SiftStatus::Ok,
+        "a folder that is gone is not a failure"
+    );
+    assert_eq!(counts(), [(1, 0), (0, 1)]);
     assert_eq!(unsafe { sift_shutdown(app) }, SiftStatus::Ok);
 }

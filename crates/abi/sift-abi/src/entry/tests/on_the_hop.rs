@@ -568,6 +568,17 @@ fn the_sidebars_counts_are_asked_and_the_lists_wait_for_nothing() {
         let status = unsafe { sift_folders(handle as *mut SiftApp, account, &raw mut rows) };
         (status, unsafe { rows.as_slice() }.len())
     };
+    let tags = move |handle: usize| {
+        let app = handle as *mut SiftApp;
+        let mut rows = SiftRows::<SiftTag<'static>>::empty();
+        let mut tree = SiftRows::<SiftTagNode<'static>>::empty();
+        unsafe {
+            [
+                sift_account_tags(app, account, &raw mut rows),
+                sift_account_tag_tree(app, account, &raw mut tree),
+            ]
+        }
+    };
     let answers: &'static AccountAnswers = Box::leak(Box::default());
     let handle = app as usize;
     let layer = unsafe { layer(app) }.expect("a live layer");
@@ -585,13 +596,14 @@ fn the_sidebars_counts_are_asked_and_the_lists_wait_for_nothing() {
                     &raw mut ticket,
                 )
             };
-            let _ = tell.send((asked, ticket, folders(handle)));
+            let _ = tell.send((asked, ticket, folders(handle), tags(handle)));
         }),
         "asking for the counts, or listing them, waited for the session"
     );
-    let (asked, ticket, before) = told.recv().expect("both returned");
+    let (asked, ticket, before, tags_before) = told.recv().expect("both returned");
     assert_eq!(asked, SiftStatus::Ok);
     assert_eq!(before, (SiftStatus::Failed, 0), "read by the call itself");
+    assert_eq!(tags_before, [SiftStatus::Failed; 2]);
     assert_eq!(answers.take(ticket), None, "answered before it was read");
     drop(held);
 
@@ -600,6 +612,7 @@ fn the_sidebars_counts_are_asked_and_the_lists_wait_for_nothing() {
     let (status, listed) = folders(handle);
     assert_eq!(status, SiftStatus::Ok);
     assert!(listed > 0, "the account's folders were not read");
+    assert_eq!(tags(handle), [SiftStatus::Ok; 2]);
     settle(app);
     assert_eq!(answers.take(ticket), None, "one ticket was answered twice");
     let _ = unsafe { sift_shutdown(app) };

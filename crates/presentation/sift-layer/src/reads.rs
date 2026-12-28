@@ -29,10 +29,10 @@ use std::collections::BTreeMap;
 
 use sift_app::container::Saved;
 use sift_app::folder::{Folder, Listing};
-use sift_app::saved::Count;
+use sift_app::saved::{Count, Uncounted};
 use sift_foundation::identity::AccountId;
 use sift_foundation::limits::L59_READ_STEP_ROWS;
-use sift_session::{Delivery, ObservationId, Session, Step, TagNode};
+use sift_session::{Delivery, ObservationId, Session, Step, Tag, TagNode};
 
 use crate::Failed;
 use crate::accounts::label_of;
@@ -93,8 +93,8 @@ struct Published {
 
 impl Layer {
     /// Read every account's folders, unread counts and tags again, off the shell's loop.
-    /// `answer` is called once, on the loop, when [`Layer::folders`] and
-    /// [`Layer::account_tag_tree`] have something newer to say.
+    /// `answer` is called once, on the loop, when [`Layer::folders`],
+    /// [`Layer::account_tags`] and [`Layer::account_tag_tree`] have something newer to say.
     ///
     /// Asked while an earlier refresh is waiting to begin, the two are one: both are answered
     /// by the read that follows. Asked while one is running, it is answered by the next, which
@@ -157,6 +157,16 @@ impl Layer {
     pub(crate) fn published_tags(&self, account: AccountId) -> Option<Vec<TagNode>> {
         let reads = self.reads.lock().ok()?;
         reads.published.tags.get(&account).cloned()
+    }
+
+    /// The same without the tree: the tags a message carries, in the order they are offered.
+    pub(crate) fn published_flat_tags(&self, account: AccountId) -> Option<Vec<Tag>> {
+        let reads = self.reads.lock().ok()?;
+        reads
+            .published
+            .tags
+            .get(&account)
+            .map(|tree| Tag::carried_in(tree))
     }
 
     /// How many messages `saved` matched when it was last counted, asking what it asks now.
@@ -372,32 +382,35 @@ fn count_saved(layer: &Layer) -> Result<(), Failed> {
         .published
         .saved
         .retain(|id, _| ids.contains(id));
+    let mut outcome = Ok(());
     for search in saved {
-        // Where it cannot be counted — its account or folder is gone, say — it has no count,
-        // and the shell draws none rather than a zero.
-        let count = count_one(layer, &search)?;
+        let count = match count_one(layer, &search).ok_or(Failed)? {
+            Ok(count) => Some(count),
+            // There is nothing left to count, and the shell draws no count rather than a zero.
+            Err(Uncounted::Gone(_)) => None,
+            // What was last counted stands, and the others are counted all the same.
+            Err(Uncounted::Refused(_)) => {
+                outcome = Err(Failed);
+                continue;
+            }
+        };
         let mut reads = layer.reads.lock()?;
         reads.published.saved.insert(search.id, (search, count));
     }
-    Ok(())
+    outcome
 }
 
-/// One saved search's count. An error only where the lane must stop.
-fn count_one(layer: &Layer, search: &Saved) -> Result<Option<Count>, Failed> {
-    let begun = layer
-        .read_step(|session| session.app().begin_saved_count(search))
-        .ok_or(Failed)?;
-    let Ok(mut counting) = begun else {
-        return Ok(None);
+/// One saved search's count, or why it has none. `None` where the lane must stop.
+fn count_one(layer: &Layer, search: &Saved) -> Option<Result<Count, Uncounted>> {
+    let mut counting = match layer.read_step(|session| session.app().begin_saved_count(search))? {
+        Ok(counting) => counting,
+        Err(why) => return Some(Err(why)),
     };
     loop {
-        match layer
-            .read_step(|session| counting.step(session.app(), step_rows()))
-            .ok_or(Failed)?
-        {
+        match layer.read_step(|session| counting.step(session.app(), step_rows()))? {
             Ok(None) => read_windows_if_asked(layer),
-            Ok(Some(count)) => return Ok(Some(count)),
-            Err(_) => return Ok(None),
+            Ok(Some(count)) => return Some(Ok(count)),
+            Err(why) => return Some(Err(why)),
         }
     }
 }
