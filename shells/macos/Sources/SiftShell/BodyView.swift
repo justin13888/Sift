@@ -191,7 +191,7 @@ final class BodyView: NSView {
             self.isolated = true
             if let html = self.pending {
                 self.pending = nil
-                self.load(BodyView.document(for: html), token: self.token)
+                self.load(message: html, token: self.token)
             }
         }
     }
@@ -259,7 +259,12 @@ final class BodyView: NSView {
             pending = html
             return
         }
-        load(BodyView.document(for: html), token: token)
+        load(message: html, token: token)
+    }
+
+    /// Load `html` in the page [`BodyDocument`] makes for it.
+    private func load(message html: String, token: String?) {
+        load(BodyDocument.page(for: html, scheme: BodyView.internalScheme), token: token)
     }
 
     /// Load an assembled document at an address minted for this load alone, for the document
@@ -274,40 +279,6 @@ final class BodyView: NSView {
         // Whatever was loading before is superseded: its finish, if it comes, is not reported.
         loading = web.loadHTMLString(document, baseURL: address)
             .map { (navigation: $0, token: token) }
-    }
-
-    /// The document a body is shown in: the CSP backstop, then a base stylesheet, then `html`.
-    ///
-    /// `default-src 'none'` with the internal scheme permitted for images and fonts, and
-    /// inline styles allowed because the sanitizer's output *is* inline style. The policy is
-    /// the first thing in the head, so nothing the body carries is parsed before it applies —
-    /// and a second policy the body declares can only narrow it, never widen it.
-    ///
-    /// The base page is light, never the window's: FR-31 shows a body with no background of
-    /// its own on a light page, and a sender's dark text on a dark window is the defect that
-    /// rule removes. The core's render stage states the page it chose at the top of `html`,
-    /// which comes later and so wins — dark only where the transform ran and stayed legible.
-    /// Its colours are on `html` alone, as the core's are: on `body` as well, they would cover the
-    /// background of a sender who gives `html` one (D-155).
-    static func document(for html: String) -> String {
-        """
-            <!doctype html><html><head><meta charset="utf-8">
-            <meta http-equiv="Content-Security-Policy" content="\
-            default-src 'none'; \
-            img-src \(BodyView.internalScheme):; \
-            font-src \(BodyView.internalScheme):; \
-            style-src 'unsafe-inline'; \
-            form-action 'none'; \
-            base-uri 'none'">
-            <style>
-              :root{color-scheme:light}
-              html{color:#000000;background-color:#ffffff}
-              html,body{margin:0;padding:16px;font:-apple-system-body;\
-              word-break:break-word;overflow-wrap:anywhere}
-              img{max-width:100%;height:auto}
-              table{max-width:100%}
-            </style></head><body>\(html)</body></html>
-            """
     }
 
     /// The web view's own data store — NFR-25's per-view store, for the probe to inspect.
