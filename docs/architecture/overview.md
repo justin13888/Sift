@@ -139,7 +139,11 @@ removal or a sign-in queued behind a sync would wait for the sync's whole turn â
 from the loop, moved onto the person. So the account work a shell asks for runs on a lane of its own,
 which lends no adapter, and everything that does stays on the first. The
 [filter engine](../rendering/content-blocking.md)'s build runs there too, for the same reason: behind a
-sync, every body opened meanwhile would be without its images for that sync's turn. Each lane is a thread parked on a
+sync, every body opened meanwhile would be without its images for that sync's turn.
+
+**And a third, for what a shell draws.** A list's rows and a sidebar's counts are read there, a bounded
+step at a time ([D-152](view-protocol.md)). On the first lane they would wait for a sync's turn, and on
+the second for a sign-in, and a person who chose a folder is waiting for them. Each lane is a thread parked on a
 condition variable, which takes no wakeups at idle.
 
 The runtime's own timer is used only for short I/O timeouts. **All periodic work goes through the

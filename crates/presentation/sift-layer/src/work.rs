@@ -60,6 +60,9 @@ pub(crate) enum Job {
     /// nothing**: the application claimed the build when it said it wanted one, so there is
     /// never a second.
     Filter,
+    /// Read the lists and the counts a shell draws (D-152). **Carries nothing**: what was asked
+    /// for is in [`Reads`](crate::reads::Reads), so the lane's queue holds at most one of these.
+    Reads,
 }
 
 /// The launch's facts, held from initialization to the open (#271).

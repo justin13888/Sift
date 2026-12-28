@@ -23,17 +23,18 @@ pub struct SiftSavedSearch<'a> {
     pub matches: u32,
     /// One where more match than `matches` says — L-43 reached, so a shell draws a floor.
     pub more: u8,
-    /// One where it could not be counted: its account or folder is gone, or the store refused.
-    /// `matches` and `more` are zero, and a shell draws no count rather than a zero.
+    /// One where there is no count: it has not been counted since it was made or changed, or its
+    /// account or folder is gone. `matches` and `more` are zero, and a shell draws no count
+    /// rather than a zero. A store that refused a later count is not one of these: the last
+    /// count stands, and the refresh is answered `Failed`.
     pub uncounted: u8,
 }
 
 /// FR-44 — every saved search, in the user's order, each with its count (D-130).
 ///
-/// **The count is computed here, by this call**, as the local search alone read to L-43; the
-/// server is never asked, nothing is kept between calls, and nothing is armed. A shell asks on
-/// the refresh that already redraws its folders' unread counts — after a wheel fire, or a
-/// gesture — so a smart folder costs no wakeup of its own.
+/// The searches are read here, so the call after one is made, renamed or moved shows it. **The
+/// counts are as last read**, by the refresh [`sift_request_saved_search_counts`] asks for
+/// (D-152): this reads no mail.
 ///
 /// The rows are borrowed like every other row array here, and the text behind them lives in
 /// the layer until the next call replaces it.
@@ -51,6 +52,37 @@ pub unsafe extern "C" fn sift_saved_searches(
             handle
                 .saved
                 .lend(handle.layer.saved_searches()?, SiftSavedSearch::of)
+        })
+    }
+}
+
+/// Count every saved search again, off the shell's loop — what [`sift_saved_searches`] then
+/// answers with (D-130, D-152).
+///
+/// [`sift_request_counts`] in every respect but what is read, and asked at the same moments. It
+/// is a call of its own because the two do not take the same time: a folder's count is a row,
+/// and a saved search can pass over a mailbox, so folders waiting for this would be drawn when
+/// the slowest search ended.
+///
+/// `Failed` means a store refused at least one of them, which keeps the count it had, as
+/// [`sift_request_counts`] says. A search whose account or folder is gone is not a failure: it is
+/// read, and found to have nothing to count.
+///
+/// Each count is the local search alone, read to L-43. The server is never asked and nothing is
+/// armed, so a smart folder costs no wakeup of its own.
+///
+/// # Safety
+/// As [`sift_request_counts`].
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sift_request_saved_search_counts(
+    app: *mut SiftApp,
+    callback: SiftAnswerCallback,
+    context: *mut c_void,
+    ticket: *mut u64,
+) -> SiftStatus {
+    unsafe {
+        guard_out(ticket, || {
+            layer(app)?.request_saved_search_counts(super::accounts::counted(callback, context))
         })
     }
 }

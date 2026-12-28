@@ -46,7 +46,9 @@ impl Session {
     }
 
     /// Every tag the named account's messages carry, by name, once each, in [`ordered`]'s
-    /// order: what *Add Tag…* offers before a person types a new one.
+    /// order: what *Add Tag…* offers before a person types a new one. A shell offers it as last
+    /// read, by [`Tag::carried_in`], because this asks about every tag the account has and is
+    /// never made on a shell's loop (D-152).
     ///
     /// A tag no stored message carries is not offered. The store keeps a tag's name after its
     /// last message loses it, and offering it would present a tag the provider may no longer
@@ -56,6 +58,7 @@ impl Session {
     /// # Errors
     /// There is no such account, or its store could not be read.
     pub fn account_tags(&self, account: &str) -> Result<Vec<Tag>, String> {
+        sift_foundation::shell_loop::assert_off("the account tags' store read");
         let (_, open) = self
             .app()
             .accounts()
@@ -216,6 +219,20 @@ pub struct Tag {
     /// The name an `add-tag` or `remove-tag` gesture takes. Never drawn: it is the normalized
     /// name without the isolation, which would otherwise become part of a tag created from it.
     pub value: String,
+}
+
+impl Tag {
+    /// The tags of an account's tree that a message carries, as [`Session::account_tags`] lists
+    /// them. The tree is those tags nested, so the two are read once and cannot disagree.
+    #[must_use]
+    pub fn carried_in(tree: &[TagNode]) -> Vec<Self> {
+        ordered(
+            tree.iter()
+                .filter(|node| node.carried)
+                .map(|node| node.value.clone())
+                .collect(),
+        )
+    }
 }
 
 /// The value a stored name stands for. The store keeps each tag's name in [`for_display`]'s
@@ -456,5 +473,26 @@ mod tests {
             ["receipts", "Travel", "travel"]
         );
         assert!(s.account_tags("nobody").is_err());
+    }
+
+    #[test]
+    fn the_tags_offered_are_the_trees_whether_or_not_it_nests() {
+        // D-152: a shell is offered what the sidebar's tree was last read as, so the tree must
+        // hold every tag, and none that is there only for its shape.
+        let (mut s, first, _) = tagged();
+        tag(
+            &mut s,
+            first,
+            &["A/B/C", "a", "A.x", "/lead", "end/", "x//y"],
+        );
+        for hierarchy in [
+            sift_provider::capability::TagHierarchy::Separated('/'),
+            sift_provider::capability::TagHierarchy::Flat,
+        ] {
+            let open = s.app_mut().account("a").expect("open");
+            open.capabilities.tag_hierarchy = hierarchy;
+            let tree = s.account_tag_tree("a").expect("tree");
+            assert_eq!(Tag::carried_in(&tree), s.account_tags("a").expect("tags"));
+        }
     }
 }

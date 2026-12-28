@@ -19,7 +19,8 @@ struct SavedSearch {
     let matches: Int
     /// Whether more match than `matches` says.
     let more: Bool
-    /// Whether it could be counted at all — its account or folder may be gone.
+    /// Whether it has a count: it has none until it is first counted, or where it cannot be —
+    /// its account or folder may be gone.
     let counted: Bool
 
     init(_ raw: SiftSavedSearch) {
@@ -33,7 +34,7 @@ struct SavedSearch {
         counted = raw.uncounted == 0
     }
 
-    /// Every saved search, in the person's order, each with its count.
+    /// Every saved search, in the person's order, each with its count as last read (D-152).
     static func all(app: OpaquePointer?) -> [SavedSearch] {
         guard let app else { return [] }
         var rows = SiftRows_SiftSavedSearch()

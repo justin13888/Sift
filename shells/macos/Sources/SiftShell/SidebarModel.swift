@@ -58,7 +58,11 @@ struct SidebarCollapse {
     /// Forget every remembered tag row not in `live`, the tag keys of every row now listed: a
     /// removed account's, a deleted tag's, and any an earlier build wrote by name. Saves only
     /// where something was forgotten.
-    mutating func forgetTags(except live: Set<String>) {
+    ///
+    /// `live` is `nil` where some account's tags have not been read yet (D-152). That is no
+    /// listing of what there is, so nothing is forgotten by it.
+    mutating func forgetTags(except live: Set<String>?) {
+        guard let live else { return }
         let stale = keys.filter { Self.isTagKey($0) && !live.contains($0) }
         guard !stale.isEmpty else { return }
         keys.subtract(stale)
@@ -95,8 +99,87 @@ enum SidebarTags {
     }
 }
 
+/// One folder of one account, copied out of the layer's borrowed record (#196).
+///
+/// The identity is D-83's local one, so it means something only beside the account it was
+/// listed for: it is what *Move to Folder…* hands the layer as its parameter, and what a list
+/// observation and a search take as their folder scope.
+struct Folder: Equatable {
+    let id: Int64
+    let name: String
+    /// FR-5's role (`Inbox`, `Archive`, `Sent`, `Trash`, `Spam`, `Drafts`), or empty. The icon
+    /// is chosen by this and never by the name, which is the provider's and may be any language.
+    let role: String
+    /// Whether Sift holds this folder's mail. Only these are drawn in the sidebar; any folder
+    /// may be a destination.
+    let watched: Bool
+    /// The folder it is nested beneath, always listed before it, or zero at the top (#285).
+    let parent: Int64
+    /// How deep it sits in the tree: zero at the top.
+    let depth: Int
+    /// Whether the provider declares it one of its own standard folders.
+    let system: Bool
+    /// How many of the messages Sift holds in it are unread.
+    let unread: Int
+
+    /// Whether two listings draw the same tree, whatever is unread in it.
+    static func sameTree(_ one: [Folder], _ other: [Folder]) -> Bool {
+        one.elementsEqual(other) {
+            $0.id == $1.id && $0.name == $1.name && $0.role == $1.role
+                && $0.watched == $1.watched && $0.parent == $1.parent
+        }
+    }
+
+    /// The sidebar's symbol for a folder, by its role.
+    var symbol: String {
+        switch role {
+        case "Inbox": return "tray"
+        case "Archive": return "archivebox"
+        case "Sent": return "paperplane"
+        case "Trash": return "trash"
+        case "Spam": return "xmark.bin"
+        case "Drafts": return "doc"
+        default: return "folder"
+        }
+    }
+}
+
+/// What an account's rows are drawn from while the layer is still reading them (D-152).
+struct SidebarListing<Row> {
+    let rows: [Row]
+    /// Whether these are what the layer listed, rather than what was drawn before.
+    let read: Bool
+
+    /// `listed` where the layer has read them, an empty listing included; otherwise what the
+    /// account was `drawn` with, which for one never drawn is nothing.
+    init(listed: [Row]?, drawn: [Row]?) {
+        rows = listed ?? drawn ?? []
+        read = listed != nil
+    }
+}
+
+/// Another mailbox's rows, left on screen while the one just chosen is read (D-152, #249).
+enum StaleRows {
+    /// How long they may stand.
+    static let stand: TimeInterval = 0.2
+
+    /// Whether they go, that long after the list `asked` for was asked for: only where it is
+    /// still the one `showing` and nothing of it has arrived. Any later list has a wait of its
+    /// own, and one that has arrived, empty or not, is not another mailbox's.
+    static func go<List: Equatable>(awaiting: Bool, asked: List, showing: List) -> Bool {
+        awaiting && asked == showing
+    }
+}
+
 /// The folder filter (#285) and the keyboard's steps through the rows (#196, FR-24).
 enum SidebarModel {
+    /// Whether a redraw that selects a row again tells the window it was chosen: not where it
+    /// `stays` on the row the window was last told of, or a count that arrived would start the
+    /// list again, or end the search on screen. The first redraw of a launch always tells it.
+    static func tells(told: Bool, stays: Bool) -> Bool {
+        !(told && stays)
+    }
+
     /// Whether a row titled `title` matches the filter `query`: anywhere in the title, ignoring
     /// case, as the platform's own search fields match.
     static func matches(_ title: String, _ query: String) -> Bool {

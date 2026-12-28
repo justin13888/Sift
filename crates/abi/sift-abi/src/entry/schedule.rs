@@ -149,10 +149,11 @@ pub unsafe extern "C" fn sift_set_window_present(app: *mut SiftApp, present: u8)
 /// and zero is the whole account (#196). A folder under the unified anchor is an error: its
 /// identity means something only within one account.
 ///
-/// **A new observation's window starts empty**, and every delivery is a change against the
-/// window last delivered — so the first fills it, and a scope that holds nothing delivers
-/// nothing at all. A shell that re-observes to show another account or folder starts its list
-/// from empty rather than keeping the rows of the observation it cancelled (#249).
+/// **The rows are read off the shell's loop, and arrive some turns after this returns**
+/// (D-152). The first delivery is the whole window, and is made even where the scope holds
+/// nothing, so a shell that re-observes to show another account or folder knows when to stop
+/// drawing the rows of the observation it cancelled (#249). Every one after it is made only
+/// where something changed.
 ///
 /// # Safety
 /// `app` and `out` must be valid.

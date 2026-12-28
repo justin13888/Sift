@@ -63,6 +63,7 @@ use crate::rows::MessageRow;
 
 use crate::{App, Locked, OpenAccount, UNREACHABLE};
 
+mod counting;
 mod matching;
 mod narrow;
 pub(crate) mod presence;
@@ -71,6 +72,7 @@ pub(crate) mod reconcile;
 mod report;
 mod server;
 
+pub use counting::Counting;
 use matching::{matching, seen_as_asked};
 use report::{Coverage, caveats, describe, presence_known, rebuilding};
 use server::Plan;

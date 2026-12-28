@@ -428,6 +428,12 @@ pub const ALL: &[Limit] = &[
         consequence: Queue,
     },
     Limit {
+        id: "L-59",
+        magnitude: Count(L59_READ_STEP_ROWS),
+        bounds: "rows one step of a list's or a count's read examines",
+        consequence: Queue,
+    },
+    Limit {
         id: "L-37",
         magnitude: Count(L37_UNREACHABLE_AFTER),
         bounds: "consecutive transport failures before an account is server unreachable",

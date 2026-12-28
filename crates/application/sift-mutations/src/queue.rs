@@ -4,6 +4,10 @@ use crate::intent::{Intent, Queued, State, expiry_from};
 use sift_foundation::identity::LocalId;
 use std::collections::BTreeMap;
 
+mod revised;
+use revised::Revised;
+pub use revised::Revision;
+
 /// What happens when two intents against one message meet in the queue.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Coalesced {
@@ -210,11 +214,11 @@ pub enum Enqueued {
 /// The durable queue, in memory. Persistence is the journal's.
 #[derive(Debug, Default)]
 pub struct Queue {
-    entries: Vec<Queued>,
+    entries: Revised<Vec<Queued>>,
     /// Intents the provider applied, out of the queue and still overlaying their messages
     /// until the delta that reports them has been walked (#329). Never issued, never
     /// journalled, and emptied by every [`retire_confirmed`](Self::retire_confirmed).
-    confirming: Vec<Queued>,
+    confirming: Revised<Vec<Queued>>,
     next_sequence: BTreeMap<LocalId, u64>,
 }
 
@@ -408,7 +412,7 @@ impl Queue {
     /// sent-versus-unsent at startup cannot be done correctly, which is why the transition
     /// into `Issued` is durable in the first place.
     pub fn recover_after_restart(&mut self) {
-        for q in &mut self.entries {
+        for q in self.entries.iter_mut() {
             if q.state == State::Issued {
                 q.state = State::Reconciling;
             }
@@ -425,7 +429,7 @@ impl Queue {
     /// were resolved.
     pub fn reconcile(&mut self) -> usize {
         let mut resolved = 0;
-        for q in &mut self.entries {
+        for q in self.entries.iter_mut() {
             if q.state == State::Reconciling {
                 q.state = State::Pending;
                 resolved += 1;
@@ -454,7 +458,7 @@ impl Queue {
     /// sign-in the provider refused is not held in this sense, and does expire.
     pub fn expire(&mut self, now_millis: u64) -> Vec<u128> {
         let mut expired = Vec::new();
-        for q in &mut self.entries {
+        for q in self.entries.iter_mut() {
             if matches!(q.state, State::Pending | State::Reconciling) && q.is_expired(now_millis) {
                 q.state = State::Expired;
                 expired.push(q.id);
@@ -466,7 +470,7 @@ impl Queue {
     /// Start L-17 again for every intent still in play: the account that held them may write
     /// from now. One already expired stays so until a person [retries](Self::retry) it.
     pub fn restart_expiry(&mut self, now_millis: u64) {
-        for q in &mut self.entries {
+        for q in self.entries.iter_mut() {
             if q.state.contributes_overlay() {
                 q.expires_millis = expiry_from(now_millis);
             }
@@ -533,7 +537,7 @@ impl Queue {
     /// discarded** — surfaced under NFR-48 so a later build or a restored capability can
     /// run it.
     pub fn quarantine(&mut self, id: u128) -> bool {
-        for q in &mut self.entries {
+        for q in self.entries.iter_mut() {
             if q.id == id {
                 q.state = State::Quarantined;
                 return true;
@@ -546,7 +550,7 @@ impl Queue {
     /// request has carried, which [`enqueue`](Self::enqueue) never coalesces with. Returns
     /// whether the intent was found.
     pub fn mark_issued(&mut self, id: u128) -> bool {
-        for q in &mut self.entries {
+        for q in self.entries.iter_mut() {
             if q.id == id {
                 q.state = State::Issued;
                 q.attempts = q.attempts.saturating_add(1);
@@ -557,7 +561,7 @@ impl Queue {
     }
 
     pub fn set_state(&mut self, id: u128, state: State) -> bool {
-        for q in &mut self.entries {
+        for q in self.entries.iter_mut() {
             if q.id == id {
                 q.state = state;
                 return true;
@@ -616,6 +620,13 @@ impl Queue {
     #[must_use]
     pub fn overlay(&self) -> Overlay {
         Overlay::rebuild_with(&self.entries, &self.confirming)
+    }
+
+    /// Which state of the queue this is. An overlay taken at one is right for as long as this
+    /// answers the same, so a reader that asks many times need not derive it as many (D-152).
+    #[must_use]
+    pub fn revision(&self) -> Revision {
+        Revision::of(&self.entries, &self.confirming)
     }
 
     #[must_use]

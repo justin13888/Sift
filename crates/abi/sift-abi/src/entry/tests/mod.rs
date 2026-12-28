@@ -101,6 +101,20 @@ fn settle(app: *mut SiftApp) {
     );
 }
 
+/// Read the folders, the tags and the saved searches' counts again, as a shell asks for it
+/// (D-152), and wait until the calls that list them answer with what was read.
+fn refresh_counts(app: *mut SiftApp) {
+    let answers: &'static AccountAnswers = Box::leak(Box::default());
+    for ask in [sift_request_counts, sift_request_saved_search_counts] {
+        let mut ticket = 0;
+        assert_eq!(
+            unsafe { ask(app, heard_answer, answers.context(), &raw mut ticket) },
+            SiftStatus::Ok
+        );
+    }
+    settle(app);
+}
+
 /// What one piece of account work was answered with (#271).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct AccountAnswer {

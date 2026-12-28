@@ -51,6 +51,7 @@ pub(super) fn synced_ends(app: *mut SiftApp) -> Ends {
         },
         SiftStatus::Ok
     );
+    settle(app);
     assert_ne!(
         ends.oldest_at,
         u64::MAX,

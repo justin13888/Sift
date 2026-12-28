@@ -3,6 +3,7 @@ use crate::search::Source;
 use crate::tests::Keys;
 use sift_credentials::store::{CredentialStore, Item, StoreError};
 use sift_foundation::identity::LocalId;
+use sift_foundation::limits::L43_SAVED_SEARCH_COUNT;
 
 /// A container directory the test owns, removed on drop whether or not it passed (#137).
 struct Scratch(std::path::PathBuf);

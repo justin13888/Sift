@@ -46,7 +46,13 @@ pub unsafe extern "C" fn sift_selection_tags(
 ///
 /// What *Add Tag…* offers before a person types a new name. A tag a pending addition is
 /// applying is included; one no stored message carries is not. Ordered and borrowed as
-/// [`sift_selection_tags`]'s rows are. An account this installation does not hold is an error.
+/// [`sift_selection_tags`]'s rows are.
+///
+/// **As last read, by the refresh [`sift_request_counts`] asks for** (D-152): this reads no
+/// store and waits for nothing. [`SiftStatus::Failed`] is an account whose tags have not been
+/// read yet, or one this installation does not hold. **It is not an account with no tags**,
+/// which is `Ok` and no rows: a shell that offers what this lists asks for a refresh first, and
+/// says so where there is still nothing to list.
 ///
 /// # Safety
 /// `app` and `out` must be valid.
@@ -59,9 +65,10 @@ pub unsafe extern "C" fn sift_account_tags(
     unsafe {
         guard_out(out, || {
             let handle = handle(app)?;
-            handle
-                .tags
-                .lend(handle.layer.account_tags(account.account())?, SiftTag::of)
+            handle.tags.lend(
+                handle.layer.account_tags(account.account()).ok_or(Failed)?,
+                SiftTag::of,
+            )
         })
     }
 }
@@ -92,7 +99,11 @@ pub struct SiftTagNode<'a> {
 /// that name, with `carried` zero.
 ///
 /// The rows are borrowed like every other row array here. Their text lives in the layer until
-/// the next call to this replaces it. An account this installation does not hold is an error.
+/// the next call to this replaces it.
+///
+/// **As last read, by the refresh [`sift_request_counts`] asks for** (D-152), and
+/// [`SiftStatus::Failed`] where that has not read this account yet or no such account is held,
+/// exactly as [`sift_folders`] says it.
 ///
 /// # Safety
 /// `app` and `out` must be valid.
@@ -105,7 +116,10 @@ pub unsafe extern "C" fn sift_account_tag_tree(
     unsafe {
         guard_out(out, || {
             let handle = handle(app)?;
-            let nodes = handle.layer.account_tag_tree(account.account())?;
+            let nodes = handle
+                .layer
+                .account_tag_tree(account.account())
+                .ok_or(Failed)?;
             handle.tag_tree.lend(nodes, SiftTagNode::of)
         })
     }

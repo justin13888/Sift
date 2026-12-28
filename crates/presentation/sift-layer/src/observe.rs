@@ -18,9 +18,11 @@ impl Layer {
     /// Observe a window of the message list — D-18.
     ///
     /// Anchored rather than an integer range: no account is D-4's unified inbox, and `folder`
-    /// narrows an account's list to one of its folders (#196). **The window starts empty**, and
-    /// each delivery is the whole window as it now stands, with the generation it was computed
-    /// under.
+    /// narrows an account's list to one of its folders (#196). Each delivery is the whole window
+    /// as it now stands, with the generation it was computed under. It is read off the shell's
+    /// loop, so the first arrives on a later turn, and it arrives even where the window holds
+    /// nothing. A list that changed twice before the shell was ready for it is delivered once
+    /// (D-152).
     ///
     /// # Errors
     /// A folder was named without an account, or the session is poisoned.
@@ -89,6 +91,7 @@ impl Layer {
         // posted to the shell's loop finds nothing to call and is discarded on arrival
         // rather than being something this call had to wait for.
         self.sinks.lock()?.remove(&observation.0);
+        self.withdraw_window(observation);
         self.locked()?
             .cancel(observation)
             .then_some(())

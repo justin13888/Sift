@@ -548,3 +548,72 @@ fn account_work_on_the_shells_loop_fails_a_debug_build() {
     assert_eq!(forget(app, second), SiftStatus::Ok);
     assert_eq!(unsafe { sift_shutdown(app) }, SiftStatus::Ok);
 }
+
+/// #460, D-152 — the sidebar's counts are read by a request, never by the call that lists
+/// them. While something else holds the session, asking and listing both return at once: the
+/// request is answered once, when the reading it asked for is done, and until then a listing
+/// says it has nothing rather than that there is nothing.
+#[test]
+fn the_sidebars_counts_are_asked_and_the_lists_wait_for_nothing() {
+    let app = start(run_inline, ignored_root());
+    let name = "mail";
+    let mut account = SiftId::from_u128(0);
+    assert_eq!(
+        unsafe { sift_add_replayed_account(app, name.as_ptr(), name.len(), &raw mut account) },
+        SiftStatus::Ok
+    );
+    sync_and_settle(app, name);
+    let folders = move |handle: usize| {
+        let mut rows = SiftRows::<SiftFolder<'static>>::empty();
+        let status = unsafe { sift_folders(handle as *mut SiftApp, account, &raw mut rows) };
+        (status, unsafe { rows.as_slice() }.len())
+    };
+    let tags = move |handle: usize| {
+        let app = handle as *mut SiftApp;
+        let mut rows = SiftRows::<SiftTag<'static>>::empty();
+        let mut tree = SiftRows::<SiftTagNode<'static>>::empty();
+        unsafe {
+            [
+                sift_account_tags(app, account, &raw mut rows),
+                sift_account_tag_tree(app, account, &raw mut tree),
+            ]
+        }
+    };
+    let answers: &'static AccountAnswers = Box::leak(Box::default());
+    let handle = app as usize;
+    let layer = unsafe { layer(app) }.expect("a live layer");
+
+    let held = layer.session.lock().expect("session");
+    let (tell, told) = std::sync::mpsc::channel();
+    assert!(
+        returns_promptly(move || {
+            let mut ticket = 0;
+            let asked = unsafe {
+                sift_request_counts(
+                    handle as *mut SiftApp,
+                    heard_answer,
+                    answers.context(),
+                    &raw mut ticket,
+                )
+            };
+            let _ = tell.send((asked, ticket, folders(handle), tags(handle)));
+        }),
+        "asking for the counts, or listing them, waited for the session"
+    );
+    let (asked, ticket, before, tags_before) = told.recv().expect("both returned");
+    assert_eq!(asked, SiftStatus::Ok);
+    assert_eq!(before, (SiftStatus::Failed, 0), "read by the call itself");
+    assert_eq!(tags_before, [SiftStatus::Failed; 2]);
+    assert_eq!(answers.take(ticket), None, "answered before it was read");
+    drop(held);
+
+    let answer = answers.wait(ticket);
+    assert_eq!((answer.status, answer.account), (SiftStatus::Ok, 0));
+    let (status, listed) = folders(handle);
+    assert_eq!(status, SiftStatus::Ok);
+    assert!(listed > 0, "the account's folders were not read");
+    assert_eq!(tags(handle), [SiftStatus::Ok; 2]);
+    settle(app);
+    assert_eq!(answers.take(ticket), None, "one ticket was answered twice");
+    let _ = unsafe { sift_shutdown(app) };
+}

@@ -116,6 +116,10 @@ path's duration depend on whatever query happened to be running. Teardown discar
 advancing their generation, which is [D-66](view-protocol.md)'s mechanism used in the direction it is
 already correct for.
 
+**Nor on a read in progress.** The rows and counts a shell draws are read in steps that each let go of
+the session ([D-152](view-protocol.md)), and a step begins by asking whether the layer is being stopped.
+A read under way at a quit ends at its next step, and nobody waits for that step.
+
 **Work already running on the blocking pool is abandoned, and what it uses outlives the quit rather
 than being freed under it.** Sync and the queue flush run on [D-19](overview.md)'s blocking pool rather
 than on the shell's loop, so a quit can arrive while one of them is inside a provider round trip. Waiting

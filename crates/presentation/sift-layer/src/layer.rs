@@ -11,6 +11,7 @@ use sift_session::Session;
 use crate::documents::OpenDocument;
 use crate::jobs::run_job;
 use crate::post::{Task, abandon_all, ensure_timer, post};
+use crate::reads::Reads;
 use crate::work::{
     AccountRequests, BodySinks, Flow, Flushes, Job, Launch, ServerSearch, SignIn, Sink,
 };
@@ -54,6 +55,9 @@ pub struct Layer {
     /// runs keeps nothing alive.
     pub(crate) me: Weak<Layer>,
     pub(crate) session: Mutex<Session>,
+    /// Held by whoever is waiting for the session, except the reads lane, which waits for this
+    /// to be free before it asks (D-152). Taken before the session and never while holding it.
+    turn: Mutex<()>,
     /// The accounts a call from the shell's loop was refused for as busy, by name, each with
     /// its identity — D-122.
     ///
@@ -172,6 +176,18 @@ pub struct Layer {
     /// sync it would leave every body opened meanwhile without its images for the sync's turn.
     /// Set once, as `worker` is.
     pub(crate) account_worker: OnceLock<Worker<Job>>,
+    /// The third lane, for the reads a list and a sidebar are drawn from (D-152).
+    ///
+    /// **A lane of its own, because a person is waiting for it** and both others can be inside
+    /// a provider round trip: a folder clicked during a sync would be drawn when the sync
+    /// ended. It lends nothing and reaches no provider, and every job on it is the same one, so
+    /// its queue holds at most one. Parked when idle, like the others, with no timer.
+    pub(crate) reads_worker: OnceLock<Worker<Job>>,
+    /// What that lane was asked for and what it has read.
+    pub(crate) reads: Mutex<Reads>,
+    /// Run before each held step of the reads lane, so a test can stand between two.
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) between_reads: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
     /// Whether the shell may still be called from the worker, and the lock that makes that
     /// question answerable.
     ///
@@ -281,7 +297,7 @@ impl Layer {
         // arrived only when a person did something. The first timer is posted here because this
         // is the first moment there is both a wheel to read and a shell to ask; any later point
         // is a policy about when residency begins, and residency begins at initialization.
-        if let Ok(mut session) = layer.session.lock() {
+        if let Ok(mut session) = layer.locked() {
             session.app_mut().arm_periodic();
         }
         ensure_timer(&layer);
@@ -296,6 +312,7 @@ impl Layer {
         Self {
             me,
             session: Mutex::new(Session::new(app)),
+            turn: Mutex::default(),
             refused: Mutex::default(),
             host,
             timer_pending: AtomicBool::new(false),
@@ -318,13 +335,17 @@ impl Layer {
             launch: Mutex::new(Some(launch)),
             worker: OnceLock::new(),
             account_worker: OnceLock::new(),
+            reads_worker: OnceLock::new(),
+            reads: Mutex::default(),
+            #[cfg(any(test, feature = "test-support"))]
+            between_reads: Mutex::default(),
             live: Mutex::new(true),
             #[cfg(feature = "test-support")]
             dropped_last: Arc::new(()),
         }
     }
 
-    /// Start both lanes. Each thread holds the layer **weakly**: a strong reference would be a
+    /// Start every lane. Each thread holds the layer **weakly**: a strong reference would be a
     /// cycle — the layer owns the worker — and the layer would never be freed; a job upgrades
     /// it for as long as it runs and no longer.
     ///
@@ -336,6 +357,8 @@ impl Layer {
             ("sift-worker", &self.worker),
             // The account work's own lane (#271).
             ("sift-accounts", &self.account_worker),
+            // The lists' and the counts' own (D-152).
+            ("sift-reads", &self.reads_worker),
         ] {
             let weak = self.me.clone();
             let worker = Worker::spawn(name, move |job| {
@@ -364,8 +387,36 @@ impl Layer {
     }
 
     /// The session, for one call's store work.
+    ///
+    /// **Everybody but the reads lane takes it here**, holding the turn while it waits, so a
+    /// long read's next step goes behind it rather than beating it to the lock every time.
     pub(crate) fn locked(&self) -> Result<MutexGuard<'_, Session>, Failed> {
+        let _turn = self.turn.lock()?;
         Ok(self.session.lock()?)
+    }
+
+    /// Wait until nobody is waiting for the session. The reads lane's side of [`Layer::locked`].
+    pub(crate) fn stand_aside(&self) {
+        drop(self.turn.lock());
+    }
+
+    /// Whether the layer has not been shut down.
+    pub(crate) fn is_live(&self) -> bool {
+        self.live.lock().is_ok_and(|live| *live)
+    }
+
+    /// Whether nobody is waiting for the session.
+    #[cfg(test)]
+    pub(crate) fn turn_is_free(&self) -> bool {
+        self.turn.try_lock().is_ok()
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) fn before_read_step(&self) {
+        let between = self.between_reads.lock().ok().and_then(|b| b.clone());
+        if let Some(between) = between {
+            between();
+        }
     }
 
     /// Whether `account` is lent to a job — and if it is, remember that a call was refused for
@@ -409,7 +460,7 @@ impl Layer {
         if let Ok(mut live) = self.live.lock() {
             *live = false;
         }
-        for lane in [&self.worker, &self.account_worker] {
+        for lane in [&self.worker, &self.account_worker, &self.reads_worker] {
             if let Some(worker) = lane.get() {
                 worker.close();
             }
@@ -417,13 +468,13 @@ impl Layer {
     }
 
     /// Hand work to the worker — account work, and the filter engine's build, to the second
-    /// lane. `false` means nothing will run it.
+    /// lane, and reads to the third. `false` means nothing will run it.
     pub(crate) fn dispatch(&self, job: Job) -> bool {
         use sift_runtime::worker::Submitted;
-        let lane = if matches!(job, Job::Accounts | Job::Filter) {
-            &self.account_worker
-        } else {
-            &self.worker
+        let lane = match job {
+            Job::Accounts | Job::Filter => &self.account_worker,
+            Job::Reads => &self.reads_worker,
+            _ => &self.worker,
         };
         lane.get()
             .is_some_and(|w| w.submit(job) != Submitted::Closed)
@@ -469,7 +520,7 @@ impl<'a> Held<'a> {
 
 impl sift_app::Locked for Held<'_> {
     fn with<R>(&mut self, step: impl FnOnce(&mut sift_app::App) -> R) -> Option<R> {
-        let mut session = self.layer.session.lock().ok()?;
+        let mut session = self.layer.locked().ok()?;
         if let Some(account) = self.refusing.take()
             && self.layer.refuse_if_lent(session.app(), account)
         {

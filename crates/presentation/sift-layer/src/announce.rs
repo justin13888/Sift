@@ -1,5 +1,5 @@
-//! D-67's callbacks as the layer makes them, and the delivery that carries them: what changed
-//! since the shell was last told, computed on the hop and handed over with no lock held.
+//! D-67's callbacks as the layer makes them: what changed since the shell was last told,
+//! computed on the hop and handed over with no lock held.
 
 use sift_foundation::condition::AccountCondition;
 use sift_foundation::identity::AccountId;
@@ -7,7 +7,6 @@ use sift_foundation::identity::AccountId;
 use crate::accounts::{Refused, Unreachable, synced_secs};
 use crate::count;
 use crate::layer::Layer;
-use crate::work::Sink;
 
 /// Tell the shell about a condition that has changed since it was last told.
 ///
@@ -21,7 +20,7 @@ use crate::work::Sink;
 /// the layer on the next turn of its loop and holding it here would make that a deadlock
 /// waiting for a schedule.
 pub(crate) fn announce_conditions(layer: &Layer) {
-    let Ok(mut session) = layer.session.lock() else {
+    let Ok(mut session) = layer.locked() else {
         return;
     };
     let names: Vec<String> = session
@@ -202,7 +201,7 @@ pub(crate) fn announce_returned(layer: &Layer) {
             return;
         }
         // The session first, then the refusals: the order a refusal itself takes them in.
-        let Ok(session) = layer.session.lock() else {
+        let Ok(session) = layer.locked() else {
             return;
         };
         let Ok(mut refused) = layer.refused.lock() else {
@@ -225,7 +224,11 @@ pub(crate) fn announce_returned(layer: &Layer) {
     }
 }
 
-/// Compute what changed and hand each batch to the observation that asked for it.
+/// Tell the shell what changed about its accounts, and ask for its lists to be read again.
+///
+/// **No list is read here.** This runs on the shell's loop, and what a list holds is a store
+/// read (D-152): it is made on the reads lane, and each window that changed arrives on a hop of
+/// its own.
 ///
 /// **Every lock is released before a callback.** What a shell does with one can reach the layer
 /// again before it returns, and that call would wait for a lock its own caller holds.
@@ -234,45 +237,5 @@ pub(crate) fn deliver(layer: &Layer) {
     announce_new_mail(layer);
     announce_notices(layer);
     announce_returned(layer);
-    let Ok(mut session) = layer.session.lock() else {
-        return;
-    };
-    let Ok(deliveries) = session.poll() else {
-        // A store that could not be read is a delivery that did not happen, not a window
-        // that was emptied. The registration keeps the window it had and the next signal
-        // tries again — a list that blanked itself on a locked database would be worse.
-        return;
-    };
-    drop(session);
-
-    // **Resolved under the lock, called outside it.** A shell is inside its own main loop when
-    // one of these runs, and D-48 lets it call back into the layer on the next turn — but the
-    // list it draws can also reach `observe` or `cancel` synchronously from a selection change,
-    // and both take this mutex. Holding it across the callback makes that a self-deadlock one
-    // call away, in a shell that has just grown several new selection-driven paths.
-    let targets: Vec<(usize, Sink)> = {
-        let Ok(sinks) = layer.sinks.lock() else {
-            return;
-        };
-        deliveries
-            .iter()
-            .enumerate()
-            // A sink removed by cancellation is the guarantee doing its job: the delivery was
-            // computed before the cancel and finds nothing to call.
-            .filter_map(|(i, d)| {
-                sinks
-                    .get(&d.observation.0)
-                    .map(|sink| (i, Sink::clone(sink)))
-            })
-            .collect()
-    };
-    for (index, sink) in targets {
-        let d = &deliveries[index];
-        // **The window, not the rows entering it.** A shell given only the arrivals has no way
-        // to express a removal, so it appends — and a sync that drops a message leaves the row
-        // on screen pointing at something the store no longer holds. D-18's change vocabulary
-        // is the specified answer, and it is written and tested; nothing carries it to a shell
-        // yet, and until something does, the whole window is the honest delivery.
-        sink(d.observation, d.generation, &d.window);
-    }
+    layer.ask_rows();
 }

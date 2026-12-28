@@ -19,23 +19,27 @@ pub struct CountedSearch {
     pub account: Option<AccountId>,
     /// The folder of that account it is narrowed to, or `None` for all of them.
     pub folder: Option<i64>,
-    /// `None` where it could not be counted: its account or folder is gone, say.
+    /// `None` where it has not been counted since it was made or changed, and where its account
+    /// or folder is gone. A store that refused a later count leaves the last one here.
     pub count: Option<Count>,
 }
 
 impl Layer {
-    /// Every saved search, in the user's order, each counted (L-43).
+    /// Every saved search, in the user's order, each with how many messages it matched when it
+    /// was last counted (L-43) — by the refresh [`Layer::request_saved_search_counts`] asks for.
+    ///
+    /// The searches themselves are read here, from the registry: a row for each one a person
+    /// made, and the call that follows making, renaming or moving one has to show it. **No mail
+    /// is read** (D-152).
     ///
     /// # Errors
     /// The registry could not be read.
     pub fn saved_searches(&self) -> Result<Vec<CountedSearch>, Failed> {
-        let mut session = self.locked()?;
-        let app = session.app_mut();
-        let saved = app.saved_searches()?;
+        let saved = self.locked()?.app().saved_searches()?;
         Ok(saved
             .into_iter()
             .map(|saved| CountedSearch {
-                count: app.saved_search_count(&saved).ok(),
+                count: self.published_count(&saved),
                 id: saved.id,
                 name: saved.name,
                 query: saved.query,

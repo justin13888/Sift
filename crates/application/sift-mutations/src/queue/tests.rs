@@ -505,3 +505,34 @@ fn an_unrecognised_intent_is_dismissed_but_never_retried_or_named() {
     assert!(!q.retry(1, 0), "the placeholder archive was put in play");
     assert!(q.dismiss(1));
 }
+
+#[test]
+fn a_revision_stands_until_what_is_pending_may_have_changed() {
+    // D-152: a long read keeps the overlay for as long as this answers the same, so a change
+    // that left it alone would be drawn over with what was pending before.
+    let mut q = Queue::new();
+    let mut seen = vec![q.revision()];
+    let mut moved = |q: &Queue, what: &str| {
+        assert_eq!(q.revision(), q.revision(), "asking changed it");
+        assert!(!seen.contains(&q.revision()), "{what} went unnoticed");
+        seen.push(q.revision());
+    };
+    q.enqueue(1, msg(1), Intent::MarkRead, 0);
+    moved(&q, "an intent queued");
+    q.enqueue(2, msg(1), Intent::MarkUnread, 0);
+    moved(&q, "an intent cancelled");
+    q.enqueue(3, msg(2), Intent::Flag, 0);
+    q.set_state(3, State::Expired);
+    moved(&q, "an intent expired");
+    q.set_state(3, State::Pending);
+    q.confirm(3);
+    moved(&q, "an intent applied");
+    q.retire_confirmed();
+    moved(&q, "an applied intent retired");
+
+    // Another queue put in this one's place is never taken for it, though the same was done
+    // to both.
+    let mut other = Queue::new();
+    other.enqueue(1, msg(1), Intent::MarkRead, 0);
+    moved(&other, "another queue");
+}

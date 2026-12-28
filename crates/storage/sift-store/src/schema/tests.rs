@@ -153,6 +153,118 @@ fn a_version_nine_message_has_no_unsubscribe_row_and_takes_its_row_with_it() {
     assert_eq!(rows(), 0);
 }
 
+/// Every folder's unread messages, counted by walking them.
+fn scanned(store: &Connection) -> Vec<(i64, i64)> {
+    store
+        .prepare(
+            "SELECT f.id, (SELECT count(*) FROM message_location l
+                           JOIN message m ON m.id = l.message_id
+                           WHERE l.folder_id = f.id AND (m.flags & 1) = 0)
+             FROM folder f ORDER BY f.id",
+        )
+        .expect("scan")
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+        .expect("rows")
+        .collect::<SqlResult<_>>()
+        .expect("counts")
+}
+
+/// The same, as the store keeps them.
+fn kept(store: &Connection) -> Vec<(i64, i64)> {
+    store
+        .prepare("SELECT folder_id, unread FROM folder_unread ORDER BY folder_id")
+        .expect("kept")
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+        .expect("rows")
+        .collect::<SqlResult<_>>()
+        .expect("counts")
+}
+
+/// One random change to the mail, of the kinds ingest makes.
+fn disturb(store: &Connection, draw: &mut impl FnMut(u32) -> u32) {
+    let (message, folder, other) = (draw(40), draw(5) + 1, draw(5) + 1);
+    let id = format!("x'{message:032x}'");
+    let sql = match draw(9) {
+        0 | 1 => format!(
+            "INSERT OR IGNORE INTO message (id, fallback_digest, digest_rule_version,
+                 received_at_millis, sender, recipients, provenance, flags)
+             VALUES ({id}, x'00', 1, 0, '', '', 'Delivered', {});",
+            draw(4)
+        ),
+        // The second is ignored, and an ignored row must count nothing.
+        2 | 3 => format!(
+            "INSERT OR IGNORE INTO message_location (message_id, folder_id)
+                 SELECT m.id, f.id FROM message m, folder f WHERE m.id = {id} AND f.id = {folder};
+             INSERT OR IGNORE INTO message_location (message_id, folder_id)
+                 SELECT m.id, f.id FROM message m, folder f WHERE m.id = {id} AND f.id = {folder};"
+        ),
+        4 => format!("UPDATE message SET flags = {} WHERE id = {id};", draw(4)),
+        5 => format!(
+            "DELETE FROM message_location WHERE message_id = {id} AND folder_id = {folder};"
+        ),
+        6 => format!(
+            "UPDATE OR IGNORE message_location SET folder_id = {other}
+             WHERE message_id = {id} AND folder_id = {folder}
+               AND EXISTS (SELECT 1 FROM folder WHERE id = {other});"
+        ),
+        7 => format!("DELETE FROM message WHERE id = {id};"),
+        _ => match draw(8) {
+            0 => format!("DELETE FROM folder WHERE id = {folder};"),
+            _ => format!(
+                "INSERT OR IGNORE INTO folder (id, remote_id, display_name)
+                 VALUES ({folder}, 'r{folder}', 'F');"
+            ),
+        },
+    };
+    store.execute_batch(&sql).expect("a change");
+}
+
+#[test]
+fn the_kept_unread_counts_are_what_walking_the_mail_says() {
+    // D-152: the counts are the engine's to keep, so nothing that writes mail has to know they
+    // are there — and a count that drifted would stay wrong until the account was removed.
+    let store = Connection::open_in_memory().expect("store");
+    let journal = Connection::open_in_memory().expect("journal");
+    store
+        .pragma_update(None, "foreign_keys", true)
+        .expect("enforced");
+    create(&store, STORE_SCHEMA_V1, 1).expect("v1 store");
+    create(&journal, JOURNAL_SCHEMA_V1, 1).expect("v1 journal");
+    crate::text::register(&store).expect("tokenizer");
+    migrate_to(&store, &journal, 1, 10).expect("v10");
+
+    // A fixed sequence, so a failure is the same failure twice.
+    let mut state = 0x9E37_79B9_7F4A_7C15_u64;
+    let mut draw = |below: u32| {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        u32::try_from(state >> 33).unwrap_or(0) % below
+    };
+    store
+        .execute_batch(
+            "INSERT INTO folder (id, remote_id, display_name)
+             VALUES (1,'r1','F'),(2,'r2','F'),(3,'r3','F'),(4,'r4','F'),(5,'r5','F');",
+        )
+        .expect("folders");
+    for _ in 0..300 {
+        disturb(&store, &mut draw);
+    }
+    let before = scanned(&store);
+    assert!(before.iter().any(|(_, n)| *n > 0), "nothing to carry over");
+
+    migrate(&store, &journal, 10).expect("v11");
+    assert_eq!(kept(&store), before, "the step did not carry the counts");
+    let mut most = 0;
+    for step in 0..4_000 {
+        disturb(&store, &mut draw);
+        let now = kept(&store);
+        assert_eq!(now, scanned(&store), "after change {step}");
+        most = most.max(now.iter().map(|(_, n)| *n).max().unwrap_or(0));
+    }
+    assert!(most > 3, "the changes never piled up unread mail: {most}");
+}
+
 #[test]
 fn the_queue_is_in_the_journal_and_not_in_the_store() {
     // D-74 exists so that D-57 can exclude the cache from backup without excluding the

@@ -56,7 +56,17 @@ fn an_issued_row_an_earlier_build_left_is_dropped_by_the_upgrade() {
         enqueue(&a.journal, 3, "Quarantined");
         // As the build before version 9 left the pair, with none of what a later one adds.
         a.store
-            .execute("DROP TABLE unsubscribe_destination", ())
+            .execute_batch(
+                "DROP TABLE unsubscribe_destination;
+                 DROP TRIGGER folder_unread_begin;
+                 DROP TRIGGER folder_unread_flags;
+                 DROP TRIGGER folder_unread_placed;
+                 DROP TRIGGER folder_unread_left;
+                 DROP TRIGGER folder_unread_moved;
+                 DROP TRIGGER folder_unread_deleted;
+                 DROP TABLE folder_unread;
+                 DROP INDEX message_tag_carried;",
+            )
             .expect("drop");
         for conn in [&a.store, &a.journal] {
             conn.pragma_update(None, "user_version", 8)
