@@ -2100,6 +2100,7 @@ dependencies = [
  "sift-app",
  "sift-foundation",
  "sift-mutations",
+ "sift-observe",
  "sift-presentation",
  "sift-provider",
 ]

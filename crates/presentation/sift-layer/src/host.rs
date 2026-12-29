@@ -1,6 +1,8 @@
-//! What a shell supplies: D-48's hop, D-25's timer, and D-67's ten callbacks.
+//! What a shell supplies: D-48's hop, D-25's timer, and D-67's eleven callbacks.
 
 use core::time::Duration;
+
+use crate::GestureProgress;
 
 use sift_app::rows::MessageRow;
 use sift_foundation::condition::AccountCondition;
@@ -16,7 +18,7 @@ use sift_foundation::identity::{AccountId, LocalId};
 ///
 /// **Every method is required.** There is no optional callback: a shell that cannot destroy
 /// its windows cannot honour L3, and one that cannot raise re-authentication has an account
-/// that stalls silently — which is the failure FR-2 exists to prevent. An eleventh callback is
+/// that stalls silently — which is the failure FR-2 exists to prevent. A twelfth callback is
 /// an amendment to D-67's table first.
 pub trait Host: Send + Sync {
     /// D-48's hop: arrange for `run_scheduled(ticket)` on the main loop, and return.
@@ -65,6 +67,10 @@ pub trait Host: Send + Sync {
 
     /// Destroy every body view and keep the windows — L2 (#359). Issued and never awaited.
     fn destroy_every_body_view(&self);
+
+    /// A gesture over a long selection got further, or ended — D-156 (#469). At most one report
+    /// is on its way at a time, and its end is always one.
+    fn gesture_progressed(&self, progress: &GestureProgress);
 }
 
 /// The entries in D-67's closed table, with the requirement each exists for.
@@ -79,4 +85,5 @@ pub const HOST_CALLBACKS: &[(&str, &str)] = &[
     ("account_returned", "D-122"),
     ("reconciliation_notice", "D-38"),
     ("destroy_every_body_view", "L2 in memory pressure"),
+    ("gesture_progressed", "D-156"),
 ];

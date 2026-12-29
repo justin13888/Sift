@@ -143,8 +143,10 @@ sync, every body opened meanwhile would be without its images for that sync's tu
 
 **And a third, for what a shell draws.** A list's rows and a sidebar's counts are read there, a bounded
 step at a time ([D-152](view-protocol.md)). On the first lane they would wait for a sync's turn, and on
-the second for a sign-in, and a person who chose a folder is waiting for them. Each lane is a thread parked on a
-condition variable, which takes no wakeups at idle.
+the second for a sign-in, and a person who chose a folder is waiting for them. A gesture over a long
+selection is carried out there too, in steps between those reads, for the same reason
+([D-156](view-protocol.md)). Each lane is a thread parked on a condition variable, which takes no wakeups
+at idle.
 
 The runtime's own timer is used only for short I/O timeouts. **All periodic work goes through the
 scheduler's timing wheel instead** — a general-purpose runtime timer knows nothing about platform wakeup

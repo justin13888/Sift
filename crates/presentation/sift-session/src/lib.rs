@@ -121,6 +121,9 @@ pub struct Session {
         sift_mutations::intent::Intent,
         Option<i64>,
     )>,
+    /// The gesture being carried out in steps, between two of them (D-156). While there is one,
+    /// nothing else here changes mail and there is nothing to undo.
+    pub(crate) running: Option<crate::gesture::Running>,
 }
 
 impl std::fmt::Debug for Session {
@@ -142,6 +145,7 @@ impl Session {
             next: 1,
             undoable: None,
             undone: Vec::new(),
+            running: None,
         }
     }
 

@@ -181,6 +181,7 @@ targets:
       - path: Sources/SiftShell/BodyPage.swift
       - path: Sources/SiftShell/DiscardWords.swift
       - path: Sources/SiftShell/Generated/BoundarySets.swift
+      - path: Sources/SiftShell/GestureWords.swift
       - path: Sources/SiftShell/ImageWords.swift
       - path: Sources/SiftShell/InvitationWords.swift
       - path: Sources/SiftShell/PauseGesture.swift

@@ -4,7 +4,10 @@ use crate::intent::{Intent, Queued, State, expiry_from};
 use sift_foundation::identity::LocalId;
 use std::collections::BTreeMap;
 
+mod plan;
 mod revised;
+use plan::Latest;
+pub use plan::{Plan, Planned};
 use revised::Revised;
 pub use revised::Revision;
 
@@ -220,6 +223,8 @@ pub struct Queue {
     /// journalled, and emptied by every [`retire_confirmed`](Self::retire_confirmed).
     confirming: Revised<Vec<Queued>>,
     next_sequence: BTreeMap<LocalId, u64>,
+    /// Where each message's last pending entry is, so a plan does not search for it.
+    latest: Latest,
 }
 
 impl Queue {
@@ -274,20 +279,8 @@ impl Queue {
 
     /// Enqueue an intent, assigning its per-message sequence.
     ///
-    /// Coalescing runs against the last unresolved intent for the same message, because
-    /// that is the only one it can be adjacent to at the server.
-    ///
-    /// **Only against one never issued.** An intent back in `Pending` after a request carried
-    /// it — an unanswered one reconciled, or a failed batch an adapter split across requests —
-    /// may already have applied, so the server is not where it started: collapsing it with a
-    /// later opposite intent (read, then unread) would send nothing, and the later gesture
-    /// would be lost whenever the first had taken. Such an intent keeps its place, and the
-    /// later one queues behind it.
-    ///
-    /// Returns what became of the intent, so the journal can be made to agree in the same step
-    /// (#349): a coalesce rewrites or removes an entry already journalled, and
-    /// [`restore`](Self::restore) deliberately does not coalesce again. What it returns is
-    /// exactly what [`preview`](Self::preview) said it would.
+    /// A [`plan`](Self::plan) of one, applied at once, for a caller with no journal to write
+    /// first. Returns what became of the intent.
     pub fn enqueue(
         &mut self,
         id: u128,
@@ -295,74 +288,10 @@ impl Queue {
         intent: Intent,
         now_millis: u64,
     ) -> Enqueued {
-        let (outcome, at) = self.decide(id, message, &intent);
-        // `at` is `Some` exactly when the intent coalesced: it is the entry that did.
-        match outcome {
-            Enqueued::Annihilated { .. } => {
-                if let Some(at) = at {
-                    self.entries.remove(at);
-                }
-            }
-            Enqueued::Replaced { .. } => {
-                if let Some(at) = at {
-                    self.entries[at].intent = intent;
-                    // The entry is the earlier one's; the gesture it now carries is this one,
-                    // and gets the whole of L-17.
-                    self.entries[at].expires_millis = expiry_from(now_millis);
-                }
-            }
-            Enqueued::Kept { id, sequence } => {
-                self.next_sequence.insert(message, sequence + 1);
-                self.entries.push(Queued {
-                    id,
-                    undo_group: None,
-                    message,
-                    intent,
-                    recognised: true,
-                    state: State::Pending,
-                    attempts: 0,
-                    created_millis: now_millis,
-                    expires_millis: expiry_from(now_millis),
-                    sequence,
-                });
-            }
-        }
+        let plan = self.plan([(id, message, intent)]);
+        let outcome = plan.planned()[0].outcome;
+        plan.apply(now_millis);
         outcome
-    }
-
-    /// What [`enqueue`](Self::enqueue) would do with this intent, changing nothing (#351).
-    ///
-    /// **So the journal can go first.** FR-14 has an intent durably enqueued before it is
-    /// applied locally, and the queue in memory is what applies it — the overlay is drawn from
-    /// it, and the flush sends it. A caller that enqueued first had nothing to take back when
-    /// the journal then refused the row, and was left applying and sending a gesture it had
-    /// reported refused, which no restart would remember. Asking first means a refusal leaves
-    /// the queue exactly as it was.
-    #[must_use]
-    pub fn preview(&self, id: u128, message: LocalId, intent: &Intent) -> Enqueued {
-        self.decide(id, message, intent).0
-    }
-
-    /// The one decision [`preview`](Self::preview) reports and [`enqueue`](Self::enqueue)
-    /// applies, with the position of the entry a coalesce changes.
-    fn decide(&self, id: u128, message: LocalId, intent: &Intent) -> (Enqueued, Option<usize>) {
-        if let Some(last) = self
-            .entries
-            .iter()
-            .rposition(|q| q.message == message && q.state == State::Pending)
-            .filter(|at| self.entries[*at].attempts == 0)
-        {
-            let earlier = self.entries[last].id;
-            match coalesce(&self.entries[last].intent, intent) {
-                Coalesced::Annihilate => return (Enqueued::Annihilated { earlier }, Some(last)),
-                Coalesced::LaterWins => {
-                    return (Enqueued::Replaced { survivor: earlier }, Some(last));
-                }
-                Coalesced::Keep => {}
-            }
-        }
-        let sequence = self.next_sequence.get(&message).copied().unwrap_or(0);
-        (Enqueued::Kept { id, sequence }, None)
     }
 
     /// The next batch to issue.
@@ -478,7 +407,7 @@ impl Queue {
     }
 
     /// What [`retry`](Self::retry) would make of a stopped intent, changing nothing — so the
-    /// journal can go first, as [`preview`](Self::preview) lets it for a gesture.
+    /// journal can go first, as [`plan`](Self::plan) lets it for a gesture.
     ///
     /// `None` where the intent is not one that stopped, or is one this build cannot read.
     ///
@@ -516,7 +445,7 @@ impl Queue {
             return false;
         };
         self.next_sequence.insert(again.message, again.sequence + 1);
-        // Last, because an entry's position is what `decide` reads a message's latest by.
+        // Last, because an entry's position is what a plan reads a message's latest by.
         self.entries.retain(|q| q.id != id);
         self.entries.push(again);
         true
@@ -589,6 +518,7 @@ impl Queue {
         let mut applied = self.entries.remove(at);
         applied.state = State::Settled;
         self.confirming.push(applied);
+        self.forget_index_if_empty();
         true
     }
 
