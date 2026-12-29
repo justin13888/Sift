@@ -549,6 +549,8 @@ unsafe extern "C" fn x_tokenize(
 }
 
 #[cfg(test)]
+mod rebuild_cost;
+#[cfg(test)]
 mod rebuild_tests;
 
 #[cfg(test)]
