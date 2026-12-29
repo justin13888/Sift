@@ -17,6 +17,7 @@ mod declared {
             location_cardinality: LocationCardinality::OneOrMore,
             tag_support: TagSupport::ReadWrite,
             tag_hierarchy: crate::capability::TagHierarchy::Flat,
+            tag_identity: TagIdentity::CaseInsensitive,
             archive: ArchiveSemantics::RemoveFromInbox,
             trash: TrashSemantics::MoveToTrash,
             permanent_delete: true,
@@ -41,6 +42,7 @@ mod declared {
             location_cardinality: LocationCardinality::ExactlyOne,
             tag_support: TagSupport::ReadWrite,
             tag_hierarchy: crate::capability::TagHierarchy::Flat,
+            tag_identity: TagIdentity::Exact,
             archive: ArchiveSemantics::MoveToSpecialUse,
             trash: TrashSemantics::MoveToTrash,
             permanent_delete: true,
@@ -70,6 +72,7 @@ mod declared {
             location_cardinality: LocationCardinality::OneOrMore,
             tag_support: TagSupport::ReadWrite,
             tag_hierarchy: crate::capability::TagHierarchy::Separated('/'),
+            tag_identity: TagIdentity::Exact,
             archive: ArchiveSemantics::RemoveFromInbox,
             trash: TrashSemantics::MoveToTrash,
             permanent_delete: true,
@@ -99,6 +102,7 @@ mod declared {
             location_cardinality: LocationCardinality::ExactlyOne,
             tag_support: TagSupport::None,
             tag_hierarchy: crate::capability::TagHierarchy::Flat,
+            tag_identity: TagIdentity::CaseInsensitive,
             archive: ArchiveSemantics::MoveToSpecialUse,
             trash: TrashSemantics::FlagAndExpunge,
             permanent_delete: true,
@@ -463,4 +467,23 @@ fn a_tag_nests_only_by_the_separator_its_account_declares() {
         ["Work/Clients"]
     );
     assert_eq!(declared::jmap().tag_hierarchy, TagHierarchy::Flat);
+}
+
+#[test]
+fn whether_a_change_of_case_is_another_tag_is_the_accounts_to_say() {
+    // #476. Only a difference in case is ever in doubt.
+    for (identity, by_case) in [
+        (TagIdentity::Exact, Some(false)),
+        (TagIdentity::CaseInsensitive, Some(true)),
+        (TagIdentity::Undeclared, None),
+    ] {
+        assert_eq!(identity.same("Work", "Work"), Some(true));
+        assert_eq!(identity.same("Work", "Works"), Some(false));
+        assert_eq!(identity.same("Work", "work"), by_case);
+        assert_eq!(identity.same("work", "Work"), by_case);
+    }
+    assert_eq!(
+        Capabilities::undeclared().tag_identity,
+        TagIdentity::Undeclared
+    );
 }

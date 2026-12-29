@@ -13,6 +13,7 @@ fn caps(tags: TagSupport, junk: JunkReporting) -> Capabilities {
         location_cardinality: LocationCardinality::ExactlyOne,
         tag_support: tags,
         tag_hierarchy: sift_provider::capability::TagHierarchy::Flat,
+        tag_identity: sift_provider::capability::TagIdentity::Exact,
         archive: ArchiveSemantics::MoveToSpecialUse,
         trash: TrashSemantics::MoveToTrash,
         permanent_delete: true,

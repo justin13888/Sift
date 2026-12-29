@@ -89,6 +89,42 @@ impl TagHierarchy {
     }
 }
 
+/// When two names are one tag (#476).
+///
+/// **Declared by the adapter, never assumed above it.** On a provider whose tags are
+/// case-insensitive the server may hold `Work` as `work`, so a layer that compared the spelling
+/// would take the person's own change for one that never happened. On one whose tags are told
+/// apart by spelling, the opposite guess would take one tag for another.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TagIdentity {
+    /// Names that differ at all are different tags.
+    Exact,
+    /// Names that differ only in the case of ASCII letters are one tag.
+    CaseInsensitive,
+    /// The account's stored set predates the row. Names that differ only in case may be one tag
+    /// or two.
+    Undeclared,
+}
+
+impl TagIdentity {
+    /// Whether `a` and `b` name one tag. `None` where it is not known, which is only for names
+    /// that differ in case alone on an account that has not declared which it is.
+    #[must_use]
+    pub fn same(self, a: &str, b: &str) -> Option<bool> {
+        if a == b {
+            return Some(true);
+        }
+        if !a.eq_ignore_ascii_case(b) {
+            return Some(false);
+        }
+        match self {
+            Self::Exact => Some(false),
+            Self::CaseInsensitive => Some(true),
+            Self::Undeclared => None,
+        }
+    }
+}
+
 /// What archiving means on this account.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ArchiveSemantics {
@@ -438,6 +474,8 @@ pub struct Capabilities {
     pub tag_support: TagSupport,
     /// Whether, and by what, a tag's name nests it beneath another (#341).
     pub tag_hierarchy: TagHierarchy,
+    /// Whether two names that differ in case are one tag (#476).
+    pub tag_identity: TagIdentity,
     pub archive: ArchiveSemantics,
     pub trash: TrashSemantics,
     pub permanent_delete: bool,

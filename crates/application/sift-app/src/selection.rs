@@ -8,7 +8,7 @@ use sift_mutations::queue::{Enqueued, Planned};
 use sift_provider::capability::{
     ArchiveSemantics, AttachmentPresence, AuthenticationVerdict, Capabilities, DeltaMechanism,
     IdStability, JunkReporting, LocationCardinality, Magnitude, PushMechanism, ServerSearch,
-    SnippetSource, TagHierarchy, TagSupport, ThreadOperations, TrashSemantics,
+    SnippetSource, TagHierarchy, TagIdentity, TagSupport, ThreadOperations, TrashSemantics,
 };
 use sift_store::account::Account;
 
@@ -343,6 +343,12 @@ fn intersect(a: &Capabilities, b: &Capabilities) -> Capabilities {
         } else {
             TagHierarchy::Flat
         },
+        // Each message is asked of its own account. Nothing holds over both where they differ.
+        tag_identity: if a.tag_identity == b.tag_identity {
+            a.tag_identity
+        } else {
+            TagIdentity::Undeclared
+        },
         // Absent on either is absent on both (#330): offered, it would be refused for that
         // account's half of the selection.
         archive: if b.offers_archive() {
@@ -421,6 +427,7 @@ pub(crate) fn shape_named(shape: &str) -> Result<Capabilities, String> {
         tag_support: TagSupport::ReadWrite,
         // Tags nest by a separator, so a shell drawing the tag tree has one to draw (#341).
         tag_hierarchy: TagHierarchy::Separated('/'),
+        tag_identity: TagIdentity::CaseInsensitive,
         archive: ArchiveSemantics::RemoveFromInbox,
         trash: TrashSemantics::MoveToTrash,
         permanent_delete: true,
@@ -447,6 +454,7 @@ pub(crate) fn shape_named(shape: &str) -> Result<Capabilities, String> {
             location_cardinality: LocationCardinality::ExactlyOne,
             tag_support: TagSupport::None,
             tag_hierarchy: TagHierarchy::Flat,
+            tag_identity: TagIdentity::Exact,
             archive: ArchiveSemantics::MoveToSpecialUse,
             trash: TrashSemantics::FlagAndExpunge,
             thread_operations: ThreadOperations::ClientFanOut,
