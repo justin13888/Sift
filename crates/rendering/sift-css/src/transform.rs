@@ -120,6 +120,9 @@ fn transform_ink(style: &Computed, ink: Rgb) -> Rgb {
 /// until it runs out of room. Moves the **foreground** because the background is more likely
 /// to be a brand colour a reader recognises.
 ///
+/// `background` is opaque. A `foreground` that is not is judged as what it makes over it, and
+/// is returned as it is where that passes. One that is repaired is opaque.
+///
 /// `threshold` is the ratio the pair must reach — [`contrast_threshold`] chooses it, raised
 /// where the system's increased-contrast preference is set.
 ///
@@ -131,27 +134,27 @@ pub fn repair_contrast(
     threshold: f64,
     budget: &mut Budget,
 ) -> Option<Rgb> {
-    if contrast_ratio(foreground, background) >= threshold {
+    let shown = foreground.over(background);
+    if contrast_ratio(shown, background) >= threshold {
         return Some(foreground);
     }
-    let fg = foreground.to_oklab();
+    let fg = shown.to_oklab();
     let bg = background.to_oklab();
     // Move away from the background: lighter text on a dark ground, darker on a light one.
     let direction = if bg.l < 0.5 { 1.0 } else { -1.0 };
 
-    let mut best = foreground;
     for step in 1..=40 {
         budget.took(Work::Repair, 1);
         let l = (fg.l + direction * f64::from(step) * 0.025).clamp(0.0, 1.0);
-        let candidate = Rgb::from_oklab(Oklab::from_lch(l, fg.chroma(), fg.hue()), foreground.a);
-        best = candidate;
+        // To whole bytes, as it will be written, so that what is checked is what is shown.
+        let candidate =
+            Rgb::from_oklab(Oklab::from_lch(l, fg.chroma(), fg.hue()), 1.0).over(background);
         if contrast_ratio(candidate, background) >= threshold {
             return Some(candidate);
         }
     }
     // Ran out of room. Reported rather than silently shipped — NFR-47's gate depends on
     // knowing this happened.
-    let _ = best;
     None
 }
 
@@ -228,8 +231,13 @@ pub fn run(
             });
         }
 
-        // Step 5, over the pair this element actually renders.
-        if let (Some(fg), Some(bg)) = (foreground, background) {
+        // Step 5, over the pair this element actually renders. What is behind a ground that is
+        // not opaque is not known here, so whoever knows it repairs that pair. Text that is not
+        // there at all stays so.
+        if let (Some(fg), Some(bg)) = (foreground, background)
+            && fg.a > 0.0
+            && bg.a >= 1.0
+        {
             let (tfg, tbg) = (transform_ink(style, fg), transform_colour(bg));
             match repair_contrast(tfg, tbg, threshold, budget) {
                 Some(repaired) if repaired != tfg => {
@@ -426,6 +434,46 @@ mod tests {
         let repaired =
             repair_contrast(foreground, background, ACCEPTABLE_CONTRAST).expect("repairable");
         assert!(contrast_ratio(repaired, background) >= ACCEPTABLE_CONTRAST);
+    }
+
+    #[test]
+    fn a_translucent_colour_is_judged_by_what_it_makes_over_the_ground() {
+        let half = |a| Rgb {
+            a,
+            ..rgb(255, 255, 255)
+        };
+        let ground = rgb(6, 6, 6);
+        // White at half is #838383 there, which passes, and stays as it is.
+        assert_eq!(half(0.5).over(ground), rgb(131, 131, 131));
+        assert_eq!(repair_contrast(half(0.5), ground, 4.5), Some(half(0.5)));
+        // At a tenth it does not, though white itself would.
+        let repaired = repair_contrast(half(0.1), ground, 4.5).expect("repairable");
+        assert!(repaired.a >= 1.0 && contrast_ratio(repaired, ground) >= 4.5);
+        // What is shown is whole bytes, so what is checked is too.
+        assert_eq!(parse(&repaired.to_css()), Some(repaired));
+        assert_eq!(half(0.0).over(ground), ground);
+    }
+
+    #[test]
+    fn a_pair_that_is_not_opaque_is_left_to_whoever_knows_what_is_beneath() {
+        for (ink, ground) in [
+            ("#222222", "rgba(255,255,255,.5)"),
+            ("#222222", "transparent"),
+            ("transparent", "#222222"),
+        ] {
+            let computed = [style(&[("color", ink), ("background-color", ground)])];
+            let ran = run("", true, false, &computed).expect("runs");
+            assert!(ran.unrepaired.is_empty());
+            for over in ran.overrides {
+                let own = if over.property == "color" {
+                    ink
+                } else {
+                    ground
+                };
+                let own = transform_colour(parse(own).expect("a colour"));
+                assert_eq!(over.value, own.to_css(), "{ink} on {ground}");
+            }
+        }
     }
 
     #[test]

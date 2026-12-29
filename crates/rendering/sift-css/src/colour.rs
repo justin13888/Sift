@@ -116,6 +116,21 @@ impl Rgb {
             + 0.0722 * srgb_to_linear(self.b)
     }
 
+    /// The colour this makes over `beneath`, which is opaque: mixed as an engine paints it, in
+    /// sRGB and to whole bytes.
+    #[must_use]
+    pub fn over(self, beneath: Self) -> Self {
+        let mix = |top: f64, under: f64| {
+            ((top * self.a + under * (1.0 - self.a)) * 255.0).round() / 255.0
+        };
+        Self {
+            r: mix(self.r, beneath.r),
+            g: mix(self.g, beneath.g),
+            b: mix(self.b, beneath.b),
+            a: 1.0,
+        }
+    }
+
     #[must_use]
     pub fn to_css(self) -> String {
         let to_byte = |c: f64| (c * 255.0).round().clamp(0.0, 255.0) as u8;

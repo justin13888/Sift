@@ -9,13 +9,13 @@
 //!
 //! The page goes dark only where the reader asked for dark (FR-31) and the transform's output
 //! stays legible on it: every foreground the transform wrote is checked against the ground it
-//! actually sits on — its own background, the nearest ancestor's, or the canvas — and repaired
-//! where it falls short. One pair that cannot be repaired, or that has a colour Sift cannot
-//! name, withholds the whole adaptation, and the reader gets the light original instead:
-//! FR-31's asymmetry, applied to the canvas.
+//! actually sits on — its own background, the nearest ancestor's, or the canvas, each mixed over
+//! what is beneath it where it is translucent — and repaired where it falls short. One pair that
+//! cannot be repaired, or that has a colour Sift cannot name, withholds the whole adaptation, and
+//! the reader gets the light original instead: FR-31's asymmetry, applied to the canvas.
 
 use sift_css::cascade::{Computed, CssError, Stylesheet};
-use sift_css::colour::{Rgb, contrast_ratio, parse};
+use sift_css::colour::{Rgb, parse};
 use sift_css::transform::{Override, repair_contrast, transform_colour};
 use sift_css::work::Budget;
 use sift_sanitize::demote;
@@ -127,8 +127,9 @@ pub(crate) fn adapt(
         let style = computed.get(body?)?;
         style.colour(property).filter(|c| c.a > 0.0)
     };
-    let ground = of_body("background-color").map_or(WHITE, |own| over(own, WHITE));
-    let background = transform_colour(ground);
+    let ground = of_body("background-color").map_or(WHITE, |own| own.over(WHITE));
+    // Opaque, so all this does is take it to the whole bytes it is written in.
+    let background = transform_colour(ground).over(WHITE);
     let mut foreground = transform_colour(of_body("color").unwrap_or(BLACK));
 
     let mut unrepaired = 0;
@@ -150,10 +151,12 @@ pub(crate) fn adapt(
         }
     }
 
-    // What each element paints with: the foreground and background the transform wrote on it or
-    // on its nearest ancestor that has one. `None` is the canvas's. Kept for every element, so
-    // that a deep document is not climbed again from each one.
-    let mut painted: Vec<(Option<Rgb>, Option<Rgb>)> = Vec::with_capacity(elements.len());
+    // What each element paints with. The foreground is the one the transform wrote on it or on its
+    // nearest ancestor that has one, and else the canvas's. The ground is opaque: what the
+    // element's own background makes over its parent's ground, and in the end over the canvas.
+    // Kept for every element, so that each costs one mix and a deep document is not climbed again
+    // from each one.
+    let mut painted: Vec<(Rgb, Rgb)> = Vec::with_capacity(elements.len());
 
     // Whether each element's text is in the ink the canvas gives the page.
     let mut in_page_ink: Vec<bool> = Vec::with_capacity(elements.len());
@@ -164,12 +167,13 @@ pub(crate) fn adapt(
         budget.check()?;
         // The reader assigns a parent from the elements before.
         let above = element.parent.and_then(|p| painted.get(p)).copied();
-        let (inherited, behind) = above.unwrap_or_default();
+        let (inherited, behind) = above.unwrap_or((foreground, background));
         let value = |at: Option<usize>| at.and_then(|at| paints(&overrides[at].value));
         let own_fg = value(written[index].color);
         let own_bg = value(written[index].background);
-        let ground = own_bg.or(behind);
-        painted.push((own_fg.or(inherited), ground));
+        let fg = own_fg.unwrap_or(inherited);
+        let ground = own_bg.map_or(behind, |own| own.over(behind));
+        painted.push((fg, ground));
 
         // The canvas states its ink on the page itself, above anything the sender gave the page,
         // so it is what text there inherits.
@@ -208,7 +212,7 @@ pub(crate) fn adapt(
             overrides.push(Override {
                 element: index,
                 property: "color",
-                value: own.or(inherited).unwrap_or(foreground).to_css(),
+                value: own.unwrap_or(inherited).to_css(),
             });
         }
 
@@ -220,17 +224,19 @@ pub(crate) fn adapt(
         if own_fg.is_none() && own_bg.is_none() {
             continue;
         }
-        let fg = own_fg.or(inherited).unwrap_or(foreground);
-        let ground = ground.unwrap_or(background);
-        if contrast_ratio(fg, ground) >= threshold {
+        // Text its sender made fully transparent is not there to be read, and stays hidden.
+        let ink = style.and_then(|style| style.colour("color"));
+        if !page_ink && ink.is_some_and(|ink| ink.a <= 0.0) {
             continue;
         }
         match repair_contrast(fg, ground, threshold, budget) {
+            // It reads well as it is. One that is translucent stays translucent.
+            Some(repaired) if repaired == fg => {}
             // Written on the element itself, so an inherited foreground repaired here is the
             // one its descendants inherit in turn.
             Some(repaired) => {
                 let value = repaired.to_css();
-                painted[index].0 = paints(&value).or(inherited);
+                painted[index].0 = repaired;
                 match written[index].color {
                     Some(at) => overrides[at].value = value,
                     None => overrides.push(Override {
@@ -284,17 +290,6 @@ impl<'a> Applied<'a> {
             demote(&document, &self.outranking)
         };
         [canvas.stylesheet(), document, self.stylesheet].concat()
-    }
-}
-
-/// The colour that `top` makes over `beneath`, which is opaque.
-fn over(top: Rgb, beneath: Rgb) -> Rgb {
-    let mix = |top_part: f64, part: f64| top_part * top.a + part * (1.0 - top.a);
-    Rgb {
-        r: mix(top.r, beneath.r),
-        g: mix(top.g, beneath.g),
-        b: mix(top.b, beneath.b),
-        a: 1.0,
     }
 }
 

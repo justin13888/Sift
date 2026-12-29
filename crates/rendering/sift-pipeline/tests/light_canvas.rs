@@ -10,14 +10,13 @@
 
 use sift_block::origin::{Authentication, Origin};
 use sift_broker::broker::Broker;
-use sift_css::cascade::{Stylesheet, Viewport, resolve};
 use sift_css::colour::{Rgb, contrast_ratio, contrast_threshold, parse};
-use sift_css::selector::Element;
-use sift_css::work::Budget;
 use sift_pipeline::{Canvas, Context, Rendered, Selected, TransformOutcome, render};
-use sift_sanitize::document;
 use std::path::{Path, PathBuf};
 
+mod shown;
+#[path = "light_canvas/translucent.rs"]
+mod translucent;
 #[path = "light_canvas/unread.rs"]
 mod unread;
 
@@ -303,62 +302,10 @@ fn a_fallback_an_engine_drops_does_not_hide_the_colour_it_shows() {
     }
 }
 
-/// An element of the finished page as an engine sees it, its `id` included.
-struct Shown<'a>(&'a document::Element);
-
-impl Element for Shown<'_> {
-    fn tag(&self) -> &str {
-        &self.0.tag
-    }
-    fn id(&self) -> Option<&str> {
-        self.0.id.as_deref()
-    }
-    fn classes(&self) -> &[String] {
-        &self.0.classes
-    }
-    fn attribute(&self, name: &str) -> Option<&str> {
-        self.0.attribute(name)
-    }
-    fn parent(&self) -> Option<usize> {
-        self.0.parent
-    }
-}
-
-/// The text and the ground that the finished page shows its last element in, resolved as the
-/// view resolves it.
-///
-/// Sift's cascade knows no layers. But all that a layer does here is put Sift's `!important`
-/// above every `!important` of the sender's sheets, so those are read as ordinary ones, and one
-/// in a `style` attribute still outranks everything.
+/// The text and the ground that the finished page shows its last element in.
 fn shown(out: &Rendered) -> (Rgb, Rgb) {
-    let page = document::read(&out.html);
-    let mut css = String::new();
-    // One line for each `<style>`.
-    for sheet in page.stylesheet.lines() {
-        match sheet.split_once("@layer sift{") {
-            Some((before, rules)) => {
-                css.push_str(before);
-                css.push_str(rules.strip_suffix('}').expect("the layer ends the sheet"));
-            }
-            None => css.push_str(&sheet.replace("!important", "")),
-        }
-    }
-    let nodes: Vec<Shown<'_>> = page.elements.iter().map(Shown).collect();
-    let inline: Vec<_> = page
-        .elements
-        .iter()
-        .map(|e| e.inline_style.clone())
-        .collect();
-    let budget = &mut Budget::default();
-    let sheet = Stylesheet::parse(&css, Viewport::default(), budget).expect("small");
-    let styles = resolve(&sheet, &inline, &nodes, budget).expect("small");
-
-    let last = page.elements.iter().rposition(|e| e.tag != "style");
-    let ink = styles[last.expect("an element")].colour("color");
-    let ground = std::iter::successors(last, |at| page.elements[*at].parent)
-        .filter_map(|at| styles[at].colour("background-color"))
-        .find(|ground| ground.a > 0.0);
-    (ink.expect("an ink"), ground.expect("a ground"))
+    let (ink, ground) = shown::shown(out).pop().expect("an element");
+    (ink.expect("visible text"), ground)
 }
 
 /// Render `body` dark, and hold what the finished page shows to the contrast threshold.

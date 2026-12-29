@@ -47,8 +47,17 @@ they declared none), and every foreground the transform produced is checked agai
 ground it actually sits on: its own background, else its nearest ancestor's, else the page. Text that
 sets no colour of its own is no exception: the colour it inherits — an ancestor's, or the page's — is
 checked against every background the transform rewrote beneath it, not only against the page. Each is
-repaired as step 5 repairs a pair. **One foreground that cannot be repaired withholds the whole
-adaptation**, and so does one whose colour or ground is
+repaired as step 5 repairs a pair.
+
+**A colour that shows what is beneath it is checked as what it makes there** (#474). A translucent background is
+mixed over its parent's ground, and in the end over the page, so every ground that text is checked on is opaque.
+Translucent text is mixed over that ground first. Where the result passes, the text keeps its translucent colour,
+and where it does not, the repaired one is opaque. The mix is the engine's, in sRGB, and there is one for each
+element, so it adds nothing to [L-58](../limits.md). A ground is never repaired. Text that its sender made fully
+transparent stays hidden and is not checked. The check used to read a colour and leave its alpha out, so a faint
+black tint under white text counted as black.
+
+**One foreground that cannot be repaired withholds the whole adaptation**, and so does one whose colour or ground is
 [a value Sift cannot name](#d-150--darkening-is-refused-for-the-work-it-takes-and-the-message-is-shown-light).
 The reader is then shown the light original on the light page. It is the asymmetry above,
 applied one level up: a dark page with an unreadable line on it is a defect Sift made, and the light
@@ -436,9 +445,10 @@ make both pages from it.
    hue-saturation-lightness inversion used by browser extensions specifically because that approach
    muddies mid-tones and shifts hues.
 5. **Repair contrast.** After transforming, check every text-on-background pair against the contrast
-   metric NFR-47 records below and nudge lightness until it passes. **This step is what separates "usable" from
-   "technically inverted".** The threshold is raised where the system's increased-contrast preference is
-   set — see [UI shell](../architecture/ui-shell.md), which owns the rest of that request.
+   metric NFR-47 records below, each colour as it shows over what is beneath it, and nudge lightness
+   until it passes. **This step is what separates "usable" from "technically inverted".** The threshold
+   is raised where the system's increased-contrast preference is set — see
+   [UI shell](../architecture/ui-shell.md), which owns the rest of that request.
 6. **Classify images, which is where Sift can do better than an extension.** An extension cannot reliably
    sample pixels. Sift decodes in the broker — only when a classification is needed, which is here and
    nowhere else under [D-29](content-blocking.md) — so it can compute a histogram and alpha
@@ -464,7 +474,8 @@ blocks.*
 **Metric.** The WCAG 2 contrast ratio between a text-bearing element's resolved foreground and
 background, after step 4 has transformed both and step 5 has repaired the foreground. A message **meets**
 the gate when the transform ran and left no such pair below the threshold — the background being the one
-the text sits on, the page's included, which is what [the canvas](#the-canvas)'s contrast rule checks; a
+the text sits on, the page's included and a translucent one mixed over what is beneath it, which is what
+[the canvas](#the-canvas)'s contrast rule checks, and the gate reads it off the finished page; a
 message the rule withheld fails it. The share is taken over the
 messages the transform ran on: a message whose sender declared their own dark mode is outside it, because
 FR-32 stops the pass before it produces anything to measure, and counting it either way would score Sift

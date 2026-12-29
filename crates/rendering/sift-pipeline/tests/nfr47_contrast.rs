@@ -11,8 +11,9 @@
 //!
 //! What counts, and why:
 //!
-//! - **Ran** — meets it: the contrast rule let the page go dark, which it does only when
-//!   nothing is left unrepaired.
+//! - **Ran** — meets it, where the finished page bears it out: the contrast rule lets the page go
+//!   dark only when nothing is left unrepaired, and here every text of that page is resolved
+//!   again and held to the threshold, translucent colours mixed over what is beneath them.
 //! - **Withheld** — fails it, and is what the debug view surfaces. The contrast rule found a
 //!   pair it could not repair and showed the light original instead.
 //! - **The sender declared their own dark mode** — outside the denominator. FR-32 honours the
@@ -26,8 +27,11 @@
 
 use sift_block::origin::{Authentication, Origin};
 use sift_broker::broker::Broker;
+use sift_css::colour::{contrast_ratio, contrast_threshold};
 use sift_pipeline::{Context, Selected, TransformOutcome, render};
 use std::path::{Path, PathBuf};
+
+mod shown;
 
 /// NFR-47's share, in per cent.
 const REQUIRED_PERCENT: usize = 95;
@@ -98,7 +102,14 @@ fn measure(increased_contrast: bool) -> (usize, usize, Vec<String>) {
             TransformOutcome::SenderDeclaredTheirOwn => {}
             TransformOutcome::Ran { .. } => {
                 measured += 1;
-                met += 1;
+                let threshold = contrast_threshold(increased_contrast);
+                let short = shown::shown(&rendered).into_iter().find(|(ink, ground)| {
+                    ink.is_some_and(|ink| contrast_ratio(ink, *ground) < threshold)
+                });
+                match short {
+                    None => met += 1,
+                    Some(pair) => failed.push(format!("{file}: ran, and shows {pair:?}")),
+                }
             }
             other => {
                 measured += 1;
