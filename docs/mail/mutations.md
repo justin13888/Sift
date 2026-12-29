@@ -710,6 +710,13 @@ the search-result form adds nothing to batching, undo or the capability gate, an
 the selection form in any of them. A hit the user has already acted on since it was drawn is not
 selected again.
 
+**Nor is a drawn hit that no longer answers the query's operators (#484).** Results are not redrawn as mail
+changes, so one found under `in:inbox` may have been moved elsewhere before all of them are selected. A hit
+Sift's own index found is asked the operators again, and the folder the search was narrowed to. Its text is
+not asked again: it does not change, and evicting a body would make a message stop matching. A hit only the
+provider's search found is not asked the operators, because it may match in ways the store does not know.
+One of those that has since left the folder an `in:` names is therefore still selected.
+
 **A gesture is recorded for the whole of an account's share of it, or for none (#469).** Each account has
 a journal of its own, and nothing commits to two of them at once, so one account's share is what can be
 made all or nothing. A row the journal refuses, or a disk with no room for the commit, leaves that

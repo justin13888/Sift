@@ -1,5 +1,6 @@
 //! D-98's actions: which exist, which are available, invoking one, and taking it back.
 
+use sift_app::App;
 use sift_foundation::identity::LocalId;
 use sift_presentation::action;
 use sift_provider::capability::JunkReporting;
@@ -156,13 +157,21 @@ impl Layer {
     /// # Errors
     /// The session is poisoned.
     pub fn select(&self, messages: Vec<LocalId>, from_search: bool) -> Result<(), Failed> {
-        let mut session = self.locked()?;
+        self.replace_selection(self.locked()?.app_mut(), messages, from_search);
+        Ok(())
+    }
+
+    /// Select `messages` in place of what was selected, and of what was still being gathered.
+    pub(crate) fn replace_selection(
+        &self,
+        app: &mut App,
+        messages: Vec<LocalId>,
+        from_search: bool,
+    ) {
         self.withdraw_every();
         self.selection_changed();
-        let app = session.app_mut();
         app.selection = messages;
         app.selection_from_search = from_search;
-        Ok(())
     }
 
     /// D-40's junk-reporting value over the selection: what the junk actions are worded from.

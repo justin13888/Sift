@@ -1,6 +1,7 @@
 //! The message list: listing, observing, rows, threads, selection and the window.
 
 use super::*;
+use sift_app::search::Shown;
 
 pub(super) fn list(app: &mut App, args: &[&str]) -> Output {
     let (names, folder): (Vec<String>, Option<i64>) = match args {
@@ -186,7 +187,7 @@ pub(super) fn select(app: &mut App, args: &[&str]) -> Output {
         if query.is_empty() {
             return Err("select --every-hit <query>".to_owned());
         }
-        let count = app.select_every_hit(&query.join(" "), None, None, &[])?;
+        let count = app.select_every_hit(&query.join(" "), None, None, &Shown::default())?;
         return Ok(vec![format!("{count} selected, every hit of a search")]);
     }
     // Identities are minted per run, so a scripted session cannot name them in advance.

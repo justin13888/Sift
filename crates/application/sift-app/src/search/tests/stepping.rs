@@ -274,7 +274,7 @@ fn every_hit_is_what_had_arrived_when_it_was_asked() {
         };
         let first = late(&mut app);
         let mut every = app
-            .begin_every_hit_by("invoice", None, None, Vec::new(), arrived, 6)
+            .begin_every_hit_by("invoice", None, None, Shown::default(), arrived, 6)
             .unwrap();
         let mut answer = None;
         for _ in 0..before {
@@ -324,7 +324,7 @@ fn identities_after(
     type Step = Box<dyn FnMut(&App) -> Option<Vec<LocalId>>>;
     let mut step: Step = if every {
         let mut every = app
-            .begin_every_hit_by(query, account, folder, Vec::new(), app.arrived(), 6)
+            .begin_every_hit_by(query, account, folder, Shown::default(), app.arrived(), 6)
             .unwrap();
         Box::new(move |app| every.step(app, 5).unwrap())
     } else {
@@ -542,7 +542,7 @@ fn an_account_added_since_every_hit_was_asked_for_has_none_of_them() {
         },
     );
     let every = app
-        .begin_every_hit("invoice", None, None, Vec::new(), arrived)
+        .begin_every_hit("invoice", None, None, Shown::default(), arrived)
         .unwrap()
         .finish(&app)
         .unwrap();

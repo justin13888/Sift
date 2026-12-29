@@ -97,6 +97,14 @@ pub enum Source {
     Server,
 }
 
+/// What a shell's list holds of a query, by the [`Source`] each row was labelled with. Selecting
+/// every hit asks the two different things ([`App::every_hit`]).
+#[derive(Debug, Clone, Default)]
+pub struct Shown {
+    pub local: Vec<LocalId>,
+    pub server: Vec<LocalId>,
+}
+
 /// One result.
 #[derive(Debug, Clone)]
 pub struct Hit {
@@ -264,6 +272,12 @@ impl App {
     /// (D-51), and answering the query's state terms as it reads now — so a hit archived since
     /// it was drawn is not acted on twice. Each message is in the answer once.
     ///
+    /// **A shown message the local index found is asked the query's operators again (#484)**, so
+    /// one drawn under `in:inbox` that has been moved since is not among them. Its text is not
+    /// asked again: a message keeps the text it arrived with, and one whose body was evicted
+    /// would stop matching while it is still what the user searched for. A message only the
+    /// server found is asked neither, because it may match in ways this store does not know.
+    ///
     /// The local results are read some at a time from the top, each time continuing after
     /// the last, until none is left. Nothing bounds the count: it is a query the user wrote
     /// and asked to act on whole, and each intent it becomes is a journal row like any
@@ -276,9 +290,9 @@ impl App {
         input: &str,
         account: Option<&str>,
         folder: Option<i64>,
-        shown: &[LocalId],
+        shown: &Shown,
     ) -> Result<Vec<LocalId>, String> {
-        self.begin_every_hit(input, account, folder, shown.to_vec(), self.arrived())?
+        self.begin_every_hit(input, account, folder, shown.clone(), self.arrived())?
             .finish(self)
     }
 
@@ -292,7 +306,7 @@ impl App {
         input: &str,
         account: Option<&str>,
         folder: Option<i64>,
-        shown: &[LocalId],
+        shown: &Shown,
     ) -> Result<usize, String> {
         let every = self.every_hit(input, account, folder, shown)?;
         let count = every.len();

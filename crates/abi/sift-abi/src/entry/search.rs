@@ -1,6 +1,8 @@
 use super::*;
 
-use sift_layer::model::{Cursor, Operator, Position, Reading, Report, Source, TokenCheck, Values};
+use sift_layer::model::{
+    Cursor, Operator, Position, Reading, Report, Shown, Source, TokenCheck, Values,
+};
 use sift_layer::{LocalAnswer, Unanswered};
 
 /// FR-19, FR-20 and FR-21 — search, with the interpretation the user is shown.
@@ -137,13 +139,16 @@ pub unsafe extern "C" fn sift_search_more(
 
 /// FR-17 — select **every** hit of a search, not only the rows a shell has drawn (#294).
 ///
-/// Takes what [`sift_search`] took, and `shown`: every row the shell's list holds for this
-/// query, server results among them. The selection becomes every local match of the query in
-/// D-79's order, however many pages that is, then each shown row the walk did not reach that
-/// is still a result — in scope, not hidden by a queued gesture, and answering the query's
-/// state terms now. It is marked as made over search results, as [`sift_select_hits`] marks
-/// it, so permanent delete is absent over it. A gesture then acts on all of it as one undo
-/// group, and the flush batches it to each account's declared size.
+/// Takes what [`sift_search`] took, and every row the shell's list holds for this query, in two
+/// lists by what `sources` labelled it: `shown_local` ([`SIFT_SOURCE_LOCAL`]) and `shown_server`
+/// ([`SIFT_SOURCE_SERVER`]). The selection becomes every local match of the query in D-79's
+/// order, however many pages that is, then each shown row the walk did not reach that is still a
+/// result — in scope, not hidden by a queued gesture, and answering the query's state terms now.
+/// **A local row is asked the query's other operators again, and a server row is not** (#484):
+/// one drawn under `in:inbox` and moved since is left out, and one only a server found may match
+/// in ways this store does not know. It is marked as made over search results, as
+/// [`sift_select_hits`] marks it, so permanent delete is absent over it. A gesture then acts on
+/// all of it as one undo group, and the flush batches it to each account's declared size.
 ///
 /// **It returns at once, with nothing selected** (D-158, #464). The hits are gathered off the
 /// shell's loop and selected on it, just before `callback` is told what now is: a gesture made
@@ -151,7 +156,7 @@ pub unsafe extern "C" fn sift_search_more(
 /// the messages it began with. What is selected is every hit that had arrived when this was
 /// called. Asked again for the same query while its answer is still the selection — as a shell
 /// does when the servers have added to its list — it adds what `shown` gained and nothing that
-/// arrived meanwhile.
+/// arrived meanwhile. `shown` is the two lists together.
 ///
 /// It takes the place of a local search still being made, and is never answered once a newer
 /// request, [`sift_select`], [`sift_select_hits`] or [`sift_cancel_search`] has taken its own.
@@ -161,7 +166,8 @@ pub unsafe extern "C" fn sift_search_more(
 ///
 /// # Safety
 /// `app` and `out_ticket` must be valid; the query must point to its length in UTF-8, and
-/// `shown` to `shown_count` identifiers. `context` as for [`sift_search`].
+/// each of `shown_local` and `shown_server` to its count of identifiers. `context` as for
+/// [`sift_search`].
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn sift_select_every_hit(
     app: *mut SiftApp,
@@ -169,8 +175,10 @@ pub unsafe extern "C" fn sift_select_every_hit(
     query_len: usize,
     account: SiftId,
     folder: i64,
-    shown: *const SiftId,
-    shown_count: usize,
+    shown_local: *const SiftId,
+    shown_local_count: usize,
+    shown_server: *const SiftId,
+    shown_server_count: usize,
     callback: SiftSelectionCallback,
     context: *mut c_void,
     out_ticket: *mut u64,
@@ -182,7 +190,10 @@ pub unsafe extern "C" fn sift_select_every_hit(
                 borrowed(query, query_len)?,
                 account.anchor(),
                 folder_of(folder),
-                messages(shown, shown_count)?,
+                Shown {
+                    local: messages(shown_local, shown_local_count)?,
+                    server: messages(shown_server, shown_server_count)?,
+                },
                 move |ticket, answer| {
                     let (status, selected) = match answer {
                         Ok(ids) => (SiftStatus::Ok, ids),

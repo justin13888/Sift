@@ -233,7 +233,7 @@ fn a_search_that_panics_is_answered_as_one() {
 fn half_gathered(layer: &Layer, pages: &Pages) -> Gate {
     let gate = Gate::on(layer);
     layer
-        .select_every_hit(ALL, None, None, Vec::new(), selecting(pages))
+        .select_every_hit(ALL, None, None, Shown::default(), selecting(pages))
         .expect("asked");
     gate.wait();
     gate.step(1);
@@ -265,8 +265,12 @@ fn no_gesture_is_made_over_a_half_gathered_selection() {
 
     // Asked again, as a shell does once the servers have added to its list: what the list gained,
     // and still nothing that arrived.
+    let gained = Shown {
+        server: vec![late[0]],
+        ..Shown::default()
+    };
     layer
-        .select_every_hit(ALL, None, None, vec![late[0]], selecting(&pages))
+        .select_every_hit(ALL, None, None, gained, selecting(&pages))
         .expect("asked");
     shell.settle(&layer);
     let mut again = heard(&pages)[0].1.clone().expect("selected");
@@ -276,7 +280,7 @@ fn no_gesture_is_made_over_a_half_gathered_selection() {
     // But a selection of its own starts over, and covers all that has arrived.
     layer.select(Vec::new(), true).expect("selected");
     layer
-        .select_every_hit(ALL, None, None, Vec::new(), selecting(&pages))
+        .select_every_hit(ALL, None, None, Shown::default(), selecting(&pages))
         .expect("asked");
     shell.settle(&layer);
     let afresh = heard(&pages)[0].1.clone().expect("selected");
@@ -295,7 +299,7 @@ fn a_selection_arriving_during_a_long_gesture_changes_nothing_in_it() {
     gate.wait();
     let pages = Pages::default();
     layer
-        .select_every_hit(ALL, None, None, Vec::new(), selecting(&pages))
+        .select_every_hit(ALL, None, None, Shown::default(), selecting(&pages))
         .expect("asked");
     while heard_none(&pages) {
         gate.onward();
@@ -348,11 +352,47 @@ fn a_selection_whose_place_was_taken_is_never_made() {
 }
 
 #[test]
+fn with_no_window_nothing_is_selected_and_no_gesture_is_made() {
+    let (layer, shell, _) = started();
+    let ids = arriving(&layer, 2);
+    layer.set_window_present(true).expect("opened");
+    layer.select(ids.clone(), true).expect("selected");
+    assert!(layer.action_available(ARCHIVE).expect("known"));
+    layer.set_window_present(false).expect("closed");
+    assert_eq!(selection(&layer), (Vec::new(), false));
+    assert!(!layer.action_available(ARCHIVE).expect("known"));
+    assert!(layer.invoke(ARCHIVE, None, false).is_err());
+
+    // Nor does one that was still being gathered arrive once it is gone, whether it was half
+    // gathered or only its hop was left.
+    for gathered in [false, true] {
+        layer.set_window_present(true).expect("opened");
+        let pages = Pages::default();
+        let gate = half_gathered(&layer, &pages);
+        let gate = (!gathered).then_some(gate);
+        if gathered {
+            assert!(layer.reads_worker.get().expect("lane").wait_idle(BOUND));
+        }
+        layer.set_window_present(false).expect("closed");
+        drop(gate);
+        shell.settle(&layer);
+        assert!(heard(&pages).is_empty(), "gathered: {gathered}");
+        assert_eq!(selection(&layer), (Vec::new(), false));
+    }
+
+    // Opening a window leaves what is selected in it alone.
+    layer.select(ids.clone(), false).expect("selected");
+    layer.set_window_present(true).expect("opened");
+    assert_eq!(selection(&layer), (ids, false));
+    layer.shut_down();
+}
+
+#[test]
 fn an_account_removed_before_the_selection_is_made_fails_it_and_leaves_it_empty() {
     let (layer, shell, account) = started();
     let pages = Pages::default();
     layer
-        .select_every_hit(ALL, None, None, Vec::new(), selecting(&pages))
+        .select_every_hit(ALL, None, None, Shown::default(), selecting(&pages))
         .expect("asked");
     // Gathered, and its hop not turned to: it holds messages of the account that goes.
     assert!(layer.reads_worker.get().expect("lane").wait_idle(BOUND));
@@ -369,7 +409,13 @@ fn an_account_removed_before_the_selection_is_made_fails_it_and_leaves_it_empty(
     layer.select(kept.clone(), true).expect("selected");
     assert!(
         layer
-            .select_every_hit(ALL, Some(account), None, Vec::new(), selecting(&pages))
+            .select_every_hit(
+                ALL,
+                Some(account),
+                None,
+                Shown::default(),
+                selecting(&pages)
+            )
             .is_err()
     );
     assert_eq!(selection(&layer), (kept, true));
@@ -402,7 +448,7 @@ fn whichever_kind_of_request_was_replaced_is_never_answered() {
     };
     let every: Ask<'_> = &|pages| {
         layer
-            .select_every_hit(ALL, None, None, Vec::new(), selecting(pages))
+            .select_every_hit(ALL, None, None, Shown::default(), selecting(pages))
             .expect("asked")
     };
     let kinds = [("search", search), ("more", more), ("every", every)];
@@ -463,7 +509,7 @@ fn a_new_search_starts_every_hit_from_what_has_arrived_by_then() {
     let pages = Pages::default();
     let every = |pages: &Pages| {
         layer
-            .select_every_hit(ALL, None, None, Vec::new(), selecting(pages))
+            .select_every_hit(ALL, None, None, Shown::default(), selecting(pages))
             .expect("asked");
         shell.settle(&layer);
         heard(pages).remove(0).1.expect("selected")
@@ -509,7 +555,7 @@ fn a_selection_that_changed_under_every_hit_is_not_replaced_by_it() {
     let pages = Pages::default();
     // Made, and its hop not turned to: the epoch is all that says the selection is another.
     layer
-        .select_every_hit(ALL, None, None, Vec::new(), selecting(&pages))
+        .select_every_hit(ALL, None, None, Shown::default(), selecting(&pages))
         .expect("asked");
     assert!(layer.reads_worker.get().expect("lane").wait_idle(BOUND));
     layer

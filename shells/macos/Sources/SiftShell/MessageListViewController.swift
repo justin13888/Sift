@@ -37,7 +37,9 @@ final class MessageListViewController: NSViewController {
     var app: OpaquePointer?
     private var observation = SiftObservation(SiftObservation_NONE)
 
-    /// Told when the selection changes, so the reader can follow it.
+    /// Told when the selection changes, so the reader can follow it. The core is told by
+    /// `crossSelection`, which also runs where a redraw dropped the selected row: the reader
+    /// keeps that message, because it may be what the person is reading.
     var onSelect: ((MessageRow?) -> Void)?
 
     /// FR-19 — search replaces the list's contents rather than opening a window.
@@ -173,6 +175,11 @@ final class MessageListViewController: NSViewController {
         table.delegate = self
         // ⌘A over search results is every hit, not the rows that happen to be drawn (#294).
         table.onSelectAll = { [weak self] in self?.selectEveryHit() ?? false }
+        table.standsForMore = { [weak self] in
+            guard let self else { return false }
+            return self.everyHit != nil || self.isEveryHitPending
+        }
+        table.onSelected = { [weak self] in self?.crossSelection() }
         table.setAccessibilityLabel("Messages")
 
         let column = NSTableColumn(identifier: .init("message"))
@@ -260,6 +267,7 @@ final class MessageListViewController: NSViewController {
         // that cannot be read at all, a list that kept them would look as if the sidebar click
         // had done nothing.
         awaitingFirst = true
+        asked = Mailbox(account: account.words, folder: folder, tag: tag)
         let registered = observation
         DispatchQueue.main.asyncAfter(deadline: .now() + StaleRows.stand) { [weak self] in
             guard let self,
@@ -272,6 +280,13 @@ final class MessageListViewController: NSViewController {
     /// Whether the current observation has yet to deliver. Its first delivery is a whole
     /// mailbox replacing another, not an update to the one on screen.
     private var awaitingFirst = false
+
+    struct Mailbox: Equatable {
+        let account: SIMD2<UInt64>, folder: Int64, tag: String?
+    }
+    /// The mailbox last asked for, and the one drawn: `nil` before any, and for search results.
+    private var asked: Mailbox?
+    var drawn: Mailbox?
 
     /// D-48's synchronous cancellation: when this returns, nothing further arrives, ever.
     func cancel() {
@@ -306,29 +321,34 @@ final class MessageListViewController: NSViewController {
         awaitingFirst = false
         base = incoming
         rebuild()
-        table.reloadData()
-        restore(previous)
-        // Another mailbox: a message it does not hold is not selected in it. Left alone, the
-        // table keeps the old index, which now names some other message while the reader goes
-        // on showing the old one. Cleared first so the reader is told even where the new first
-        // row sits at the index the old selection had.
-        if replacing, let caret = previous.caret, !rows.contains(where: { $0 == caret }) {
-            table.deselectAll(nil)
-            if !rows.isEmpty { selectOnItsOwn(0) }
+        table.redraw {
+            restore(previous)
+            // Another mailbox: a message it does not hold is not selected in it, and the reader
+            // does not go on showing it.
+            if replacing, let caret = previous.caret, !rows.contains(where: { $0 == caret }) {
+                table.deselectAll(nil)
+                if !rows.isEmpty { selectOnItsOwn(0) }
+            }
+            // The newest message, on first fill. A reader that opens on "nothing selected" makes
+            // a person click before the product does anything, and the top of the list is what
+            // they were going to click. Selected on the list's own account, so the reader shows it
+            // and never marks it read: D-52's dwell is for a message the person chose.
+            if wasEmpty, previous.caret == nil, !rows.isEmpty {
+                selectOnItsOwn(0)
+            }
+            // Nothing selected sends no notice, so the reader is told here (#491).
+            if ListTable.clearsReader(
+                drawn: drawn, now: asked, isSelected: !table.selectedRowIndexes.isEmpty)
+            {
+                onSelect?(nil)
+            }
+            drawn = asked
         }
         // An open thread's messages may have changed with the list — read, archived, or
         // joined by a reply. Asked again on the next turn of the loop, because asking from
         // inside a delivery is what D-48 forbids.
         if openThread != nil {
             DispatchQueue.main.async { [weak self] in self?.refreshThread() }
-        }
-
-        // The newest message, on first fill. A reader that opens on "nothing selected" makes
-        // a person click before the product does anything, and the top of the list is what
-        // they were going to click. Selected on the list's own account, so the reader shows it
-        // and never marks it read: D-52's dwell is for a message the person chose.
-        if wasEmpty, previous.caret == nil, !rows.isEmpty {
-            selectOnItsOwn(0)
         }
     }
 
@@ -441,8 +461,7 @@ final class MessageListViewController: NSViewController {
         }
         openThread = (anchor: row, members: members)
         rebuild()
-        table.reloadData()
-        restore(row)
+        table.redraw { restore(row) }
     }
 
     /// `read.collapse-thread`: fold the open thread back into its row, and select that row.
@@ -454,8 +473,7 @@ final class MessageListViewController: NSViewController {
         guard row.threadMember || row == open.anchor else { return }
         openThread = nil
         rebuild()
-        table.reloadData()
-        restore(open.anchor)
+        table.redraw { restore(open.anchor) }
     }
 
     /// The thread `row` belongs to, without `row`, marked as members. `nil` where the layer
@@ -488,8 +506,7 @@ final class MessageListViewController: NSViewController {
             openThread = (anchor: open.anchor, members: members)
         }
         rebuild()
-        table.reloadData()
-        restore(previous)
+        table.redraw { restore(previous) }
     }
 
     /// Lay out what the table draws: the delivered rows, with the open thread's messages
@@ -526,9 +543,10 @@ extension MessageListViewController: NSTableViewDataSource, NSTableViewDelegate 
     func tableViewSelectionDidChange(_ notification: Notification) {
         // Redrawing every hit as selected is not a selection the person made, and the layer
         // already holds the larger one it stands for.
-        guard !drawingEveryHit, !restoringPick else { return }
+        guard !table.isEmptying, !drawingEveryHit, !restoringPick else { return }
         leaveEveryHit()
         onSelect?(selectedRow())
+        table.reportSelection()
     }
 }
 
@@ -538,17 +556,23 @@ extension MessageListViewController {
     var selectedRows: [MessageRow] {
         table.selectedRowIndexes.compactMap { $0 < rows.count ? rows[$0] : nil }
     }
-}
 
-/// The list's table, asking the list first when Select All arrives (#294).
-final class ListTable: NSTableView {
-    /// Whether the list handled Select All itself; where it did not, the table selects every
-    /// row it draws, as any table does.
-    var onSelectAll: (() -> Bool)?
-
-    override func selectAll(_ sender: Any?) {
-        if onSelectAll?() == true { return }
-        super.selectAll(sender)
+    /// Make the drawn selection the core's (D-99, #486). Only `table.reportSelection` calls this,
+    /// and nothing else in the shell sets the core's selection but Select All over search results.
+    ///
+    /// Without it every message-scoped action stays hidden and the whole Message menu is empty.
+    /// Keyed on identity rather than index: a row that moves under a selection is the same
+    /// message, and a selection that followed the index would silently retarget the gesture. A
+    /// list of search results says that it is one, which is what withholds permanent delete from
+    /// several hits (FR-17, #294).
+    private func crossSelection() {
+        guard let app else { return }
+        let ids = selectedRows.map(\.id)
+        if searching {
+            _ = sift_select_hits(UnsafeMutablePointer(app), ids, ids.count)
+        } else {
+            _ = sift_select(UnsafeMutablePointer(app), ids, ids.count)
+        }
     }
 }
 

@@ -497,7 +497,7 @@ impl App {
         input: &str,
         account: Option<&str>,
         folder: Option<i64>,
-        shown: Vec<LocalId>,
+        shown: Shown,
         upto: Arrived,
     ) -> Result<EveryHit, String> {
         self.begin_every_hit_by(input, account, folder, shown, upto, EVERY_HIT_PASS)
@@ -509,7 +509,7 @@ impl App {
         input: &str,
         account: Option<&str>,
         folder: Option<i64>,
-        shown: Vec<LocalId>,
+        shown: Shown,
         upto: Arrived,
         pass: u32,
     ) -> Result<EveryHit, String> {
@@ -517,9 +517,12 @@ impl App {
         searching.pass = pass.max(1);
         searching.upto = Some(upto);
         searching.gather(None);
+        let of = |ids: Vec<LocalId>, source| ids.into_iter().map(move |id| (id, source));
         Ok(EveryHit {
             searching,
-            shown: shown.into(),
+            shown: of(shown.local, Source::Local)
+                .chain(of(shown.server, Source::Server))
+                .collect(),
         })
     }
 }
@@ -649,8 +652,8 @@ impl Searching {
 /// Every hit of a search, being found — [`App::every_hit`].
 pub struct EveryHit {
     searching: Searching,
-    /// What the shell's list holds of the query, not yet looked at.
-    shown: VecDeque<LocalId>,
+    /// What the shell's list holds of the query, and who found each, not yet looked at.
+    shown: VecDeque<(LocalId, Source)>,
 }
 
 impl core::fmt::Debug for EveryHit {
@@ -673,14 +676,21 @@ impl EveryHit {
             let Some(some) = budget.take() else {
                 return Ok(None);
             };
-            for message in self.shown.drain(..(some as usize).min(self.shown.len())) {
-                if self.searching.found.contains(&message.as_u128())
+            let unmet: Vec<(LocalId, Source)> = self
+                .shown
+                .drain(..(some as usize).min(self.shown.len()))
+                .filter(|(message, _)| !self.searching.found.contains(&message.as_u128()))
+                .collect();
+            let asked = self.searching.asked_again(app, &unmet)?;
+            for (message, source) in unmet {
+                if source == Source::Local && !asked.contains(&message.as_u128())
                     || !self.searching.still_a_hit(app, message)?
                 {
                     continue;
                 }
-                self.searching.found.insert(message.as_u128());
-                self.searching.every.push(message);
+                if self.searching.found.insert(message.as_u128()) {
+                    self.searching.every.push(message);
+                }
             }
         }
         Ok(Some(core::mem::take(&mut self.searching.every)))
@@ -697,6 +707,29 @@ impl EveryHit {
 }
 
 impl Searching {
+    /// Which of the local rows among `shown` still answer the query's operators, asked of each
+    /// account at once (#484). What only a server found is not asked: it may match in ways the
+    /// store does not know.
+    fn asked_again(&self, app: &App, shown: &[(LocalId, Source)]) -> Result<HashSet<u128>, String> {
+        let mut local: HashMap<String, Vec<LocalId>> = HashMap::new();
+        for (message, source) in shown {
+            if *source == Source::Local
+                && let Some(owner) = app.owner_of_stored(*message)
+            {
+                local.entry(owner).or_default().push(*message);
+            }
+        }
+        let mut answering = HashSet::new();
+        for (owner, ids) in local {
+            if let Some(account) = app.accounts.get(&owner) {
+                let overlay = account.queue.overlay();
+                let still = still_asked(account, &self.query, self.folder, &overlay, &ids)?;
+                answering.extend(still.iter().map(|id| id.as_u128()));
+            }
+        }
+        Ok(answering)
+    }
+
     /// Whether a shown message is still a result the user would see: the scope's, in view, and
     /// answering the query's state terms as it reads now.
     fn still_a_hit(&self, app: &App, message: LocalId) -> Result<bool, String> {

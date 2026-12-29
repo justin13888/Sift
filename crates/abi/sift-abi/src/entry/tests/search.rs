@@ -571,11 +571,22 @@ extern "C" fn record_selected(
     answers.lock().expect("selected").push((ticket, answer));
 }
 
-/// Ask for every hit, and answer the ticket.
+/// Ask for every hit, with nothing drawn, and answer the ticket.
 pub(super) fn ask_every_hit(
     app: *mut SiftApp,
     query: &str,
     account: SiftId,
+    answers: &'static Selected,
+) -> Result<u64, SiftStatus> {
+    ask_every_hit_beside(app, query, account, [&[], &[]], answers)
+}
+
+/// The same with rows drawn: those the local index found, then those only a server did.
+fn ask_every_hit_beside(
+    app: *mut SiftApp,
+    query: &str,
+    account: SiftId,
+    [local, server]: [&[SiftId]; 2],
     answers: &'static Selected,
 ) -> Result<u64, SiftStatus> {
     let mut ticket = 0;
@@ -586,8 +597,10 @@ pub(super) fn ask_every_hit(
             query.len(),
             account,
             0,
-            core::ptr::null(),
-            0,
+            local.as_ptr(),
+            local.len(),
+            server.as_ptr(),
+            server.len(),
             record_selected,
             core::ptr::from_ref(answers).cast_mut().cast(),
             &raw mut ticket,
@@ -610,6 +623,24 @@ fn select_every_hit(app: *mut SiftApp, query: &str, account: SiftId) -> Result<u
     );
     assert_eq!(answers[0].0, ticket);
     answers[0].1
+}
+
+/// #484: which of the two lists a drawn row crosses in decides whether it is asked the query's
+/// operators again.
+#[test]
+fn a_drawn_row_is_asked_again_only_where_it_crossed_as_a_local_one() {
+    let app = start(run_inline, ignored_root());
+    let _ = hostile_message(app);
+    let drawn = found(app, "before:2999-01-01", None, 1).ids;
+    for (rows, selected) in [([&drawn[..], &[]], 0), ([&[], &drawn[..]], 1)] {
+        let answers: &'static Selected = Box::leak(Box::default());
+        let every = SiftId::from_u128(0);
+        let ticket =
+            ask_every_hit_beside(app, "before:1970-01-02", every, rows, answers).expect("asked");
+        settle(app);
+        assert_eq!(*answers.lock().expect("selected"), [(ticket, Ok(selected))]);
+    }
+    let _ = unsafe { sift_shutdown(app) };
 }
 
 /// FR-17 over search results (#294): Select All is every hit, permanent delete is absent over

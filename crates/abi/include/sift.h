@@ -3131,13 +3131,16 @@ SiftStatus sift_search_more(SiftApp *app,
 /**
  * FR-17 — select **every** hit of a search, not only the rows a shell has drawn (#294).
  *
- * Takes what [`sift_search`] took, and `shown`: every row the shell's list holds for this
- * query, server results among them. The selection becomes every local match of the query in
- * D-79's order, however many pages that is, then each shown row the walk did not reach that
- * is still a result — in scope, not hidden by a queued gesture, and answering the query's
- * state terms now. It is marked as made over search results, as [`sift_select_hits`] marks
- * it, so permanent delete is absent over it. A gesture then acts on all of it as one undo
- * group, and the flush batches it to each account's declared size.
+ * Takes what [`sift_search`] took, and every row the shell's list holds for this query, in two
+ * lists by what `sources` labelled it: `shown_local` ([`SIFT_SOURCE_LOCAL`]) and `shown_server`
+ * ([`SIFT_SOURCE_SERVER`]). The selection becomes every local match of the query in D-79's
+ * order, however many pages that is, then each shown row the walk did not reach that is still a
+ * result — in scope, not hidden by a queued gesture, and answering the query's state terms now.
+ * **A local row is asked the query's other operators again, and a server row is not** (#484):
+ * one drawn under `in:inbox` and moved since is left out, and one only a server found may match
+ * in ways this store does not know. It is marked as made over search results, as
+ * [`sift_select_hits`] marks it, so permanent delete is absent over it. A gesture then acts on
+ * all of it as one undo group, and the flush batches it to each account's declared size.
  *
  * **It returns at once, with nothing selected** (D-158, #464). The hits are gathered off the
  * shell's loop and selected on it, just before `callback` is told what now is: a gesture made
@@ -3145,7 +3148,7 @@ SiftStatus sift_search_more(SiftApp *app,
  * the messages it began with. What is selected is every hit that had arrived when this was
  * called. Asked again for the same query while its answer is still the selection — as a shell
  * does when the servers have added to its list — it adds what `shown` gained and nothing that
- * arrived meanwhile.
+ * arrived meanwhile. `shown` is the two lists together.
  *
  * It takes the place of a local search still being made, and is never answered once a newer
  * request, [`sift_select`], [`sift_select_hits`] or [`sift_cancel_search`] has taken its own.
@@ -3155,15 +3158,18 @@ SiftStatus sift_search_more(SiftApp *app,
  *
  * # Safety
  * `app` and `out_ticket` must be valid; the query must point to its length in UTF-8, and
- * `shown` to `shown_count` identifiers. `context` as for [`sift_search`].
+ * each of `shown_local` and `shown_server` to its count of identifiers. `context` as for
+ * [`sift_search`].
  */
 SiftStatus sift_select_every_hit(SiftApp *app,
                                  const uint8_t *query,
                                  size_t query_len,
                                  SiftId account,
                                  int64_t folder,
-                                 const SiftId *shown,
-                                 size_t shown_count,
+                                 const SiftId *shown_local,
+                                 size_t shown_local_count,
+                                 const SiftId *shown_server,
+                                 size_t shown_server_count,
                                  SiftSelectionCallback callback,
                                  void *context,
                                  uint64_t *out_ticket);
@@ -3481,6 +3487,10 @@ SiftStatus sift_action_available(SiftApp *app, const uint8_t *id, size_t id_len,
  * Keyed on **identity**, never on index: a row that moves under a selection is the same
  * message, and a selection that followed the index would silently retarget the gesture.
  *
+ * **A shell calls this whenever what it draws as selected changes, a redraw included.** A
+ * toolkit's own reload may drop the selection without saying so, and a gesture would then act on
+ * messages nobody can see are selected (#486).
+ *
  * # Safety
  * `app` must be valid; `ids` must point to `count` identifiers.
  */
@@ -3521,7 +3531,8 @@ SiftStatus sift_reader_attention(SiftApp *app, SiftId message, uint32_t state);
  *
  * FR-25 makes closing a window and quitting different acts, so "a window exists" is a fact
  * the shell owns and the layer is told — every `Window`-scoped action in the register turns
- * on it, and a layer that assumed one would offer a menu to nobody.
+ * on it, and a layer that assumed one would offer a menu to nobody. Told there is none, the
+ * layer has nothing selected, because the list that drew the selection is gone (D-99).
  *
  * **It returns at once.** The filter engine a window needs is built on the layer's worker, and
  * until it is ready every remote fetch is refused; a document drawn meanwhile that was refused

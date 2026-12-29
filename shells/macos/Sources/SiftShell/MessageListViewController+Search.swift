@@ -183,6 +183,7 @@ extension MessageListViewController {
         // fight the results for the same table. Cancelling is synchronous: when it returns, no
         // further delivery for it can arrive on any thread.
         cancel()
+        drawn = nil
         searching = true
         unanswered = nil
         lastSearch = scope
@@ -192,7 +193,7 @@ extension MessageListViewController {
         nextPage = answer.next
         pagingFailed = false
         rebuild()
-        table.reloadData()
+        table.redraw()
         // `base`, not `rows`: an open thread's members are drawn rows, not results.
         let asking = answer.delegable
         report(answer.interpretation, answer.caveats, asking > 0 ? .asking(asking) : .notAsked)
@@ -237,12 +238,13 @@ extension MessageListViewController {
         base = answer.rows
         nextPage = answer.next
         rebuild()
-        table.reloadData()
-        // Every hit now includes what the server found, which the layer only knows from the
-        // rows this list holds — so it is asked again with them.
-        if !(every && selectEveryHit()) {
-            everyHit = nil
-            restore(previous)
+        table.redraw {
+            // Every hit now includes what the server found, which the layer only knows from the
+            // rows this list holds — so it is asked again with them.
+            if !(every && selectEveryHit()) {
+                everyHit = nil
+                restore(previous)
+            }
         }
         report(
             answer.interpretation, answer.caveats,
@@ -283,7 +285,7 @@ extension MessageListViewController {
         openThread = nil
         base = []
         rebuild()
-        table.reloadData()
+        table.redraw()
         updateEmptyState()
         onSearchCleared?()
     }
@@ -336,9 +338,11 @@ extension MessageListViewController {
         let previous = currentPick()
         base += answer.rows.filter { !held.contains($0.id.words) }
         rebuild()
-        table.reloadData()
-        // The layer's selection already holds this page's hits; only the drawing has to catch up.
-        if everyHit != nil { drawEveryHit() } else { restore(previous) }
+        table.redraw {
+            // The layer's selection already holds this page's hits; only the drawing has to
+            // catch up.
+            if everyHit != nil { drawEveryHit() } else { restore(previous) }
+        }
         if let said = lastReport { report(said.0, said.1, said.2) }
     }
 
@@ -361,12 +365,13 @@ extension MessageListViewController {
             NSSound.beep()
             return true
         }
-        var shown = base.map(\.id)
-        let count = shown.count
+        // By who found each: the layer asks what it found itself the query again (#484).
+        let local = base.filter { !$0.fromServer }.map(\.id)
+        let server = base.filter(\.fromServer).map(\.id)
         let asked = ask(.everyHit, last.query) { ptr, len, context, ticket in
             sift_select_every_hit(
-                UnsafeMutablePointer(app), ptr, len, last.account, last.folder, &shown, count,
-                Self.onEveryHitAnswer, context, ticket)
+                UnsafeMutablePointer(app), ptr, len, last.account, last.folder,
+                local, local.count, server, server.count, Self.onEveryHitAnswer, context, ticket)
         }
         guard asked else { return false }
         everyHit = nil
