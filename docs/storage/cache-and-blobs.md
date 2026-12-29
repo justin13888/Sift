@@ -561,7 +561,8 @@ fetch back. Everything else that adds mail — a delivery, a recovery, a server-
 evicted oldest-first, in a batch after the account's sync and after a server search's ingest, under
 D-102's exceptions and its low-water mark; the hits a search is about to show are spared with them. While
 [D-81](search.md)'s rebuild holds the index twice, neither the stop nor the pass acts: the second copy is
-gone when the rebuild swaps it in, and history evicted to make room for it would never be walked again.
+gone when the rebuild has discarded the index it replaced, some steps after the swap, and history evicted
+to make room for it would never be walked again.
 The budget has a floor, [L-20](../limits.md)'s eighth: eviction runs down to whatever is configured and an
 evicted message comes back only by being searched for, so a mistaken small value is refused rather than
 allowed to empty an account's local history.

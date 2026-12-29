@@ -407,7 +407,7 @@ pub struct TickReport {
     pub inserted: usize,
     pub flushed: Vec<String>,
     /// Accounts whose full-text index this fire finished rebuilding under the running reading
-    /// (D-80) — swapped in, rather than only stepped.
+    /// (D-80) — swapped in and the replaced one discarded, rather than only stepped.
     pub reindexed: Vec<String>,
     /// How many intents each mutation batch this fire's flushes issued carried, in the order
     /// they went out — the batches one fire drains back to back (#317). A batch that issued

@@ -581,7 +581,8 @@ fn while_the_index_is_rebuilt_nothing_is_evicted_or_latched_for_its_second_copy(
         None
     );
 
-    // Swapped in, the second copy is gone and the budget binds again as it always did.
+    // Once the replaced index is discarded the second copy is gone, and the budget binds again
+    // as it always did.
     while let sift_store::text::Rebuild::Stepped { .. } =
         sift_store::text::rebuild_step(&account.store).unwrap()
     {}

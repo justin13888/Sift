@@ -168,9 +168,11 @@ again. What that has to keep:
 **Which step was the long one, measured.** Each part of a step was timed on the reference rig over a sealed
 account of 100,000 messages with every body indexed, declared as builds before #380 declared it. The old
 and new builds ran in turn, with the machine doing other work at a load average of 7 to 34. Dropping the old
-index took 1.8 seconds at the median of eight runs, from 1.7 to 3.6. With the discard in steps the swap took
-10 ms at most, the median discarding step about 3 ms and the longest 41, and the rebuild as a whole took as
-long as before, about three quarters of a minute to a little over a minute.
+index took 1.8 seconds at the median of eight runs, from 1.7 to 3.6. With the discard in steps, over nine
+runs, the whole step that swaps took 12 to 25 ms, the median discarding step about 3 ms and the longest 41,
+and the rebuild as a whole took as long as before, about three quarters of a minute to a little over a
+minute. An earlier run, not among the nine and made at a load average above 100, had a discarding step of
+56 ms, most of it a wait for the disk, and a swapping step of 28.
 
 What is left is the copying. The longest step of a run was 0.26 seconds at the median of five runs. It is
 the entries themselves, the engine's merges of the index being filled, the commit and the checkpoint, in
