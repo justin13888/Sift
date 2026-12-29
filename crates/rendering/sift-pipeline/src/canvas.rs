@@ -14,7 +14,7 @@
 //! name, withholds the whole adaptation, and the reader gets the light original instead:
 //! FR-31's asymmetry, applied to the canvas.
 
-use sift_css::cascade::{Computed, CssError};
+use sift_css::cascade::{Computed, CssError, Stylesheet};
 use sift_css::colour::{Rgb, contrast_ratio, parse};
 use sift_css::transform::{Override, repair_contrast, transform_colour};
 use sift_css::work::Budget;
@@ -22,6 +22,20 @@ use sift_sanitize::demote;
 use sift_sanitize::document::Element;
 use sift_sanitize::sanitize::{ELEMENT_HANDLE, is_handle};
 use std::collections::HashSet;
+
+const WHITE: Rgb = Rgb {
+    r: 1.0,
+    g: 1.0,
+    b: 1.0,
+    a: 1.0,
+};
+
+const BLACK: Rgb = Rgb {
+    r: 0.0,
+    g: 0.0,
+    b: 0.0,
+    a: 1.0,
+};
 
 /// `rules` in the one cascade layer of the page, which holds all that Sift makes `!important`.
 ///
@@ -95,8 +109,9 @@ pub(crate) struct Adapted {
 /// Apply the contrast rule to the transform's overrides.
 ///
 /// `elements` and `computed` are in step, in document order. The canvas is derived from the
-/// sender's own page — the resolved style of the parser's `body`, else `html` — transformed
-/// like any other colour, so a sender who painted their page a tint keeps a tint.
+/// sender's own page: `body`'s text colour, and what `body`'s background makes over white. Both
+/// are transformed like any other colour, so a sender who painted their page a tint keeps a tint.
+/// A background of `html`'s is no part of it (D-155).
 ///
 /// # Errors
 /// The repairs took the message past L-58.
@@ -107,34 +122,24 @@ pub(crate) fn adapt(
     threshold: f64,
     budget: &mut Budget,
 ) -> Result<Adapted, CssError> {
-    let page = ["body", "html"]
-        .iter()
-        .find_map(|tag| elements.iter().position(|e| e.tag == *tag));
-    let declared = |property: &str| {
-        page.and_then(|i| computed.get(i))
-            .and_then(|style| style.colour(property))
-            .filter(|c| c.a > 0.0)
+    let body = elements.iter().position(|e| e.tag == "body");
+    let of_body = |property| {
+        let style = computed.get(body?)?;
+        style.colour(property).filter(|c| c.a > 0.0)
     };
-    let white = Rgb {
-        r: 1.0,
-        g: 1.0,
-        b: 1.0,
-        a: 1.0,
-    };
-    let black = Rgb {
-        r: 0.0,
-        g: 0.0,
-        b: 0.0,
-        a: 1.0,
-    };
-    let background = transform_colour(declared("background-color").unwrap_or(white));
-    let mut foreground = transform_colour(declared("color").unwrap_or(black));
+    let ground = of_body("background-color").map_or(WHITE, |own| over(own, WHITE));
+    let background = transform_colour(ground);
+    let mut foreground = transform_colour(of_body("color").unwrap_or(BLACK));
 
     let mut unrepaired = 0;
     match repair_contrast(foreground, background, threshold, budget) {
         Some(repaired) => foreground = repaired,
         None => unrepaired += 1,
     }
+
+    // The page's own elements have no handle, so no override of theirs is ever written. What they
+    // paint is the canvas, and text on the page is checked against that.
+    overrides.retain(|over| elements.get(over.element).and_then(handle).is_some());
 
     let mut written = vec![Written::default(); elements.len()];
     for (at, over) in overrides.iter().enumerate() {
@@ -186,6 +191,27 @@ pub(crate) fn adapt(
             continue;
         }
 
+        // A rule Sift cannot evaluate may set either colour, so each is written, as what it is
+        // without that rule. It is then the one shown, whichever elements the rule matches.
+        let contested = style.filter(|_| handle(element).is_some());
+        if own_bg.is_none() && contested.is_some_and(Computed::ground_is_contested) {
+            overrides.push(Override {
+                element: index,
+                property: "background-color",
+                value: "transparent".to_owned(),
+            });
+        }
+        if written[index].color.is_none() && contested.is_some_and(Computed::ink_is_contested) {
+            // One of its own with nothing written is a transparent one, and stays so.
+            let own = style.and_then(|style| style.colour("color"));
+            written[index].color = Some(overrides.len());
+            overrides.push(Override {
+                element: index,
+                property: "color",
+                value: own.or(inherited).unwrap_or(foreground).to_css(),
+            });
+        }
+
         // Two kinds of pair. A foreground the transform wrote sits on the nearest background
         // at or above it. A foreground the element only inherits — an ancestor's override, or
         // the canvas's — is checked where the ground under it changes: on an element whose
@@ -214,11 +240,7 @@ pub(crate) fn adapt(
                     }),
                 }
             }
-            // Counted only where the element is one stage 7 can address. A scaffolding
-            // element's foreground is the canvas's, and was counted above; its background
-            // is never written, so the ground under it is not the one checked here.
-            None if handle(element).is_some() => unrepaired += 1,
-            None => {}
+            None => unrepaired += 1,
         }
     }
     budget.check()?;
@@ -243,9 +265,13 @@ pub(crate) struct Applied<'a> {
 }
 
 impl<'a> Applied<'a> {
-    pub(crate) fn new(overrides: &[Override], elements: &'a [Element]) -> Self {
+    pub(crate) fn new(
+        overrides: &[Override],
+        elements: &'a [Element],
+        senders: &Stylesheet,
+    ) -> Self {
         Self {
-            stylesheet: as_stylesheet(overrides, elements),
+            stylesheet: as_stylesheet(overrides, elements, senders),
             outranking: outranking(overrides, elements),
         }
     }
@@ -258,6 +284,17 @@ impl<'a> Applied<'a> {
             demote(&document, &self.outranking)
         };
         [canvas.stylesheet(), document, self.stylesheet].concat()
+    }
+}
+
+/// The colour that `top` makes over `beneath`, which is opaque.
+fn over(top: Rgb, beneath: Rgb) -> Rgb {
+    let mix = |top_part: f64, part: f64| top_part * top.a + part * (1.0 - top.a);
+    Rgb {
+        r: mix(top.r, beneath.r),
+        g: mix(top.g, beneath.g),
+        b: mix(top.b, beneath.b),
+        a: 1.0,
     }
 }
 
@@ -296,8 +333,10 @@ fn handle(element: &Element) -> Option<&str> {
 /// An element with no handle is skipped rather than addressed approximately. In practice
 /// that is the scaffolding a parser invents — `html`, `head`, `body` — which the sanitizer
 /// unwrapped and which therefore has no appearance of the sender's to transform.
-fn as_stylesheet(overrides: &[Override], elements: &[Element]) -> String {
-    let mut declarations = String::new();
+///
+/// The parts of elements that a rule of the sender's colours come first ([`plain_part`]).
+fn as_stylesheet(overrides: &[Override], elements: &[Element], senders: &Stylesheet) -> String {
+    let mut declarations: String = senders.coloured_parts().map(plain_part).collect();
     for over in overrides {
         let Some(handle) = elements.get(over.element).and_then(handle) else {
             continue;
@@ -311,6 +350,24 @@ fn as_stylesheet(overrides: &[Override], elements: &[Element]) -> String {
         return String::new();
     }
     format!("<style>{}</style>", layered(&declarations))
+}
+
+/// A rule that takes the sender's colours off a pseudo-element, wherever it is.
+///
+/// A first line or a list's marker is then in the ink of its element and on the same ground, and
+/// that is a pair the contrast rule has checked. `revert` goes back to the view's own style, past
+/// every rule of the sender's. Each part has a rule to itself, because an engine drops a whole rule
+/// for one part it does not know.
+///
+/// A selection is the exception. The view shows one through a colour of the system's that no style
+/// states, so it is given the system's pair by name.
+fn plain_part(part: &str) -> String {
+    let (ink, ground) = if part == "::selection" {
+        ("HighlightText", "Highlight")
+    } else {
+        ("revert", "revert")
+    };
+    format!("{part}{{color:{ink} !important;background-color:{ground} !important}}")
 }
 
 /// The inline declarations that would outrank an override: each an element's handle and a property.

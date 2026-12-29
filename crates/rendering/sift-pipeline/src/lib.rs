@@ -385,11 +385,12 @@ fn darken(
         sift_css::colour::contrast_threshold(increased_contrast),
         &mut budget,
     )?;
-    if adapted.unrepaired > 0 {
+    // A colour of the sender's on a part of an element that no rule of Sift's can name would be
+    // shown as it is, and cannot be checked.
+    let unrepaired = adapted.unrepaired + usize::from(sheet.colours_an_unnamed_part());
+    if unrepaired > 0 {
         return Ok((
-            TransformOutcome::Withheld {
-                unrepaired: adapted.unrepaired,
-            },
+            TransformOutcome::Withheld { unrepaired },
             Applied::default(),
             Canvas::Light,
         ));
@@ -398,7 +399,7 @@ fn darken(
         TransformOutcome::Ran {
             overrides: adapted.overrides.len(),
         },
-        Applied::new(&adapted.overrides, &document.elements),
+        Applied::new(&adapted.overrides, &document.elements, &sheet),
         adapted.canvas,
     ))
 }

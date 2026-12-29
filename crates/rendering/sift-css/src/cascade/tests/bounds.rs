@@ -180,9 +180,11 @@ fn a_value_every_element_has_is_held_once() {
     let css = format!(".a{{color:{long};background-color:{long}}}");
     let sheet = Stylesheet::parse(&css, Viewport::default(), &mut budget).expect("small");
     let computed = resolve::<_, &str>(&sheet, &[], &nodes, &mut budget).expect("small");
-    let first = computed[0].0[0].as_ref().expect("a colour");
+    let first = computed[0].values[0].as_ref().expect("a colour");
     for style in &computed {
-        let value = style.0[0].as_ref().expect("a colour, inherited or not");
+        let value = style.values[0]
+            .as_ref()
+            .expect("a colour, inherited or not");
         assert!(Rc::ptr_eq(value, first));
     }
     assert_eq!(budget.count(Work::Colour), 3_000);

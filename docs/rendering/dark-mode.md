@@ -1,6 +1,6 @@
 # Dark mode
 
-**Owns:** D-27, D-150, D-153, FR-31, FR-32, NFR-47.
+**Owns:** D-27, D-150, D-153, D-154, D-155, FR-31, FR-32, NFR-47.
 
 The application shell follows the system light or dark appearance natively — free in both toolkits, no
 decision needed. **Message bodies are the hard part**, and this document is about them.
@@ -42,7 +42,8 @@ honouring them means giving each the page it was written for.
 
 **The page goes dark only where the reader asked for dark and the result stays legible — the contrast
 rule.** When the transform runs, the page becomes the transformed equivalent of the sender's own page
-(white, where they declared none), and every foreground the transform produced is checked against the
+([`body`'s background](#d-155--the-dark-page-is-made-from-bodys-background-whatever-html-has), and white where
+they declared none), and every foreground the transform produced is checked against the
 ground it actually sits on: its own background, else its nearest ancestor's, else the page. Text that
 sets no colour of its own is no exception: the colour it inherits — an ancestor's, or the page's — is
 checked against every background the transform rewrote beneath it, not only against the page. Each is
@@ -234,7 +235,8 @@ and the table has the new ones. The times moved no more than the ones with dark 
 off. L-58 stands eleven times above the heaviest ordinary shape measured, and lowering it trades one for the
 other. The weights describe how this code works today, so changing how it matches means measuring them again.
 
-**The body view's own work is not counted, and is kept in proportion to the message instead.** The overrides are
+**The body view's own work is not counted, and is kept in proportion to the message instead.** The one exception is
+[a rule for a pseudo-element](#d-154--a-colour-that-no-readable-rule-sets-is-still-darkened). The overrides are
 one appended stylesheet with a rule for each element, and each rule names its element by the handle the sanitizer
 gave it. That handle is an `id`. It was an attribute of Sift's own, and WebKit took time in proportion to the
 square of the number of rules. The figures below suggest that it files rules by `id`, and tries one that asks
@@ -296,12 +298,117 @@ before. A message without one costs nothing more. In the body view's engine, 20,
 above's, so the two are not to be compared. The pipeline's times are the fastest of five runs and the engine's the
 middle of five, at a load average of about 10. A second set of five was noisier, and gave 0.21 s for both.
 
-**What it does not cover** is a colour Sift's cascade never sees, because there is then no override to win: one set
-through a pseudo-class (#466), one in an attribute such as `bgcolor` (#467), and a background only `html` has
-(#470).
+**What it does not cover** is a colour that Sift's cascade cannot read, because there would be no override to win.
+[D-154](#d-154--a-colour-that-no-readable-rule-sets-is-still-darkened) sees to those.
 
 **Contestable because:** a sender who marks a colour `!important` has asked for it by name, and this overrules
 them. FR-31 is opt-in and has a toggle back to the original, and the other choice is text nobody can read.
+
+## D-154 — A colour that no readable rule sets is still darkened
+
+**Chosen:** the cascade reads the colour attributes the sanitizer lets through, and below them the colours the
+body view's engine gives links and `mark` by itself. Where a rule sets a text or a background colour and Sift
+cannot evaluate its selector, every element it could match gets an override.
+**Rejected:** dropping the attributes in the sanitizer; showing a message light wherever it has one of these;
+evaluating every pseudo-class; dropping the rules Sift cannot evaluate.
+
+**Why.** The contrast rule can only check colours the cascade knows of. A white `bgcolor` kept its white under
+text the dark page had made light, and `<font color>` kept the sender's dark text on the dark page. Mail built
+from tables uses both all the time, so showing it all light would leave FR-31 with little to do, and dropping
+the attributes would change how the message looks with dark mode off.
+
+- **An attribute is a hint.** HTML gives it the weight of an author's rule with no specificity, ahead of every
+  other. So it counts only where no rule and no `style` attribute sets the property.
+- **It is read by HTML's rules and not by CSS's.** `fff` is `#0f0f0f` there, `chucknorris` is `#c00000`, and only
+  an empty value or `transparent` gives no colour. On 3,020 values, 3,000 of them generated, Sift's reading
+  matched the one in the body view's engine on macOS 26 each time. The length of a value counts towards
+  [L-58](../limits.md).
+- **The list of attributes and the sanitizer's allowlist are held together by a test**, so none that holds a
+  colour can be admitted unread.
+- **A link and a `mark` have colours no sender wrote.** `mark` is black on yellow. In a paragraph with a colour of
+  its own, Sift had overridden the text and not the yellow, at a contrast of 2.59. Both are now the lowest rank of
+  the cascade, below the attributes.
+- **A link that nobody coloured keeps the engine's dark blue where that reads well.** The engine has a second
+  colour for links on a dark page, `#9e9eff`. On the usual one its contrast is 8.48, and the light page's blue
+  transformed has 4.59. So the check begins from the engine's, and only where that falls short, as on a ground
+  that is still light, is it repaired like any other. In a paragraph with a colour of its own a link used to
+  take that colour, and now looks like a link there too.
+
+**A selector Sift cannot evaluate may still match**, and used to be taken for one that does not. The engine applied
+`p:first-child{color:#222}`, no override was written, and nothing was there to check.
+
+- **What Sift can read of the last part of such a selector narrows it.** `p.note:first-child` could match any
+  `p.note`, and `:first-child` alone could match anything. Each element it could match gets an override for the
+  colour the rule sets, holding what the element has without that rule. The override outranks the rule under
+  [D-153](#d-153--nothing-of-the-senders-outranks-a-colour-sift-wrote-for-the-dark-page), so it no longer matters
+  which elements the rule matches. The value the sender gave it is not read.
+- **Links are the exception.** `:link` and `:any-link` are links, which Sift can tell, and `:visited` is nothing,
+  because the body view [keeps no history](webview-isolation.md).
+- **A pseudo-element is a part of an element**, and an override of the element does not reach it. Where a rule
+  colours one, such as `::first-line` or `::marker`, Sift adds a rule that takes the sender's colours off that part
+  everywhere, in the same layer. The part is then in its element's ink on its element's ground, which is a pair the
+  contrast rule has checked. A selection gets the system's own two colours instead, because without them the reader
+  could not see what is selected.
+- **One Sift cannot name**, such as `::part(x)`, withholds the transform.
+- **It is counted like the rest of the cascade.** The rules are filed as [D-150](#d-150--darkening-is-refused-for-the-work-it-takes-and-the-message-is-shown-light)
+  has it, each one tried counts towards [L-58](../limits.md), and an element is done with once both its colours
+  are known to be overridden.
+- **A rule for a pseudo-element is counted for the body view's sake.** One is written for each name the sender
+  coloured, and a list of names is cheap to write. The view's engine tries each of them on every element. So each
+  name counts towards L-58, and counts again for every element. Past it the message is shown light. Ordinary mail
+  colours a handful.
+
+**What it costs:** a colour the sender meant for the first paragraph or every other row is lost on the dark page,
+and those take the colours of the ones around them. Evaluating the pseudo-classes about an element's place among
+its siblings would keep them, and can be added one at a time. A drop capital loses a colour of its own too.
+
+In time it costs what the overrides it writes cost. In the body view's engine, 20,000 paragraphs under
+`p{color:#222}` took 0.16 s before this decision and 0.15 s after it, with 20,000 overrides each time. Under a
+`p:first-child` rule for both colours, which now has 40,000 overrides and had none, they took 0.13 s before and
+0.18 s after. Each is the middle of five runs, the better of two sets, on a machine so busy (a load average above
+300) that they show the size of the cost and no more.
+
+A list of 100,000 pseudo-element names over one paragraph made a page of 9.3 MB, which took the engine 0.32 s
+against 0.09 s light. It is now refused, and is the light page. At the bound, 1,000 names over 40,000 paragraphs
+take 1.1 s against 0.35 s light. Each is the middle of five runs, at a load average of 15 to 30.
+
+**Contestable because:** the engine's colours are written down here, and an engine that changed them would leave
+Sift overriding with a colour made from the old ones. The text would still be readable, since the override is what
+is shown and what is checked.
+
+## D-155 — The dark page is made from `body`'s background, whatever `html` has
+
+**Chosen:** the dark page is made from `body`'s background over white, and text on the page is checked against that
+page and repaired on it. A background that `html` has is no part of the dark page and changes nothing about the
+light one, which is Sift's white on `body` as well as `html`.
+**Rejected:** making the page from `html`'s background; showing a message light where only `html` has one; letting
+`html` show on the light page wherever Sift works out that its text can be read there.
+
+**Why.** Sift took text on the page to be on `html`'s own background, transformed, and gave it a page made from
+white. So `html{background-color:#000}` under white text became text made from white on a page made from white, at
+a contrast of 1, and the check did not notice.
+
+- **The ground that is checked is the ground that is given.** No override is written for `html` or `body`, so the
+  contrast rule takes none into account. Text on the page is checked against the page's own two colours, so it is
+  legible there whatever colours the sender chose it for.
+- **What only `html` has is not known to be the page.** The sanitizer takes out what a sender gave `body` in an
+  attribute, a `style` or a `background` shorthand, and keeps what they gave `html` in a stylesheet. So the black
+  behind a white `body` can be all that is left, as it is of
+  `<style>html{background-color:#000}</style><body bgcolor="#ffffff">`. Sift cannot tell that message from one
+  whose page is black, and a page made from the black would be a light one.
+- **Showing such a message light was tried.** It turned dark mode off for ordinary mail with a pale grey `html`,
+  which darkens well, and it left white text meant for a black `html` on Sift's white.
+- **The light page does not change.** Working out whether `html` could show there was tried too, and it made
+  messages harder to read that were fine on white. Where a box lies does not follow from the tree, so Sift cannot
+  say what is behind each text without laying the message out.
+
+**What it costs:** a page that its sender made dark or tinted through `html` alone gets the default dark page, and a
+sender's border of `html`'s colour around a `body` of another is lost there. With dark mode off, white text meant for
+a black `html` is still white on Sift's white, until the sanitizer keeps the colours a sender gave `<body>` (#473).
+
+**Contestable because:** the page is one the sender did not choose, under text whose colours they chose for another.
+The repair makes it legible, and not what they designed. Once #473 has landed Sift knows the page they meant, and can
+make both pages from it.
 
 ## The pass
 

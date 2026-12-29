@@ -1,0 +1,215 @@
+//! What a rule whose selector Sift does not model may colour (D-154).
+
+use super::*;
+use sift_foundation::limits::L58_CASCADE_STEPS;
+
+/// A paragraph with a class, a link in it that has a title, and an anchor that is no link.
+fn tree() -> [Node; 3] {
+    let with = |tag, attrs: &[(&str, &str)]| Node {
+        attrs: attrs
+            .iter()
+            .map(|(n, v)| ((*n).into(), (*v).into()))
+            .collect(),
+        ..node(tag, Some(0))
+    };
+    [
+        with_class("p", "a", None),
+        with("a", &[("href", "/"), ("title", "t")]),
+        with("a", &[("name", "n")]),
+    ]
+}
+
+/// Which elements of [`tree`] have a text colour that is contested.
+fn contested_by(selector: &str) -> [bool; 3] {
+    let c = resolve_css(&format!("{selector}{{color:red}}"), &tree(), &[]);
+    assert!(
+        c.iter().all(|s| !s.ground_is_contested()),
+        "{selector}: a background nothing sets"
+    );
+    std::array::from_fn(|at| c[at].ink_is_contested())
+}
+
+#[test]
+fn what_a_selector_could_match_is_contested() {
+    let (all, none) = ([true; 3], [false; 3]);
+    let (paragraph, link, anchors) = (
+        [true, false, false],
+        [false, true, false],
+        [false, true, true],
+    );
+    for (selector, expected) in [
+        // What the last compound asks for and Sift can read narrows it.
+        ("p:first-child", paragraph),
+        (".a:nth-child(2n + 1)", paragraph),
+        ("p.a:is(p, a):hover", paragraph),
+        ("p.b:hover", none),
+        ("a:hover", anchors),
+        ("a[title]:not(.x)", link),
+        ("a:link:hover", link),
+        ("p + a", anchors),
+        ("p ~ a[href]", link),
+        ("i:hover > a", anchors),
+        ("td:first-child a.b", none),
+        // Nothing else does, whatever is before it.
+        (":first-child", all),
+        (":root", all),
+        ("*:not(p)", all),
+        ("&", all),
+        ("*|a", all),
+        ("[*|title]", all),
+        // One that Sift reads is not contested, and nor is one that is not CSS.
+        ("p", none),
+        ("a:link", none),
+        ("p > a", none),
+        ("p:", none),
+        // No link is visited, so these are no element whatever else they say.
+        ("a:visited", none),
+        ("a:visited:hover", none),
+        ("a:visited + a", none),
+        // These are not the element itself.
+        ("p::first-line", none),
+        ("p:first-child:before", none),
+        // After one, an engine takes nothing, or something Sift does not know of.
+        ("p::x a", anchors),
+    ] {
+        assert_eq!(contested_by(selector), expected, "{selector}");
+    }
+}
+
+#[test]
+fn only_the_colour_a_rule_sets_is_contested() {
+    let of = |css: &str| {
+        let c = resolve_css(css, &[node("p", None)], &[]);
+        (c[0].ink_is_contested(), c[0].ground_is_contested())
+    };
+    for (css, expected) in [
+        ("p:hover{color:red}", (true, false)),
+        ("p:hover{background:red}", (false, true)),
+        ("p:hover{color:red;background-color:red}", (true, true)),
+        (
+            "p:hover{color:red}p:active{background-color:red}",
+            (true, true),
+        ),
+        // The value does not matter, because it is overridden. No value is no rule.
+        ("p:hover{color:var(--x)}", (true, false)),
+        ("p:hover{color:bogus}", (false, false)),
+        ("p:hover{border-color:red;margin:0}", (false, false)),
+        ("@media print{p:hover{color:red}}", (false, false)),
+    ] {
+        assert_eq!(of(css), expected, "{css}");
+    }
+    // What is known of the element is what it was.
+    let c = resolve_css("p{color:blue}p:hover{color:red}", &tree(), &[]);
+    assert_eq!(c[0].get("color"), Some("blue"));
+}
+
+#[test]
+fn the_pseudo_classes_of_links_match_links() {
+    for (selector, expected) in [
+        (":link", true),
+        ("a:LINK", true),
+        (":any-link", true),
+        ("p > a:link[title]", true),
+        ("p:link", false),
+        ("a:visited", false),
+        ("a:link:visited", false),
+        ("a:visited, a:link", true),
+    ] {
+        let c = resolve_css(&format!("{selector}{{color:red}}"), &tree(), &[]);
+        let red = [0, 1, 2].map(|at| c[at].get("color") == Some("red"));
+        assert_eq!(red, [false, expected, false], "{selector}");
+    }
+    // Each counts as a class does.
+    let c = resolve_css("a:link{color:red}a{color:blue}", &tree(), &[]);
+    assert_eq!(c[1].get("color"), Some("red"));
+}
+
+#[test]
+fn the_parts_a_rule_colours_are_named() {
+    let parts = |css: &str| {
+        let sheet = Stylesheet::parse(css, Viewport::default(), &mut Budget::default());
+        let sheet = sheet.expect("small");
+        let parts: Vec<_> = sheet.coloured_parts().map(str::to_owned).collect();
+        (parts.join(" "), sheet.colours_an_unnamed_part())
+    };
+    for (selector, expected) in [
+        ("p::first-line", "::first-line"),
+        ("p:first-line", "::first-line"),
+        ("::FIRST-letter", "::first-letter"),
+        ("p:hover::marker", "::marker"),
+        ("p::selection:window-inactive", "::selection"),
+        ("li::before::marker", "::before::marker"),
+        ("p::a,p,b::b,i::a", "::a ::b"),
+        ("a:visited::before", ""),
+        ("p", ""),
+    ] {
+        for (sets, expected) in [
+            ("color", expected),
+            ("background", expected),
+            ("margin", ""),
+        ] {
+            let css = format!("{selector}{{{sets}:red}}");
+            assert_eq!(parts(&css), (expected.to_owned(), false), "{css}");
+        }
+    }
+    for selector in [
+        "p::part(x)",
+        "p::part(x)::before",
+        "p::\\7d",
+        "p::\\3c\\/style\\3e",
+        "p::é",
+    ] {
+        assert_eq!(
+            parts(&format!("{selector}{{color:red}}")),
+            (String::new(), true),
+            "{selector}"
+        );
+        assert_eq!(
+            parts(&format!("{selector}{{margin:0}}")),
+            (String::new(), false)
+        );
+    }
+}
+
+#[test]
+fn contested_rules_cost_no_more_than_the_bound() {
+    let nodes: Vec<Node> = (0..10_000).map(|_| with_class("p", "a", None)).collect();
+    let spend = |css: &str, mut budget: Budget| {
+        let verdict = Stylesheet::parse(css, Viewport::default(), &mut budget)
+            .and_then(|sheet| resolve::<_, &str>(&sheet, &[], &nodes, &mut budget).map(drop));
+        (verdict, budget)
+    };
+    // Once both colours of an element are contested nothing more is asked.
+    let both = "p:hover{color:red;background-color:red}".repeat(1_000);
+    let (verdict, budget) = spend(&both, Budget::default());
+    assert_eq!(verdict, Ok(()));
+    assert_eq!(budget.count(Work::Candidate), 2 * nodes.len());
+    // Those for other elements are not looked at.
+    let (_, budget) = spend(&"td:hover{color:red}".repeat(1_000), Budget::default());
+    assert_eq!(budget.count(Work::Candidate), 0);
+
+    for css in [
+        "p:hover{color:red}".repeat(1_000),
+        ".a.b:hover{color:red}".repeat(1_000),
+        ":not(b){color:red}".repeat(1_000),
+        format!("p{}{{color:red}}", ":link".repeat(1_000_000)),
+        format!("p{}{{color:red}}", "::a".repeat(1_000_000)),
+    ] {
+        let (verdict, budget) = spend(&css, Budget::nearly_spent(5_000_000));
+        assert_eq!(verdict, Err(CssError::TooMuchWork), "{}", &css[..20]);
+        assert!(budget.steps() < L58_CASCADE_STEPS + 1_000);
+    }
+}
+
+#[test]
+fn a_rule_for_a_part_is_paid_for_once_and_again_for_every_element() {
+    let nodes = [node("p", None), node("b", Some(0)), node("p", None)];
+    let mut budget = Budget::default();
+    // Three names, one of them twice, and one whose colour nothing sets.
+    let css = "p::a,b::a,p::b,::c{color:red}::d{margin:0}";
+    let sheet = Stylesheet::parse(css, Viewport::default(), &mut budget).expect("small");
+    assert_eq!(budget.count(Work::PartRule), 3);
+    resolve::<_, &str>(&sheet, &[], &nodes, &mut budget).expect("small");
+    assert_eq!(budget.count(Work::PartRule), 3);
+    assert_eq!(budget.count(Work::PartTried), 3 * nodes.len());
+}

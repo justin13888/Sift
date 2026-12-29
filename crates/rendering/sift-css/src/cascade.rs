@@ -40,15 +40,18 @@
 //! [`Viewport::width`] is therefore a constant of the render rather than a live value, and
 //! `nothing recomputes` stays true.
 
+mod hint;
 mod sheet;
 mod value;
 
+pub use hint::COLOUR_ATTRIBUTES;
 pub use sheet::Stylesheet;
 pub use value::Value;
 
 use crate::colour::Rgb;
 use crate::selector::{Element, Names, Specificity, cascade_order};
 use crate::work::{Budget, Work};
+use hint::Defaults;
 use sheet::{Declaration, parse_inline};
 use std::rc::Rc;
 use value::Meaning;
@@ -105,14 +108,22 @@ const INK: usize = 0;
 const GROUND: usize = 1;
 
 /// The computed style of one element: a value for each of [`PROPERTIES`] that has one, and
-/// whether a declaration gave it its `color`, rather than its parent.
+/// whether something of its own gave it its `color`, rather than its parent.
+///
+/// And whether its text and its background are contested: a rule that Sift cannot evaluate sets
+/// that colour, and may match the element. What is computed is then what Sift has read, and what
+/// an engine shows can be something else until it is overridden (D-154).
 #[derive(Debug, Clone, Default, PartialEq)]
-pub struct Computed([Option<Rc<Value>>; PROPERTIES.len()], bool);
+pub struct Computed {
+    values: [Option<Rc<Value>>; PROPERTIES.len()],
+    own_ink: bool,
+    contested: [bool; 2],
+}
 
 impl Computed {
     fn value(&self, property: &str) -> Option<&Value> {
         let at = PROPERTIES.iter().position(|p| *p == property)?;
-        self.0[at].as_deref()
+        self.values[at].as_deref()
     }
 
     /// The value of a property, as its sender wrote it.
@@ -133,23 +144,44 @@ impl Computed {
         self.value(property).is_some_and(|v| v.colour().is_none())
     }
 
+    /// Whether the text is in the colour the body view's engine gives a link that nothing
+    /// coloured. On a dark page the engine has another for it.
+    #[must_use]
+    pub fn is_plain_link(&self) -> bool {
+        self.values[INK]
+            .as_ref()
+            .is_some_and(|ink| ink.meaning == Meaning::Link)
+    }
+
     /// Whether the element's `color` is its parent's, by inheritance or because it asks for it.
     #[must_use]
     pub const fn inherits_ink(&self) -> bool {
-        !self.1
+        !self.own_ink
+    }
+
+    /// Whether a rule that Sift cannot evaluate may give the element its `color`.
+    #[must_use]
+    pub const fn ink_is_contested(&self) -> bool {
+        self.contested[INK]
+    }
+
+    /// Whether a rule that Sift cannot evaluate may give the element its `background-color`.
+    #[must_use]
+    pub const fn ground_is_contested(&self) -> bool {
+        self.contested[GROUND]
     }
 
     /// Every property whose value is a colour, with that colour, in the order of
     /// [`PROPERTIES`].
     pub fn colours(&self) -> impl Iterator<Item = (&'static str, Rgb)> {
-        std::iter::zip(PROPERTIES, &self.0)
+        std::iter::zip(PROPERTIES, &self.values)
             .filter_map(|(property, value)| Some((property, value.as_ref()?.colour()?)))
     }
 
     /// How many properties have a value.
     #[must_use]
     pub fn len(&self) -> usize {
-        self.0.iter().flatten().count()
+        self.values.iter().flatten().count()
     }
 
     #[must_use]
@@ -164,8 +196,8 @@ impl<'a> FromIterator<(&'a str, &'a str)> for Computed {
         let mut style = Self::default();
         for (property, value) in pairs {
             let (at, value) = value::read(property, value).expect("a colour an engine accepts");
-            style.0[at] = Some(Rc::new(value));
-            style.1 |= at == INK;
+            style.values[at] = Some(Rc::new(value));
+            style.own_ink |= at == INK;
         }
         style
     }
@@ -180,6 +212,17 @@ const INLINE: (Specificity, usize) = (
         types: 0,
     },
     usize::MAX,
+);
+
+/// Below every declaration, for a colour that none of them sets.
+const LAST: (bool, Specificity, usize) = (
+    false,
+    Specificity {
+        ids: 0,
+        classes: 0,
+        types: 0,
+    },
+    0,
 );
 
 /// The declaration winning each property of one element, with what it won by.
@@ -213,24 +256,57 @@ fn compete<'a>(
 
 /// The style of an element, from the declarations that won and its parent's style.
 fn compute(winners: Winners<'_>, parent: Option<&Computed>) -> Computed {
-    let mut style = Computed(winners.map(|w| w.map(|(_, value)| Rc::clone(value))), true);
+    let mut style = Computed {
+        values: winners.map(|w| w.map(|(_, value)| Rc::clone(value))),
+        own_ink: true,
+        contested: [false; 2],
+    };
+    let values = &mut style.values;
     let meaning = |value: &Option<Rc<Value>>| value.as_ref().map(|v| v.meaning);
-    let inherited = |place: usize| parent.and_then(|parent| parent.0[place].clone());
+    let inherited = |place: usize| parent.and_then(|parent| parent.values[place].clone());
 
     // `currentColor` is the inherited colour, where it is the value of `color` itself.
-    if let None | Some(Meaning::Inherit | Meaning::Current) = meaning(&style.0[INK]) {
-        style.0[INK] = inherited(INK);
-        style.1 = false;
+    if let None | Some(Meaning::Inherit | Meaning::Current) = meaning(&values[INK]) {
+        values[INK] = inherited(INK);
+        style.own_ink = false;
     }
-    match meaning(&style.0[GROUND]) {
-        Some(Meaning::Inherit) => style.0[GROUND] = inherited(GROUND),
+    match meaning(&values[GROUND]) {
+        Some(Meaning::Inherit) => values[GROUND] = inherited(GROUND),
         // Where no colour is set it is the page's, which is not known here.
-        Some(Meaning::Current) if style.0[INK].is_some() => {
-            style.0[GROUND] = style.0[INK].clone();
+        Some(Meaning::Current) if values[INK].is_some() => {
+            values[GROUND] = values[INK].clone();
         }
         _ => {}
     }
     style
+}
+
+/// Whether a rule that Sift cannot evaluate may set the text and the background of an element.
+fn contested<E: Element>(
+    sheet: &Stylesheet,
+    elements: &[E],
+    index: usize,
+    budget: &mut Budget,
+) -> Result<[bool; 2], CssError> {
+    let mut contested = [false; 2];
+    // What is filed here is one compound, which asks nothing of the elements above.
+    let above = Names::default();
+    for selector in sheet.contested.may_match(&elements[index]) {
+        let declarations = &sheet.rules[selector.rule];
+        budget.took(Work::Candidate, declarations.len());
+        let sets = |place: usize| declarations.iter().any(|d| d.property == place);
+        let adds = [INK, GROUND].map(|place| sets(place) && !contested[place]);
+        if adds.contains(&true) && selector.matches(elements, index, &above, budget) {
+            for place in [INK, GROUND] {
+                contested[place] |= adds[place];
+            }
+        }
+        budget.check()?;
+        if contested == [true; 2] {
+            break;
+        }
+    }
+    Ok(contested)
 }
 
 /// Resolve the cascade over a tree.
@@ -251,13 +327,16 @@ pub fn resolve<E: Element, S: AsRef<str>>(
     // The names of each element and of those above it, in step with `computed`. Read once for
     // each element, however many are below it.
     let mut within: Vec<Names> = Vec::with_capacity(elements.len());
+    let defaults = Defaults::new();
 
     for (index, element) in elements.iter().enumerate() {
         budget.took(Work::Element, 1);
+        budget.took(Work::PartTried, sheet.coloured_parts().len());
         let own = match inline.get(index) {
             Some(Some(style)) => parse_inline(style.as_ref(), budget),
             _ => Vec::new(),
         };
+        let unset = defaults.of(element, budget);
 
         let parent = element.parent().filter(|parent| *parent < index);
         let above = parent.map_or_else(Names::default, |parent| within[parent]);
@@ -277,11 +356,19 @@ pub fn resolve<E: Element, S: AsRef<str>>(
             }
             budget.check()?;
         }
+        for (place, value) in &unset {
+            if winners[*place].is_none() {
+                winners[*place] = value.as_ref().map(|value| (LAST, value));
+            }
+        }
         // Document order guarantees the parent is resolved first, which is why inheritance is
         // one pass.
-        let style = compute(winners, parent.map(|parent| &computed[parent]));
+        let mut style = compute(winners, parent.map(|parent| &computed[parent]));
+        style.contested = contested(sheet, elements, index, budget)?;
 
-        budget.took(Work::Colour, style.len());
+        // An override is written for each colour, and for one that is contested.
+        let written = style.contested.iter().filter(|contested| **contested);
+        budget.took(Work::Colour, style.len() + written.count());
         budget.check()?;
         computed.push(style);
     }

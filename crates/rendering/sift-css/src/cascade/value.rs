@@ -18,9 +18,19 @@ pub struct Value {
     pub(super) meaning: Meaning,
 }
 
+/// The colour the body view's engine gives a link on a light page by itself, `#0000ee`.
+const LINK: Rgb = Rgb {
+    r: 0.0,
+    g: 0.0,
+    b: 238.0 / 255.0,
+    a: 1.0,
+};
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(super) enum Meaning {
     Colour(Rgb),
+    /// [`LINK`], where nothing coloured the link. No declaration means this.
+    Link,
     /// The parent's value.
     Inherit,
     /// The element's own `color`.
@@ -34,6 +44,7 @@ impl Value {
     pub(super) const fn colour(&self) -> Option<Rgb> {
         match self.meaning {
             Meaning::Colour(colour) => Some(colour),
+            Meaning::Link => Some(LINK),
             _ => None,
         }
     }

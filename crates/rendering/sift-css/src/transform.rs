@@ -94,6 +94,26 @@ pub fn transform_colour(colour: Rgb) -> Rgb {
     Rgb::from_oklab(Oklab::from_lch(compressed, chroma, lab.hue()), colour.a)
 }
 
+/// The colour the body view's engine gives a link on a dark page by itself, `#9e9eff`.
+const LINK_ON_DARK: Rgb = Rgb {
+    r: 158.0 / 255.0,
+    g: 158.0 / 255.0,
+    b: 1.0,
+    a: 1.0,
+};
+
+/// Step 4 for an element's text.
+///
+/// A link that nothing coloured keeps the colour the engine has for one on a dark page. It is
+/// made for that, and reads better there than the light page's blue does transformed (D-154).
+fn transform_ink(style: &Computed, ink: Rgb) -> Rgb {
+    if style.is_plain_link() {
+        LINK_ON_DARK
+    } else {
+        transform_colour(ink)
+    }
+}
+
 /// Step 5 — repair contrast.
 ///
 /// Nudges the foreground's lightness away from the background until the pair passes, or
@@ -195,19 +215,22 @@ pub fn run(
             if colour.a == 0.0 {
                 continue;
             }
-            if property == "color" {
+            let transformed = if property == "color" {
                 written = Some(overrides.len());
-            }
+                transform_ink(style, colour)
+            } else {
+                transform_colour(colour)
+            };
             overrides.push(Override {
                 element: index,
                 property,
-                value: transform_colour(colour).to_css(),
+                value: transformed.to_css(),
             });
         }
 
         // Step 5, over the pair this element actually renders.
         if let (Some(fg), Some(bg)) = (foreground, background) {
-            let (tfg, tbg) = (transform_colour(fg), transform_colour(bg));
+            let (tfg, tbg) = (transform_ink(style, fg), transform_colour(bg));
             match repair_contrast(tfg, tbg, threshold, budget) {
                 Some(repaired) if repaired != tfg => {
                     let value = repaired.to_css();

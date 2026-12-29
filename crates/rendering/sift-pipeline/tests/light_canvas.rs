@@ -18,6 +18,9 @@ use sift_pipeline::{Canvas, Context, Rendered, Selected, TransformOutcome, rende
 use sift_sanitize::document;
 use std::path::{Path, PathBuf};
 
+#[path = "light_canvas/unread.rs"]
+mod unread;
+
 fn origin() -> Origin {
     Origin::derive(&Authentication {
         signing_domain: Some("example.test".into()),
