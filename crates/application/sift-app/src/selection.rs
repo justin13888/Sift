@@ -163,7 +163,10 @@ impl App {
             .map(|(message, intent)| (self.next_intent_id(), message, intent))
             .collect();
         let account = self.account(owner)?;
-        let plan = account.queue.plan(batch);
+        let (store, tags) = (&account.store.store, account.capabilities.tag_identity);
+        let plan = account.queue.plan(batch, |message, intent, others| {
+            rows::nothing_to_send(store, tags, message, intent, others)
+        });
         journal(&account.store.journal, plan.planned(), undo_group, now)?;
         for planned in plan.planned() {
             // A new change goes out at the next fire, whatever the flushes before it came to

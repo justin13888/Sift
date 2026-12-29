@@ -257,6 +257,67 @@ fn a_coalesced_pair_comes_back_from_a_restart_as_the_queue_held_it() {
     );
 }
 
+/// #483, D-86: the later of two opposite changes is still sent after a restart between them. One
+/// message was changed and not sent, and a sync then recorded that it was so. The other's change
+/// was applied, and the run ended before a sync could say so: the store still has it as it was,
+/// and nothing restored says otherwise.
+#[test]
+fn an_opposite_change_after_a_restart_is_sent_whatever_the_first_came_to() {
+    let scratch = Scratch(
+        std::env::temp_dir().join(format!("sift-app-restart-opposite-{}", std::process::id())),
+    );
+    let root = &scratch.0;
+    let _ = std::fs::remove_dir_all(root);
+    let keys = std::sync::Arc::new(Keys::default());
+
+    let mut app = launch(root, &keys);
+    app.add_replayed_account("mail").expect("added");
+    for _ in 0..3 {
+        app.sync("mail", 10).expect("sync");
+    }
+    let (applied, waiting) = {
+        let listed = crate::list_messages(app.account("mail").expect("open")).expect("list");
+        (listed[0].0, listed[1].0)
+    };
+    let store_flags = |app: &mut App, word: i64| {
+        let store = &app.account("mail").expect("open").store.store;
+        store
+            .execute("UPDATE message SET flags = ?1", [word])
+            .expect("flags");
+    };
+    store_flags(&mut app, 0);
+    app.set_writes_enabled("mail", true).expect("authorized");
+    app.enqueue_intent("mail", applied, &Intent::Flag, 1, now())
+        .expect("enqueued");
+    assert_eq!(app.flush("mail").expect("flushed").report.applied, 1);
+    app.enqueue_intent("mail", waiting, &Intent::MarkRead, 2, now())
+        .expect("enqueued");
+    // Bit 0 is read: as the other device left it, and the flag still not known of.
+    store_flags(&mut app, 1);
+    drop(app);
+
+    let mut app = launch(root, &keys);
+    assert_eq!(queued(&mut app), vec![(State::Pending, 0)]);
+    for (message, intent) in [
+        (waiting, Intent::MarkUnread),
+        (applied, Intent::Flag),
+        (applied, Intent::Unflag),
+    ] {
+        app.enqueue_intent("mail", message, &intent, 3, now())
+            .expect("enqueued");
+    }
+    let account = app.account("mail").expect("open");
+    let mut left: Vec<(LocalId, Intent)> = crate::journal::read_intents(&account.store.journal)
+        .expect("read back")
+        .into_iter()
+        .map(|r| (r.message, r.intent))
+        .collect();
+    left.sort_by_key(|(message, _)| *message);
+    let mut expected = vec![(applied, Intent::Unflag), (waiting, Intent::MarkUnread)];
+    expected.sort_by_key(|(message, _)| *message);
+    assert_eq!(left, expected);
+}
+
 /// #351: identifiers drawn after a restart start past every one the journal holds — pending or
 /// settled, intent or undo group. Before this every launch counted from one, so the first
 /// intent of a relaunch took the identifier of a pending one restored from the last run: the

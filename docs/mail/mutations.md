@@ -336,9 +336,10 @@ the single most frequent destructive action in the product.
 
 **The saving arrives anyway, through a rule that already exists.** Intents flush on the scheduler's tick,
 not instantly, and coalescing is permitted *"where the collapsed sequence has the same effect at the
-server as the sequence it replaces"*. An archive and its compensation within one flush interval have no
-net effect at the server and therefore collapse to nothing — so an undo that happens before the next
-flush costs no traffic, without any mechanism that knows what an undo window is. Where the flush already
+server as the sequence it replaces"*. A mark-read and its compensation within one flush interval have no
+net effect at the server and therefore collapse to nothing. An archive and its compensation collapse to
+the move back alone, one request rather than two. So an undo that happens before the next flush costs
+little or no traffic, without any mechanism that knows what an undo window is. Where the flush already
 went out, the compensation is a second round trip, which is the honest cost of having actually done the
 thing the user asked for.
 
@@ -382,6 +383,19 @@ first one's L-17 again. If the provider later refuses the first, the second is n
 try, and D-38 shows the correction. The state is read once, before the gesture is recorded, so a delta that
 lands between the steps of a long one can leave a message in or out that would now be the other.
 
+**Amended (#483): a pair of opposite changes is dropped only where nothing need be sent.** The first of
+the two may have changed something when it was made, and the server have come to the same state by itself
+since: a message marked read here, read on another device too, and then marked unread. Dropping that pair
+lost the mark-unread. So when the second change is made, the pair goes only where the stored state, without
+the overlay, already is what the second asks for, and no other change to the message that a request has
+carried or still may asks for the opposite. Otherwise the second takes the first one's place and is sent.
+It is one request in either case, and it sets a value, so one that was not needed does no harm. Where the
+stored state is not known, the second is sent. **After a restart no pair is dropped until the account's
+first whole sync:** an applied change that no sync had recorded is not journalled (D-51), so nothing says
+that the stored state is behind it. **Rejected: recording with each intent the state it was made over.**
+What matters is where the server is when the second is made, not where it was at the first. **Rejected:
+always sending the second**, which gives up the saving above for every undo.
+
 **What it costs:** an undo that misses the flush interval costs two provider round trips and doubles that
 action's contribution to [FR-36](../runtime/network-conditions.md)'s accounting. That is a real cost on a
 metered connection, and it is bounded by how often users undo rather than by how often they archive.
@@ -405,12 +419,13 @@ error, and unreproducibly.
 **Intents against different messages are unordered**, which is what makes batching possible at all.
 
 **Coalescing is permitted only where the collapsed sequence has the same effect *at the server* as the
-sequence it replaces.** Marking read and then unread within one flush collapses to nothing, and nothing is
-lost. Reporting junk and then not-junk does **not** collapse, even though the message ends where it
-started, because D-40 above establishes that a report trains the provider's classifier — the two
-reports have durable remote effects that the pair of local states does not describe. That is the test:
-coalescing reasons about final state, and an intent whose point is a side effect has no final state to
-reason about.
+sequence it replaces.** Marking read and then unread within one flush collapses to nothing where the
+message is still unread at the server as far as Sift knows, and to the mark-unread alone where it may not
+be ([D-86](#d-86--the-undo-window-withholds-nothing-and-it-belongs-to-the-layer)). Reporting junk and then
+not-junk does **not** collapse, even though the message ends where it started, because D-40 above
+establishes that a report trains the provider's classifier — the two reports have durable remote effects
+that the pair of local states does not describe. That is the test: coalescing reasons about final state,
+and an intent whose point is a side effect has no final state to reason about.
 
 **An intent expires.** An intent that has not succeeded within L-17 in [limits](../limits.md) stops
 being retried, and

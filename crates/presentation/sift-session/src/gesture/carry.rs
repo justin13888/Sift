@@ -21,9 +21,9 @@
 //!
 //! A message that already reads as the gesture asks is **unchanged**: nothing is enqueued for it
 //! and nothing recorded, so an undo leaves it as it was (FR-15, #476). Leaving it out of the
-//! record alone would not do. A mark-read that changed nothing would still be queued, and the
-//! mark-unread after it would cancel it, which is right only where the first changed something:
-//! the message would stay read. An undo is held to the same rule.
+//! record alone would still send a change that changes nothing. An undo is held to the same rule.
+//! Whether a change and the opposite one after it cancel is the queue's to decide, by the stored
+//! state at the second (#483).
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 

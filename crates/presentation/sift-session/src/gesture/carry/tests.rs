@@ -13,6 +13,8 @@ use super::{Carried, Gesture};
 use crate::Session;
 use crate::gesture::Stepped;
 
+mod pairs;
+
 const ARCHIVE: &str = "message.archive";
 
 /// Two accounts, `alpha` and `beta`, holding `each` messages apiece in their inboxes, and all

@@ -11,7 +11,7 @@
 
 use sift_foundation::identity::{AccountId, LocalId};
 use sift_mutations::queue::Overlay;
-use sift_provider::capability::ArchiveSemantics;
+use sift_provider::capability::{ArchiveSemantics, TagIdentity};
 
 use crate::OpenAccount;
 use crate::pending::Pending;
@@ -150,36 +150,87 @@ pub fn already_holds(
     message: LocalId,
     intent: &sift_mutations::intent::Intent,
 ) -> Option<bool> {
+    let identity = account.capabilities.tag_identity;
+    let wanted = wanted(intent)?;
+    let stored = stored_state(&account.store.store, identity, message, intent)?;
+    let pending = pending.overlay(account).for_message(message);
+    Some(after_pending(identity, pending, intent, stored)? == wanted)
+}
+
+/// Whether nothing need be sent for `message` to end as `intent` asks: the store has it so, and
+/// none of `others`, its changes the server may have taken or may still be sent, asks otherwise.
+/// What lets a change and the opposite one after it cancel (#483, D-86).
+///
+/// The stored state alone, and not what is pending over it: the pending change is one of the two
+/// that would go. Each of the others is asked on its own, because any of them may be refused.
+pub(crate) fn nothing_to_send(
+    store: &rusqlite::Connection,
+    identity: TagIdentity,
+    message: LocalId,
+    intent: &sift_mutations::intent::Intent,
+    others: &[&sift_mutations::intent::Intent],
+) -> bool {
+    let wanted = wanted(intent);
+    wanted.is_some()
+        && stored_state(store, identity, message, intent) == Some(wanted)
+        && others.iter().all(|other| {
+            after_pending(identity, core::slice::from_ref(*other), intent, wanted) == wanted
+        })
+}
+
+/// Unread, flagged or tagged, whichever `intent` is about: whether it wants that. `None` where it
+/// asks for no such state.
+const fn wanted(intent: &sift_mutations::intent::Intent) -> Option<bool> {
     use sift_mutations::intent::Intent;
-    // Unread, flagged or tagged, whichever the intent is about: whether it wants that.
-    let wanted = match intent {
-        Intent::MarkUnread | Intent::Flag | Intent::AddTag { .. } => true,
-        Intent::MarkRead | Intent::Unflag | Intent::RemoveTag { .. } => false,
+    match intent {
+        Intent::MarkUnread | Intent::Flag | Intent::AddTag { .. } => Some(true),
+        Intent::MarkRead | Intent::Unflag | Intent::RemoveTag { .. } => Some(false),
         Intent::Archive
         | Intent::DeleteToTrash
         | Intent::PermanentlyDelete
         | Intent::MoveTo { .. }
         | Intent::ReportJunk
-        | Intent::ReportNotJunk => return None,
-    };
-    let flags: i64 = account
-        .store
-        .store
+        | Intent::ReportNotJunk => None,
+    }
+}
+
+/// The same of `message` as the store has it. `None` where the store has no such message or could
+/// not be read, and `Some(None)` where it does not say.
+fn stored_state(
+    store: &rusqlite::Connection,
+    identity: TagIdentity,
+    message: LocalId,
+    intent: &sift_mutations::intent::Intent,
+) -> Option<Option<bool>> {
+    use sift_mutations::intent::Intent;
+    let flags: i64 = store
         .prepare_cached("SELECT flags FROM message WHERE id = ?1")
         .and_then(|mut stmt| stmt.query_row([message.to_bytes().to_vec()], |r| r.get(0)))
         .ok()?;
-    let pending = pending.overlay(account).for_message(message);
-    let holds = match intent {
+    Some(match intent {
         Intent::AddTag { name } | Intent::RemoveTag { name } => {
-            let stored = tag::stored(account, message, name);
-            tag::after_pending(account, pending, name, stored)?
+            tag::stored(store, identity, message, name)
         }
-        Intent::Flag | Intent::Unflag => {
-            overlay_flagged(pending).unwrap_or(sift_store::flags::is_flagged(flags))
+        Intent::Flag | Intent::Unflag => Some(sift_store::flags::is_flagged(flags)),
+        _ => Some(!sift_store::flags::is_read(flags)),
+    })
+}
+
+/// The same once all that is `pending` is applied to `state` (D-51).
+fn after_pending(
+    identity: TagIdentity,
+    pending: &[sift_mutations::intent::Intent],
+    intent: &sift_mutations::intent::Intent,
+    state: Option<bool>,
+) -> Option<bool> {
+    use sift_mutations::intent::Intent;
+    match intent {
+        Intent::AddTag { name } | Intent::RemoveTag { name } => {
+            tag::after_pending(identity, pending, name, state)
         }
-        _ => overlay_read_state(pending).unwrap_or(!sift_store::flags::is_read(flags)),
-    };
-    Some(holds == wanted)
+        Intent::Flag | Intent::Unflag => overlay_flagged(pending).or(state),
+        _ => overlay_read_state(pending).or(state),
+    }
 }
 
 /// One thread's messages, oldest first, through the overlay — D-54's native rows (#199).

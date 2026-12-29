@@ -21,6 +21,11 @@ fn outcomes(plan: &Plan<'_>) -> Vec<Enqueued> {
     plan.planned().iter().map(|p| p.outcome).collect()
 }
 
+/// Every message is as it was before the change that is queued.
+fn unmoved(_: LocalId, _: &Intent, _: &[&Intent]) -> bool {
+    true
+}
+
 /// Every entry as the queue holds it, but for when it was made.
 fn held(queue: &Queue) -> Vec<(u128, LocalId, Intent, u64)> {
     let entries = queue.entries().iter();
@@ -32,9 +37,11 @@ fn held(queue: &Queue) -> Vec<(u128, LocalId, Intent, u64)> {
 #[test]
 fn a_plan_that_is_dropped_changed_nothing() {
     let mut queue = Queue::new();
-    queue.plan(batch(1, 0..3, &Intent::MarkRead)).apply(0);
+    queue
+        .plan(batch(1, 0..3, &Intent::MarkRead), unmoved)
+        .apply(0);
     let (before, revision) = (held(&queue), queue.revision());
-    let _ = queue.plan(batch(10, 0..5, &Intent::MarkUnread));
+    let _ = queue.plan(batch(10, 0..5, &Intent::MarkUnread), unmoved);
     assert_eq!(held(&queue), before);
     assert_eq!(queue.revision(), revision);
 }
@@ -66,7 +73,7 @@ fn a_batch_does_what_its_intents_one_at_a_time_would() {
         .map(|(id, message, intent)| singly.enqueue(id, message, intent, 5))
         .collect();
     let mut together = start();
-    let plan = together.plan(given);
+    let plan = together.plan(given, unmoved);
     assert_eq!(outcomes(&plan), one_by_one);
     assert_eq!(
         one_by_one,
@@ -88,17 +95,20 @@ fn a_batch_does_what_its_intents_one_at_a_time_would() {
 
     // What was cancelled uncovered an earlier intent of the same message, which is what the
     // next one now meets.
-    let next = together.plan([(20, msg(1), Intent::MoveTo { folder: 3 })]);
+    let next = together.plan([(20, msg(1), Intent::MoveTo { folder: 3 })], unmoved);
     assert_eq!(outcomes(&next), [Enqueued::Replaced { survivor: 2 }]);
 }
 
 #[test]
 fn a_message_named_twice_in_a_batch_is_planned_once() {
     let mut queue = Queue::new();
-    let plan = queue.plan([
-        (1, msg(1), Intent::MarkRead),
-        (2, msg(1), Intent::MarkUnread),
-    ]);
+    let plan = queue.plan(
+        [
+            (1, msg(1), Intent::MarkRead),
+            (2, msg(1), Intent::MarkUnread),
+        ],
+        unmoved,
+    );
     assert_eq!(
         outcomes(&plan),
         [Enqueued::Kept { id: 1, sequence: 0 }],
@@ -109,11 +119,11 @@ fn a_message_named_twice_in_a_batch_is_planned_once() {
 #[test]
 fn a_plan_sees_what_anything_else_did_to_the_queue_since_the_last() {
     let mut queue = Queue::new();
-    queue.plan(batch(1, 0..3, &Intent::Flag)).apply(0);
+    queue.plan(batch(1, 0..3, &Intent::Flag), unmoved).apply(0);
     // The first entry goes, so every other one moves, and the last stops being pending.
     queue.confirm(1);
     queue.set_state(3, State::Expired);
-    let plan = queue.plan(batch(10, 0..3, &Intent::Unflag));
+    let plan = queue.plan(batch(10, 0..3, &Intent::Unflag), unmoved);
     assert_eq!(
         outcomes(&plan),
         [
@@ -130,12 +140,100 @@ fn a_plan_sees_what_anything_else_did_to_the_queue_since_the_last() {
     );
 }
 
+#[test]
+fn a_pair_cancels_only_where_the_message_is_said_to_be_as_the_later_one_asks() {
+    // #483. The later one takes the place of the earlier, so one request goes and not two.
+    let mut queue = Queue::new();
+    queue
+        .plan(batch(1, 0..2, &Intent::MarkRead), unmoved)
+        .apply(0);
+    let plan = queue.plan(batch(10, 0..2, &Intent::MarkUnread), |message, _, _| {
+        message == msg(0)
+    });
+    assert_eq!(
+        outcomes(&plan),
+        [
+            Enqueued::Annihilated { earlier: 1 },
+            Enqueued::Replaced { survivor: 2 },
+        ]
+    );
+    plan.apply(0);
+    assert_eq!(held(&queue), [(2, msg(1), Intent::MarkUnread, 0)]);
+}
+
+#[test]
+fn what_is_asked_of_a_pair_names_the_other_changes_that_may_reach_the_server() {
+    let mut queue = Queue::new();
+    let mut add = |id, message, intent: Intent, state: Option<State>| {
+        queue.enqueue(id, msg(message), intent, 0);
+        match state {
+            Some(State::Settled) => assert!(queue.confirm(id)),
+            Some(state) => assert!(queue.mark_issued(id) && queue.set_state(id, state)),
+            None => {}
+        }
+    };
+    add(1, 0, Intent::Unflag, Some(State::Settled));
+    add(2, 0, Intent::MarkRead, Some(State::Expired));
+    add(3, 0, Intent::DeleteToTrash, Some(State::Issued));
+    add(4, 1, Intent::ReportJunk, None);
+    add(5, 0, Intent::Archive, None);
+    add(6, 0, Intent::Flag, None);
+    // Stopped before any request carried it, so nothing will come of it.
+    add(7, 2, Intent::MarkRead, None);
+    assert!(queue.set_state(7, State::Expired));
+    queue.enqueue(8, msg(2), Intent::Flag, 0);
+
+    let asked = std::cell::RefCell::new(Vec::new());
+    let _ = queue.plan(batch(10, 0..3, &Intent::Unflag), |message, _, others| {
+        let others: Vec<Intent> = others.iter().map(|other| (*other).clone()).collect();
+        asked.borrow_mut().push((message, others));
+        true
+    });
+    assert_eq!(
+        asked.into_inner(),
+        [
+            (
+                msg(0),
+                vec![
+                    Intent::MarkRead,
+                    Intent::DeleteToTrash,
+                    Intent::Archive,
+                    Intent::Unflag,
+                ]
+            ),
+            (msg(2), vec![]),
+        ],
+        "message 1 has no pair that would cancel"
+    );
+}
+
+#[test]
+fn no_pair_cancels_between_a_restart_and_the_sync_after_it() {
+    // #483. What was applied before the restart and not yet synced is in no record, so nothing
+    // can say that the server is where the first of the two found it.
+    let mut queue = Queue::new();
+    queue.restore([]);
+    queue.enqueue(1, msg(0), Intent::Flag, 0);
+    assert_eq!(
+        queue.enqueue(2, msg(0), Intent::Unflag, 0),
+        Enqueued::Replaced { survivor: 1 }
+    );
+    queue.retire_confirmed();
+    assert_eq!(
+        queue.enqueue(3, msg(0), Intent::Flag, 0),
+        Enqueued::Annihilated { earlier: 1 }
+    );
+}
+
 /// How many entries are gone through for a gesture over `messages` messages and its undo, taken
 /// `step` at a time over a queue that already holds `queued`.
 fn examined(messages: usize, step: usize, queued: usize) -> usize {
     let mut queue = Queue::new();
     queue
-        .plan(batch(1, messages..messages + queued, &Intent::Flag))
+        .plan(
+            batch(1, messages..messages + queued, &Intent::Flag),
+            unmoved,
+        )
         .apply(0);
     let before = queue.latest.examined;
     for (gesture, intent) in [Intent::Archive, Intent::MoveTo { folder: 1 }]
@@ -145,7 +243,7 @@ fn examined(messages: usize, step: usize, queued: usize) -> usize {
         for from in (0..messages).step_by(step) {
             let to = messages.min(from + step);
             let first = (gesture + 1) * 1_000_000 + from;
-            queue.plan(batch(first, from..to, intent)).apply(0);
+            queue.plan(batch(first, from..to, intent), unmoved).apply(0);
         }
     }
     assert_eq!(queue.len(), messages + queued);
@@ -165,11 +263,16 @@ fn what_deciding_a_message_costs_does_not_grow_with_the_gesture() {
 
     // Once something else has changed the queue it is gone through once, for the whole batch.
     let mut queue = Queue::new();
-    queue.plan(batch(1, 0..1_000, &Intent::Archive)).apply(0);
+    queue
+        .plan(batch(1, 0..1_000, &Intent::Archive), unmoved)
+        .apply(0);
     queue.mark_issued(1);
     let before = queue.latest.examined;
     queue
-        .plan(batch(5_000, 0..1_000, &Intent::MoveTo { folder: 1 }))
+        .plan(
+            batch(5_000, 0..1_000, &Intent::MoveTo { folder: 1 }),
+            unmoved,
+        )
         .apply(0);
     assert_eq!(queue.latest.examined - before, 1_000);
 }
@@ -177,14 +280,20 @@ fn what_deciding_a_message_costs_does_not_grow_with_the_gesture() {
 #[test]
 fn a_queue_that_has_been_emptied_keeps_no_index() {
     let mut queue = Queue::new();
-    queue.plan(batch(0, 0..50, &Intent::MarkRead)).apply(0);
+    queue
+        .plan(batch(0, 0..50, &Intent::MarkRead), unmoved)
+        .apply(0);
     for id in 0..50 {
         queue.confirm(id);
     }
     assert_eq!(queue.latest.places.capacity(), 0);
 
-    queue.plan(batch(100, 0..50, &Intent::MarkRead)).apply(0);
-    queue.plan(batch(200, 0..50, &Intent::MarkUnread)).apply(0);
+    queue
+        .plan(batch(100, 0..50, &Intent::MarkRead), unmoved)
+        .apply(0);
+    queue
+        .plan(batch(200, 0..50, &Intent::MarkUnread), unmoved)
+        .apply(0);
     assert!(queue.is_empty());
     assert_eq!(queue.latest.places.capacity(), 0);
 }
