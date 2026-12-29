@@ -183,6 +183,7 @@ targets:
       - path: Sources/SiftShell/GestureWords.swift
       - path: Sources/SiftShell/ImageWords.swift
       - path: Sources/SiftShell/InvitationWords.swift
+      - path: Sources/SiftShell/ListTable.swift
       - path: Sources/SiftShell/PauseGesture.swift
       - path: Sources/SiftShell/QueueList.swift
       - path: Sources/SiftShell/QueueWords.swift

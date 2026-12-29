@@ -348,6 +348,42 @@ fn a_selection_whose_place_was_taken_is_never_made() {
 }
 
 #[test]
+fn with_no_window_nothing_is_selected_and_no_gesture_is_made() {
+    let (layer, shell, _) = started();
+    let ids = arriving(&layer, 2);
+    layer.set_window_present(true).expect("opened");
+    layer.select(ids.clone(), true).expect("selected");
+    assert!(layer.action_available(ARCHIVE).expect("known"));
+    layer.set_window_present(false).expect("closed");
+    assert_eq!(selection(&layer), (Vec::new(), false));
+    assert!(!layer.action_available(ARCHIVE).expect("known"));
+    assert!(layer.invoke(ARCHIVE, None, false).is_err());
+
+    // Nor does one that was still being gathered arrive once it is gone, whether it was half
+    // gathered or only its hop was left.
+    for gathered in [false, true] {
+        layer.set_window_present(true).expect("opened");
+        let pages = Pages::default();
+        let gate = half_gathered(&layer, &pages);
+        let gate = (!gathered).then_some(gate);
+        if gathered {
+            assert!(layer.reads_worker.get().expect("lane").wait_idle(BOUND));
+        }
+        layer.set_window_present(false).expect("closed");
+        drop(gate);
+        shell.settle(&layer);
+        assert!(heard(&pages).is_empty(), "gathered: {gathered}");
+        assert_eq!(selection(&layer), (Vec::new(), false));
+    }
+
+    // Opening a window leaves what is selected in it alone.
+    layer.select(ids.clone(), false).expect("selected");
+    layer.set_window_present(true).expect("opened");
+    assert_eq!(selection(&layer), (ids, false));
+    layer.shut_down();
+}
+
+#[test]
 fn an_account_removed_before_the_selection_is_made_fails_it_and_leaves_it_empty() {
     let (layer, shell, account) = started();
     let pages = Pages::default();

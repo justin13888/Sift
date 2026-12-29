@@ -224,22 +224,6 @@ final class MainWindowController: NSObject, NSWindowDelegate {
             self.sidebar.countsMayHaveChanged(app: self.app)
             // The reader's keyboard target is the body, or nothing with no message open.
             self.wireKeyViewLoop()
-            // D-99's selection has to cross, or every message-scoped action stays hidden and
-            // the whole Message menu is empty. Keyed on identity rather than index: a row that
-            // moves under a selection is the same message, and a selection that followed the
-            // index would silently retarget the gesture.
-            //
-            // Every row picked, not the one the caret is on, so a gesture acts on all of them;
-            // and a list of search results says so, which is what withholds permanent delete
-            // from several hits (FR-17, #294).
-            var ids = self.list.selectedRows.map(\.id)
-            if ids.isEmpty, let row { ids = [row.id] }
-            let count = ids.count
-            if self.list.isSearching {
-                _ = sift_select_hits(UnsafeMutablePointer(self.app), &ids, count)
-            } else {
-                _ = sift_select(UnsafeMutablePointer(self.app), &ids, count)
-            }
         }
         // Select All over search results selected every hit, most of them not drawn: the reader
         // shows none of them, and the count is said, since nothing on screen states it.
@@ -732,9 +716,12 @@ final class MainWindowController: NSObject, NSWindowDelegate {
         // these observations can arrive, on any thread, ever. Tearing the views down first
         // would leave a delivery in flight with somewhere to land and nothing there.
         list.cancel()
+        // Nor a search's answer: one drawn after this would report its rows as the selection of
+        // a window that is gone (#486).
+        list.cancelSearches()
         // FR-25: the window is gone and the process is not. The layer is told, so the actions
         // that need a window stop being offered — including through the tray, which is the
-        // surface that is still there.
+        // surface that is still there — and nothing is selected.
         if !quitting { _ = sift_set_window_present(UnsafeMutablePointer(app), 0) }
         // **The views go with the window, whoever keeps the window (#98).** AppKit holds a
         // closed window object past its close — `WindowHolders` says how, and ends it a second

@@ -140,6 +140,9 @@ impl Layer {
     /// window needs is built on the worker, and until it is ready every remote fetch is
     /// refused.
     ///
+    /// With no window nothing is selected (D-99, #486): the list that drew the selection is gone,
+    /// and a gesture made without it would act on messages nobody can see are selected.
+    ///
     /// # Errors
     /// The session is poisoned.
     pub fn set_window_present(&self, present: bool) -> Result<(), Failed> {
@@ -149,6 +152,9 @@ impl Layer {
             // NFR-42's filter engine is released, and one opening is when it is built.
             let app = session.app_mut();
             app.set_window_present(present);
+            if !present {
+                self.replace_selection(app, Vec::new(), false);
+            }
             app.start_filter_build()
         };
         if engine {

@@ -3474,6 +3474,10 @@ SiftStatus sift_action_available(SiftApp *app, const uint8_t *id, size_t id_len,
  * Keyed on **identity**, never on index: a row that moves under a selection is the same
  * message, and a selection that followed the index would silently retarget the gesture.
  *
+ * **A shell calls this whenever what it draws as selected changes, a redraw included.** A
+ * toolkit's own reload may drop the selection without saying so, and a gesture would then act on
+ * messages nobody can see are selected (#486).
+ *
  * # Safety
  * `app` must be valid; `ids` must point to `count` identifiers.
  */
@@ -3514,7 +3518,8 @@ SiftStatus sift_reader_attention(SiftApp *app, SiftId message, uint32_t state);
  *
  * FR-25 makes closing a window and quitting different acts, so "a window exists" is a fact
  * the shell owns and the layer is told — every `Window`-scoped action in the register turns
- * on it, and a layer that assumed one would offer a menu to nobody.
+ * on it, and a layer that assumed one would offer a menu to nobody. Told there is none, the
+ * layer has nothing selected, because the list that drew the selection is gone (D-99).
  *
  * **It returns at once.** The filter engine a window needs is built on the layer's worker, and
  * until it is ready every remote fetch is refused; a document drawn meanwhile that was refused

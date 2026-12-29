@@ -192,7 +192,7 @@ extension MessageListViewController {
         nextPage = answer.next
         pagingFailed = false
         rebuild()
-        table.reloadData()
+        table.redraw()
         // `base`, not `rows`: an open thread's members are drawn rows, not results.
         let asking = answer.delegable
         report(answer.interpretation, answer.caveats, asking > 0 ? .asking(asking) : .notAsked)
@@ -237,12 +237,13 @@ extension MessageListViewController {
         base = answer.rows
         nextPage = answer.next
         rebuild()
-        table.reloadData()
-        // Every hit now includes what the server found, which the layer only knows from the
-        // rows this list holds — so it is asked again with them.
-        if !(every && selectEveryHit()) {
-            everyHit = nil
-            restore(previous)
+        table.redraw {
+            // Every hit now includes what the server found, which the layer only knows from the
+            // rows this list holds — so it is asked again with them.
+            if !(every && selectEveryHit()) {
+                everyHit = nil
+                restore(previous)
+            }
         }
         report(
             answer.interpretation, answer.caveats,
@@ -283,7 +284,7 @@ extension MessageListViewController {
         openThread = nil
         base = []
         rebuild()
-        table.reloadData()
+        table.redraw()
         updateEmptyState()
         onSearchCleared?()
     }
@@ -336,9 +337,11 @@ extension MessageListViewController {
         let previous = currentPick()
         base += answer.rows.filter { !held.contains($0.id.words) }
         rebuild()
-        table.reloadData()
-        // The layer's selection already holds this page's hits; only the drawing has to catch up.
-        if everyHit != nil { drawEveryHit() } else { restore(previous) }
+        table.redraw {
+            // The layer's selection already holds this page's hits; only the drawing has to
+            // catch up.
+            if everyHit != nil { drawEveryHit() } else { restore(previous) }
+        }
         if let said = lastReport { report(said.0, said.1, said.2) }
     }
 
