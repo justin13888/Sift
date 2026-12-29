@@ -161,6 +161,33 @@ fn an_index_an_earlier_build_declared_answers_the_same_until_and_after_its_rebui
     assert_the_defined_order(&mut app, &facts);
 }
 
+#[test]
+fn the_wheel_rebuilds_an_index_an_earlier_build_declared_and_only_once() {
+    // How every account an earlier build wrote gets the lists: its index is owed the rebuild
+    // without being stale, so a wheel that asked only for stale ones would never do it.
+    let hand = super::reconcile::Hand::default();
+    let (mut app, _) = mailbox();
+    app.clock = Box::new(hand.clone());
+    as_an_earlier_build_left_it(&mut app);
+    let id = app.account("work").unwrap().id;
+    assert!(!app.index_stale(id));
+
+    app.arm_periodic();
+    hand.advance(core::time::Duration::from_secs(65));
+    let due = app.begin_fire();
+    assert_eq!(due.first(), Some(&crate::Due::Reindex(id)), "{due:?}");
+
+    let mut report = crate::TickReport::default();
+    app.perform(&crate::Due::Reindex(id), &mut report);
+    assert_eq!(report.reindexed, vec!["work".to_owned()]);
+
+    // The next fire reaches the account again, and has no rebuild to do.
+    hand.advance(core::time::Duration::from_secs(65));
+    let due = app.begin_fire();
+    assert!(due.contains(&crate::Due::Sync(id)), "{due:?}");
+    assert!(!due.contains(&crate::Due::Reindex(id)), "{due:?}");
+}
+
 fn assert_the_defined_order(app: &mut App, facts: &[Fact]) {
     let invoice = |f: &Fact| f.subject || f.sender;
     let cases: Vec<(&str, Vec<LocalId>)> = vec![

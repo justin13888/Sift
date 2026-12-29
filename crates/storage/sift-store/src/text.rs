@@ -159,8 +159,8 @@ pub fn stamp(conn: &Connection) -> rusqlite::Result<()> {
     .map(drop)
 }
 
-/// L-44: the most index entries one [`rebuild_step`] re-reads, and so the most work one hold of
-/// the application's lock does for a rebuild.
+/// L-44: the most index entries one [`rebuild_step`] re-reads in its one hold of the
+/// application's lock. It does not bound the engine's own work on them (#495).
 pub const REBUILD_STEP: usize = sift_foundation::limits::L44_REBUILD_STEP_ENTRIES as usize;
 
 /// What one [`rebuild_step`] did.
