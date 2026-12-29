@@ -547,14 +547,14 @@ fn a_rebuild_the_build_before_this_one_left_half_way_is_finished_and_not_begun_a
          INSERT INTO message_text_next
                 (rowid, subject, sender, recipients, snippet, body, attachments)
              SELECT rowid, subject, sender, recipients, snippet, body, attachments
-             FROM message_text WHERE rowid <= 200;
+             FROM message_text WHERE rowid <= 50;
          INSERT INTO message_text_order (received_at_millis, message_id, docid)
              SELECT m.received_at_millis, k.message_id, k.docid
-             FROM message_text_key k JOIN message m ON m.id = k.message_id WHERE k.docid <= 200;",
+             FROM message_text_key k JOIN message m ON m.id = k.message_id WHERE k.docid <= 50;",
     )
     .expect("half way");
     conn.execute(
-        "INSERT INTO text_rebuild VALUES (0, ?1, 200)",
+        "INSERT INTO text_rebuild VALUES (0, ?1, 50)",
         [TOKENIZER_VERSION],
     )
     .expect("reached");
@@ -562,7 +562,7 @@ fn a_rebuild_the_build_before_this_one_left_half_way_is_finished_and_not_begun_a
     rebuild_step(&conn).expect("step");
     assert_eq!(
         reached(&conn),
-        200 + i64::try_from(REBUILD_STEP).expect("step")
+        50 + i64::try_from(REBUILD_STEP).expect("step")
     );
     rebuild(&conn).expect("rebuild");
     assert_whole(&conn);

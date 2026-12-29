@@ -8,10 +8,11 @@
 //!     cargo test --release -p sift-store -- --ignored rebuild_cost --nocapture
 //! ```
 //!
-//! The account is sealed, holds `SIFT_REBUILD_MESSAGES` messages (100,000 by default) with every
-//! body indexed, and is declared as builds before #380 declared it. It is made once in the
-//! directory and copied for each run, so two builds can be timed in turn over the same store.
-//! `SIFT_REBUILD_STEPS` names a file to write every step to.
+//! The account is sealed, holds `SIFT_REBUILD_MESSAGES` messages (100,000 by default) with one
+//! body in `SIFT_REBUILD_BODIES` indexed (1 by default, so every one), and is declared as builds
+//! before #380 declared it. It is made once in the directory and copied for each run, so two
+//! builds can be timed in turn over the same store. `SIFT_REBUILD_STEPS` names a file to write
+//! every step to.
 
 use super::*;
 use crate::account::{Account, AccountPaths};
@@ -164,8 +165,8 @@ fn open(dir: &Path) -> Account {
 }
 
 /// The account an earlier build left: its index declared as the first build declared it, and no
-/// received order kept.
-fn fill(dir: &Path, count: u128) {
+/// received order kept. One message in `bodies` has its body indexed.
+fn fill(dir: &Path, count: u128, bodies: u128) {
     let a = open(dir);
     a.store
         .execute_batch(
@@ -194,7 +195,9 @@ fn fill(dir: &Path, count: u128) {
                 i64::try_from(n).expect("count")
             ])
             .expect("message");
-            write_body(&tx, &id, &prose(&mut seed, 300), "").expect("body");
+            if n.is_multiple_of(bodies) {
+                write_body(&tx, &id, &prose(&mut seed, 300), "").expect("body");
+            }
         }
         tx.commit().expect("commit");
     }
@@ -237,15 +240,18 @@ fn millis(d: Duration) -> f64 {
 #[test]
 #[ignore = "a measurement: cargo test --release -p sift-store -- --ignored rebuild_cost --nocapture"]
 fn rebuild_cost() {
-    let count: u128 = std::env::var("SIFT_REBUILD_MESSAGES")
-        .ok()
-        .and_then(|n| n.parse().ok())
-        .unwrap_or(100_000);
+    let asked = |name: &str| {
+        std::env::var(name)
+            .ok()
+            .and_then(|n| n.parse::<u128>().ok())
+    };
+    let count = asked("SIFT_REBUILD_MESSAGES").unwrap_or(100_000);
+    let bodies = asked("SIFT_REBUILD_BODIES").unwrap_or(1).max(1);
     let root = std::env::var_os("SIFT_REBUILD_DIR").map_or_else(std::env::temp_dir, PathBuf::from);
-    let made = root.join(format!("rebuild-{count}"));
+    let made = root.join(format!("rebuild-{count}-{bodies}"));
     if !AccountPaths::under(&made, ID).store.exists() {
         std::fs::create_dir_all(&made).expect("directory");
-        fill(&made, count);
+        fill(&made, count, bodies);
     }
     let run = Run(root.join(format!("rebuild-run-{}", std::process::id())));
     std::fs::create_dir_all(&run.0).expect("directory");
@@ -291,7 +297,7 @@ fn rebuild_cost() {
         });
     }
     let took = started.elapsed();
-    println!("rebuild of {count} messages, every body indexed: {took:?}");
+    println!("rebuild of {count} messages, one body in {bodies} indexed: {took:?}");
     report(&steps);
     drop(a);
 }
