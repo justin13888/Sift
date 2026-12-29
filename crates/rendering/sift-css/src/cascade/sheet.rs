@@ -34,6 +34,8 @@ pub struct Stylesheet {
     pub(super) states: Index,
     /// Whether what a rule matches may turn on the attributes of `body` itself (D-157).
     asks_of_the_page: bool,
+    /// Whether a rule may give `html` a border (D-157).
+    borders_html: bool,
     parts: BTreeSet<String>,
     unnamed_part: bool,
 }
@@ -74,6 +76,13 @@ impl Stylesheet {
     #[must_use]
     pub const fn asks_of_the_page(&self) -> bool {
         self.asks_of_the_page
+    }
+
+    /// Whether a rule may give `html` a border. A ground of `body`'s own covers one, and the same
+    /// ground does not where it is the whole page's.
+    #[must_use]
+    pub const fn borders_html(&self) -> bool {
+        self.borders_html
     }
 
     /// Every colour that a rule Sift cannot evaluate may give some element. `None` where one of
@@ -238,10 +247,14 @@ fn parse_style_rule(parser: &mut Parser<'_, '_>, state: &mut State<'_>) {
     state.budget.took(Work::Token, 1);
 
     let mut declarations = Vec::new();
+    let block = parser.position();
     let _ = parser.parse_nested_block(|p| -> Result<(), ParseError<'_, ()>> {
         declarations = parse_declarations(p, state.budget);
         Ok(())
     });
+    let may_be_html = |all: &Vec<Selector>| all.iter().any(Selector::may_match_html);
+    state.sheet.borders_html |=
+        selectors.as_ref().map_or(true, may_be_html) && may_draw_a_border(parser.slice_from(block));
     if let Ok(selectors) = selectors
         && !declarations.is_empty()
     {
@@ -250,6 +263,19 @@ fn parse_style_rule(parser: &mut Parser<'_, '_>, state: &mut State<'_>) {
             state.sheet.file(selector, state.certain, state.budget);
         }
     }
+}
+
+/// Whether a rule's block may give a border a style, without which none is drawn. A function, an
+/// escape or a comment may hold one.
+fn may_draw_a_border(block: &str) -> bool {
+    const DRAWN: [&str; 11] = [
+        "solid", "dashed", "dotted", "double", "groove", "ridge", "inset", "outset", "(", "\\", "/",
+    ];
+    let block = block.to_ascii_lowercase();
+    let mut declarations = block.split(';').filter_map(|one| one.split_once(':'));
+    declarations.any(|(property, value)| {
+        property.contains("border") && DRAWN.iter().any(|part| value.contains(part))
+    })
 }
 
 /// Read declarations up to the end of `parser`: a rule's block, or a whole style attribute.

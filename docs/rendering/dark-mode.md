@@ -449,8 +449,10 @@ colours, and keeps the colour of a `background` shorthand that is for the page. 
 `html`'s over white, with dark mode off and on. **It applies only where every text that can be read without the
 sender's page can be read with it, on every ground in the message.** Any other message is shown as
 [D-155](#d-155--the-dark-page-is-made-from-bodys-background-whatever-html-has) has it.
-**The promise:** no text that can be read without the sender's page becomes unreadable because of it. There is no
-exception for a message that could not be read as it was sent.
+**The promise:** no text that can be read without the sender's page may become unreadable because of it, whether or not
+the message could be read as it was sent. What is held is the rule above, and that the page is refused where Sift cannot
+tell. Sift does not control the engine that draws the message, so it cannot promise that no engine has a way round the
+rule. One that is found is a defect, to be fixed. There is one accepted exception, under *White is beneath it all*.
 **Rejected:** comparing the message as it was sent with what the sanitizer makes of it; working out what is behind each
 text from the tree; keeping the page whatever else was lost; a list of the ways a colour can be lost; keeping the
 colour of a table's rows and of a box's shorthand; a container that carries the colours; a stylesheet of Sift's that
@@ -476,7 +478,9 @@ that is how most mail writes one.
   shorthand nor a table row's background colour is kept (#487).
 - **White is beneath it all.** The body view is transparent, and a sender's page can be too. So the view paints its own
   opaque page under a message, and no rule of Sift's gives `html` or `body` one: on `html` it would cut the sender's
-  `body` colour off at that box, and on `body` it would hide `html`'s. A shell owes this of its body view.
+  `body` colour off at that box, and on `body` it would hide `html`'s. A shell owes this of its body view. **The accepted
+  exception** is light text on a page its sender made transparent. It could be read only in a dark window, which showed
+  through, and never in a light one. On the white it can be read in neither.
 - **A sender with their own dark mode** has the system's page, as without this decision. Their rules for a dark system
   expect that page, and which of the two forms suits them turns on a setting that may change while the message is open.
 
@@ -501,7 +505,10 @@ kept one. A text and a ground that are the same in both are as easy to read as t
   that any text may be on. It is then no matter which elements it is for, or whether it applies.
 - **What Sift cannot say is a no.** That covers a colour it cannot name, a rule in doubt for the page itself, a
   translucent background or border, an element that is partly transparent, a part of an element with a colour of its own,
-  and a rule that asks for an attribute of `body`, which only one of the forms has.
+  a selection among them, and a rule that asks for an attribute of `body`, which only one of the forms has. It covers an
+  element that may be made a list's item, whose marker the engine writes, or be left with no box to paint. And it covers
+  a border that `html` may have: the white of `body` hides one in the plain form, and nothing does where `body`'s colour
+  is the whole page's.
 - **A message with no colour of the page's**, and none that a stylesheet gives `html`, has one form. It is not compared.
 - **Images are not judged.** One that is transparent, with dark shapes meant for a light page, can be hard to make out
   on the page its sender gave it, as it is in a browser.

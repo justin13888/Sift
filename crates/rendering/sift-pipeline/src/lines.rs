@@ -32,7 +32,8 @@ const NOT_A_COLOUR: [&str; 6] = [
 
 impl Lines {
     /// Read every declaration of `document`. `None` where one makes a colour that Sift cannot say,
-    /// or makes everything in an element translucent.
+    /// makes everything in an element translucent, or may have the engine write a list's marker or
+    /// drop an element's box.
     ///
     /// Once for each that is different, so it takes time in proportion to the message.
     pub(crate) fn of(document: &Document) -> Option<Self> {
@@ -68,6 +69,16 @@ impl Lines {
             return Some(());
         };
         match property.trim() {
+            // Any element can be made a list's item, and the engine then writes a marker in it. A
+            // `body` that is only its contents gives the page no colour. A function, an escape or a
+            // comment may hold either word.
+            "display" => {
+                let value = value.to_ascii_lowercase();
+                let is_doubtful = ["list-item", "contents", "inherit", "(", "\\", "/"]
+                    .iter()
+                    .any(|part| value.contains(part));
+                (!is_doubtful).then_some(())
+            }
             "opacity" => {
                 let value = value.trim().trim_end_matches("!important").trim_end();
                 // Nothing of one that is wholly clear is there to be read.
@@ -186,6 +197,9 @@ mod tests {
             ),
             ("text-decoration:none", Some((0, false))),
             ("text-decoration:underline 20px red", Some((1, true))),
+            ("display:inline-block", Some((0, false))),
+            ("display:block flow list-item", None),
+            ("display:var(--x)", None),
             ("opacity:1", Some((0, false))),
             ("opacity:0", Some((0, false))),
             ("opacity:.5", None),

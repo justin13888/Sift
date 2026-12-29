@@ -200,11 +200,12 @@ fn is_safe(
     let Some(doubtful) = after.sheet.doubtful() else {
         return Ok(false);
     };
-    let is_named = |part: &str| part == "::selection" || part.starts_with("::-moz-");
     if after.sheet.asks_of_the_page()
         || before.sheet.asks_of_the_page()
+        || after.sheet.borders_html()
         || after.sheet.colours_an_unnamed_part()
-        || !after.sheet.coloured_parts().all(is_named)
+        // The view has none of another engine's.
+        || !after.sheet.coloured_parts().all(|part| part.starts_with("::-moz-"))
         || doubtful.grounds.iter().any(is_translucent)
     {
         return Ok(false);

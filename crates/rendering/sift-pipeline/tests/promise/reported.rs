@@ -1,4 +1,4 @@
-//! Every message that two reviews of D-157 found to break its promise, and those found since.
+//! Every message that the reviews of D-157 found to break its promise, and those found since.
 
 use super::{keeps_the_promise, rendered};
 use sift_pipeline::Canvas;
@@ -92,6 +92,28 @@ fn every_message_that_was_reported_keeps_it() {
             assert!(!keeps_the_promise(&message), "{message}");
         }
     }
+
+    // The words an engine writes itself, a colour's name that was missing, a border that the white
+    // of `body` hid, and a selection. And a `body` with no box to have a colour.
+    for message in [
+        "<style>body{display:contents}</style><body bgcolor=#000000 text=#ffffff><p>x</p>",
+        "<body bgcolor=#000000><div style=\"display:list-item;list-style-type:decimal;\
+         margin-left:100px\"><font color=#ffffff>x</font></div>",
+        "<body bgcolor=#000000><style>div{display:inline  LIST-ITEM}</style>\
+         <div style=\"list-style-type:'Pay now '\"><font color=#ffffff>x</font></div>",
+        "<body bgcolor=#000000><div style='display:/*;*/list-item'><font color=#fff>x</font></div>",
+        "<body bgcolor=#000000><div style='display:l\\69st-item'><font color=#fff>x</font></div>",
+        "<body bgcolor=#000000><li style='color:#fff'>\
+         <div style='display:inherit;color:#000'><font color=#ffffff>x</font></div>",
+        "<body bgcolor=#000000 text=#ffffff><p style='color:text'>x</p>",
+        "<body bgcolor=#000000 text=#ffffff><style>p{color:text}</style><p>x</p>",
+        "<style>html{border-top:100px solid #000000}body{margin-top:-100px}</style>\
+         <body bgcolor=#f4f4f4><p style='margin:20px'>dark words</p>",
+        "<style>::selection{color:#000000}</style><body bgcolor=#000000 text=#ffffff>\
+         <p>selected words</p>",
+    ] {
+        assert!(!keeps_the_promise(message), "{message}");
+    }
 }
 
 /// A page's text colour that was chosen for an image, in a box that is as dark. That is only one of
@@ -176,7 +198,8 @@ fn a_page_is_not_kept_where_sift_cannot_say_what_it_does_to_text() {
         "<p style='opacity:0'>x</p><p>y</p>",
         "<p style='border:9px solid #111111'>x</p>",
         "<style>td[style]{padding:0}a[href]{color:#aaaaff}</style><p>x</p>",
-        "<style>p::selection{color:#000}</style><p>x</p>",
+        "<style>p::-moz-selection{color:#000}</style><p style='display:inline-block'>x</p>",
+        "<style>html{border:0}p,.b{border:1px solid #111111}</style><p>x</p>",
     ] {
         assert!(is_kept(rest), "{rest}");
     }

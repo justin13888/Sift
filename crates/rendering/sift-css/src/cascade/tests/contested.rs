@@ -318,6 +318,24 @@ fn a_rule_that_may_ask_for_an_attribute_of_the_page_is_told_from_one_that_does_n
 }
 
 #[test]
+fn a_rule_that_may_give_html_a_border_is_told_from_one_that_does_not() {
+    for (css, borders) in [
+        ("html{border-top:9px solid red}", true),
+        ("p,:root{BORDER-STYLE:Dotted}", true),
+        ("*{border:var(--x)}", true),
+        ("@media (hover){:not(p){border:9px/*;*/double}}", true),
+        ("html{border:0;margin:0}", false),
+        ("*{border:none;color:rgb(1,2,3)}", false),
+        (
+            "p,.a,#a,body,html>body,* *,html::before{border:1px solid}",
+            false,
+        ),
+    ] {
+        assert_eq!(sheet(css).borders_html(), borders, "{css}");
+    }
+}
+
+#[test]
 fn a_doubt_that_waits_for_a_pointer_does_not_last() {
     for (css, lasts) in [
         ("p:hover{color:red}", false),

@@ -122,6 +122,8 @@ fn a_value_an_engine_may_accept_is_unknown_and_not_the_one_before_it() {
         "not-invented-yet(1)",
         "-apple-system-label",
         "ButtonFace",
+        "ActiveButtonText",
+        "alpha",
         "revert",
         "revert-layer",
     ] {

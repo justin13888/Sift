@@ -63,6 +63,15 @@ impl Selector {
                 || (may_be_body && compound.attributes.iter().any(|a| a.is_the_pages()))
         })
     }
+
+    /// Whether this may match `html`, which is in nothing and beside nothing, and in a message has
+    /// neither a class nor a name.
+    pub(crate) fn may_match_html(&self) -> bool {
+        matches!(&*self.parts, [(_, only)] if only.tag.as_ref().is_none_or(|tag| tag == "html")
+            && only.classes.is_empty()
+            && only.ids.is_empty()
+            && only.pseudo_element.is_none())
+    }
 }
 
 impl super::Attribute {
