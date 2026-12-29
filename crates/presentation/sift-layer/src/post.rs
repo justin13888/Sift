@@ -26,6 +26,7 @@ use sift_foundation::limits::L31_WHEEL_SLACK;
 use crate::accounts::deliver_accounts;
 use crate::announce::{announce_returned, deliver};
 use crate::bodies::deliver_bodies;
+use crate::carrying::deliver_progress;
 use crate::flush::deliver_flushes;
 use crate::jobs::run_tick;
 use crate::layer::Layer;
@@ -54,6 +55,8 @@ pub(crate) enum Task {
     Listed,
     /// The counts a sidebar draws were read. Answer whoever asked (D-152).
     Counted,
+    /// A gesture over a long selection got further, or ended. Tell the shell (D-156).
+    Progressed,
 }
 
 /// One ticket's work, and the layer it is for.
@@ -156,6 +159,7 @@ pub fn run_scheduled(ticket: u64) {
         }
         Task::Listed => deliver_windows(layer),
         Task::Counted => deliver_counts(layer),
+        Task::Progressed => deliver_progress(layer),
     }
 }
 
@@ -334,6 +338,7 @@ mod tests {
         fn account_returned(&self, _: crate::model::AccountId) {}
         fn reconciliation_notice(&self, _: crate::model::AccountId, _: &str, _: u64) {}
         fn destroy_every_body_view(&self) {}
+        fn gesture_progressed(&self, _: &crate::GestureProgress) {}
     }
 
     fn a_layer() -> Arc<Layer> {

@@ -5,6 +5,7 @@ use sift_presentation::action;
 use sift_provider::capability::JunkReporting;
 use sift_session::gesture::Gesture;
 
+use crate::carrying::is_long;
 use crate::layer::Layer;
 use crate::post::{Task, post};
 use crate::{Failed, count, now_millis};
@@ -27,6 +28,11 @@ pub struct Done {
     pub skipped: u32,
     /// Whether the overlay hides them before any round trip.
     pub optimistic: bool,
+    /// Whether it was only begun: it is over more than L-60 messages, and what it does is said
+    /// by [`Host::gesture_progressed`](crate::Host) (D-156). Nothing is counted here yet.
+    pub running: bool,
+    /// How many messages it is over.
+    pub total: u32,
 }
 
 impl Done {
@@ -36,6 +42,8 @@ impl Done {
             enqueued: count(gesture.enqueued.len()),
             skipped: count(gesture.skipped.len()),
             optimistic: gesture.optimistic,
+            running: false,
+            total: count(gesture.enqueued.len() + gesture.skipped.len()),
         }
     }
 }
@@ -60,6 +68,9 @@ impl Layer {
     /// `confirmed` says the user was asked, where the action asks (D-85). What it changed
     /// arrives as a delivery; the queue reaches a provider only through a flush.
     ///
+    /// Over more than L-60 messages it is only begun here, and [`Done::running`] says so
+    /// (D-156).
+    ///
     /// # Errors
     /// The register has no such action, it is unavailable or needed a confirmation it was not
     /// given, or its change could not be journalled.
@@ -72,11 +83,17 @@ impl Layer {
         // An identifier the register does not know is an identified failure rather than a
         // panic: a shell built against a newer register is a version skew D-2 removed as a
         // category, but the boundary still answers honestly rather than aborting.
-        action::by_id(action).ok_or(Failed)?;
-        let gesture = self
-            .locked()?
+        let mutates = action::by_id(action).ok_or(Failed)?.mutates.is_some();
+        let mut session = self.locked()?;
+        if mutates && is_long(session.app().selection.len()) {
+            let begun = session.begin_invoke(action, parameter, confirmed);
+            drop(session);
+            return self.carry(begun.map_err(|_| Failed)?);
+        }
+        let gesture = session
             .invoke(action, parameter, confirmed, now_millis())
             .map_err(|_| Failed)?;
+        drop(session);
         // Anything that could have changed a window is followed by a delivery, posted rather
         // than run: running it here would hand the shell a callback from inside the call that
         // caused it, which is the reentrancy D-48 forbids.
@@ -104,12 +121,20 @@ impl Layer {
         })
     }
 
-    /// Take back the last gesture, as one unit — FR-15 and D-85.
+    /// Take back the last gesture, as one unit — FR-15 and D-85 — in steps where it is over as
+    /// many as [`Layer::invoke`] would be.
     ///
     /// # Errors
     /// There is nothing to undo, or its inverse could not be queued.
     pub fn undo_last(&self) -> Result<Done, Failed> {
-        let gesture = self.locked()?.undo_last(now_millis()).map_err(|_| Failed)?;
+        let mut session = self.locked()?;
+        if is_long(session.undo_len()) {
+            let begun = session.begin_undo();
+            drop(session);
+            return self.carry(begun.map_err(|_| Failed)?);
+        }
+        let gesture = session.undo_last(now_millis()).map_err(|_| Failed)?;
+        drop(session);
         post(self, Task::Deliver);
         Ok(Done::of(&gesture))
     }

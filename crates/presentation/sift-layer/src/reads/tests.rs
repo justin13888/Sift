@@ -13,12 +13,14 @@ use sift_foundation::shell_loop;
 use super::*;
 use crate::Init;
 
-const BOUND: Duration = Duration::from_secs(30);
+pub(crate) const BOUND: Duration = Duration::from_secs(30);
 
 /// A shell whose loop the test turns, on the test's own thread.
 #[derive(Clone, Default)]
-struct Loop {
+pub(crate) struct Loop {
     posted: Arc<Mutex<Vec<u64>>>,
+    /// Every report of a long gesture, in order (D-156).
+    pub(crate) gestures: Arc<Mutex<Vec<crate::GestureProgress>>>,
     /// Only in the layer's copy, so that it goes when the layer lets go of its host.
     _going: Option<Arc<Going>>,
 }
@@ -38,7 +40,7 @@ impl Drop for Going {
 }
 
 impl Loop {
-    fn turn(&self) -> bool {
+    pub(crate) fn turn(&self) -> bool {
         let tickets = std::mem::take(&mut *self.posted.lock().expect("scheduled"));
         let any = !tickets.is_empty();
         for ticket in tickets {
@@ -48,7 +50,7 @@ impl Loop {
     }
 
     /// Turn until every lane is idle and nothing is left to run.
-    fn settle(&self, layer: &Layer) {
+    pub(crate) fn settle(&self, layer: &Layer) {
         loop {
             for lane in [&layer.worker, &layer.account_worker, &layer.reads_worker] {
                 assert!(lane.get().expect("a lane").wait_idle(BOUND), "a lane hung");
@@ -75,10 +77,14 @@ impl crate::Host for Loop {
     fn account_returned(&self, _: AccountId) {}
     fn reconciliation_notice(&self, _: AccountId, _: &str, _: u64) {}
     fn destroy_every_body_view(&self) {}
+    fn gesture_progressed(&self, progress: &crate::GestureProgress) {
+        assert!(shell_loop::is_current(), "told off the shell's loop");
+        self.gestures.lock().expect("gestures").push(*progress);
+    }
 }
 
 /// A layer over one synchronized account.
-fn started() -> (Arc<Layer>, Loop, AccountId) {
+pub(crate) fn started() -> (Arc<Layer>, Loop, AccountId) {
     started_with(None)
 }
 
@@ -103,13 +109,13 @@ fn started_with(going: Option<Arc<Going>>) -> (Arc<Layer>, Loop, AccountId) {
 }
 
 /// Stops the lane before each of its steps, with nothing held, until the test lets it on.
-struct Gate {
+pub(crate) struct Gate {
     arrived: Receiver<()>,
     onward: Sender<()>,
 }
 
 impl Gate {
-    fn on(layer: &Layer) -> Self {
+    pub(crate) fn on(layer: &Layer) -> Self {
         let (arriving, arrived) = channel();
         let (onward, waiting) = channel::<()>();
         let (arriving, waiting) = (Mutex::new(arriving), Mutex::new(waiting));
@@ -122,14 +128,14 @@ impl Gate {
     }
 
     /// The lane is stopped before a step.
-    fn wait(&self) {
+    pub(crate) fn wait(&self) {
         self.arrived
             .recv_timeout(BOUND)
             .expect("the lane never took a step");
     }
 
     /// Let it take `steps`, and wait until it is stopped again.
-    fn step(&self, steps: usize) {
+    pub(crate) fn step(&self, steps: usize) {
         for _ in 0..steps {
             self.onward.send(()).expect("the lane");
             self.wait();
@@ -137,9 +143,9 @@ impl Gate {
     }
 }
 
-type Windows = Arc<Mutex<Vec<usize>>>;
+pub(crate) type Windows = Arc<Mutex<Vec<usize>>>;
 
-fn observed(layer: &Layer, account: Option<AccountId>) -> (ObservationId, Windows) {
+pub(crate) fn observed(layer: &Layer, account: Option<AccountId>) -> (ObservationId, Windows) {
     let windows = Windows::default();
     let drawn = windows.clone();
     let id = layer

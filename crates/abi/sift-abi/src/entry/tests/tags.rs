@@ -171,6 +171,8 @@ fn a_tags_observation_lists_what_carries_it_and_follows_a_removal() {
         enqueued: 0,
         skipped: 0,
         optimistic: 0,
+        running: 0,
+        total: 0,
     };
     assert_eq!(
         unsafe {

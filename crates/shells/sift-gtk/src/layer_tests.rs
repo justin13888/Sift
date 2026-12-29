@@ -34,6 +34,7 @@ impl Host for Loop {
     fn account_returned(&self, _: AccountId) {}
     fn reconciliation_notice(&self, _: AccountId, _: &str, _: u64) {}
     fn destroy_every_body_view(&self) {}
+    fn gesture_progressed(&self, _: &sift_layer::GestureProgress) {}
 }
 
 /// Run the loop until `answer` holds something, and take it.

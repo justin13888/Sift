@@ -3,7 +3,8 @@
 
 use crate::{App, OpenAccount, reach::AnswerWait, rows};
 use sift_foundation::identity::LocalId;
-use sift_mutations::queue::Enqueued;
+use sift_mutations::intent::{Intent, expiry_from};
+use sift_mutations::queue::{Enqueued, Planned};
 use sift_provider::capability::{
     ArchiveSemantics, AttachmentPresence, AuthenticationVerdict, Capabilities, DeltaMechanism,
     IdStability, JunkReporting, LocationCardinality, Magnitude, PushMechanism, ServerSearch,
@@ -113,15 +114,8 @@ impl App {
         self.next_intent
     }
 
-    /// Put one intent on `owner`'s queue and in its journal, under `undo_group` — FR-13.
-    ///
-    /// Journal then queue, FR-14's order: the intent is durable before it is applied, and the
-    /// queue in memory is what applies it — the overlay is drawn from it and the flush sends
-    /// it. So a row the journal refused is reported and leaves the queue as it was (#351),
-    /// rather than applying and sending a gesture reported refused that no restart remembers.
-    /// The write-permission gate is not consulted here and must not be: it holds at the flush
-    /// ([`App::may_issue`]), so an intent queued while writes are off waits rather than being
-    /// lost.
+    /// Put one intent on `owner`'s queue and in its journal, under `undo_group` — a batch of
+    /// one ([`App::enqueue_intents`]).
     ///
     /// # Errors
     /// No such account, or the journal refused the row.
@@ -129,68 +123,81 @@ impl App {
         &mut self,
         owner: &str,
         message: LocalId,
-        intent: &sift_mutations::intent::Intent,
+        intent: &Intent,
         undo_group: u128,
         now: u64,
     ) -> Result<(), String> {
-        let intent_id = self.next_intent_id();
+        self.enqueue_intents(owner, [(message, intent.clone())], undo_group, now)
+    }
+
+    /// Put a batch of intents on `owner`'s queue and in its journal, under `undo_group` — FR-13,
+    /// and **all of them or none** (#469).
+    ///
+    /// Journal then queue, FR-14's order: the intents are durable before they are applied, and
+    /// the queue in memory is what applies them — the overlay is drawn from it and the flush
+    /// sends it. The journal takes the batch in one transaction, so one row it refuses, or a
+    /// disk with no room for the commit, is reported and leaves the journal and the queue as
+    /// they were (#351), rather than applying and sending part of a gesture reported refused.
+    /// It is also one durable commit however long the batch is, where one for each message was
+    /// most of what a long gesture waited for.
+    ///
+    /// The write-permission gate is not consulted here and must not be: it holds at the flush
+    /// ([`App::may_issue`]), so an intent queued while writes are off waits rather than being
+    /// lost.
+    ///
+    /// A message named twice is enqueued once, for the first ([`Queue::plan`]).
+    ///
+    /// [`Queue::plan`]: sift_mutations::queue::Queue::plan
+    ///
+    /// # Errors
+    /// No such account, or the journal refused a row or the commit.
+    pub fn enqueue_intents(
+        &mut self,
+        owner: &str,
+        items: impl IntoIterator<Item = (LocalId, Intent)>,
+        undo_group: u128,
+        now: u64,
+    ) -> Result<(), String> {
+        let batch: Vec<(u128, LocalId, Intent)> = items
+            .into_iter()
+            .map(|(message, intent)| (self.next_intent_id(), message, intent))
+            .collect();
         let account = self.account(owner)?;
-        let enqueued = account.queue.preview(intent_id, message, intent);
-        let refused = |e: rusqlite::Error| format!("the journal refused `{}`: {e}", intent.name());
-        let expires = i64::try_from(sift_mutations::intent::expiry_from(now)).unwrap_or(i64::MAX);
-        // #349: a coalesce changes an entry the journal already holds, and a restart restores
-        // without coalescing again — so the row follows the queue here, or the next launch
-        // sends the pair D-86 collapsed, or the move the user replaced.
-        match enqueued {
-            Enqueued::Kept { sequence, .. } => account.store.journal.execute(
-                "INSERT INTO intent (id, undo_group, message_id, operation, parameter,
-                                     intent_version, state, created_millis,
-                                     per_message_seq, expires_millis)
-                 VALUES (?1, ?2, ?3, ?4, ?8, 1, 'Pending', ?5, ?6, ?7)",
-                rusqlite::params![
-                    intent_id.to_be_bytes().to_vec(),
-                    undo_group.to_be_bytes().to_vec(),
-                    message.to_bytes().to_vec(),
-                    intent.name(),
-                    i64::try_from(now).unwrap_or(i64::MAX),
-                    i64::try_from(sequence).unwrap_or(i64::MAX),
-                    expires,
-                    // The destination or the tag. Without it a restart rebuilds a move with
-                    // nowhere to go, which NFR-48 can only quarantine.
-                    intent.parameter(),
-                ],
-            ),
-            Enqueued::Annihilated { earlier } => account.store.journal.execute(
-                "DELETE FROM intent WHERE id = ?1",
-                [earlier.to_be_bytes().to_vec()],
-            ),
-            Enqueued::Replaced { survivor } => account.store.journal.execute(
-                "UPDATE intent SET operation = ?2, parameter = ?3, undo_group = ?4,
-                                   expires_millis = ?5
-                 WHERE id = ?1",
-                rusqlite::params![
-                    survivor.to_be_bytes().to_vec(),
-                    intent.name(),
-                    intent.parameter(),
-                    undo_group.to_be_bytes().to_vec(),
-                    expires,
-                ],
-            ),
+        let plan = account.queue.plan(batch);
+        journal(&account.store.journal, plan.planned(), undo_group, now)?;
+        for planned in plan.planned() {
+            // A new change goes out at the next fire, whatever the flushes before it came to
+            // (D-137). One that cancelled an earlier leaves nothing new to send.
+            if !matches!(planned.outcome, Enqueued::Annihilated { .. }) {
+                account.flush_wait = AnswerWait::default();
+            }
+            // D-38 (#334): acting on a corrected row is looking at it, and a mark left standing
+            // would outlive a later change that succeeds, wherever the row then lands.
+            account.corrected.remove(&planned.message);
         }
-        .map_err(refused)?;
-        let applied = account
-            .queue
-            .enqueue(intent_id, message, intent.clone(), now);
-        debug_assert_eq!(applied, enqueued, "the queue did other than it previewed");
-        // A new change goes out at the next fire, whatever the flushes before it came to
-        // (D-137). One that cancelled an earlier leaves nothing new to send.
-        if !matches!(applied, Enqueued::Annihilated { .. }) {
-            account.flush_wait = AnswerWait::default();
-        }
-        // D-38 (#334): acting on a corrected row is looking at it, and a mark left standing
-        // would outlive a later change that succeeds, wherever the row then lands.
-        account.corrected.remove(&message);
+        plan.apply(now);
         Ok(())
+    }
+
+    /// NFR-55's line for a gesture `owner`'s journal refused: the account and how many messages
+    /// it was over, never which. An account that is gone has nothing to attribute a line to.
+    pub fn diagnose_gesture_refused(&mut self, owner: &str, messages: usize) {
+        use sift_observe::log::{Event, Value, Word};
+        let Some(id) = self.accounts.get(owner).map(|a| a.id.as_u128()) else {
+            return;
+        };
+        self.diagnose(
+            &Event::new(
+                sift_subsystem::Subsystem::Mutations,
+                Word::new("gesture_refused"),
+            )
+            .account(id)
+            .field(
+                Word::new("messages"),
+                Value::Count(u64::try_from(messages).unwrap_or(u64::MAX)),
+            )
+            .field(Word::new("refused_by"), Value::Word(Word::new("journal"))),
+        );
     }
 
     /// D-99: affordances over a selection spanning accounts resolve to the **intersection**
@@ -220,14 +227,97 @@ impl App {
                 owners.push(owner);
             }
         }
-        let mut it = owners.into_iter();
-        let first = it.next()?;
-        let mut caps = first.capabilities.clone();
-        for other in it {
-            caps = intersect(&caps, &other.capabilities);
-        }
-        Some(caps)
+        intersection(owners.into_iter())
     }
+
+    /// The same intersection over accounts already known by name, for a gesture that has read
+    /// whose each message is. `None` where none of them is open.
+    #[must_use]
+    pub fn capabilities_over<'a>(
+        &'a self,
+        owners: impl Iterator<Item = &'a str>,
+    ) -> Option<Capabilities> {
+        intersection(owners.filter_map(|name| self.accounts.get(name)))
+    }
+}
+
+fn intersection<'a>(mut accounts: impl Iterator<Item = &'a OpenAccount>) -> Option<Capabilities> {
+    let first = accounts.next()?.capabilities.clone();
+    Some(accounts.fold(first, |caps, other| intersect(&caps, &other.capabilities)))
+}
+
+/// Make the journal agree with what the queue is about to do, in one transaction. One that is
+/// not committed is rolled back as it is dropped, so an error leaves every row as it was.
+///
+/// #349: a coalesce changes an entry the journal already holds, and a restart restores without
+/// coalescing again — so the row follows the queue here, or the next launch sends the pair D-86
+/// collapsed, or the move the user replaced.
+fn journal(
+    journal: &rusqlite::Connection,
+    planned: &[Planned],
+    undo_group: u128,
+    now: u64,
+) -> Result<(), String> {
+    if planned.is_empty() {
+        return Ok(());
+    }
+    let refused = |e: rusqlite::Error| format!("the journal refused the change: {e}");
+    let undo_group = undo_group.to_be_bytes();
+    let created = i64::try_from(now).unwrap_or(i64::MAX);
+    let expires = i64::try_from(expiry_from(now)).unwrap_or(i64::MAX);
+    let transaction = journal.unchecked_transaction().map_err(refused)?;
+    for Planned {
+        id,
+        message,
+        intent,
+        outcome,
+        ..
+    } in planned
+    {
+        match outcome {
+            Enqueued::Kept { sequence, .. } => transaction
+                .prepare_cached(
+                    "INSERT INTO intent (id, undo_group, message_id, operation, parameter,
+                                         intent_version, state, created_millis,
+                                         per_message_seq, expires_millis)
+                     VALUES (?1, ?2, ?3, ?4, ?8, 1, 'Pending', ?5, ?6, ?7)",
+                )
+                .and_then(|mut insert| {
+                    insert.execute(rusqlite::params![
+                        id.to_be_bytes(),
+                        undo_group,
+                        message.to_bytes(),
+                        intent.name(),
+                        created,
+                        i64::try_from(*sequence).unwrap_or(i64::MAX),
+                        expires,
+                        // The destination or the tag. Without it a restart rebuilds a move with
+                        // nowhere to go, which NFR-48 can only quarantine.
+                        intent.parameter(),
+                    ])
+                }),
+            Enqueued::Annihilated { earlier } => transaction
+                .prepare_cached("DELETE FROM intent WHERE id = ?1")
+                .and_then(|mut delete| delete.execute([earlier.to_be_bytes()])),
+            Enqueued::Replaced { survivor } => transaction
+                .prepare_cached(
+                    "UPDATE intent SET operation = ?2, parameter = ?3, undo_group = ?4,
+                                       expires_millis = ?5
+                     WHERE id = ?1",
+                )
+                .and_then(|mut update| {
+                    update.execute(rusqlite::params![
+                        survivor.to_be_bytes(),
+                        intent.name(),
+                        intent.parameter(),
+                        undo_group,
+                        expires,
+                    ])
+                }),
+        }
+        .map_err(refused)?;
+    }
+    transaction.commit().map_err(refused)
 }
 
 /// The capability intersection D-99 requires.

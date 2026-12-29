@@ -595,3 +595,54 @@ fn a_stopped_intent_is_retried_or_dismissed_as_the_next_launch_restored_it() {
         [(deletion, "permanently-delete", State::Pending)]
     );
 }
+
+/// #469: a gesture over two accounts whose second journal refuses one of its rows. The next
+/// launch holds what the first account committed, to send, and nothing of the second's — not
+/// even the row that was taken before the refusal.
+#[test]
+fn a_gesture_refused_by_one_account_is_restored_as_what_the_other_committed() {
+    let scratch =
+        Scratch(std::env::temp_dir().join(format!("sift-app-restart-part-{}", std::process::id())));
+    let root = &scratch.0;
+    let _ = std::fs::remove_dir_all(root);
+    let keys = std::sync::Arc::new(Keys::default());
+
+    let mut app = launch(root, &keys);
+    for name in ["mail", "work"] {
+        app.add_replayed_account(name).expect("added");
+        for _ in 0..3 {
+            app.sync(name, 10).expect("sync");
+        }
+    }
+    let refused = |app: &mut App, name: &str| {
+        let messages = crate::list_messages(app.account(name).expect("open")).expect("list");
+        assert!(messages.len() >= 2, "the corpus holds {}", messages.len());
+        let batch: Vec<(LocalId, Intent)> =
+            messages.iter().map(|m| (m.0, Intent::Archive)).collect();
+        let expected = batch.len();
+        let outcome = app.enqueue_intents(name, batch, 7, now());
+        (outcome.is_err(), expected)
+    };
+    app.account("work")
+        .expect("open")
+        .store
+        .journal
+        .execute_batch(
+            "CREATE TEMP TRIGGER refuse BEFORE INSERT ON main.intent
+             WHEN (SELECT COUNT(*) FROM main.intent) > 0
+             BEGIN SELECT RAISE(ABORT, 'refused'); END;",
+        )
+        .expect("trigger");
+    let (failed, committed) = refused(&mut app, "mail");
+    assert!(!failed);
+    assert!(refused(&mut app, "work").0, "the trigger refused nothing");
+    assert!(app.account("work").expect("open").queue.is_empty());
+    drop(app);
+
+    let mut app = launch(root, &keys);
+    assert_eq!(queued(&mut app), vec![(State::Pending, 0); committed]);
+    assert!(
+        app.account("work").expect("open").queue.is_empty(),
+        "part of a refused share came back"
+    );
+}

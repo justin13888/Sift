@@ -450,7 +450,7 @@ extension ApplicationShell {
             Account.all(app: app).first(where: { $0.id.same(as: account) })?.name
         }
         let notice = ReconciliationNotice(account: named, intent: intent, count: count)
-        for window in windows { window.showReconciliationNotice(notice) }
+        for window in windows { window.showNotice("\(notice.title). \(notice.sentence)") }
         NewMailNotifier.shared.announceRefusal(notice, account: account)
         announce(notice.sentence, priority: .high)
     }

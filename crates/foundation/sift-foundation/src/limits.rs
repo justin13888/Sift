@@ -1,6 +1,6 @@
 //! Every numeric bound Sift enforces at runtime, in one place.
 //!
-//! Owns L-1 through L-59. See `docs/limits.md`.
+//! Owns L-1 through L-60. See `docs/limits.md`.
 //!
 //! # Why this is a register rather than a scattered set of constants
 //!
@@ -299,6 +299,14 @@ pub const L44_REBUILD_STEP_ENTRIES: u64 = 200;
 /// step, which any waiting shell action goes ahead of. A step over a slow disk ends sooner, once
 /// it has held for a frame.
 pub const L59_READ_STEP_ROWS: u64 = 50;
+
+/// L-60 · Messages one step of a gesture reads or records, and the most a gesture made in the
+/// call is over — D-156.
+///
+/// Each step is one hold of the application, and one durable commit where it records. A
+/// selection past it is carried out in steps, which any waiting shell action goes ahead of. A
+/// step that reads from a slow disk ends sooner, once it has held for a frame.
+pub const L60_GESTURE_STEP_MESSAGES: u64 = 200;
 
 /// L-45 · Bytes of a message's calendar part read for its invitation summary — FR-45.
 ///

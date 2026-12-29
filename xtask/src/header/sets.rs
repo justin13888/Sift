@@ -47,6 +47,7 @@ const SETS: &[Set] = &[
     set("OpenRefusal", &["SiftOpenRefusal_"]),
     set("SignInOutcome", &["SIFT_SIGN_IN_"]),
     set("JunkReporting", &["SiftJunkReporting_"]),
+    set("GestureStage", &["SiftGestureStage_"]),
     set("RowSource", &["SIFT_SOURCE_"]),
     set("QueryValues", &["SIFT_QUERY_VALUES_"]),
     set("TokenReading", &["SIFT_TOKEN_"]),

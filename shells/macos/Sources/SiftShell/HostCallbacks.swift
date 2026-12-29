@@ -1,7 +1,7 @@
 import AppKit
 import CSift
 
-// MARK: - D-67's ten host callbacks
+// MARK: - D-67's eleven host callbacks
 //
 // Registered once, at initialization. Not scoped to any view, not cancellable, and they
 // survive the destruction of every window — which is the whole reason they exist rather than
@@ -86,6 +86,18 @@ func hostCallbacks() -> SiftHostCallbacks {
             // L2 — the tenth (#359). Every window stays; every body view goes, and the WebKit
             // content process with the last of them, which is what L2 exists to reclaim.
             DispatchQueue.main.async { ApplicationShell.shared.destroyBodyViews() }
+        },
+        gesture_progressed: { _, progress in
+            // D-156 — the eleventh (#469). A gesture over a long selection got further, or ended.
+            // How far is read back by the bar that draws it; how it ended is only said here.
+            let stage = GestureStage(crossing: progress.stage)
+            let (undoing, enqueued, skipped) = (
+                progress.undoing != 0, progress.enqueued, progress.skipped
+            )
+            DispatchQueue.main.async {
+                ApplicationShell.shared.gestureProgressed(
+                    stage, undoing: undoing, enqueued: enqueued, skipped: skipped)
+            }
         }
     )
 }

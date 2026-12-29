@@ -1,7 +1,8 @@
 import AppKit
 
 /// D-38's reconciliation notice, inside the window: **a write the provider refused, said where a
-/// sighted person is already looking.**
+/// sighted person is already looking.** A gesture that could not be made on all of a selection
+/// (#469) is said here too.
 ///
 /// The notification reaches someone with no window open, and VoiceOver hears the sentence from
 /// the application shell; neither reaches a sighted person who denied notifications, which is a
@@ -66,11 +67,11 @@ final class ReconciliationBar: NSView {
     @available(*, unavailable)
     required init?(coder: NSCoder) { nil }
 
-    /// Show `notice`, replacing whatever this bar was showing. Not announced from here: the
+    /// Show `sentence`, replacing whatever this bar was showing. Not announced from here: the
     /// application shell says the sentence once for every window, and a window per announcement
     /// would say it once per window.
-    func show(_ notice: ReconciliationNotice) {
-        label.stringValue = "\(notice.title). \(notice.sentence)"
+    func show(_ sentence: String) {
+        label.stringValue = sentence
         setAccessibilityLabel(label.stringValue)
         isHidden = false
         timer?.invalidate()

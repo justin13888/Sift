@@ -1,7 +1,7 @@
 //! D-67 — the boundary's second direction.
 //!
-//! Everything else on this boundary is the shell asking and the layer answering. These ten
-//! are the layer reaching the shell **on its own initiative**, and they exist because ten
+//! Everything else on this boundary is the shell asking and the layer answering. These eleven
+//! are the layer reaching the shell **on its own initiative**, and they exist because eleven
 //! requirements need something to happen when no view asked for it.
 //!
 //! # What makes them different from an observation
@@ -11,7 +11,7 @@
 //! any view, it is not cancellable, and it survives the destruction of every window.
 //!
 //! That last property is the whole point. Sift is resident with no window open, and four
-//! of the ten *must* work in exactly that state: the re-authentication prompt (FR-2 —
+//! of the eleven *must* work in exactly that state: the re-authentication prompt (FR-2 —
 //! "the one condition that MUST reach the user with no window open"), the restart prompt
 //! when the bundle is replaced (FR-26), a quarantined intent needing attention, and new mail
 //! (FR-23), which exists *for* the case where nobody is looking. A window-scoped mechanism
@@ -23,12 +23,12 @@
 //!
 //! # The set is closed
 //!
-//! **An eleventh host callback is an amendment to D-67's table**, not an addition to this
+//! **A twelfth host callback is an amendment to D-67's table**, not an addition to this
 //! struct — the seventh, new mail, was made exactly that way (#53), and the eighth, an
 //! account back from a job (#233), after it, the ninth, a write the provider refused (#316),
-//! and the tenth, L2's body-view teardown (#359). D-67 records its own weakness here — ten
-//! entries is enough that one general event channel with an identified payload would be a
-//! smaller surface than ten signatures — and
+//! the tenth, L2's body-view teardown (#359), and the eleventh, how far a long gesture has got
+//! (#469). D-67 records its own weakness here — eleven entries is enough that one general event
+//! channel with an identified payload would be a smaller surface than eleven signatures — and
 //! the reason to keep them separate is that a general channel makes the table impossible to
 //! enumerate, which is what "closed" was for.
 //!
@@ -38,7 +38,7 @@
 //! A shell's rule inside one of these is the same as inside any callback — *receive,
 //! record, return; act on the next turn of the loop*.
 
-use crate::entry::SiftMessageRow;
+use crate::entry::{SiftGestureProgress, SiftMessageRow};
 use crate::repr::{SiftId, SiftRows, SiftStr};
 use core::ffi::c_void;
 
@@ -46,7 +46,7 @@ use core::ffi::c_void;
 /// callback. The layer never dereferences it.
 pub type HostContext = *mut c_void;
 
-/// The ten callbacks the shell registers, once, at initialization.
+/// The eleven callbacks the shell registers, once, at initialization.
 ///
 /// Every field is required. There is no "optional callback": a shell that cannot destroy
 /// its windows cannot honour L3, and a shell that cannot raise re-authentication has an
@@ -179,6 +179,19 @@ pub struct SiftHostCallbacks {
     /// climb into L2. A climb into L3 issues [`Self::destroy_every_window`] alone, because the
     /// body views go with their windows. Never awaited, for L3's reason.
     pub destroy_every_body_view: extern "C" fn(HostContext),
+
+    /// **A gesture over a long selection got further, or ended** — D-156 (#469).
+    ///
+    /// Only for a gesture whose call answered that it is running (`SiftGesture::running`). At most
+    /// one report is on its way at a time, and it says how far the gesture had got when the loop
+    /// came to it; the end is always reported, and once. Until then every action that changes
+    /// mail is unavailable and there is nothing to undo, so a shell asks again for both when it
+    /// hears the end.
+    ///
+    /// Why this is not an observation: every window draws the same progress, and the gesture goes
+    /// on when the window it was made in closes. A window opened meanwhile asks
+    /// `sift_gesture_progress`.
+    pub gesture_progressed: extern "C" fn(HostContext, progress: SiftGestureProgress<'_>),
 }
 
 impl core::fmt::Debug for SiftHostCallbacks {
@@ -197,10 +210,10 @@ mod tests {
     use sift_foundation::condition::AccountCondition;
 
     #[test]
-    fn the_table_holds_ten_entries() {
-        // "An eleventh host callback is an amendment to this table." Growing the struct
+    fn the_table_holds_eleven_entries() {
+        // "A twelfth host callback is an amendment to this table." Growing the struct
         // without amending D-67 is the change this notices.
-        assert_eq!(HOST_CALLBACKS.len(), 10);
+        assert_eq!(HOST_CALLBACKS.len(), 11);
     }
 
     #[test]

@@ -2,7 +2,7 @@
 
 What crosses the shell boundary, and under what contract.
 
-**Owns:** D-48, D-66, D-67, D-152.
+**Owns:** D-48, D-66, D-67, D-152, D-156.
 
 [Shell boundary](shell-boundary.md) settles *that* the boundary is a narrow C ABI and argues why
 ([D-17](shell-boundary.md)). [Presentation layer](presentation-layer.md) settles what the layer beneath it
@@ -181,9 +181,12 @@ and the boundary states which:
   most, never for a slow server. A list's rows and a sidebar's counts are not read in the call at all
   ([D-152](#d-152--a-read-as-long-as-the-mailbox-is-asked-and-made-in-steps)), and they hold the session
   for one bounded step at a time.
-- **Write a gesture's own rows.** A triage gesture journals its intent before it returns (D-51), and
-  *always allow this sender* writes one allowance row; each is a single bounded statement in the
-  account's own store, which is why both are answered in the call rather than through a request.
+- **Write a gesture's own rows.** A triage gesture journals its intents before it returns (D-51), as one
+  transaction for each account it is over, and *always allow this sender* writes one allowance row. Each
+  is a write to an account's own files that nothing outside this machine can lengthen, which is why both
+  are answered in the call rather than through a request. That holds for a gesture over at most
+  [L-60](../limits.md) messages; a longer one is only begun in the call
+  ([D-156](#d-156--a-gesture-over-a-long-selection-is-begun-and-carried-out-in-steps)).
 - **Resolve a save's path.** One check that the directory the platform's chooser just returned is one,
   and at most the disambiguation bound's name probes inside it.
 
@@ -417,6 +420,60 @@ which grows with the window and not with the mailbox. The first grows with the m
 longest. If the wait for it is felt, the answer is to bound what a count asks of the index, not to widen
 this lane.
 
+## D-156 — A gesture over a long selection is begun, and carried out in steps
+
+**Chosen:** a triage gesture, or an undo, over more than [L-60](../limits.md) messages is only **begun** by
+the call that makes it, which answers that it is running and over how many. It is carried out on D-152's
+lane, **a bounded step at a time**, under D-152's rule that a step does not begin while anyone else is
+waiting for the session. A first pass reads every message and decides whether the gesture may be made at
+all; the steps that record it follow. How far it has got reaches the shell through
+[D-67](#d-67--the-boundary-has-a-second-direction-and-it-is-not-an-observation)'s eleventh host callback,
+and can be asked for by a window that opens meanwhile. At or under the limit nothing changes: the gesture
+is made in the call and its answer is what it did.
+**Rejected:** every gesture made in the call; every gesture made in steps; one worker job under one hold;
+a control that stops a gesture part way; a queue of gestures.
+
+**Why the call cannot do it.** *Select every hit* makes a selection as long as a query matches, and what a
+gesture reads and records grows with it. [D-85](../mail/mutations.md)'s single write for each account took
+most of that time away, and what is left is still many frames for some thousands of messages in memory and
+more for ones that are not. The person has just asked for the largest thing they can ask for, and a window
+that stops answering is a poor sign that it is being done.
+
+**Why not every gesture.** The few messages a person picks by hand are recorded inside
+[NFR-7](ui-shell.md)'s budget in the call, and the answer the call returns is what a shell beeps, redraws
+and offers the undo from. Two turns of the loop would be spent to say what is already known.
+
+**What a shell must honour:**
+
+- **Running is an answer, and it is not a result.** The call reports nothing recorded yet. What the gesture
+  did is what the callback says when it ends: finished, with how many messages were changed and how many
+  were left, or refused, with nothing changed.
+- **While it runs, everything that changes mail is unavailable**, undo included, and D-98 makes an
+  unavailable action absent. Reading, searching and selecting are as they were. The selection was copied
+  when the gesture began, so changing it changes nothing under way.
+- **Progress is a state and not a log.** At most one report is on its way at a time, and it says how far
+  the gesture had got when the loop came to it. An end is always reported, and once.
+- **Progress is drawn where the undo is, and offers nothing to press.** Its end is where the undo appears,
+  with its whole window left ([D-86](../mail/mutations.md)). A shell says aloud that a long gesture began
+  and how it ended, and not each report between.
+
+**What it is over, when things change meanwhile.** A message that has gone by the time it is read is
+counted as left alone. So is the share of an account removed since, and an account added under the same
+name is not that account: a share is recorded for the account it was read from. A refused step ends that
+account's share alone ([FR-17](../mail/mutations.md#fr-17--bulk-operations)).
+
+**Stopping.** A quit waits for no step ([D-70](lifecycle.md)): the step in progress is recorded whole or
+not at all, and none follows it. What was recorded is sent at the next launch, with no undo offered.
+
+**What it costs.** A durable write for each step rather than one for each account. The list is read again a
+few times while a gesture runs, for its rows to go as they are recorded. No second gesture can be made
+until the first ends, which is felt by somebody triaging quickly behind a very long one. And the first pass
+draws no count, because nothing has been changed yet.
+
+**Contestable because:** a queue of gestures would let the second one wait its turn rather than be absent.
+It was not taken because what the second is available over depends on what the first did, so it could be
+accepted now and refused when its turn came, with nobody looking.
+
 ## Change notifications
 
 Delivered under D-48's rules, and expressed so that a shell applying them in order arrives at the state
@@ -448,7 +505,7 @@ reach a toolkit directly.
 
 **Why anything is needed at all.** The protocol as previously stated is entirely shell-initiated: the
 shells *"send intents and requests and receive prepared view models"*, and every callback answers an
-observation the shell registered. Ten things in this design are core-initiated and answer no observation,
+observation the shell registered. Eleven things in this design are core-initiated and answer no observation,
 and each of them is a requirement rather than a convenience:
 
 | Event | Requirement | Why no observation can carry it |
@@ -463,6 +520,7 @@ and each of them is a requirement rather than a convenience:
 | An account a gesture was refused for is back | [D-122](lifecycle.md) | The refused calls are not observations, and a standalone reader that was refused has none to be told through |
 | A write the provider refused | [D-38](../mail/mutations.md) | The scheduler's flush sends almost every intent with nobody looking, and the correction it causes must be announced whether or not a window is open to draw it |
 | Destroy every body view | L2 in [memory pressure](../runtime/memory-pressure.md) | The governor decides, as for L3; a body view cannot observe its own destruction being ordered, and the views in standalone readers belong to no observation at all |
+| A long gesture got further, or ended | [D-156](#d-156--a-gesture-over-a-long-selection-is-begun-and-carried-out-in-steps) | It is over a selection copied when it began and not over any list, every window draws the same progress, and it goes on when the window it was made in closes |
 
 **The seventh entry was added by amendment**, as this section requires. FR-23's notification had an
 activation half from the start and no delivery half: nothing could tell a shell that an account had
@@ -508,6 +566,15 @@ the next message shown makes a body view again. A shell-side reading of the tier
 returns was the alternative, and it was not taken: it would put the decision of what a tier sheds in
 each shell, where D-93 puts it in the governor and the first entry already reaches the shell this way.
 
+**The eleventh entry was added by amendment** (#469). D-156 carries a gesture over a long selection out in
+steps, and its call returns before most of it has happened. The entry carries where it has got to — still
+running, finished or refused — with the intent, whether it is an undo, how many messages are done of how
+many, and once it has ended how many were changed and how many were left. A callback made with the call,
+answered once as D-48's requests are, was the alternative. It was not taken because every window draws the
+progress and the undo that follows it, a gesture outlives the window it was made in, and a window that
+opens part way has to join in. At most one report is on its way at a time and none is made while no long
+gesture runs, so it costs nothing at idle.
+
 **Why a closed registered set rather than a general channel.** Every one of these is a case where the
 core must reach the *application*, not a view, so the natural implementation is for the core to hold
 something toolkit-shaped — and that is the one thing [presentation layer](presentation-layer.md) forbids,
@@ -516,7 +583,7 @@ two-shell economics rests on. Registering callbacks inverts it: the shell hands 
 pointers, the layer knows nothing about what they do, and the toolkit stays entirely above the boundary.
 
 Keeping the set **closed and enumerated here** is what stops it becoming the general escape hatch that
-dissolves the command-and-view-model shape. An eleventh host callback is an amendment to this table, which
+dissolves the command-and-view-model shape. A twelfth host callback is an amendment to this table, which
 is the same discipline [mutations](../mail/mutations.md) applies to FR-13's intent set.
 
 **They are delivered under D-48's rules like everything else** — on the main loop, non-reentrant — with
@@ -528,10 +595,10 @@ shutdown. This is why they are not cancellable, and why cancellability would be 
 **What it costs:** a second shape on a boundary D-17 wants narrow, and a set that will be under pressure
 to grow every time something in the core wants to tell somebody.
 
-**Contestable because:** ten entries is enough that a general event channel with an identified payload
-would be a smaller surface than ten signatures, and would fold neatly into the
+**Contestable because:** eleven entries is enough that a general event channel with an identified payload
+would be a smaller surface than eleven signatures, and would fold neatly into the
 [state register](state-register.md)'s identified-and-parameterized shape. That design is
-better if the set grows and worse while it is small, because it replaces ten checked signatures with one
+better if the set grows and worse while it is small, because it replaces eleven checked signatures with one
 that carries a discriminant — reintroducing exactly the runtime dispatch D-66 refused.
 
 ## Ownership

@@ -576,6 +576,7 @@ mod tests {
         fn account_returned(&self, _: AccountId) {}
         fn reconciliation_notice(&self, _: AccountId, _: &str, _: u64) {}
         fn destroy_every_body_view(&self) {}
+        fn gesture_progressed(&self, _: &crate::GestureProgress) {}
     }
 
     /// The layer's hold, refusing its first step once `meanwhile` has run.

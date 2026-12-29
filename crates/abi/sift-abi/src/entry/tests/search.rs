@@ -686,6 +686,8 @@ fn every_hit_is_selected_acted_on_and_undone_as_one_gesture() {
         enqueued: 0,
         skipped: 0,
         optimistic: 0,
+        running: 0,
+        total: 0,
     };
     let id = "message.archive";
     let status = unsafe {
@@ -721,6 +723,8 @@ fn every_hit_is_selected_acted_on_and_undone_as_one_gesture() {
         enqueued: 0,
         skipped: 0,
         optimistic: 0,
+        running: 0,
+        total: 0,
     };
     assert_eq!(
         unsafe { sift_undo_last(app, &raw mut reversal) },
