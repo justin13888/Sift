@@ -1,0 +1,265 @@
+//! #492, D-122 — nobody waits for a message to be rendered: not the call that asks, not another
+//! call, and not a body already here that a provider's round trip has nothing to do with.
+
+use super::*;
+use std::sync::mpsc::{Receiver, Sender, channel};
+use std::time::Duration;
+
+/// Stop every render as it begins, with nothing held: the receiver hears one begin, and the
+/// sender lets it go on.
+fn stopped_renders(app: *mut SiftApp) -> (Receiver<()>, Sender<()>) {
+    let (beginning, begun) = channel();
+    let (onward, waiting) = channel::<()>();
+    let (beginning, waiting) = (
+        std::sync::Mutex::new(beginning),
+        std::sync::Mutex::new(waiting),
+    );
+    let layer = unsafe { layer(app) }.expect("a live layer");
+    layer.before_render(move || {
+        let _ = beginning.lock().expect("beginning").send(());
+        // Bounded, and a gate that has been dropped is an open one.
+        let _ = waiting
+            .lock()
+            .expect("waiting")
+            .recv_timeout(Duration::from_secs(30));
+    });
+    (begun, onward)
+}
+
+/// A message whose body the cache holds, with no document open.
+fn cached_message(app: *mut SiftApp) -> SiftId {
+    let message = ordinary_message(app);
+    let token = text(open(app, message).token);
+    assert_eq!(
+        unsafe { sift_close_document(app, token.as_ptr(), token.len()) },
+        SiftStatus::Ok
+    );
+    message
+}
+
+#[test]
+fn another_call_takes_the_session_while_a_render_is_in_progress() {
+    let app = start(run_inline, ignored_root());
+    let message = cached_message(app);
+    let layer = unsafe { layer(app) }.expect("a live layer");
+    let (begun, onward) = stopped_renders(app);
+    let heard: &'static Heard = Box::leak(Box::default());
+
+    // The call that asks returns, on the shell's loop, with nothing rendered.
+    let ticket = ask_document(app, message, 0, 0, heard);
+    begun
+        .recv_timeout(Duration::from_secs(10))
+        .expect("the render never began");
+    assert!(heard.take(ticket).is_none(), "answered inside the call");
+
+    // And the session is free: taken with no wait at all, and by a gesture.
+    assert!(
+        layer.session.try_lock().is_ok(),
+        "a render holds the session"
+    );
+    let handle = app as usize;
+    assert!(
+        returns_promptly(move || {
+            let app = handle as *mut SiftApp;
+            assert_eq!(
+                unsafe { sift_select(app, &raw const message, 1) },
+                SiftStatus::Ok
+            );
+        }),
+        "a selection waited for a render"
+    );
+
+    onward.send(()).expect("the render is waiting");
+    assert_eq!(heard.answer(app, ticket).status, SiftStatus::Ok);
+    assert_eq!(unsafe { sift_shutdown(app) }, SiftStatus::Ok);
+}
+
+#[test]
+fn a_cached_body_is_answered_while_its_account_is_inside_a_syncs_round_trip() {
+    let app = start(run_inline, ignored_root());
+    let message = cached_message(app);
+    let layer = unsafe { layer(app) }.expect("a live layer");
+    let (entering, release) = Gated::install(layer, "mail", &["delta"]);
+    let name = "mail";
+    assert_eq!(
+        unsafe { sift_sync_account(app, name.as_ptr(), name.len()) },
+        SiftStatus::Ok
+    );
+    entered(&entering, "delta");
+
+    // Not `settle`: the first lane is inside the provider, and stays there until this has been
+    // answered.
+    let answers: &'static (std::sync::Mutex<Vec<SiftStatus>>, std::sync::Condvar) =
+        Box::leak(Box::default());
+    extern "C" fn told(
+        context: *mut c_void,
+        _: u64,
+        status: SiftStatus,
+        _: u64,
+        _: *const SiftDocument<'_>,
+    ) {
+        // SAFETY: leaked, so it outlives the layer.
+        let (heard, any) =
+            unsafe { &*context.cast::<(std::sync::Mutex<Vec<SiftStatus>>, std::sync::Condvar)>() };
+        heard.lock().expect("heard").push(status);
+        any.notify_all();
+    }
+    let mut ticket = 0;
+    assert_eq!(
+        unsafe {
+            sift_request_document(
+                app,
+                message,
+                0,
+                0,
+                told,
+                core::ptr::from_ref(answers).cast_mut().cast(),
+                &raw mut ticket,
+            )
+        },
+        SiftStatus::Ok
+    );
+    let heard = answers.0.lock().expect("heard");
+    let (heard, _) = answers
+        .1
+        .wait_timeout_while(heard, Duration::from_secs(10), |heard| heard.is_empty())
+        .expect("heard");
+    assert_eq!(
+        *heard,
+        [SiftStatus::Ok],
+        "a body already here waited for a provider"
+    );
+    drop(heard);
+
+    drop(release);
+    settle(app);
+    assert_eq!(unsafe { sift_shutdown(app) }, SiftStatus::Ok);
+}
+
+#[test]
+fn the_newest_of_several_requests_is_the_only_document_left() {
+    let app = start(run_inline, ignored_root());
+    let message = cached_message(app);
+    let layer = unsafe { layer(app) }.expect("a live layer");
+    let (begun, onward) = stopped_renders(app);
+    let heard: &'static Heard = Box::leak(Box::default());
+
+    let first = ask_document(app, message, 0, 0, heard);
+    begun
+        .recv_timeout(Duration::from_secs(10))
+        .expect("the render never began");
+    // Asked for while the first is being made, and again before that one begins.
+    let second = ask_document(app, message, 1, 0, heard);
+    let third = ask_document(app, message, 0, 0, heard);
+    for older in [first, second] {
+        assert_eq!(
+            heard.take(older).expect("superseded and answered").status,
+            SiftStatus::Failed
+        );
+    }
+    drop(onward);
+    assert_eq!(heard.answer(app, third).status, SiftStatus::Ok);
+    assert_eq!(heard.count(), 0, "something was answered twice");
+    assert_eq!(layer.open_documents(), 1);
+    assert_eq!(
+        layer
+            .session
+            .lock()
+            .expect("session")
+            .app()
+            .resources
+            .live_documents(),
+        1,
+        "a superseded render's token is live"
+    );
+    assert_eq!(unsafe { sift_shutdown(app) }, SiftStatus::Ok);
+}
+
+/// A newsletter of about `bytes`: a sheet of its own, and every cell styled in place again.
+fn newsletter(bytes: usize) -> String {
+    let rules: String = (0..60)
+        .map(|n| format!(".b{n}{{color:#333}}td.c{n},td a.c{n}{{color:#1a73e8}}"))
+        .collect();
+    let row = "<tr><td style=\"padding:10px;background-color:#ffffff;color:#333333;\
+               font-family:Arial,sans-serif\"><h2>Offer</h2><p>Some <b>text</b> about it.</p>\
+               <a href=\"https://example.test/\" style=\"color:#1a73e8\">Read more</a>\
+               <img src=\"https://example.test/i.png\" width=\"40\"></td></tr>";
+    let rows = row.repeat(bytes / row.len());
+    format!("<style>{rules}</style><table style=\"background-color:#f4f4f4\">{rows}</table>")
+}
+
+/// What #492 records: how long a cached body takes from the request to its answer, how long the
+/// call that asks takes, and the longest any other call waits for the session meanwhile. The
+/// engine's own paint comes after all three.
+#[test]
+#[ignore = "a measurement: cargo test --release -p sift-abi --lib -- --ignored a_cached_message --nocapture"]
+#[allow(clippy::print_stdout)]
+fn what_opening_a_cached_message_costs() {
+    use sift_provider::adapter::PartDescriptor;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::Instant;
+
+    const ROUNDS: usize = 40;
+    let millis = |from: Instant| from.elapsed().as_secs_f64() * 1e3;
+    let app = start(run_inline, ignored_root());
+    let message = cached_message(app);
+    let layer = unsafe { layer(app) }.expect("a live layer");
+    let heard: &'static Heard = Box::leak(Box::default());
+    println!("body | transform | call, p95 | answer, median | answer, p95 | longest wait");
+    for (name, bytes) in [("190 KB", 190_000), ("6 MB", 6_000_000)] {
+        let html = newsletter(bytes).into_bytes();
+        let body = sift_app::body_cache::Body {
+            structure: vec![PartDescriptor {
+                id: "1".to_owned(),
+                media_type: "text/html".to_owned(),
+                filename: None,
+                size: html.len() as u64,
+            }],
+            parts: vec![("1".to_owned(), html)],
+            invitation: None,
+        };
+        {
+            let mut session = layer.session.lock().expect("session");
+            let account = session.app_mut().account("mail").expect("open");
+            let id = sift_foundation::identity::LocalId::from_u128(message.to_u128());
+            sift_app::body_cache::put(&account.store.store, id, &body, 1).expect("cached");
+        }
+        for dark in [0, 1] {
+            let (mut calls, mut answers) = (Vec::new(), Vec::new());
+            let over = AtomicBool::new(false);
+            let longest = std::thread::scope(|scope| {
+                let waiting = scope.spawn(|| {
+                    let mut longest = 0.0_f64;
+                    while !over.load(Ordering::Relaxed) {
+                        let asked = Instant::now();
+                        drop(layer.session.lock().expect("session"));
+                        longest = longest.max(millis(asked));
+                        std::thread::yield_now();
+                    }
+                    longest
+                });
+                for _ in 0..ROUNDS {
+                    let asked = Instant::now();
+                    let ticket = ask_document(app, message, dark, 0, heard);
+                    calls.push(millis(asked));
+                    let answer = heard.answer(app, ticket);
+                    answers.push(millis(asked));
+                    assert_eq!(answer.status, SiftStatus::Ok);
+                }
+                over.store(true, Ordering::Relaxed);
+                waiting.join().expect("the waiting thread")
+            });
+            calls.sort_by(f64::total_cmp);
+            answers.sort_by(f64::total_cmp);
+            let p95 = ROUNDS * 95 / 100 - 1;
+            println!(
+                "{name} | {} | {:.2} ms | {:.1} ms | {:.1} ms | {longest:.1} ms",
+                if dark == 1 { "dark" } else { "none" },
+                calls[p95],
+                answers[ROUNDS / 2],
+                answers[p95],
+            );
+        }
+    }
+    assert_eq!(unsafe { sift_shutdown(app) }, SiftStatus::Ok);
+}

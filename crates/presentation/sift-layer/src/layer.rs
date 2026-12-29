@@ -56,6 +56,10 @@ type Status = (
     bool,
 );
 
+/// What a test stands at.
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) type Hook = Mutex<Option<Arc<dyn Fn() + Send + Sync>>>;
+
 /// The running layer.
 ///
 /// Started by [`Layer::start`] and stopped by [`Layer::shut_down`], which every shell calls
@@ -201,13 +205,28 @@ pub struct Layer {
     /// ended. It lends nothing and reaches no provider, and every job on it is the same one, so
     /// its queue holds at most one. Parked when idle, like the others, with no timer.
     pub(crate) reads_worker: OnceLock<Worker<Job>>,
-    /// What that lane was asked for and what it has read.
+    /// The fourth lane, for turning a body into a document (#492).
+    ///
+    /// **A lane of its own, because how long it takes is a sender's choice.** On the shell's loop
+    /// it was the interface that waited; on the first lane a body already here would wait for a
+    /// sync's round trip, and a sync's next page for the body. It lends nothing and reaches no
+    /// provider, holds the session for the short steps either side of the long one, and is
+    /// parked when idle, like the others.
+    pub(crate) render_worker: OnceLock<Worker<Job>>,
+    /// What the reads lane was asked for and what it has read.
     pub(crate) reads: Mutex<Reads>,
     /// What it has to tell the shell about a gesture it is carrying out in steps (D-156).
     pub(crate) carrying: Mutex<Carrying>,
     /// Run before each held step of the reads lane, so a test can stand between two.
     #[cfg(any(test, feature = "test-support"))]
-    pub(crate) between_reads: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
+    pub(crate) between_reads: Hook,
+    /// Run before each render, with the session let go of, so a test can stand inside one.
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) before_render: Hook,
+    /// How many jobs any lane has been handed, so a test can tell that none was handed another
+    /// while it waited for them.
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) dispatched: AtomicU64,
     /// Whether the shell may still be called from the worker, and the lock that makes that
     /// question answerable.
     ///
@@ -358,10 +377,15 @@ impl Layer {
             worker: OnceLock::new(),
             account_worker: OnceLock::new(),
             reads_worker: OnceLock::new(),
+            render_worker: OnceLock::new(),
             reads: Mutex::default(),
             carrying: Mutex::default(),
             #[cfg(any(test, feature = "test-support"))]
             between_reads: Mutex::default(),
+            #[cfg(any(test, feature = "test-support"))]
+            before_render: Mutex::default(),
+            #[cfg(any(test, feature = "test-support"))]
+            dispatched: AtomicU64::new(0),
             live: Mutex::new(true),
             #[cfg(feature = "test-support")]
             dropped_last: Arc::new(()),
@@ -382,6 +406,8 @@ impl Layer {
             ("sift-accounts", &self.account_worker),
             // The lists' and the counts' own (D-152).
             ("sift-reads", &self.reads_worker),
+            // The bodies' own (#492).
+            ("sift-render", &self.render_worker),
         ] {
             let weak = self.me.clone();
             let worker = Worker::spawn(name, move |job| {
@@ -436,10 +462,43 @@ impl Layer {
 
     #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn before_read_step(&self) {
-        let between = self.between_reads.lock().ok().and_then(|b| b.clone());
-        if let Some(between) = between {
-            between();
+        Self::stand(&self.between_reads);
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    fn stand(at: &Hook) {
+        let hook = at.lock().ok().and_then(|hook| hook.clone());
+        if let Some(hook) = hook {
+            hook();
         }
+    }
+
+    /// Wait until every lane is idle and none was handed anything meanwhile: a job on one may
+    /// end by handing another to a lane that was already waited for. `false` where a lane did
+    /// not finish within `limit` of being waited for.
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) fn lanes_idle(&self, limit: std::time::Duration) -> bool {
+        use std::sync::atomic::Ordering::SeqCst;
+        loop {
+            let before = self.dispatched.load(SeqCst);
+            let idle = (self.lanes().iter())
+                .all(|lane| lane.get().is_some_and(|worker| worker.wait_idle(limit)));
+            if !idle {
+                return false;
+            }
+            if self.dispatched.load(SeqCst) == before {
+                return true;
+            }
+        }
+    }
+
+    const fn lanes(&self) -> [&OnceLock<Worker<Job>>; 4] {
+        [
+            &self.worker,
+            &self.account_worker,
+            &self.reads_worker,
+            &self.render_worker,
+        ]
     }
 
     /// Whether `account` is lent to a job — and if it is, remember that a call was refused for
@@ -483,7 +542,7 @@ impl Layer {
         if let Ok(mut live) = self.live.lock() {
             *live = false;
         }
-        for lane in [&self.worker, &self.account_worker, &self.reads_worker] {
+        for lane in self.lanes() {
             if let Some(worker) = lane.get() {
                 worker.close();
             }
@@ -491,16 +550,24 @@ impl Layer {
     }
 
     /// Hand work to the worker — account work, and the filter engine's build, to the second
-    /// lane, and reads to the third. `false` means nothing will run it.
+    /// lane, reads to the third, and renders to the fourth. `false` means nothing will run it.
     pub(crate) fn dispatch(&self, job: Job) -> bool {
         use sift_runtime::worker::Submitted;
         let lane = match job {
             Job::Accounts | Job::Filter => &self.account_worker,
             Job::Reads => &self.reads_worker,
+            Job::Render => &self.render_worker,
             _ => &self.worker,
         };
-        lane.get()
-            .is_some_and(|w| w.submit(job) != Submitted::Closed)
+        let taken = lane
+            .get()
+            .is_some_and(|w| w.submit(job) != Submitted::Closed);
+        // After it was handed over, so that whoever waits for the lane that handed it finds
+        // either the job or the count.
+        #[cfg(any(test, feature = "test-support"))]
+        self.dispatched
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        taken
     }
 }
 
@@ -558,6 +625,22 @@ impl sift_app::Locked for Held<'_> {
     fn answered(&mut self) {
         let layer = self.layer;
         layer.while_live(|| post(layer, Task::Answered));
+    }
+
+    /// The render lane does (#492). Where it takes nothing more, the layer is shutting down and
+    /// nobody is waiting for the document.
+    fn renders_elsewhere(&mut self) -> bool {
+        self.layer.dispatch(Job::Render);
+        true
+    }
+
+    fn wants_provider(&mut self) {
+        self.layer.dispatch(Job::Bodies);
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    fn let_go(&mut self) {
+        Layer::stand(&self.layer.before_render);
     }
 }
 

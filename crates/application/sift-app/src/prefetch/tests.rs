@@ -200,7 +200,7 @@ fn prefetch_reads_and_stores_the_verdict_beside_the_body() {
         assert_eq!(app.origin_of_stored(id), attested);
     }
 
-    let queued = app.request_body(crate::body::Request {
+    let queued = app.ask_drawing(crate::body::Request {
         ticket: 1,
         message: ids[2],
         kind: crate::body::Kind::Document {

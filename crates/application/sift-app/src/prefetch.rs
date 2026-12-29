@@ -403,7 +403,9 @@ impl App {
     /// attesting nothing, one the adapter does not offer as nothing — and **only where none is
     /// stored yet**, so an open or a sync that stored one while the read was out is not
     /// overwritten.
-    fn keep_prefetched(
+    ///
+    /// A document waiting to ask a provider for this body is rendered from it instead (#492).
+    pub(crate) fn keep_prefetched(
         &mut self,
         id: AccountId,
         message: LocalId,
@@ -422,7 +424,10 @@ impl App {
         }
         let now = self.clock.wall_millis();
         let account = self.by_id(id)?;
-        crate::body_cache::put_unopened(&account.store.store, message, body, now).ok()
+        let kept =
+            crate::body_cache::put_unopened(&account.store.store, message, body, now).ok()?;
+        self.body_arrived(message);
+        Some(kept)
     }
 }
 

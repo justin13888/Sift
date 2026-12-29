@@ -13,6 +13,7 @@ mod notices;
 mod on_the_hop;
 mod pressure;
 mod reader;
+mod rendering;
 mod saved;
 mod scale_corpus;
 mod search;

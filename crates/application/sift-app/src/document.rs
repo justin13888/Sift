@@ -27,6 +27,7 @@ pub mod held;
 pub mod invitation;
 mod link;
 pub mod proxied;
+mod render;
 mod select;
 
 pub(crate) use fetch::{
@@ -37,6 +38,7 @@ use fetch::{declares_verdict_read, source_too_large, stored_origin};
 pub use link::Unsubscribe;
 use link::{declared_destination, describe, shown, unsubscribe_among};
 use proxied::ImageRoute;
+pub(crate) use render::{Prepared, from_cache, prepare};
 use select::NOTHING_TO_RENDER;
 pub(crate) use select::{nothing_but_an_event, select_or_seal};
 
@@ -258,7 +260,7 @@ impl App {
         dark: bool,
         increased_contrast: bool,
     ) -> Result<Document, String> {
-        if let Some(document) = self.open_cached(id, dark, increased_contrast, true) {
+        if let Some(document) = self.open_cached(id, dark, increased_contrast) {
             return document;
         }
         let target = self.body_target(id)?;
@@ -271,77 +273,37 @@ impl App {
         self.render_fetched(id, &target.owner, fetched, dark, increased_contrast)
     }
 
-    /// Open a message from NFR-14's body cache, where it holds everything the open needs —
-    /// `None` where it does not, and nothing was asked of anyone. **No adapter is lent and none
-    /// is read** (#258): a hit renders under the hold from what the store keeps, and is the one
-    /// open a lent account, a refused password or no network does not delay.
+    /// The synchronous open's half of the body cache: a message NFR-14's cache holds everything
+    /// for, or `None`. **No adapter is lent** (#258), and none is asked for the body.
     ///
-    /// An entry missing a part stage 2 now chooses is a miss: the fetch that follows asks for
-    /// the structure and the part afresh, and keeps them.
-    ///
-    /// `authenticate` is for the synchronous open alone, which already runs off the shell's
-    /// loop: where FR-28's verdict is still to be read and the account's adapter is free, it is
-    /// asked for that and nothing else. A shell's request passes `false` — its hit asks nobody
-    /// and opens at once under a null origin, and where the verdict is still to be read the
-    /// document says it is [`Document::verifying`]: [`App::request_body`] queues the read
-    /// behind whoever has the account (#269).
-    pub(crate) fn open_cached(
+    /// Where FR-28's verdict is still to be read and the account's adapter is free, it is asked
+    /// for that and nothing else, in the calling thread. A shell's request reads the same cache
+    /// and asks nobody ([`crate::body`]).
+    fn open_cached(
         &mut self,
         id: LocalId,
         dark: bool,
         increased_contrast: bool,
-        authenticate: bool,
     ) -> Option<Result<Document, String>> {
         let owner = self.owner_of_stored(id)?;
         let now = self.clock.wall_millis();
         let cached = self
             .accounts
             .get(&owner)
-            .and_then(|a| crate::body_cache::get(&a.store.store, id, now));
-        let selected = cached.and_then(|cached| {
-            // Any part stage 2 asks for that the entry does not hold makes it a miss: a fallback
-            // `select_or_seal` took because the cache lacked a part is not this message's body.
-            let mut missed = false;
-            let chosen = select_or_seal(&cached.structure, |part| {
-                cached.part(part).map(<[u8]>::to_vec).ok_or_else(|| {
-                    missed = true;
-                    "not held".to_owned()
-                })
-            })
-            .ok()?;
-            (!missed).then_some((cached.structure, chosen, cached.invitation))
-        });
-        self.count_lookup(selected.is_some());
-        let (parts, (selected, sealed), invitation) = selected?;
-        let headers = authenticate
-            .then(|| self.cached_headers(&owner, id))
-            .flatten();
-        let verifying = !authenticate && self.verdict_to_read(&owner, id);
-        let rendered = self.render_fetched(
-            id,
-            &owner,
-            Fetched {
-                body: crate::body::Body {
-                    parts,
-                    selected,
-                    sealed,
-                    invitation,
-                },
-                headers,
-                cached: true,
-                kept: None,
-            },
-            dark,
-            increased_contrast,
-        );
-        Some(rendered.map(|mut document| {
-            if verifying {
-                document.verifying = true;
-                self.unverified
-                    .insert(document.token.clone(), document.blocked);
-            }
-            document
-        }))
+            .and_then(|a| crate::body_cache::get(&a.store.store, id, now))
+            .and_then(from_cache);
+        self.count_lookup(cached.is_some());
+        let mut fetched = cached?;
+        fetched.headers = self.cached_headers(&owner, id);
+        Some(self.render_fetched(id, &owner, fetched, dark, increased_contrast))
+    }
+
+    /// Say of a document drawn from the cache that FR-28's verdict is still to be read (#269):
+    /// what it withheld is remembered, so the verdict can be compared with it.
+    pub(crate) fn await_verdict(&mut self, document: &mut Document) {
+        document.verifying = true;
+        self.unverified
+            .insert(document.token.clone(), document.blocked);
     }
 
     /// Whether FR-28's verdict for `id` is still to be read, and `owner` could be asked for it
@@ -486,187 +448,6 @@ impl App {
             owner,
             remote: sift_provider::adapter::RemoteMessageId(remote),
             headers,
-        })
-    }
-
-    /// Render what a fetch — or the body cache — brought back, under the hold: stages 3 to
-    /// 7, the index, the broker's token, and what a reader's chrome is drawn from.
-    ///
-    /// # Errors
-    /// The account is gone, or a stage refused the body.
-    pub(crate) fn render_fetched(
-        &mut self,
-        id: LocalId,
-        owner: &str,
-        fetched: Fetched,
-        dark: bool,
-        increased_contrast: bool,
-    ) -> Result<Document, String> {
-        self.reconcile_filter_engine();
-        let owner = owner.to_owned();
-        let Fetched {
-            body,
-            headers,
-            cached,
-            kept,
-        } = fetched;
-        let account = self.account(&owner)?;
-
-        // FR-28: an adapter that does not offer the read answers `Unasked`, and that answer
-        // stores nothing. A read that found nothing is stored as a row attesting nothing, so it
-        // is not asked again; a read that failed is stored as nothing, so the origin is null now
-        // and the next open asks again. Neither withholds the message from the person who
-        // asked to read it.
-        if let Some(headers) = headers {
-            let _ = sift_sync::ingest::store_opened_headers(&account.store.store, id, &headers);
-        }
-        let declared = declared_destination(account, id);
-
-        // Bound before the context borrows it, because whether an allowance has anything to
-        // key on is a property of the origin rather than of the render.
-        //
-        // **D-11's origin, from FR-28's stored results** — the same function the action
-        // register asks through [`App::open_sender_attested`], so the menu item and the bar's
-        // button cannot disagree about whether a sender is attested. Where nothing was stored
-        // the origin is null and every resource is third-party under the strictest rules.
-        let context_origin = stored_origin(account, id);
-        let mut context = sift_pipeline::Context {
-            origin: context_origin.clone(),
-            blocker: Some(&self.filter),
-            dark,
-            // The UI shell: the system's increased-contrast preference raises the bar inside
-            // the message too, not only around it.
-            increased_contrast,
-            broker: &mut self.resources,
-        };
-        let rendered =
-            sift_pipeline::render(&body.selected, &mut context).map_err(|e| e.to_string())?;
-
-        // D-81: body text and attachment filenames enter the index at first fetch, from the
-        // sanitized tree — and again on a later fetch, which after an eviction is what puts a
-        // body back. A write that fails does not withhold the message from the person who
-        // asked to read it; the next open writes it again. FR-20's attachment presence is
-        // recorded with it, from the structure: what the reader lists as attachments (#288).
-        let names: Vec<&str> = body
-            .parts
-            .iter()
-            .filter_map(|p| p.filename.as_deref())
-            .collect();
-        let has_attachments = body.parts.iter().any(|p| !p.is_body());
-        if let Some(account) = self.accounts.get(&owner) {
-            let _ = index_body(account, id, &rendered.text, &names, has_attachments);
-        }
-        // NFR-14: what a fetch brought back is kept, under the budget. A write that fails leaves
-        // the message uncached — an FR-12 state, never a reason to withhold it. A body the
-        // cache answered is already there.
-        if !cached && let Some(parts) = kept {
-            let _ = self.cache_body(
-                id,
-                &crate::body_cache::Body {
-                    structure: body.parts.clone(),
-                    parts,
-                    invitation: body.invitation.clone(),
-                },
-            );
-        }
-
-        // Nothing keys a durable allowance unless the origin is attested, so the control that
-        // would set one is absent rather than present and ineffective.
-        // **Asked of the origin, not re-derived here.** This used to spell the predicate out
-        // as "not null", and when the boundary tightened to "attested" the two disagreed —
-        // leaving the interface free to draw a button the boundary would refuse, which is the
-        // defect class this whole change exists to remove. One predicate, one place.
-        let may_always_allow = context_origin.can_carry_a_durable_allowance();
-
-        let links: Vec<Link> = rendered
-            .links
-            .iter()
-            // FR-30: the wrapper is recovered, then the bundled lists' own removal rules strip
-            // the tracking parameters (#286), so what is shown is what will be opened.
-            .map(|target| shown(target))
-            .collect();
-        let unattested = !may_always_allow;
-
-        // **The allowance is carried across the re-render.** Accepting withheld content
-        // re-opens the message, which mints a new token and revokes the old one — so an
-        // allowance held against the token died with the click that granted it, and the
-        // button was a no-op with a passing test beside it. The decision is about the
-        // message, so it is applied here, to whatever token this render just minted.
-        // Opening a different message ends the previous allowance: show-once applies to the
-        // message in front of the user, so navigating away is what "once" is bounded by.
-        if self.allowed_once_message == Some(id) {
-            self.resources.allow_once(rendered.token.as_str());
-        } else {
-            self.allowed_once_message = None;
-        }
-
-        // **What was withheld is asked of the broker**, after the allowance above is applied,
-        // so the count is the answer the body view's requests will actually receive. It used
-        // to be the authority's verdicts alone, which never consulted the allowance: with an
-        // engine loaded that would have said "nothing withheld" over a message whose every
-        // image the broker was refusing, and hidden the very control that would load them.
-        //
-        // A token that names no live document cannot happen here — it was minted a moment
-        // ago — but were it to, every position is reported withheld rather than none.
-        let infrastructure = sift_block::origin::Infrastructure::default();
-        // FR-8's durable allowances are the account's: place the document in its account so
-        // only the allowances granted there apply to it.
-        self.resources.scope(rendered.token.as_str(), &owner);
-        self.document_owners
-            .insert(rendered.token.as_str().to_owned(), owner);
-        // The structure the open fetched, held for as long as its document is live, so the
-        // attachment list under it is read from here rather than asked for again (#258).
-        self.structures
-            .insert(rendered.token.as_str().to_owned(), (id, body.parts));
-        self.resources_under_tier();
-        let refusals = self
-            .resources
-            .withheld(rendered.token.as_str(), &self.filter, &infrastructure)
-            .unwrap_or_else(|| vec![Some(Reason::Shed); rendered.positions.len()]);
-        let authority_loaded = self.filter.is_loaded();
-        let awaits_engine = self.awaits_engine(&refusals);
-        // In step by construction: the pipeline binds one broker position per sanitized
-        // position, in order.
-        let (mut withheld, mut allowed) = (Vec::new(), Vec::new());
-        for (index, (position, refusal)) in rendered.positions.iter().zip(refusals).enumerate() {
-            let named = |rule: String| Withheld {
-                element: position.element.clone(),
-                attribute: position.attribute.clone(),
-                displayed: sift_block::link::display_form(&position.original),
-                rule,
-            };
-            match refusal {
-                Some(reason) => withheld.push(named(describe(&reason, authority_loaded))),
-                None => allowed.push((index, named(String::new()))),
-            }
-        }
-
-        // Drawn before the engine was ready, and refused something for that alone: the reader
-        // asks what the engine changes, exactly as it asks what a verdict does.
-        if awaits_engine {
-            self.unverified
-                .insert(rendered.token.as_str().to_owned(), withheld.len());
-        }
-
-        Ok(Document {
-            html: rendered.html,
-            text: rendered.text,
-            token: rendered.token.as_str().to_owned(),
-            fetching_positions: rendered.positions.len(),
-            blocked: withheld.len(),
-            images_held: (!allowed.is_empty() && self.delays_images())
-                .then_some(held::HELD_AT_MOST),
-            withheld,
-            allowed,
-            may_always_allow,
-            verifying: awaits_engine,
-            unsubscribe: declared
-                .and_then(|address| Unsubscribe::at(shown(&address), unattested))
-                .or_else(|| unsubscribe_among(&links, unattested)),
-            links,
-            stages: rendered.stages.iter().map(|s| (*s).to_owned()).collect(),
-            sealed: body.sealed,
-            invitation: body.invitation.as_ref().map(invitation::Summary::of),
         })
     }
 

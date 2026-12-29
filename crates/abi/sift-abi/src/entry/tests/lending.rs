@@ -128,6 +128,8 @@ fn no_call_on_the_shells_loop_waits_for_an_account_that_is_lent() {
         (served, adapter)
     });
     assert_eq!(served, 4);
+    // The body it brought is rendered elsewhere (#492).
+    settle(app);
     for ticket in tickets {
         assert_eq!(
             heard.take(ticket).expect("answered by the job").status,
@@ -287,6 +289,7 @@ fn an_answer_the_reader_has_moved_on_from_is_dropped_and_its_document_revoked() 
     as_a_job(move || {
         sift_app::App::serve_bodies_held(&mut layer.held(), Some((identity, adapter.as_ref())));
     });
+    settle(app);
     let fresh = heard.take(newer).expect("the newer request was answered");
     assert_eq!(fresh.status, SiftStatus::Ok);
     assert!(fresh.document.is_some());

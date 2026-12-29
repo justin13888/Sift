@@ -168,6 +168,13 @@ impl App {
         if transition.sheds.contains(&Subsystem::Broker) {
             self.resources.release_shared();
         }
+        // Both tiers destroy the views, so a document on its way to one is given up at its next
+        // stage (D-92). A view opened afterwards asks again.
+        if transition.sheds.contains(&Subsystem::Bodyview)
+            || transition.sheds.contains(&Subsystem::Shell)
+        {
+            self.abandon_documents();
+        }
         if transition.to == sift_governor::Tier::L3 {
             self.resources.shed();
         }

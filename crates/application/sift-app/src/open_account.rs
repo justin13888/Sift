@@ -393,6 +393,22 @@ pub trait Locked {
     fn serves_bodies(&self) -> bool {
         true
     }
+
+    /// Documents are waiting to be rendered (#492): `true` where somebody other than the caller
+    /// renders them, and has now been told. The default is a hold with nobody else to give them
+    /// to, so its caller renders them itself.
+    fn renders_elsewhere(&mut self) -> bool {
+        false
+    }
+
+    /// A render found that a provider has to be asked for something: the body, where the cache
+    /// does not hold it, or its verdict. The default leaves it queued for the caller's own next
+    /// look.
+    fn wants_provider(&mut self) {}
+
+    /// The application has been let go of and a render is about to begin: where a test stands
+    /// to show that nothing else waits for one.
+    fn let_go(&mut self) {}
 }
 
 impl Locked for App {

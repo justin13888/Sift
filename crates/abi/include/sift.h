@@ -3692,18 +3692,19 @@ SiftStatus sift_thread_rows(SiftApp *app,
 /**
  * Ask for a message's body: its chosen part, run through the seven stages (#258).
  *
- * **Returns at once, and never waits on a provider.** A body the cache holds is rendered and
- * answered on the next hop with no provider asked and no adapter lent. Otherwise the request
- * is queued for whoever has the account: a job that has it lent — a sync between its pages, a
- * flush or a server search between its round trips — serves it through the conversation it
- * already has open, and otherwise the worker borrows the account for it alone. It is never
- * refused as busy (D-122 as amended).
+ * **Returns at once, and never waits on a provider or on a render.** A body the cache holds is
+ * rendered on a lane of its own, with the session let go of, no provider asked and no adapter
+ * lent (#492). Otherwise the request is queued for whoever has the account: a job that has it
+ * lent — a sync between its pages, a flush or a server search between its round trips — serves
+ * it through the conversation it already has open, and otherwise the worker borrows the
+ * account for it alone; what it fetched is then rendered in the same way. It is never refused
+ * as busy (D-122 as amended).
  *
  * The answer arrives through `callback`, on the shell's main loop, exactly once for the
  * ticket written to `ticket`. A newer request with the same `context` supersedes this one,
- * which is then answered as failed, and its document — where one was rendered — revoked
- * rather than handed over. A shell may therefore retain `context` for the request and release
- * it in the callback.
+ * which is then answered as failed without waiting for its fetch or its render, and registers
+ * no document; one rendered and not yet handed over is revoked. A shell may therefore retain
+ * `context` for the request and release it in the callback.
  *
  * `dark` asks for the dark transform. `increased_contrast` is the system's increased-contrast
  * preference, which raises the threshold the transform's contrast repair targets. Each is

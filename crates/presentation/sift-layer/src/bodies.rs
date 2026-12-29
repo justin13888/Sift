@@ -48,7 +48,8 @@ pub struct Saved {
 }
 
 /// **Every request here answers once, on the shell's loop, with the ticket it returned.** It
-/// waits for no provider: a body Sift does not hold is fetched on the worker (#258).
+/// waits for no provider and for no render: a body Sift does not hold is fetched on the worker
+/// (#258), and every body is made into a document on the render lane (#492).
 ///
 /// `reader` names who is asking. A newer request of one kind from the same reader supersedes an
 /// older one, which is then answered [`BodyAnswer::Failed`] — so a reader whose selection moved
@@ -170,6 +171,11 @@ fn request(
     reply: Reply,
     ask: impl FnOnce(&mut sift_app::App, u64) -> bool,
 ) -> Result<u64, Failed> {
+    // A document's body may be here already, and a provider is asked only where it is not.
+    let job = match &reply {
+        Reply::Document(_) => Job::Render,
+        _ => Job::Bodies,
+    };
     let (ticket, queued, answered) = {
         let mut session = layer.locked()?;
         let mut sinks = layer.bodies.lock()?;
@@ -178,8 +184,8 @@ fn request(
         if reply.supersedes() {
             let key = (reader, reply.kind());
             if let Some(older) = sinks.current.insert(key, ticket) {
-                // Still waiting: withdrawn, and answered as failed. Already being served: its
-                // answer is found stale at the hop.
+                // Still waiting, or a document anywhere: withdrawn, and answered as failed.
+                // Anything else already being served: its answer is found stale at the hop.
                 session.app_mut().withdraw_body(older);
             }
         }
@@ -189,7 +195,7 @@ fn request(
         let queued = ask(app, ticket);
         (ticket, queued, app.bodies_answered())
     };
-    if queued && !layer.dispatch(Job::Bodies) {
+    if queued && !layer.dispatch(job) {
         // Nothing will serve it, which happens only once the layer is shutting down.
         if let Ok(mut session) = layer.locked() {
             session.app_mut().withdraw_body(ticket);
@@ -320,6 +326,12 @@ fn answer_reader(layer: &Layer, reply: Ready) {
 /// to the shell's loop as it is made, by the hold itself.
 pub(crate) fn serve_bodies(layer: &Layer) {
     sift_app::App::serve_bodies_held(&mut Held::new(layer), None);
+}
+
+/// Render every document waiting for it, on the render lane — #492. Each answer is hopped to the
+/// shell's loop as it is made.
+pub(crate) fn render_bodies(layer: &Layer) {
+    sift_app::App::serve_renders_held(&mut Held::new(layer));
 }
 
 /// After a job that lent adapters: anything still waiting for one of them is served now.

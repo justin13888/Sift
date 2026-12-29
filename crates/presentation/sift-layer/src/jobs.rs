@@ -3,7 +3,7 @@
 
 use crate::accounts::accounts_now;
 use crate::announce::{hold_new_mail, hold_notices};
-use crate::bodies::{serve_bodies, serve_waiting};
+use crate::bodies::{render_bodies, serve_bodies, serve_waiting};
 use crate::flush::flush_now;
 use crate::layer::{Held, Layer};
 use crate::post::{Task, ensure_timer, hasten_timer, post};
@@ -68,6 +68,10 @@ pub(crate) fn run_job(layer: &Layer, job: Job) {
         // adapter's conversation is what this job exists for.
         Job::Bodies => {
             sift_alloc::tagged(Subsystem::Adapters, || serve_bodies(layer));
+        }
+        // Turning a body into a document is the sanitizer's work before anything else's.
+        Job::Render => {
+            sift_alloc::tagged(Subsystem::Sanitize, || render_bodies(layer));
         }
         // The queue flush the panel asked for is the wheel's flush, asked for now.
         Job::Flush(name) => {
