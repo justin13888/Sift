@@ -8,12 +8,11 @@
 //! included, which is the contrast rule [`canvas`] owns.
 
 use crate::TransformOutcome;
-use crate::canvas::{self, Applied, Canvas};
-use crate::faithful::{CascadeElement, Message, inline_styles};
+use crate::canvas::{self, Applied, Canvas, Painted};
+use crate::page::{CascadeElement, Kept, Message, inline_styles, is_safe_dark};
 use sift_css::cascade::{Stylesheet, Viewport, resolve};
 use sift_css::transform::{Skipped, run};
 use sift_css::work::Budget;
-use std::cell::OnceCell;
 
 /// How stage 7 shows a message.
 #[derive(Debug)]
@@ -25,25 +24,28 @@ pub(crate) struct Shown<'a> {
     pub canvas: Canvas,
 }
 
-/// Choose how `message` is shown, which was made from `source`.
+/// Choose how a message is shown, which is `plain` without the page its sender gave it.
 ///
-/// Dark, `message` may keep grounds that some text of it could be read on as sent and cannot now.
-/// It is then darkened without them, and `plainer` holds what that is made from (D-157).
+/// On a dark page as on a light one, nothing that can be read without the page its sender gave it
+/// is lost to that page. Where that cannot be had, or cannot be said, it goes dark without (D-157).
 pub(crate) fn dark_transform<'a>(
-    source: &str,
-    message: &'a Message,
-    plainer: &'a OnceCell<Message>,
+    plain: &'a Message,
+    kept: Option<&'a mut Kept>,
     enabled: bool,
     increased_contrast: bool,
 ) -> Shown<'a> {
+    let (light, lines, budget) = match kept {
+        Some(kept) => (&kept.message, Some(&kept.lines), &mut kept.budget),
+        None => (plain, None, &mut Budget::default()),
+    };
     // The system's page for a sender who declared their own dark mode whether or not the
     // reader asked for dark: the view evaluates their scheme query against the system
     // either way, and their dark rules expect a dark page under them.
     let as_sent = |outcome| Shown {
-        message,
+        message: light,
         outcome,
         applied: Applied::default(),
-        canvas: Canvas::as_sent(message.page, &message.document.stylesheet),
+        canvas: Canvas::as_sent(light.page, &light.document.stylesheet),
     };
     if !enabled {
         return as_sent(TransformOutcome::NotRequested);
@@ -51,28 +53,35 @@ pub(crate) fn dark_transform<'a>(
     // FR-32 is read off the **sanitized** stylesheet rather than the sender's. Honouring a
     // declaration that did not survive would leave the message untransformed for a reason
     // nothing in it explains.
-    if sift_sanitize::transform_input_declares_dark_mode_in(&message.document.stylesheet) {
+    if sift_sanitize::transform_input_declares_dark_mode_in(&light.document.stylesheet) {
         return as_sent(TransformOutcome::SenderDeclaredTheirOwn);
     }
-    // L-9 and L-58 are over the message, so what both attempts cost is one sum.
-    let mut budget = Budget::default();
-    let darkened = darken(message, increased_contrast, &mut budget).and_then(|darkened| {
-        if darkened.reads_where_it_did {
-            return Ok(darkened.shown);
-        }
-        // Refused by a bound or with other addresses to fetch, it is not this message.
-        let without = Message::without_page(source)
-            .ok()
-            .filter(|without| without.sanitized.positions == message.sanitized.positions)
-            .ok_or(TransformOutcome::CssRefused)?;
-        let plainer = plainer.get_or_init(|| without);
-        darken(plainer, increased_contrast, &mut budget).map(|darkened| darkened.shown)
+    // What the page costs is counted apart, so that it is never why there is no dark page at all.
+    let without = match darken(plain, increased_contrast, &mut Budget::default()) {
+        Ok(without) => without,
+        Err(outcome) => return as_sent(outcome),
+    };
+    let Some(lines) = lines else {
+        return without.shown;
+    };
+    budget.read_again();
+    let with = darken(light, increased_contrast, budget).ok();
+    let with = with.filter(|with| {
+        with.reads_where_it_did
+            && is_safe_dark(
+                (&plain.document, &without.painted),
+                (&light.document, &with.painted),
+                lines,
+                budget,
+            )
+            .unwrap_or(false)
     });
-    darkened.unwrap_or_else(as_sent)
+    with.unwrap_or(without).shown
 }
 
 struct Darkened<'a> {
     shown: Shown<'a>,
+    painted: Vec<Painted>,
     /// See [`canvas::Adapted`].
     reads_where_it_did: bool,
 }
@@ -124,6 +133,7 @@ fn darken<'a>(
     };
     Ok(Darkened {
         shown,
+        painted: adapted.painted,
         reads_where_it_did: adapted.reads_where_it_did,
     })
 }

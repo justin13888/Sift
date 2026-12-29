@@ -163,6 +163,11 @@ fn filter_stylesheet(css: &str, mode: Mode) -> Option<Rebuilt> {
                 });
             }
             Stop::Block => {
+                let mode = if is_the_pages(prelude.text) {
+                    mode
+                } else {
+                    Mode::Partial
+                };
                 let mut filtered = filter_declarations(css, &mut lexer, true, mode);
                 has_new_colour |= filtered.has_new_colour;
                 dropped.append(&mut filtered.dropped);
@@ -195,6 +200,20 @@ fn filter_stylesheet(css: &str, mode: Mode) -> Option<Rebuilt> {
     })
 }
 
+/// Whether every selector of a rule is one for the page and nothing else, in the ways that mail
+/// writes that.
+///
+/// Compared as text, so one spelled otherwise is another element's. A ground that is wrongly taken
+/// for a box's is not shown, and one wrongly taken for the page's could cover text (D-157).
+fn is_the_pages(selectors: &str) -> bool {
+    selectors.split(',').all(|selector| {
+        matches!(
+            &*selector.trim().to_ascii_lowercase(),
+            "body" | "html" | ":root" | "html body" | "html>body" | "html > body" | ":root body"
+        )
+    })
+}
+
 /// Whether an at-rule of this name is a fetching position.
 fn fetches(at_rule: &str) -> bool {
     matches!(at_rule, "import" | "font-face")
@@ -209,7 +228,7 @@ fn close(group: &Group, out: &mut String) {
     }
 }
 
-/// Filter a `style` attribute's declarations.
+/// Filter a `style` attribute's declarations. Only the page's own are read in [`Mode::Whole`].
 pub(super) fn filter_style(value: &str, mode: Mode) -> Filtered {
     filter_declarations(value, &mut Lexer::new(value), false, mode)
 }
@@ -230,8 +249,8 @@ fn filter_declarations<'a>(
             fault,
         }) = declaration
         {
-            // The one property of those that fetch with something in it to keep. Only its colour
-            // is written, so only that has to be sound.
+            // The one property of those that fetch with something in it to keep, for the page only.
+            // Only its colour is written, so only that has to be sound.
             if property == "background" && mode == Mode::Whole {
                 out.translate(property, value, |colour| fault_of(colour).map(Fault::rule));
                 if ended {

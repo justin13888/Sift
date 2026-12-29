@@ -44,8 +44,6 @@ pub(crate) enum Work {
     PartRule,
     /// One of those rules for one element, because the engine tries each on every element.
     PartTried,
-    /// A rule in doubt added to what the colours of an element are known by.
-    Sign,
 }
 
 impl Work {
@@ -54,7 +52,7 @@ impl Work {
             Self::Name | Self::Look | Self::Candidate => 1,
             Self::PartTried => 5,
             Self::Token => 10,
-            Self::Element | Self::Repair | Self::Sign => 20,
+            Self::Element | Self::Repair => 20,
             Self::Colour => 100,
             Self::Part => 250,
             Self::PartRule => 20_000,
@@ -69,7 +67,7 @@ pub struct Budget {
     declarations: u64,
     /// How often each unit was counted, for a test to hold against its input.
     #[cfg(test)]
-    counted: [usize; 11],
+    counted: [usize; 10],
 }
 
 impl Budget {
@@ -88,6 +86,12 @@ impl Budget {
         {
             self.counted[work as usize] += units;
         }
+    }
+
+    /// Go on to read the message once more, or in another form. L-9 is of what one reading finds.
+    /// The steps go on from where they were.
+    pub const fn read_again(&mut self) {
+        self.declarations = 0;
     }
 
     /// Count a declaration towards L-9.
@@ -139,7 +143,10 @@ mod tests {
         assert_eq!(budget.check(), Ok(()));
         budget.took(Work::Look, 1);
         assert_eq!(budget.check(), Err(CssError::TooMuchWork));
+        budget.read_again();
+        assert_eq!(budget.check(), Err(CssError::TooMuchWork));
         budget.steps = 0;
+        budget.declarations = L9_CSS_DECLARATIONS;
         budget.declared();
         assert_eq!(budget.check(), Err(CssError::TooManyDeclarations));
     }

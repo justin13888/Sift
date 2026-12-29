@@ -91,6 +91,82 @@ fn a_message_too_costly_to_darken_is_shown_light_and_whole() {
     }
 }
 
+/// The messages that cost the most to ask whether they may have their sender's page (D-157), with
+/// one of every `share` of their elements. The one past the bound is whole.
+fn on_a_page_of_their_own(share: usize) -> Vec<(String, String)> {
+    let colour = |i: usize| format!("#{:06x}", i * 2_654_435 % 0x100_0000);
+    let boxed = |count: usize, from: usize| -> String {
+        (0..count)
+            .map(|i| {
+                let (ground, ink) = (colour(2 * i + from), colour(2 * i + from + 1));
+                format!("<p style='background-color:{ground};color:{ink}'>x</p>")
+            })
+            .collect()
+    };
+    [
+        // One value that Sift cannot name and that every element has.
+        (
+            "page: a long value, 40k",
+            format!(
+                "<body bgcolor=#f4f4f4><style>b{{color:foo({})}}</style>{}",
+                "x".repeat(2_000_000),
+                "<p><b>x</b></p>".repeat(40_000 / share)
+            ),
+        ),
+        // The same where the page is kept, so that everything is asked.
+        (
+            "page: 100 selectors, 80k",
+            format!(
+                "<body bgcolor=#f4f4f4><style>{}</style>{}",
+                numbered(100, "[title=aN]", ",") + "{color:#222}",
+                "<p><b>x</b></p>".repeat(40_000 / share)
+            ),
+        ),
+        // Past L-58, so without the page.
+        (
+            "page: past the bound",
+            format!(
+                "<body bgcolor=#222222 text=#eeeeee><style>{}</style>{}",
+                "p{color:#eee}".repeat(20_000),
+                "<p>x</p>".repeat(20_000)
+            ),
+        ),
+        (
+            "page: plain, 120k",
+            "<body bgcolor=#222222 text=#eeeeee>".to_owned() + &"<p>x</p>".repeat(120_000 / share),
+        ),
+        // Every text and every ground another colour.
+        (
+            "page: 5k colours",
+            "<body bgcolor=#ffffff>".to_owned() + &boxed(5_000 / share, 7),
+        ),
+        (
+            "page: 45k colours",
+            "<body bgcolor=#ffffff>".to_owned() + &boxed(45_000 / share, 7),
+        ),
+        (
+            "page: html, 45k colours",
+            "<style>html{background-color:#ffffff}</style>".to_owned() + &boxed(45_000 / share, 7),
+        ),
+    ]
+    .map(|(name, html)| (name.to_owned(), html))
+    .into()
+}
+
+#[test]
+fn asking_about_a_page_takes_no_longer_than_the_bounds_allow() {
+    // Returning is most of the assertion. A clock would be about the machine. A tenth is enough of
+    // a build that is not optimised: what is read once for each element still shows.
+    for (name, html) in on_a_page_of_their_own(10) {
+        let light = rendered(&html, false);
+        assert_eq!(light.transform, TransformOutcome::NotRequested, "{name}");
+        assert!(!light.text.is_empty(), "{name}");
+        // One with a value that Sift cannot name has the view's white, and one past a bound.
+        let is_plain = name.contains("value") || name.contains("bound");
+        assert_eq!(light.canvas == Canvas::White, is_plain, "{name}");
+    }
+}
+
 /// Mail as marketing tools write it: rows of cells styled in place, under a stylesheet of
 /// resets, link colours and media queries.
 fn newsletter(bytes: usize) -> String {
@@ -311,6 +387,7 @@ fn what_darkening_costs() {
         messages.push((format!("spreadsheet {cells} cells"), spreadsheet(cells)));
     }
     messages.extend(hostile());
+    messages.extend(on_a_page_of_their_own(1));
     println!("message | bytes | elements | steps | stages 3-6, light | dark | css alone | outcome");
     for (name, html) in messages.iter().filter(|(name, _)| name.contains(&only)) {
         let fastest = |run: &mut dyn FnMut()| {

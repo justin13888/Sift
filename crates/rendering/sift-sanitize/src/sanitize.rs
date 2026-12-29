@@ -152,8 +152,8 @@ pub fn sanitize(html: &str) -> Result<Sanitized, SanitizeError> {
     }
 }
 
-/// [`sanitize`], without the page's own colours, a `background`'s or a table row's. For a message
-/// that these would make harder to read (D-157).
+/// [`sanitize`], without the page's own colours. For a message that these would make harder to read
+/// (D-157).
 ///
 /// # Errors
 /// As [`sanitize`]'s.
@@ -164,10 +164,9 @@ pub fn sanitize_without_page(html: &str) -> Result<Sanitized, SanitizeError> {
 /// Which of the sender's colours a pass keeps (D-157).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Mode {
-    /// Every one there is a safe way to write.
+    /// Every one there is a safe way to write, the page's own from `html` and `body` with them.
     Whole,
-    /// Not the page's own from `html` and `body`, nor those of a `background` or of a table's
-    /// rows, because some other colour of the message is lost.
+    /// All of those but the page's own.
     Partial,
 }
 
@@ -524,7 +523,7 @@ fn classify(node: &Handle, in_anchor: bool, state: &RefCell<State>) -> Verdict {
 }
 
 /// Elements removed with their contents, because their contents are not text a reader wants.
-pub(crate) fn forbidden_outright(tag: &str) -> Option<&'static str> {
+fn forbidden_outright(tag: &str) -> Option<&'static str> {
     Some(match tag {
         // I1: no script element, and no script embedded via foreign content. `svg` and
         // `math` switch the tree builder into foreign content, where the parsing rules
@@ -594,11 +593,7 @@ fn filter_attributes(
             continue;
         }
 
-        // D-157: a row's ground is newer than the rest, and goes with the page's.
-        let is_new = name == "bgcolor" && allowlist::is_table_row(tag);
-        let is_withheld = is_new && state.borrow().mode == Mode::Partial;
-        state.borrow_mut().has_new_colours |= is_new && !is_withheld;
-        if is_withheld || !allowlist::attribute_allowed(tag, &name) {
+        if !allowlist::attribute_allowed(tag, &name) {
             state.borrow_mut().removals.push(Removal {
                 rule: "not on the attribute allowlist",
                 what: format!("{tag}@{name}"),
@@ -640,8 +635,7 @@ fn filter_attributes(
             }
         } else if name == "style" {
             let mut state = state.borrow_mut();
-            let filtered = filter_style(&value, state.mode);
-            state.has_new_colours |= filtered.has_new_colour;
+            let filtered = filter_style(&value, Mode::Partial);
             let css = filtered.css();
             state.removals.extend(filtered.dropped);
             if css.is_empty() {

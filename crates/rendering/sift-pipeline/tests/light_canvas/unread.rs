@@ -150,7 +150,7 @@ fn a_colour_behind_a_selector_sift_cannot_evaluate_is_overridden() {
     // Where nothing could be legible the message is light, as without the rule.
     let grey = "<style>p:hover{color:#fff}p{background-color:#555}</style><p>x</p>";
     let out = rendered(&html(grey), true, false);
-    assert_eq!(out.canvas, Canvas::Light);
+    assert_eq!(out.canvas, Canvas::White);
 }
 
 #[test]

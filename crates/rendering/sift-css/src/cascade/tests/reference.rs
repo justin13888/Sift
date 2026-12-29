@@ -34,7 +34,7 @@ fn plainly(sheet: &Stylesheet, inline: &[Option<String>], nodes: &[Node]) -> Vec
         // What an attribute gives, and what the engine does, where nothing above did.
         let has = |name: &str| node.attribute(name).is_some();
         let unset = match &*node.tag {
-            "td" | "tr" if has("bgcolor") => [None, Some("#00ff00")],
+            "td" if has("bgcolor") => [None, Some("#00ff00")],
             "font" if has("color") => [Some("#00ff00"), None],
             "a" if has("href") => [Some("#0000ee"), None],
             "mark" => [Some("#000000"), Some("#ffff00")],
@@ -52,8 +52,11 @@ fn plainly(sheet: &Stylesheet, inline: &[Option<String>], nodes: &[Node]) -> Vec
                 .take()
                 .or_else(|| colour.map(|colour| Rc::new(read(colour))));
         }
-        for filed in sheet.contested.all().iter().chain(sheet.states.all()) {
+        let lasting = sheet.contested.all().iter().map(|filed| (filed, true));
+        let states = sheet.states.all().iter().map(|filed| (filed, false));
+        for (filed, lasts) in lasting.chain(states) {
             if matches_by_trying_everything(&filed.selector().parts, nodes, at) {
+                style.lastingly |= lasts;
                 for d in &sheet.rules[filed.rule] {
                     if let Some(contested) = style.contested.get_mut(d.property) {
                         *contested = true;
@@ -174,11 +177,7 @@ fn the_cascade_agrees_with_a_plain_one() {
 
         let mut budget = Budget::default();
         let sheet = Stylesheet::parse(&css, Viewport::default(), &mut budget).expect("small");
-        let mut resolved = resolve(&sheet, &inline, &nodes, &mut budget).expect("small");
-        for style in &mut resolved {
-            // What the rules in doubt are is not modelled here.
-            style.doubt = Doubt::default();
-        }
+        let resolved = resolve(&sheet, &inline, &nodes, &mut budget).expect("small");
         let expected = plainly(&sheet, &inline, &nodes);
         assert_eq!(resolved, expected, "{inline:?} under {css}");
         coloured += resolved.iter().filter(|s| !s.is_empty()).count();

@@ -1,7 +1,6 @@
 //! What a rule may colour, as far as its selector tells (D-154).
 
-use super::{Combinator, Compound, Link, PseudoElement, Selector, Specificity};
-use std::hash::{DefaultHasher, Hash, Hasher};
+use super::{Combinator, Compound, Link, PseudoElement, Selector};
 
 /// What a rule may colour, as far as its selector tells.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -9,33 +8,12 @@ pub enum Reach {
     /// The elements this selector matches.
     Matches(Selector),
     /// The elements this selector matches, while a pointer or the keyboard has them so.
-    Sometimes(Selector, Rank),
+    Sometimes(Selector),
     /// None but the elements this selector matches, and perhaps not all of those.
     AtMost(Selector),
     /// A part of an element.
     Part(PseudoElement),
     Nothing,
-}
-
-/// What of a selector as it was written the one that is matched in its place does not say.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Rank {
-    pub specificity: Specificity,
-    /// The same for two selectors that are written the same. `None` where the elements it matches
-    /// depend on more than Sift reads, such as those beside them.
-    pub written: Option<u64>,
-}
-
-impl Rank {
-    pub(crate) fn of(selector: &Selector) -> Self {
-        // It has no key, so that a message is judged alike on every machine.
-        let mut hasher = DefaultHasher::new();
-        selector.hash(&mut hasher);
-        Self {
-            specificity: selector.specificity(),
-            written: Some(hasher.finish()),
-        }
-    }
 }
 
 impl Selector {
@@ -55,11 +33,10 @@ impl Selector {
         }
         let is_a_state = |(_, c): &(_, Compound)| !c.unsupported && c.pseudo_element.is_none();
         if self.parts.iter().all(is_a_state) {
-            let rank = Rank::of(&self);
             for (_, compound) in &mut self.parts {
                 compound.states.clear();
             }
-            return Reach::Sometimes(self, rank);
+            return Reach::Sometimes(self);
         }
         let Some((_, mut last)) = self.parts.pop() else {
             return Reach::Nothing;
@@ -72,5 +49,24 @@ impl Selector {
         Reach::AtMost(Self {
             parts: vec![(Combinator::Root, last)],
         })
+    }
+
+    /// Whether what this matches may turn on what a sender gives `body` itself, whose attributes
+    /// are the one thing that differs between two forms of a message (D-157).
+    ///
+    /// Asked of a selector from a rule that names some attribute. One that this does not model may
+    /// then ask for it, of any element.
+    pub(crate) fn may_ask_of_the_page(&self) -> bool {
+        self.parts.iter().any(|(_, compound)| {
+            let may_be_body = compound.tag.as_ref().is_none_or(|tag| tag == "body");
+            compound.unsupported
+                || (may_be_body && compound.attributes.iter().any(|a| a.is_the_pages()))
+        })
+    }
+}
+
+impl super::Attribute {
+    fn is_the_pages(&self) -> bool {
+        ["bgcolor", "text", "link", "style"].contains(&self.name.as_str())
     }
 }

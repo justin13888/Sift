@@ -158,14 +158,14 @@ pub fn repair_contrast(
     None
 }
 
-/// A colour of the message's as its sender has it, and as the dark page has it.
+/// One text's colour, or one ground's, in two ways of showing the same message.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Repainted {
-    pub sent: Rgb,
-    pub dark: Rgb,
+    pub before: Rgb,
+    pub after: Rgb,
 }
 
-/// Whether every one of `inks` that could be read on one of `grounds` as sent still can.
+/// Whether every one of `inks` that can be read on one of `grounds` before still can after.
 ///
 /// It asks this of every ink on every ground, wherever in the message each is. Boxes do not follow
 /// the tree, so text may be shown on any of them (D-157). The `grounds` are opaque.
@@ -180,11 +180,17 @@ pub fn reads_where_it_did(
     let reads = |ink: Rgb, ground: Rgb| {
         contrast_ratio(ink.over(ground), ground) >= contrast_threshold(false)
     };
+    // One that has not changed is as easy to read as it was on a ground that has not either.
+    let has_changed = |colour: &&Repainted| colour.before != colour.after;
+    let changed: Vec<Repainted> = inks.iter().filter(has_changed).copied().collect();
     for ground in grounds {
-        // Each costs what a lightness tried does, as sent and as darkened.
+        let inks = if has_changed(&ground) { inks } else { &changed };
+        // Each costs what a lightness tried does, before and after.
         budget.took(Work::Repair, 2 * inks.len());
         budget.check()?;
-        if (inks.iter()).any(|ink| reads(ink.sent, ground.sent) && !reads(ink.dark, ground.dark)) {
+        let is_lost =
+            |ink: &Repainted| reads(ink.before, ground.before) && !reads(ink.after, ground.after);
+        if inks.iter().any(is_lost) {
             return Ok(false);
         }
     }

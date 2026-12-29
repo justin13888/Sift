@@ -97,50 +97,73 @@ fn a_direction_is_inside_the_page_that_is_kept() {
 }
 
 #[test]
-fn a_shorthand_leaves_its_colour_and_nothing_more() {
+fn a_shorthand_of_the_pages_leaves_its_colour_and_nothing_more() {
     let out = clean(
-        "<style>p{background:url(https://e.test/x.png) #123 !important;color:#fff}</style>\
-         <p style='background:none'>x</p><p style='background:bogus'>y</p>",
+        "<style>body{background:url(https://e.test/x.png) #123 !important;color:#fff}</style>\
+         <body style='background:none'>x",
     );
     assert_eq!(
         out.html,
-        "<style>p{background-color:#123 !important;color:#fff}</style>\
-         <p style=\"background-color:transparent\" id=\"sift-0\">x</p><p id=\"sift-1\">y</p>"
+        "<style>body{background-color:#123 !important;color:#fff}</style>\
+         <body style=\"background-color:transparent\">x</body>"
     );
-    assert_eq!(out.removals.len(), 2, "{:?}", out.removals);
+    assert_eq!(out.removals.len(), 1, "{:?}", out.removals);
+    assert_eq!(body_of("<body style='background:bogus'>x"), "");
     // The colour is held to what any value is.
     for colour in [
         "rgb(expression(1),0,0)",
         "color-mix(in srgb,url(x),red)",
         "rgb(1vw,0,0)",
     ] {
-        let out = clean(&format!("<p style='background:{colour}'>x"));
+        let out = clean(&format!("<body style='background:{colour}'>x"));
         assert!(!out.html.contains("background"), "{}", out.html);
     }
 }
 
 #[test]
-fn a_rows_ground_is_kept_and_a_columns_is_not() {
-    let out = clean("<table><thead bgcolor=red><tr bgcolor=blue><td>x</table>");
-    assert!(
-        out.html.contains("<thead bgcolor=\"red\"") && out.html.contains("<tr bgcolor=\"blue\"")
-    );
-    let out = clean("<table><col bgcolor=red><td bgcolor=blue>x</table>");
-    assert_eq!(out.html.matches("bgcolor").count(), 1, "{}", out.html);
-    assert!(!out.has_new_colours);
+fn only_a_rule_for_the_page_alone_has_its_shorthand_read() {
+    let is_read = |selectors: &str| {
+        let out = clean(&format!("<style>{selectors}{{background:#123}}</style>x"));
+        assert_eq!(out.has_new_colours, out.html.contains("#123"));
+        out.has_new_colours
+    };
+    for selectors in ["body", " HTML , Body", ":root", "html > body", "html body"] {
+        assert!(is_read(selectors), "{selectors}");
+    }
+    for selectors in [
+        "p",
+        "body,p",
+        "body p",
+        "p body",
+        "*",
+        "body *",
+        ".body",
+        "body.a",
+        "tbody",
+        "body>p",
+        "body:hover",
+        "body,",
+    ] {
+        assert!(!is_read(selectors), "{selectors}");
+    }
+    assert!(clean("<style>@media all{body{background:#123}}</style>x").has_new_colours);
 }
 
+/// A box can be moved over text that has nothing to do with it, and the page cannot (D-157).
 #[test]
-fn without_the_page_no_ground_is_kept_that_was_not_always() {
+fn no_box_has_a_ground_that_it_did_not_always_have() {
     let html = "<html style='color:#fff'><body bgcolor=#000 text=#fff style='background:#000'>\
                 <style>p{background:#000;color:#eee}td{background-color:#111}</style>\
-                <table><tr bgcolor=#000><td style='background:#000;color:#ddd'>x</table>";
+                <table><thead bgcolor=#000><tr bgcolor=#000><td style='background:#000;color:#ddd'>x\
+                </table>";
     let whole = clean(html);
     assert!(whole.has_new_colours);
-    assert_eq!(whole.html.matches("#000").count(), 5, "{}", whole.html);
+    assert_eq!(whole.html.matches("#000").count(), 2, "{}", whole.html);
     let out = sanitize_without_page(html).expect("bounded").html;
     assert!(!out.contains("#000") && !out.contains("<body"), "{out}");
     // The text's own colours stay, and what is a ground by its own name.
-    assert!(out.contains("p{color:#eee}td{background-color:#111}"));
-    assert!(out.contains("style=\"color:#ddd\""), "{out}");
+    for out in [&out, &whole.html] {
+        assert!(out.contains("p{color:#eee}td{background-color:#111}"));
+        assert!(out.contains("style=\"color:#ddd\""), "{out}");
+    }
 }

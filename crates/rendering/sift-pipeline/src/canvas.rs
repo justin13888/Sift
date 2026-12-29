@@ -15,19 +15,18 @@
 //! cannot be repaired, or that has a colour Sift cannot name, withholds the whole adaptation, and
 //! the reader gets the light original instead: FR-31's asymmetry, applied to the canvas.
 
-use crate::faithful::Page;
+use crate::page::{Colours, Page};
 use sift_css::cascade::{Computed, CssError, Stylesheet};
 use sift_css::colour::{Rgb, parse};
-use sift_css::transform::{
-    Override, Repainted, reads_where_it_did, repair_contrast, transform_colour,
-};
+use sift_css::transform::{Override, Repainted, repair_contrast, transform_colour};
 use sift_css::work::Budget;
 use sift_sanitize::document::Element;
 use sift_sanitize::sanitize::{ELEMENT_HANDLE, is_handle};
 use sift_sanitize::{PAGE, demote};
+use std::borrow::Cow;
 use std::collections::HashSet;
 
-const WHITE: Rgb = Rgb {
+pub(crate) const WHITE: Rgb = Rgb {
     r: 1.0,
     g: 1.0,
     b: 1.0,
@@ -57,8 +56,7 @@ pub enum Canvas {
     /// what an ordinary browser shows. The default whenever the transform did not run.
     Light,
     /// The same with a white ground stated under the message, whatever `html` has. For a message
-    /// that is not known to be in the colours it was sent in, whose page may then not be the one
-    /// its text was chosen for, and for one that gives no ground at all.
+    /// that is shown without its sender's page (D-157).
     White,
     /// The sender declared their own dark mode (FR-32), so the page follows the system's
     /// scheme: the sender's dark rules expect a dark page under them, and their light rules a
@@ -77,15 +75,13 @@ impl Canvas {
     /// The page of a message whose colours are left as the sender wrote them.
     ///
     /// A sender with rules for a dark system gets that system's page, for those rules expect it.
-    /// Not where they always give the page a ground: text they left to the browser is black there,
-    /// because it is the message, and not the page, that they say is dark.
     pub(crate) fn as_sent(page: Page, stylesheet: &str) -> Self {
-        let declares_dark = sift_sanitize::transform_input_declares_dark_mode_in(stylesheet);
         match page {
-            Page::Whole { has_ground: true } => Self::Light,
-            _ if declares_dark => Self::System,
-            Page::Whole { has_ground: false } => Self::Light,
-            Page::Partial => Self::White,
+            Page::Kept => Self::Light,
+            Page::Plain if sift_sanitize::transform_input_declares_dark_mode_in(stylesheet) => {
+                Self::System
+            }
+            Page::Plain => Self::White,
         }
     }
 
@@ -98,24 +94,30 @@ impl Canvas {
     /// is exactly the illegible pairing the contrast rule refuses.
     #[must_use]
     pub fn stylesheet(&self) -> String {
+        format!("<style>{}</style>", self.rules())
+    }
+
+    /// What is in [`Self::stylesheet`].
+    pub(crate) fn rules(&self) -> Cow<'static, str> {
         match self {
-            Self::Light => "<style>:root{color-scheme:light}html{color:#000000}</style>".to_owned(),
-            Self::White => "<style>:root{color-scheme:light}\
-                 html,body{background-color:#ffffff;color:#000000}</style>"
-                .to_owned(),
-            Self::System => "<style>:root{color-scheme:light dark}\
-                 html,body{background-color:Canvas;color:CanvasText}</style>"
-                .to_owned(),
+            Self::Light => ":root{color-scheme:light}html{color:#000000}".into(),
+            Self::White => ":root{color-scheme:light}\
+                 html,body{background-color:#ffffff;color:#000000}"
+                .into(),
+            Self::System => ":root{color-scheme:light dark}\
+                 html,body{background-color:Canvas;color:CanvasText}"
+                .into(),
             Self::Dark {
                 background,
                 foreground,
             } => format!(
-                "<style>:root{{color-scheme:dark}}{}</style>",
+                ":root{{color-scheme:dark}}{}",
                 layered(&format!(
                     "html,body{{background-color:{background} !important;\
                      color:{foreground} !important}}"
                 ))
-            ),
+            )
+            .into(),
         }
     }
 }
@@ -128,9 +130,18 @@ pub(crate) struct Adapted {
     /// a colour Sift cannot name.
     pub unrepaired: usize,
     pub canvas: Canvas,
-    /// Whether text that could be read on any ground of the message as sent still can. Not asked
-    /// of a message without all its colours, which has no other to be darkened as.
+    /// What each element is painted with on it.
+    pub painted: Vec<Painted>,
+    /// Whether text that could be read on any ground of the message in its light colours still can.
+    /// Not asked of a message without its sender's page, which has no other to be darkened as.
     pub reads_where_it_did: bool,
+}
+
+/// What an element's text is in and what is behind it, which is opaque.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Painted {
+    pub ink: Rgb,
+    pub ground: Rgb,
 }
 
 /// Apply the contrast rule to the transform's overrides.
@@ -138,8 +149,8 @@ pub(crate) struct Adapted {
 /// `elements` and `computed` are in step, in document order. The canvas is derived from the
 /// sender's own page: `body`'s text colour, and what `body`'s background makes over `html`'s, and
 /// that over white (D-157). Both are transformed like any other colour, so a sender who painted
-/// their page a tint keeps a tint. A background of `html`'s is no part of it where a colour of the
-/// message is lost, because the text over it may have been chosen for another (D-155).
+/// their page a tint keeps a tint. A background of `html`'s is no part of it where the message is
+/// shown without its sender's page (D-155).
 ///
 /// # Errors
 /// The repairs took the message past L-58.
@@ -156,8 +167,8 @@ pub(crate) fn adapt(
         computed.get(at)?.colour(property).filter(|c| c.a > 0.0)
     };
     let beneath = match page {
-        Page::Whole { .. } => of("html", "background-color").map_or(WHITE, |own| own.over(WHITE)),
-        Page::Partial => WHITE,
+        Page::Kept => of("html", "background-color").map_or(WHITE, |own| own.over(WHITE)),
+        Page::Plain => WHITE,
     };
     let ground = of("body", "background-color").map_or(beneath, |own| own.over(beneath));
     // Opaque, so all this does is take it to the whole bytes it is written in.
@@ -188,7 +199,7 @@ pub(crate) fn adapt(
     // element's own background makes over its parent's ground, and in the end over the canvas.
     // Kept for every element, so that each costs one mix and a deep document is not climbed again
     // from each one.
-    let mut painted: Vec<(Rgb, Rgb)> = Vec::with_capacity(elements.len());
+    let mut painted: Vec<Painted> = Vec::with_capacity(elements.len());
 
     // Whether each element's text is in the ink the canvas gives the page.
     let mut in_page_ink: Vec<bool> = Vec::with_capacity(elements.len());
@@ -199,13 +210,13 @@ pub(crate) fn adapt(
         budget.check()?;
         // The reader assigns a parent from the elements before.
         let above = element.parent.and_then(|p| painted.get(p)).copied();
-        let (inherited, behind) = above.unwrap_or((foreground, background));
+        let (inherited, behind) = above.map_or((foreground, background), |a| (a.ink, a.ground));
         let value = |at: Option<usize>| at.and_then(|at| paints(&overrides[at].value));
         let own_fg = value(written[index].color);
         let own_bg = value(written[index].background);
         let fg = own_fg.unwrap_or(inherited);
         let ground = own_bg.map_or(behind, |own| own.over(behind));
-        painted.push((fg, ground));
+        painted.push(Painted { ink: fg, ground });
 
         // The canvas states its ink on the page itself, above anything the sender gave the page,
         // so it is what text there inherits.
@@ -268,7 +279,7 @@ pub(crate) fn adapt(
             // one its descendants inherit in turn.
             Some(repaired) => {
                 let value = repaired.to_css();
-                painted[index].0 = repaired;
+                painted[index].ink = repaired;
                 match written[index].color {
                     Some(at) => overrides[at].value = value,
                     None => overrides.push(Override {
@@ -283,23 +294,21 @@ pub(crate) fn adapt(
     }
     budget.check()?;
 
-    let is_partial = page == Page::Partial;
-    let page = Repainted {
-        sent: ground,
-        dark: background,
-    };
-    // Where a rule that Sift cannot evaluate gives a colour, what the text was sent in is not known,
-    // and so neither is what it could be read on. One that waits for a pointer gives none yet.
-    let is_known = !computed.iter().any(Computed::is_in_lasting_doubt);
-    let reads_where_it_did = is_partial
-        || is_known && {
-            let (inks, grounds) = repainted(page, elements, computed, &painted);
-            reads_where_it_did(&inks, &grounds, budget)?
+    let reads_where_it_did = page == Page::Plain
+        // Where a rule that Sift cannot evaluate gives a colour, what the text is in on a light page
+        // is not known. One that waits for a pointer gives none yet.
+        || !computed.iter().any(Computed::is_in_lasting_doubt) && {
+            let page = Repainted {
+                before: ground,
+                after: background,
+            };
+            repainted(page, elements, computed, &painted).read_where_they_did(budget)?
         };
 
     Ok(Adapted {
         overrides,
         unrepaired,
+        painted,
         reads_where_it_did,
         canvas: Canvas::Dark {
             background: background.to_css(),
@@ -314,48 +323,31 @@ fn repainted(
     page: Repainted,
     elements: &[Element],
     computed: &[Computed],
-    painted: &[(Rgb, Rgb)],
-) -> (Vec<Repainted>, Vec<Repainted>) {
-    let mut inks = Distinct::default();
-    let mut grounds = Distinct::default();
-    grounds.add(page);
-    // The ground of each as sent. The page's own elements paint the page, which is one already.
-    let mut sent_grounds: Vec<Rgb> = Vec::with_capacity(elements.len());
-    for ((element, style), &(ink, ground)) in elements.iter().zip(computed).zip(painted) {
-        let above = element.parent.and_then(|p| sent_grounds.get(p)).copied();
-        let behind = above.unwrap_or(page.sent);
+    painted: &[Painted],
+) -> Colours {
+    let mut colours = Colours::default();
+    colours.grounds.add(page);
+    // The ground of each on the light page. The page's own elements paint the page, which is one
+    // already.
+    let mut light: Vec<Rgb> = Vec::with_capacity(elements.len());
+    for ((element, style), dark) in elements.iter().zip(computed).zip(painted) {
+        let above = element.parent.and_then(|p| light.get(p)).copied();
+        let behind = above.unwrap_or(page.before);
         let own = style.colour("background-color");
         let own = own.filter(|own| own.a > 0.0 && handle(element).is_some());
-        let sent = own.map_or(behind, |own| own.over(behind));
-        sent_grounds.push(sent);
+        let before = own.map_or(behind, |own| own.over(behind));
+        light.push(before);
         if own.is_some() {
-            grounds.add(Repainted { sent, dark: ground });
+            let after = dark.ground;
+            colours.grounds.add(Repainted { before, after });
         }
-        let sent = style.colour("color").unwrap_or(BLACK);
-        if element.has_text && sent.a > 0.0 {
-            inks.add(Repainted { sent, dark: ink });
-        }
-    }
-    (inks.all, grounds.all)
-}
-
-/// Colours in the order they came, with no two the same.
-#[derive(Default)]
-struct Distinct {
-    all: Vec<Repainted>,
-    seen: HashSet<[u64; 8]>,
-}
-
-impl Distinct {
-    fn add(&mut self, colour: Repainted) {
-        let Repainted { sent, dark } = colour;
-        let parts = [
-            sent.r, sent.g, sent.b, sent.a, dark.r, dark.g, dark.b, dark.a,
-        ];
-        if self.seen.insert(parts.map(f64::to_bits)) {
-            self.all.push(colour);
+        let before = style.colour("color").unwrap_or(BLACK);
+        if element.has_text && before.a > 0.0 {
+            let after = dark.ink;
+            colours.inks.add(Repainted { before, after });
         }
     }
+    colours
 }
 
 /// What stage 7 does to a document to show the transform's overrides. Nothing, by default.

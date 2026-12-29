@@ -33,14 +33,14 @@ light scheme — whenever the transform did not run: not requested, or [refused]
 most mail was written for, so it is the sender's appearance shown faithfully rather than an adaptation.
 The page is stated by the pipeline's render stage, **ahead of** the sender's own styles and at no greater
 weight, so a sender who did declare a page background, on `html` or on `body`,
-[keeps it](#d-157--the-page-is-the-senders-as-an-ordinary-browser-would-show-it). The white is the body view's own,
-beneath the document. The dark page below is the exception: it
+[keeps it](#d-157--the-page-is-the-senders-as-an-ordinary-browser-would-show-it) wherever their text can be read on it.
+The white is the body view's own, beneath the document. The dark page below is the exception: it
 [outranks the sender's](#d-153--nothing-of-the-senders-outranks-a-colour-sift-wrote-for-the-dark-page).
 
-Where the sender declared their own dark mode (FR-32), and gives the page no ground that is there in either scheme,
-the page **follows the system's scheme** instead, whether or not the reader asked for dark: the body view evaluates
-the sender's scheme query against the system either way, their dark rules expect a dark page under them and their
-light rules a light one, and honouring them means giving each the page it was written for.
+Where the sender declared their own dark mode (FR-32), the page **follows the system's scheme** instead,
+whether or not the reader asked for dark: the body view evaluates the sender's scheme query against the
+system either way, their dark rules expect a dark page under them and their light rules a light one, and
+honouring them means giving each the page it was written for.
 
 **The page goes dark only where the reader asked for dark and the result stays legible — the contrast
 rule.** When the transform runs, the page becomes the transformed equivalent of the sender's own page
@@ -346,8 +346,8 @@ the attributes would change how the message looks with dark mode off.
   matched the one in the body view's engine on macOS 26 each time. The length of a value counts towards
   [L-58](../limits.md).
 - **The list of attributes and the sanitizer's allowlist are held together by a test**, so none that holds a
-  colour can be admitted unread. `body`'s `bgcolor` and `text` and the `bgcolor` of a table's rows are on it since
-  D-157, and `body`'s `link` takes the place of the engine's colour for a link.
+  colour can be admitted unread. `body`'s `bgcolor` and `text` are on it since D-157, and `body`'s `link` takes the
+  place of the engine's colour for a link.
 - **A link and a `mark` have colours no sender wrote.** `mark` is black on yellow. In a paragraph with a colour of
   its own, Sift had overridden the text and not the yellow, at a contrast of 2.59. Both are now the lowest rank of
   the cascade, below the attributes.
@@ -407,9 +407,9 @@ is shown and what is checked.
 ## D-155 — The dark page is made from `body`'s background, whatever `html` has
 
 **Amended by [D-157](#d-157--the-page-is-the-senders-as-an-ordinary-browser-would-show-it) (#473).** The sanitizer now
-keeps the page's colours, so this holds only for a message that lost one of its colours, or that is darkened without
-them. Every other message has the page its sender gave it, light and dark. What follows is the reasoning as it stood,
-and it is still why such a message is treated so.
+keeps the page's colours, so this holds only for a message with text that would be lost on its sender's page, and for one
+with no colour of the page's. Every other message has the page its sender gave it, light and dark. What follows is the
+reasoning as it stood, and it is still why such a message is treated so.
 
 **Chosen:** the dark page is made from `body`'s background over white, and text on the page is checked against that
 page and repaired on it. A background that `html` has is no part of the dark page and changes nothing about the
@@ -445,92 +445,104 @@ The repair makes it legible, and not what they designed.
 ## D-157 — The page is the sender's, as an ordinary browser would show it
 
 **Chosen:** the sanitizer keeps a `body` that has a colour, with nothing on it but its background, text and link
-colours, and keeps the colour of a `background` shorthand. The page is `body`'s background over `html`'s over white,
-with dark mode off and on. **It applies only where every character is in the colour, and on the ground, that the
-message as sent gives it.** Any other message is shown as
+colours, and keeps the colour of a `background` shorthand that is for the page. The page is `body`'s background over
+`html`'s over white, with dark mode off and on. **It applies only where every text that can be read without the
+sender's page can be read with it, on every ground in the message.** Any other message is shown as
 [D-155](#d-155--the-dark-page-is-made-from-bodys-background-whatever-html-has) has it.
-**Rejected:** a container that carries the colours; a stylesheet of Sift's that repeats them; keeping the shorthand;
-working out what is behind each text from the tree; keeping the new grounds whatever else was lost; a list of the ways
-a colour can be lost; keeping the sender's class names.
+**The promise:** no text that can be read without the sender's page becomes unreadable because of it. There is no
+exception for a message that could not be read as it was sent.
+**Rejected:** comparing the message as it was sent with what the sanitizer makes of it; working out what is behind each
+text from the tree; keeping the page whatever else was lost; a list of the ways a colour can be lost; keeping the
+colour of a table's rows and of a box's shorthand; a container that carries the colours; a stylesheet of Sift's that
+repeats them; keeping the shorthand; keeping the sender's class names.
 
 **Why.** The sanitizer took out what a sender gave `body` and kept the colours chosen to go with it. White text for
 a black page was left on Sift's white, and `background` was dropped even where it held nothing but a colour, though
 that is how most mail writes one.
 
-- **What a browser shows is the reference.** A message that cannot be read there as it was sent is not Sift's to
-  repair with dark mode off. One that can be read there should be readable here.
 - **A real `body` needs no imitation.** HTML gives the attributes of a `body` inside a page to the page's own, so the
   colours arrive where the sender put them, with the weight in the cascade they had. A container has edges, and text
   and tables overflow them onto a page of another colour.
 - **Colours on `html`'s own `style` go to `body`** where that has none, because no `html` survives.
-- **The page's own text and link colours stay only where they can be read.** White text on `body` with no ground
-  anywhere behind it is white on white as sent. Sift did not keep that white, and black text is what the reader had.
-  So where any text is in one of these colours on nothing but the view's white, and below the contrast threshold
-  there, the message is shown as D-155 has it. That leaves a text colour which a stylesheet gives `body`, because it
-  was always kept, and may be what a dark box inside is read by. The colours are not left out for want of a ground
-  on the page itself, for the same reason. The colours of a visited and of an active link are refused.
+- **The colours of a visited and of an active link are refused.** One tells a sender something and the other flashes.
 - **The shorthand is translated and never copied.** It
   [fetches](sanitizer-invariants.md#growing-the-allowlist-is-how-i2-regresses), so all that is
   written is the longhand with its colour and its `!important`. One that a browser would drop gives nothing. One with
   neither a colour nor an image is transparent, which it has to say, because it takes away what an earlier rule gave.
-- **A table's rows keep their background colour**, and its columns do not.
+- **Only the page's shorthand is.** That is one on `body` or `html` itself, and one in a rule whose every selector is
+  for them and nothing else. The page is beneath everything, so whatever it is, it covers nothing. A box is not. A
+  margin can put one over text that has nothing to do with it, and that text can be read today because the box has no
+  ground. Given one, it would be black on black, or gone. No rule about colours can see that, so neither a box's
+  shorthand nor a table row's background colour is kept (#487).
 - **White is beneath it all.** The body view is transparent, and a sender's page can be too. So the view paints its own
   opaque page under a message, and no rule of Sift's gives `html` or `body` one: on `html` it would cut the sender's
   `body` colour off at that box, and on `body` it would hide `html`'s. A shell owes this of its body view.
-- **A sender with their own dark mode who always gives the page a ground** gets the light page, as in a browser. Text
-  they left uncoloured is black there, and would have been the system's white on their white.
+- **A sender with their own dark mode** has the system's page, as without this decision. Their rules for a dark system
+  expect that page, and which of the two forms suits them turns on a setting that may change while the message is open.
 
-**The two are compared, and nothing is said about how a colour is lost.** Sift does not keep class names, so
-`.note{color:#fff}` colours nothing. A black page that was dropped too did no harm. Kept, it has black text on it. A
-class is one way of many: an element is unwrapped, a paragraph is no longer the first of its page, a custom property
-goes. A list of them was tried, and each reading of it found another. So the cascade of
-[D-27](#d-27--resolve-the-full-cascade) is resolved over the message as it was sent and over what the sanitizer makes
-of it, and the colours of the two are held to each other, character by character.
+**Two forms of the message are compared, and both are Sift's own.** The *plain* form has no page of its sender's, and is
+shown on the view's white. The *kept* form has it. Sift does not keep class names, so `.note{color:#fff}` colours
+nothing, and black text on a black page is what is left of a message that was white on black. A class is one way of
+many to lose a colour. A list of them was tried, and each reading of it found another. Then the message as it was sent
+was compared with what the sanitizer made of it, and a second review found six more. Among them were a box that a class
+kept from collapsing, a colour that only a page in quirks mode shows, and an element with a ground of the engine's. All
+are about what the sender's markup would have looked like. Sift's own output is what
+[D-27](#d-27--resolve-the-full-cascade) can resolve, so that is all that is asked.
 
-- **What Sift cannot say is a difference.** That covers a value it cannot work out, an image with no colour under it,
-  something that paints over the text's colour, a stylesheet from elsewhere, and the engine's own dark colours. It
-  covers a whole message in which the sender drew any element elsewhere than in its place, because no position
-  survives, and the tree does not say what such a box was behind.
-- **What it cannot evaluate need not be.** A rule under a condition or a selector that Sift does not model is taken to
-  do the same in both, where it is the same rule, in the same place, for the same text. A sibling's position is not
-  such a selector, because taking out one element moves the others. `:hover` and its like are.
-- **The sender's rules for a dark system** go with the system's page. Without a ground of the page's own that is always
-  there, none of the new ones is put on it.
-- **A message with none of these grounds**, and with no background colour in a stylesheet, has nothing to be asked. It
-  is not compared, and is shown as D-155 has it.
-- **The message as sent is only read.** Nothing of it is shown or fetched, and the document that is shown is the
-  sanitizer's alone.
-- **The comparison has the bounds of L-58 and L-9 to itself**, for both documents together. A message past either is
-  not known to be the same. What darkening it may cost is no less for that.
+**Every text is asked about on every ground.** A float, a margin or a lost height puts text over a box that the tree
+does not have it in, and only a layout engine knows which. So nothing is worked out about where anything is. For each
+colour of text and each ground in the message, what met the contrast threshold in the plain form has to meet it in the
+kept one. A text and a ground that are the same in both are as easy to read as they were.
 
-A message that is not the same is sanitized again from what the sender wrote, with the colours it kept before this
-decision, and [L-35](../limits.md) is then counted afresh.
+- **A ground is what a box fills**, with its background or its border, and the page. The page is two: what is behind
+  text in `body`'s box, and what is behind text that is moved out of it. A line in the colour of an element's text is
+  one as well.
+- **A colour under a condition or a selector that Sift does not model** is asked about as every text's, or as a ground
+  that any text may be on. It is then no matter which elements it is for, or whether it applies.
+- **What Sift cannot say is a no.** That covers a colour it cannot name, a rule in doubt for the page itself, a
+  translucent background or border, an element that is partly transparent, a part of an element with a colour of its own,
+  and a rule that asks for an attribute of `body`, which only one of the forms has.
+- **A message with no colour of the page's**, and none that a stylesheet gives `html`, has one form. It is not compared.
+- **Images are not judged.** One that is transparent, with dark shapes meant for a light page, can be hard to make out
+  on the page its sender gave it, as it is in a browser.
 
-**A dark page takes them only where all that could be read still can.** The transform makes a dark ground light and a
-light one dark, and repairs each text for the box the tree has it in. White text in a white box without a height is over
-the black page behind it, where it can be read. Darkened for its box it would be grey on grey. So every colour of the
-text is tried on every ground in the message, as sent and as darkened, wherever each is. If any pair that met the
-contrast threshold as sent no longer does, the message is darkened with the colours it kept before this decision. So is
-one where a rule that Sift cannot evaluate gives a colour as soon as the message is opened, because the pair that was
-sent is then not known. Nothing is worked out about which ground is behind which text. Both attempts are paid for out
-of one [L-58](../limits.md), and one L-9, and past either the message is shown as sent.
+It is not the comparison's business what the sanitizer took out. If class names were kept (#481), the same question
+would be asked of the same two forms, and nothing here would change.
 
-**What it costs.** Much marketing mail colours by class, and so gets nothing from this. It looks as it did. So does,
-with dark mode on, mail whose text is lost on another of its grounds once darkened, and it is then darkened twice. A
-message with one of the new grounds, or with a background colour in a stylesheet, is parsed once more and has its cascade
-resolved twice more. One colour lost anywhere takes the new grounds from the whole message. With dark mode off, text
-that overflows a light box onto a dark page is as hard to read as it is in a browser, where on Sift's own white it was
-not.
+The plain form is sanitized from what the sender wrote, so [L-35](../limits.md) is counted afresh for it. What the kept
+form costs, light and dark, is one [L-58](../limits.md) of its own. A message past it, or past L-9, has the plain form,
+and what darkening that may cost is no less for it.
+
+**A dark page is held to the same promise.** The transform makes a dark ground light and a light one dark, and repairs
+each text for the box the tree has it in. So the plain form is darkened as it would be without this decision. The kept
+form is darkened too, and is the one shown only where both of these hold on every ground:
+
+- What can be read in the plain form darkened can be read in it.
+- What can be read in it light can be read in it dark. Where a rule that Sift cannot evaluate gives a colour as soon as
+  the message is opened, that is not known.
+
+Otherwise the message is dark without its sender's page. Where the plain form cannot be darkened, the message is light,
+on the page it has with dark mode off.
+
+**What it costs.** Mail that colours its text by class gets nothing from this. It looks as it did. Neither does a dark
+page around a light card with dark text: that text would be lost if it were on the page, and nothing in its colours says
+that it stays on the card. So the page is Sift's white there. Light text on a dark page and dark text on a tinted one
+are kept. A grey or a link that only just meets the threshold on white does not on a tint, and one such colour takes the
+page from the whole message, as any other loss does. White text on a table's row or on a box with a shorthand is as it
+was (#487).
+
+A message with a colour of the page's is sanitized twice, and it has its cascade resolved twice more.
 
 A newsletter of 230 KB and 5,000 elements, most with a `style` of their own, on a page with a colour, took the pipeline
-22 ms light and 29 ms dark before this decision, and takes 34 ms and 40 ms now. Without a colour on the page it takes
-what it took. That is past NFR-41's 30 ms for a body of 200 KB, which this shape was already near with dark mode on.
-Each is the fastest of seven runs, on a machine at a load average of 7 to 34, so NFR-41 is not judged by them. A
-message made to spend the whole of L-58 on being compared took 1.3 s light, where it had taken 0.1 s.
+22 ms light and 28 ms dark before this decision, and takes 53 ms and 67 ms now, some 17 ms of it in being
+sanitized again. Without a colour on the page it takes about what it took. That is past NFR-41's 30 ms for a body of
+200 KB, which this shape was already near with dark mode on. Each is the fastest of forty runs, on a machine at a load
+average above 100, so NFR-41 is not judged by them. A message made to spend the whole of L-58 on its page took
+1.1 s light, where it had taken 0.1 s.
 
-**Contestable because:** a second reading of the message, as sent, is a second place where Sift and an engine can
-differ, and all that it buys is colour. Keeping class names would make fewer messages differ, and would also bring back
-every other rule that names one.
+**Contestable because:** asking about every ground refuses a page that most readers would have been glad of, for the sake
+of a layout that few messages have. A rule that knew where text is would keep more, and would need the layout engine's
+word for it.
 
 ## The pass
 

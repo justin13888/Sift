@@ -6,7 +6,7 @@
 //! attribute sets the property, which is the whole of its place in the cascade.
 
 use super::value::{Meaning, Value};
-use super::{GROUND, INK, PICTURE, PROPERTIES};
+use super::{GROUND, INK, PROPERTIES};
 use crate::colour::{self, Rgb};
 use crate::selector::Element;
 use crate::work::{Budget, Work};
@@ -16,29 +16,14 @@ use std::rc::Rc;
 ///
 /// Every one that the sanitizer lets through has to be here, or the body view shows a colour the
 /// dark transform never saw. A test beside the pipeline holds the two lists to each other.
-pub const COLOUR_ATTRIBUTES: [(&str, &str, &str); 10] = [
+pub const COLOUR_ATTRIBUTES: [(&str, &str, &str); 6] = [
     ("body", "bgcolor", PROPERTIES[GROUND]),
     ("body", "text", PROPERTIES[INK]),
     ("table", "bgcolor", PROPERTIES[GROUND]),
-    ("thead", "bgcolor", PROPERTIES[GROUND]),
-    ("tbody", "bgcolor", PROPERTIES[GROUND]),
-    ("tfoot", "bgcolor", PROPERTIES[GROUND]),
-    ("tr", "bgcolor", PROPERTIES[GROUND]),
     ("td", "bgcolor", PROPERTIES[GROUND]),
     ("th", "bgcolor", PROPERTIES[GROUND]),
     ("font", "color", PROPERTIES[INK]),
 ];
-
-/// The same for those that the sanitizer does not let through, so that only a message as its
-/// sender wrote it has them.
-const UNKEPT_ATTRIBUTES: [(&str, &str, &str); 3] = [
-    ("col", "bgcolor", PROPERTIES[GROUND]),
-    ("colgroup", "bgcolor", PROPERTIES[GROUND]),
-    ("marquee", "bgcolor", PROPERTIES[GROUND]),
-];
-
-/// The elements that show the image of a `background` attribute.
-const PICTURED: [&str; 8] = ["body", "table", "thead", "tbody", "tfoot", "tr", "td", "th"];
 
 /// The attribute, and what it is on, that gives a colour to every link of the message which has
 /// none of its own, in place of the engine's (D-157).
@@ -71,7 +56,7 @@ impl Defaults {
         &mut self,
         element: &E,
         budget: &mut Budget,
-    ) -> [(usize, Option<Rc<Value>>); 3] {
+    ) -> [(usize, Option<Rc<Value>>); 2] {
         let is = |tag: &str| element.tag().eq_ignore_ascii_case(tag);
         let (page, link) = LINK_ATTRIBUTE;
         if is(page)
@@ -85,7 +70,6 @@ impl Defaults {
         let mut attribute = |place: usize| {
             let (_, name, _) = COLOUR_ATTRIBUTES
                 .iter()
-                .chain(&UNKEPT_ATTRIBUTES)
                 .find(|(tag, _, property)| is(tag) && *property == PROPERTIES[place])?;
             let written = element.attribute(name)?;
             budget.took(Work::Name, written.len());
@@ -100,12 +84,7 @@ impl Defaults {
             }
         });
         let ground = attribute(GROUND).or_else(|| is("mark").then(|| Rc::clone(&self.mark_ground)));
-        let has_image = element
-            .attribute("background")
-            .is_some_and(|a| !a.is_empty())
-            && PICTURED.iter().any(|tag| is(tag));
-        let picture = has_image.then(|| Rc::new(Value::elsewhere()));
-        [(INK, ink), (GROUND, ground), (PICTURE, picture)]
+        [(INK, ink), (GROUND, ground)]
     }
 }
 

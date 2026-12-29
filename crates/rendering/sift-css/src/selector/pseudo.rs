@@ -10,7 +10,7 @@ use crate::work::{Budget, Work};
 use cssparser::{Parser, Token};
 
 /// The pseudo-classes that the message alone settles: those of links, and the root's.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Link {
     /// `:root`, which is what has nothing above it.
     Root,
@@ -94,7 +94,7 @@ pub(super) fn parse<'i>(
 }
 
 /// The part of an element that a rule is for.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PseudoElement {
     /// As a selector names it, `::before::marker` included. Its colons, and ASCII letters, digits
     /// and hyphens, so that it can be written into a stylesheet of Sift's own.

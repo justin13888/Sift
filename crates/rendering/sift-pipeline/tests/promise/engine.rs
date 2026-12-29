@@ -18,12 +18,15 @@ pub(crate) struct View {
     pub dark: bool,
 }
 
-/// A character of the message, and the text and the ground it is shown in.
-#[derive(Debug, Clone, Copy)]
-pub(crate) struct Glyph {
-    pub text: char,
-    pub ink: Rgb,
-    pub ground: Rgb,
+/// What a message is painted with, in document order.
+///
+/// Where anything is, is not said: a float, a margin or a height may put any text over any box.
+#[derive(Debug)]
+pub(crate) struct Painting {
+    /// The colour of each element that has text of its own.
+    pub inks: Vec<Rgb>,
+    /// What each element makes over what is behind it, and what is behind them all. Opaque.
+    pub grounds: Vec<Rgb>,
 }
 
 const fn grey(level: f64) -> Rgb {
@@ -87,7 +90,7 @@ fn read_rules(css: &str, view: View, is_layered: bool, rules: &mut Vec<Rule>) {
             if holds {
                 read_rules(block, view, is_layered, rules);
             }
-        } else if !prelude.contains("::") {
+        } else if !prelude.contains("::") && !prelude.contains(":after") {
             rules.extend(prelude.split(',').map(|selector| Rule {
                 selector: read_selector(selector),
                 is_layered,
@@ -236,16 +239,16 @@ fn declare(won: &mut Won, declarations: &str, place: Place) {
     }
 }
 
-/// Every character of `html` that can be seen, as `view` shows it over white.
-pub(crate) fn glyphs(html: &str, view: View) -> Vec<Glyph> {
+/// What `html` is painted with over white, as `view` shows it.
+pub(crate) fn painting(html: &str, view: View) -> Painting {
     let tree = Tree::read(html);
     let mut rules = Vec::new();
     read_rules(&tree.document.stylesheet, view, false, &mut rules);
 
     let mut customs: Vec<HashMap<String, String>> = Vec::new();
     let mut inks: Vec<Rgb> = Vec::new();
-    // What is behind each element, and what is with its own ground.
-    let mut grounds: Vec<(Rgb, Rgb)> = Vec::new();
+    let mut grounds: Vec<Rgb> = Vec::new();
+    let mut canvas = None;
     let mut link = parse("#0000ee").expect("a colour");
     for (at, element) in tree.document.elements.iter().enumerate() {
         let mut won = Won::new();
@@ -292,6 +295,7 @@ pub(crate) fn glyphs(html: &str, view: View) -> Vec<Glyph> {
         let hinted = match tag {
             "body" => attribute("text"),
             "font" => attribute("color"),
+            "mark" => Some(grey(0.0)),
             "a" => element.attribute("href").map(|_| link),
             _ => None,
         };
@@ -301,25 +305,28 @@ pub(crate) fn glyphs(html: &str, view: View) -> Vec<Glyph> {
         let tables = ["body", "table", "thead", "tbody", "tfoot", "tr", "td", "th"];
         let hinted = attribute("bgcolor").filter(|_| tables.contains(&tag));
         let own = value("background-color").or(hinted).unwrap_or(CLEAR);
-        // What floats out of its box is over what the box is over.
-        let floats = element.inline_style.as_ref();
-        let floats = floats.is_some_and(|style| style.contains("float:left"));
-        let behind = parent.map_or(grey(1.0), |p| match floats {
-            true => grounds[p].0,
-            false => grounds[p].1,
-        });
-        grounds.push((behind, own.over(behind)));
+        // The page around `body` is `html`'s ground, or `body`'s where that has none.
+        if matches!(tag, "html" | "body") && own.a > 0.0 {
+            canvas.get_or_insert(own.over(grey(1.0)));
+        }
+        let behind = parent.map_or(grey(1.0), |p| grounds[p]);
+        grounds.push(own.over(behind));
         customs.push(custom);
     }
 
-    let mut out = Vec::new();
-    for (at, range) in &tree.document.runs {
-        let text = tree.document.visible_text[range.clone()].chars();
-        out.extend(text.filter(|c| !c.is_whitespace()).map(|text| Glyph {
-            text,
-            ink: inks[*at].over(grounds[*at].1),
-            ground: grounds[*at].1,
-        }));
+    // The parser moves a stylesheet, and nothing of these is seen. `html`'s ground is the first.
+    let is_seen = |tag: &str| !matches!(tag, "html" | "head" | "style");
+    let mut out = Painting {
+        inks: Vec::new(),
+        grounds: vec![canvas.unwrap_or(grey(1.0))],
+    };
+    for (at, element) in tree.document.elements.iter().enumerate() {
+        if is_seen(&element.tag) {
+            out.grounds.push(grounds[at]);
+            if element.has_text {
+                out.inks.push(inks[at]);
+            }
+        }
     }
     out
 }

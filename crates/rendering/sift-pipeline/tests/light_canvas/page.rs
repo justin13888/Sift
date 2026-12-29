@@ -61,13 +61,12 @@ fn the_page_is_bodys_ground_over_htmls_over_white() {
             "#000",
         ),
         (
-            "<style>html{background:#000}</style><body bgcolor=white>",
+            "<style>html{background:#ddd}</style><body bgcolor=white>",
             "#fff",
         ),
         // One that paints little or nothing.
         ("<style>html{background:none}</style>", "#fff"),
         ("<style>html{background-color:initial}</style>", "#fff"),
-        ("<style>html{background-color:inherit}</style>", "#fff"),
         (
             "<style>html{background-color:rgba(0,0,0,.2)}</style>",
             "#cccccc",
@@ -76,11 +75,6 @@ fn the_page_is_bodys_ground_over_htmls_over_white() {
         (
             "<style>html{background:#000;color:#fff}body{background:rgba(255,255,255,.2)}</style>",
             "#333333",
-        ),
-        // One that is there under a condition Sift cannot evaluate is painted over.
-        (
-            "<style>@media (hover){html{background:#000}}</style>",
-            "#fff",
         ),
     ] {
         assert_dark_page_from(&format!("{body}<p>x</p>"), ground);
@@ -95,9 +89,24 @@ fn the_page_is_bodys_ground_over_htmls_over_white() {
 }
 
 #[test]
-fn a_page_that_lost_a_colour_is_made_from_bodys_ground_alone() {
-    // Each has light text by a colour that does not survive, on a dark ground that would.
+fn a_page_that_text_would_be_lost_on_is_made_from_bodys_ground_alone() {
+    // Each but the first three has light text by a colour that does not survive, on a dark ground
+    // that would.
     for (body, ground) in [
+        // Text that is moved out of `body` is over what is around it.
+        (
+            "<style>html{background:#000}</style><body bgcolor=white><p>x</p>",
+            "#fff",
+        ),
+        // One that is there under a condition Sift cannot evaluate is painted over.
+        (
+            "<style>@media (hover){html{background:#000}}</style><p>x</p>",
+            "#fff",
+        ),
+        (
+            "<style>html{background-color:inherit}</style><p>x</p>",
+            "#fff",
+        ),
         (
             "<style>html{background-color:#000}.a{color:#fff}</style><p class=a>x</p>",
             "#fff",
@@ -125,7 +134,7 @@ fn a_page_that_lost_a_colour_is_made_from_bodys_ground_alone() {
 }
 
 #[test]
-fn a_dark_mode_of_the_senders_gets_a_browsers_page_where_they_always_give_one() {
+fn a_dark_mode_of_the_senders_gets_the_systems_page_whatever_else_they_give() {
     let dark = "@media (prefers-color-scheme:dark){p{color:#fff}}";
     for dark_mode in [false, true] {
         let canvas = |body: &str| {
@@ -135,71 +144,47 @@ fn a_dark_mode_of_the_senders_gets_a_browsers_page_where_they_always_give_one() 
             out.canvas
         };
         assert_eq!(canvas("<p>x</p>"), Canvas::System);
-        assert_eq!(canvas("<body bgcolor=white><p>x</p>"), Canvas::Light);
-        // As it always was, where a colour is lost.
-        let lost = "<style>.a{color:red}</style><body bgcolor=white><p class=a>x</p>";
-        assert_eq!(canvas(lost), Canvas::System);
+        assert_eq!(
+            canvas("<body bgcolor=white text=black><p>x</p>"),
+            Canvas::System
+        );
     }
 }
 
 #[test]
-fn the_colours_of_a_row_and_of_a_link_are_darkened_like_any_other() {
-    for body in [
-        "<table><tr bgcolor=#ffffff><td style='color:#222'>x</td></tr></table>",
-        "<table bgcolor=#eee><tbody bgcolor=white><tr><td>x</td></tr></tbody></table>",
-        "<table><thead style='background:#fff'><tr><th>x</th></tr></thead></table>",
-        "<body bgcolor=white link='#000080'><a href='https://e.test/'>x</a>",
-        "<p style='background:#fff url(x.png) no-repeat'>x</p><p>y</p>",
-    ] {
-        assert_dark_and_legible(body);
-    }
+fn the_pages_colour_for_a_link_is_darkened_like_any_other() {
+    let body = "<body bgcolor=white link='#000080'><a href='https://e.test/'>x</a>";
+    assert!(assert_dark_and_legible(body).html.contains("#000080"));
 }
 
 #[test]
 fn a_dark_page_takes_no_ground_that_text_would_then_be_lost_on() {
-    // The box has no height, so its text is outside it and over what is behind. As sent that text
-    // is light on dark. Darkened for a box that goes dark, it would be on a page that goes light.
-    let boxed =
-        |ground: &str| format!("<div style='{ground}'><div style='float:left'>x</div></div>");
-    for (before, ground) in [
-        // The page is new to Sift, from each place it may be.
-        (
-            "<style>html{background-color:#222;color:#fff}</style>",
-            "background-color:#fff",
-        ),
-        (
-            "<body bgcolor=#222222 text=#ffffff>",
-            "background-color:#fff",
-        ),
-        // The box is, on a page that is not, and in a box that is not.
-        (
-            "<style>body{background-color:#222;color:#fff}</style>",
-            "background:#fff",
-        ),
-        (
-            "<div style='background-color:#222;color:#fff'>",
-            "background:#fff",
-        ),
+    // Each colour is repaired for the ground its element is on, and the tree does not say that the
+    // text is there. These can be read wherever they are on a light page, and not on a dark one.
+    for page in [
+        "<body bgcolor=#003366 text=#ffcc00>",
+        "<style>html{background-color:#003366;color:#ffcc00}</style>",
+        "<style>body{background:#003366;color:#ffcc00}</style>",
     ] {
-        let body = format!("{before}{}<p>y</p>", boxed(ground));
-        let out = rendered(&html(&body), true, false);
-        assert!(
-            matches!(out.transform, TransformOutcome::Ran { .. }),
-            "{body}"
-        );
-        let plainer = sift_sanitize::sanitize::sanitize_without_page(&body).unwrap();
-        assert_eq!(out.removals, plainer.removals, "{body}");
-        assert!(!out.html.contains("<body"), "{}", out.html);
-        // Light, it keeps every one of them.
-        let removals = rendered(&html(&body), false, false).removals;
-        assert_eq!(removals, sift_sanitize::sanitize(&body).unwrap().removals);
+        let boxed = "<p>x</p><p style='background-color:#666666;color:#999999'>y</p>";
+        let body = [page, boxed].concat();
         assert_eq!(light(&body), Canvas::Light);
+        let out = rendered(&html(&body), true, false);
+        // It goes dark all the same, without its sender's page and as the view's white does.
+        let Canvas::Dark { background, .. } = &out.canvas else {
+            panic!("{body}: {:?}", out.transform);
+        };
+        let white = parse("white").expect("a colour");
+        assert_eq!(*background, transform_colour(white).to_css(), "{body}");
+        let plain = sift_sanitize::sanitize::sanitize_without_page(&body).unwrap();
+        assert_eq!(out.removals, plain.removals, "{body}");
+        assert!(!out.html.contains("<body"), "{}", out.html);
     }
     // A dark page or a dark button in an ordinary message is no reason for it.
     for body in [
         "<body bgcolor=#222222 text=#ffffff><p>x</p>",
         "<body bgcolor=#f4f4f4><table bgcolor=white><tr><td style='color:#333'>x</td></tr>\
-         <tr><td><a style='background:#0b57d0;color:#fff' href='https://e.test/'>y</a></td></tr>",
+         <tr><td><a style='background-color:#0b57d0;color:#fff' href='https://e.test/'>y</a></td></tr>",
     ] {
         assert!(
             rendered(&html(body), true, false).html.contains("<body"),

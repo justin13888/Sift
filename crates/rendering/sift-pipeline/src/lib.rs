@@ -37,18 +37,18 @@
 mod bind;
 mod canvas;
 mod dark;
-mod faithful;
+mod lines;
+mod page;
 
 pub use canvas::Canvas;
 
 use dark::{Shown, dark_transform};
-use faithful::Message;
+use page::{Forms, Message};
 use sift_block::engine::{Authority, Decision};
 use sift_block::origin::Origin;
 use sift_broker::broker::{Broker, Position};
 use sift_broker::token::Token;
 use sift_sanitize::sanitize::{FetchingPosition, Removal, SanitizeError};
-use std::cell::OnceCell;
 
 /// What stage 2 chose — the seam between "what the provider gave us" and "what gets
 /// rendered".
@@ -221,11 +221,11 @@ pub fn render(selected: &Selected, context: &mut Context<'_>) -> Result<Rendered
     };
 
     // ---- 3. Sanitize. Rewriting happens here, inside the stage I2 is asserted over.
-    // Which of the sender's grounds it keeps is chosen here too, so every stage below is given one
-    // document (D-157).
+    // Whether it has its sender's page is chosen here too, so that the stages below are given one
+    // document (D-157). Only the dark page may go back to the other, which asks for the same images.
     let sanitized = sift_sanitize::sanitize::sanitize(&source).map_err(Failure::Sanitize)?;
-    let message = Message::choose(&source, sanitized).map_err(Failure::Sanitize)?;
-    let sanitized = &message.sanitized;
+    let mut forms = Forms::of(&source, sanitized).map_err(Failure::Sanitize)?;
+    let sanitized = &forms.light().sanitized;
     stages.push("sanitize");
 
     // ---- 4. Cosmetic filter, on structure that can now be trusted.
@@ -258,21 +258,21 @@ pub fn render(selected: &Selected, context: &mut Context<'_>) -> Result<Rendered
         .broker
         .open_document(context.origin.clone(), positions);
     let bound = bind::bind(&sanitized.html, &token, sanitized.positions.len());
+    let opened = forms.light().page;
     stages.push("bind");
 
     // ---- 6. Transform. Last, so it cannot reintroduce what earlier stages removed, and
     // over the *sanitized* document rather than the sender's — the cascade resolves against
     // what will actually be rendered.
-    let plainer = OnceCell::new();
     let shown = dark_transform(
-        &source,
-        &message,
-        &plainer,
+        &forms.plain,
+        forms.kept.as_mut(),
         context.dark,
         context.increased_contrast,
     );
     // The same addresses in the same order, so the document that was opened serves either.
-    let bound = if core::ptr::eq(shown.message, &raw const message) {
+    let page = shown.message.page;
+    let bound = if page == opened {
         bound
     } else {
         let sanitized = &shown.message.sanitized;
@@ -298,7 +298,7 @@ pub fn render(selected: &Selected, context: &mut Context<'_>) -> Result<Rendered
         sanitized,
         document,
         ..
-    } = plainer.into_inner().unwrap_or(message);
+    } = forms.into_the_one_on(page);
     Ok(Rendered {
         html,
         token,

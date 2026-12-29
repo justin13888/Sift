@@ -1,18 +1,17 @@
-//! D-157's promise: keeping more of a sender's grounds makes no text unreadable that could be read
-//! without them, unless it could not be read as it was sent.
+//! D-157's promise: keeping the page a sender gave a message makes no text unreadable that can be
+//! read without it.
 //!
-//! Every message is shown to a small engine of the test's own, three times: as it was sent, as it
-//! is shown, and as it would be with none of the grounds in question.
+//! The two forms are each read by a small engine of the test's own, and every text of the message is
+//! held to it on every ground there is.
 
 use sift_block::origin::Origin;
 use sift_broker::broker::Broker;
 use sift_css::colour::{Rgb, contrast_ratio};
-use sift_pipeline::{Canvas, Context, Rendered, Selected, TransformOutcome, render};
-use sift_sanitize::sanitize::sanitize_without_page;
+use sift_pipeline::{Context, Rendered, Selected, render};
 
 #[path = "promise/engine.rs"]
 mod engine;
-use engine::{Glyph, View, glyphs};
+use engine::{View, painting};
 
 fn rendered(body: &str, dark: bool) -> Rendered {
     let selected = Selected {
@@ -29,14 +28,13 @@ fn rendered(body: &str, dark: bool) -> Rendered {
     render(&selected, &mut context).expect("within bounds")
 }
 
-/// `body` with no ground that needs the rest of the message's colours, on the page of such a one.
-fn plain(body: &str) -> String {
-    let html = sanitize_without_page(body).expect("within bounds").html;
-    let canvas = match html.contains("prefers-color-scheme:dark") {
-        true => Canvas::System,
-        false => Canvas::White,
-    };
-    canvas.stylesheet() + &html
+/// `body` without its sender's page: a rule that asks for one of `body`'s own attributes is one that
+/// the two forms may differ on.
+fn plain(body: &str, dark: bool) -> Rendered {
+    rendered(
+        &format!("{body}<style>body[bgcolor]{{margin:0}}</style>"),
+        dark,
+    )
 }
 
 const VIEWS: [View; 4] = [
@@ -58,126 +56,45 @@ const VIEWS: [View; 4] = [
     },
 ];
 
-fn reads(glyph: &Glyph) -> bool {
-    contrast_ratio(glyph.ink, glyph.ground) >= 4.499
+fn reads(ink: Rgb, ground: Rgb) -> bool {
+    contrast_ratio(ink.over(ground), ground) >= 4.499
 }
 
-fn is_near(a: Rgb, b: Rgb) -> bool {
-    [a.r - b.r, a.g - b.g, a.b - b.b]
-        .iter()
-        .all(|d| d.abs() < 0.01)
-}
-
-/// Hold `body` to the promise, and say whether it is shown with its grounds.
+/// Hold `body` to the promise, and say whether it is shown on its sender's page.
 fn keeps_the_promise(body: &str) -> bool {
-    let without = plain(body);
-    let light = rendered(body, false);
-    // The page beneath it may be another, where there is no ground to have a question about.
-    let is_plain = light.html.strip_prefix(&light.canvas.stylesheet())
-        == without.split_once("</style>").map(|(_, html)| html);
     // Only these say anything of a dark system.
     let views = match body.contains("prefers-color-scheme") {
         true => &VIEWS[..],
         false => &VIEWS[..2],
     };
-    // A stylesheet from elsewhere may give any colour, so with one no ground is kept.
-    let other = format!("{body}<style>@import 'a.css';</style>");
-    assert_eq!(rendered(&other, false).html, without, "{body}");
-    let dark = [rendered(body, true), rendered(&other, true)];
-    for (out, without) in [(&light, &without), (&dark[0], &dark[1].html)] {
+    let mut is_kept = false;
+    for dark in [false, true] {
+        let (without, out) = (plain(body, dark), rendered(body, dark));
         for &view in views {
-            let (sent, shown) = (glyphs(body, view), glyphs(&out.html, view));
-            let without = glyphs(without, view);
-            let text = |glyphs: &[Glyph]| glyphs.iter().map(|g| g.text).collect::<String>();
-            assert_eq!(text(&sent), text(&shown), "{body}");
-            for (at, shown) in shown.iter().enumerate() {
-                let could_be_read = reads(&sent[at]) && reads(&without[at]);
-                assert!(
-                    reads(shown) || !could_be_read,
-                    "{body}\nin {view:?} is {:?}, {shown:?}: {}",
-                    out.transform,
-                    out.html
-                );
-                // As sent, or as it would be without. Never a third thing.
-                if !matches!(out.transform, TransformOutcome::Ran { .. }) {
-                    let is_as_sent =
-                        is_near(sent[at].ink, shown.ink) && is_near(sent[at].ground, shown.ground);
-                    assert!(is_plain || is_as_sent, "{body}\nin {view:?}: {}", out.html);
+            let before = painting(&without.html, view);
+            let after = painting(&out.html, view);
+            assert_eq!(before.inks.len(), after.inks.len(), "{body}");
+            assert_eq!(before.grounds.len(), after.grounds.len(), "{body}");
+            for (was, is) in before.inks.iter().zip(&after.inks) {
+                for (under, beneath) in before.grounds.iter().zip(&after.grounds) {
+                    assert!(
+                        reads(*is, *beneath) || !reads(*was, *under),
+                        "{body}\nin {view:?} is {:?}, {is:?} on {beneath:?}: {}",
+                        out.transform,
+                        out.html
+                    );
                 }
             }
         }
-    }
-    !is_plain
-}
-
-#[test]
-fn every_message_that_was_reported_keeps_it() {
-    let on_black = [
-        "<style>nobr{color:#fff}</style><nobr>x</nobr>",
-        "<style>dfn{color:#fff}</style><dfn>x</dfn>",
-        "<style>acronym{color:#fff}</style><acronym>x</acronym>",
-        "<style>dir{color:#fff}</style><dir>x</dir>",
-        "<style>o\\:p{color:#fff}</style><o:p>x</o:p>",
-        "<style>nobr span{color:#fff}</style><nobr><span>x</span></nobr>",
-        "<style>:root{--w:#fff}p[align]{color:var(--w)}</style><p align=left>x</p>",
-        "<style>:root{--w:#fff}h1,.t{color:var(--w)}</style><h1>x</h1>",
-    ];
-    let mut messages: Vec<String> = on_black
-        .iter()
-        .map(|rest| format!("<body bgcolor=#000000>{rest}"))
-        .collect();
-    let black_box = "<table bgcolor=#000000><tr><td>x</td></tr></table>";
-    // A page's text colour, chosen for an image, in a box that is as dark.
-    for (page, sheet) in [
-        ("", "body{background:url(stars.png);color:#fff}"),
-        ("", "body{background:linear-gradient(#000,#111);color:#fff}"),
-        ("background=stars.png", "body{color:#fff}"),
-    ] {
-        for after in ["", "<p>y"] {
-            let body = format!("<body {page}><style>{sheet}</style>{black_box}{after}");
-            keeps_the_promise(&body);
-            assert!(reads(&glyphs(&rendered(&body, false).html, VIEWS[0])[0]));
-        }
-        let td = format!("<style>{sheet}td{{background-color:#000}}</style>");
-        keeps_the_promise(&format!(
-            "<body {page}>{td}<table><tr><td>x</td></tr></table>"
-        ));
-    }
-    messages.extend([
-        // A box that the sender drew behind text elsewhere, and that is no longer there.
-        "<body bgcolor=#000000><div style='position:absolute;top:0;height:99px;width:99px;\
-         background-color:#fff'></div><p style='position:relative'>x</p>"
-            .to_owned(),
-        // Sift's own changes to the tree.
-        "<html lang=en><body bgcolor=#000000><style>body>table{color:#fff}</style>\
-         <table><tr><td>x</td></tr></table>"
-            .to_owned(),
-        // The page's text colour with no ground beside it.
-        "<body style='color:#fff'><p>x</p>".to_owned(),
-        "<html style='color:#fff'><p>x</p>".to_owned(),
-        "<body text=white><p>x</p>".to_owned(),
-    ]);
-    for first in ["p:first-child", "p:only-child", "body>p:nth-child(1)"] {
-        messages.push(format!(
-            "<html><head><style>{first}{{color:#fff}}</style></head>\
-             <body bgcolor=#000000><p>x</p></body></html>"
-        ));
-    }
-    for message in &messages {
-        assert!(!keeps_the_promise(message), "{message}");
-    }
-
-    // A condition that Sift cannot evaluate, over a box that the text is not in.
-    for page in ["#4a4a4a", "#333333", "#222222"] {
-        for group in ["@media (min-width:20em)", "@supports (color:red)"] {
-            let body = format!(
-                "<body bgcolor={page}><style>{group}{{span{{color:#fff}}}}</style>\
-                 <div style='background-color:#fff'><span style='float:left'>x</span></div>"
-            );
-            keeps_the_promise(&body);
+        if !dark {
+            is_kept = out.canvas != without.canvas;
         }
     }
+    is_kept
 }
+
+#[path = "promise/reported.rs"]
+mod reported;
 
 /// Where the page gets its colours, as what is on `html`, on `body`, and in a sheet.
 const PAGES: &[[&str; 3]] = &[
@@ -287,20 +204,43 @@ fn every_combination_of_a_page_a_box_and_an_ink_keeps_it() {
     assert!(kept * 4 > all, "{kept} of {all}");
 }
 
+/// Colours between, which the dark page repairs one by one and each for its own ground.
 #[test]
-fn a_ground_is_kept_wherever_its_text_is_as_it_was() {
+fn every_combination_of_four_colours_keeps_it() {
+    let colours = [
+        "#000000", "#444444", "#767676", "#ffffff", "#003366", "#ffcc00",
+    ];
+    let mut kept = 0;
+    for page in colours {
+        for text in colours {
+            for ground in colours {
+                for ink in colours {
+                    let body = format!(
+                        "<body bgcolor={page} text={text}><p>x</p>\
+                         <p style='background-color:{ground};color:{ink}'>y</p>"
+                    );
+                    kept += usize::from(keeps_the_promise(&body));
+                }
+            }
+        }
+    }
+    assert!(kept > 100, "{kept}");
+}
+
+#[test]
+fn a_page_is_kept_wherever_its_text_can_be_read_on_it() {
     for body in [
         "<body bgcolor=#000000 text=#ffffff><p>x</p>",
         "<body style='background:#000;color:#fff'><p class=t>x</p>",
         "<html lang=en style='background:#000;color:#fff'><p>x</p>",
         "<style>.none{color:#fff}p{color:#fff}</style><body bgcolor=#000000><p>x</p>",
         "<body bgcolor=#000000><nobr><font color=#ffffff>x</font></nobr>",
-        "<body bgcolor=#000000 text=#ffffff><style>a:hover{color:red}</style>\
-         <a href='https://a.test/'>x</a>",
-        "<table><tr bgcolor=#000000><td style='color:#fff'>x</td></tr></table>",
-        "<p style='background:url(a.png) #000;color:#fff'>x</p>",
-        // The page's text colour is on nothing, and is all that this box has.
-        "<body style='color:#fff'><table bgcolor=#000000><tr><td>x</td></tr></table>",
+        "<body bgcolor=#000000 text=#ffffff><style>a:hover{color:#ddd}</style>\
+         <a href='https://a.test/' style='color:#aaf'>x</a>",
+        "<style>html{background-color:#000}p{color:#fff}</style><p>x</p>",
+        // Ordinary mail on a tint, with a white box and a button.
+        "<body bgcolor=#f4f4f4><table bgcolor=white><tr><td style='color:#333'>x</td></tr>\
+         <tr><td><a style='background-color:#0b57d0;color:#fff' href='https://a.test/'>y</a>",
         // A sheet's own colours stay whether or not it is known that they win.
         "<body bgcolor=#ffffff><style>@media (min-width:20em){p{color:#333}}</style><p>x</p>",
     ] {

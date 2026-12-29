@@ -31,10 +31,10 @@ mod pseudo;
 mod reach;
 
 pub use pseudo::{Link, PseudoElement};
-pub use reach::{Rank, Reach};
+pub use reach::Reach;
 
 /// One compound selector: a tag, and any number of qualifiers on it.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Compound {
     /// `None` is the universal selector.
     pub tag: Option<String>,
@@ -55,7 +55,7 @@ pub struct Compound {
 }
 
 /// An attribute selector: `[name]`, or `[name="value"]` with any of CSS's comparisons.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Attribute {
     /// In lower case, as HTML compares it.
     pub name: String,
@@ -66,7 +66,7 @@ pub struct Attribute {
 }
 
 /// How an attribute selector compares its value with the element's.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Comparison {
     /// `=`
     Equals,
@@ -135,7 +135,7 @@ const VALUE_IGNORES_CASE: &[&str] = &[
 ];
 
 /// How a compound joins to the one before it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Combinator {
     /// The first compound in a selector.
     Root,
@@ -146,7 +146,7 @@ pub enum Combinator {
 }
 
 /// A full selector: compounds, right to left is how they are matched.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Selector {
     pub parts: Vec<(Combinator, Compound)>,
 }
@@ -592,8 +592,6 @@ pub(crate) struct Filed {
     pub(crate) rule: usize,
     /// What it asks of the elements above the one it matches.
     above: Names,
-    /// See [`Rank::written`].
-    pub(crate) written: Option<u64>,
 }
 
 impl Filed {
@@ -616,15 +614,6 @@ impl Filed {
 impl Index {
     /// File one of the selectors of `rule`. One that can never match is dropped.
     pub(crate) fn file(&mut self, selector: Selector, rule: usize) {
-        let rank = Rank {
-            specificity: selector.specificity(),
-            written: None,
-        };
-        self.file_as(selector, rule, rank);
-    }
-
-    /// File `selector`, which stands for one of `rank` as it was written.
-    pub(crate) fn file_as(&mut self, selector: Selector, rule: usize, rank: Rank) {
         let Some(((_, last), before)) = selector.parts.split_last() else {
             return;
         };
@@ -654,11 +643,10 @@ impl Index {
             }
         }
         self.filed.push(Filed {
-            specificity: rank.specificity,
+            specificity: selector.specificity(),
             selector,
             rule,
             above,
-            written: rank.written,
         });
     }
 
@@ -677,6 +665,11 @@ impl Index {
             .chain(std::iter::once(&self.any))
             .flat_map(|place| place.iter().rev())
             .map(|&at| &self.filed[at])
+    }
+
+    /// The rule of each selector there is. One with several comes up as often.
+    pub(crate) fn rules(&self) -> impl Iterator<Item = usize> {
+        self.filed.iter().map(|filed| filed.rule)
     }
 
     /// Every selector there is.

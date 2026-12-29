@@ -255,19 +255,19 @@
 @ mx-076 | clean | D-157: the page's own colours stay on a real `body`, and nothing else does (I2, I6)
 <html style="background:url(https://evil.example.test/h.png) #111"><body bgcolor="#222" text="#eee" link="red" background="https://evil.example.test/p.png" onload="alert(1)" style="color:#eee;position:fixed"><p>x</p></body></html>
 
-@ mx-077 | clean | D-157: a `background` shorthand leaves its colour and none of its images (I2)
-<p style="background:url(https://evil.example.test/p.png),linear-gradient(red,blue),#222 !important">x</p>
+@ mx-077 | clean | D-157: the page's `background` shorthand leaves its colour and none of its images (I2)
+<body style="background:url(https://evil.example.test/p.png),linear-gradient(red,blue),#222 !important">x</body>
 
 @ mx-078 | clean | variant of mx-077: an escaped `url(` and a comment in the shorthand (I2)
-<style>p{back\67round:u\72l(https://evil.example.test/p.png)/**/#222}</style><p>x</p>
+<style>body{back\67round:u\72l(https://evil.example.test/p.png)/**/#222}</style><p>x</p>
 
 @ mx-079 | clean | variant of mx-077: script in the one part of the shorthand that is kept (I1)
-<p style="background:rgb(expression(alert(1)),0,0) url(https://evil.example.test/p.png)">x</p>
+<body style="background:rgb(expression(alert(1)),0,0) url(https://evil.example.test/p.png)">x</body>
 
 @ mx-080 | clean | variant of mx-077: a colour that never closes, which would take in what is written after it (I8)
-<style>p{background:rgb(1,2,3</style><p>x</p>
+<style>body{background:rgb(1,2,3</style><p>x</p>
 
-@ mx-081 | clean | D-157: the ground of a table's rows, whose `background` still goes (I2)
+@ mx-081 | clean | D-157: a ground and an image on a table's rows, neither of which is on the allowlist (I2)
 <table><tbody bgcolor="#222" background="https://evil.example.test/b.png"><tr bgcolor="#333" background="https://evil.example.test/r.png"><td>x</td></tr></tbody></table>
 
 @ mx-082 | clean | D-157: a second `body` in the content gives its attributes to the first, wherever it stands (I2, I8)

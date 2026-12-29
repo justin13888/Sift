@@ -266,3 +266,71 @@ fn a_rule_for_a_part_is_paid_for_once_and_again_for_every_element() {
     assert_eq!(budget.count(Work::PartRule), 3);
     assert_eq!(budget.count(Work::PartTried), 3 * nodes.len());
 }
+
+fn sheet(css: &str) -> Stylesheet {
+    Stylesheet::parse(css, Viewport::default(), &mut Budget::default()).expect("small")
+}
+
+/// D-157 asks about these on every text and every ground, because which they are on is not known.
+#[test]
+fn the_colours_a_contested_rule_may_give_are_named_or_nothing_is() {
+    for (css, expected) in [
+        ("p{color:red}", Some((0, 0, false))),
+        ("p:first-child{color:red}", Some((1, 0, false))),
+        ("p:hover,b:focus{color:red}", Some((1, 0, false))),
+        (
+            "@media (hover){p{color:red;background-color:blue}}",
+            Some((1, 1, false)),
+        ),
+        ("p+p{color:inherit}", Some((0, 0, true))),
+        ("p+p{color:currentcolor}", Some((0, 0, true))),
+        ("p+p{color:var(--x)}", None),
+        ("p+p{background-color:inherit}", None),
+        ("p+p{background-color:currentcolor}", None),
+    ] {
+        let named = sheet(css)
+            .doubtful()
+            .map(|all| (all.inks.len(), all.grounds.len(), all.inherits));
+        assert_eq!(named, expected, "{css}");
+    }
+}
+
+#[test]
+fn a_rule_that_may_ask_for_an_attribute_of_the_page_is_told_from_one_that_does_not() {
+    for (css, asks) in [
+        // It need set no colour. One that moves or hides text does as much.
+        ("[bgcolor] p{display:none}", true),
+        ("body[text]{margin:0}", true),
+        ("*[style*=color]{margin:0}", true),
+        (".a[link]{margin:0}", true),
+        (":not([bgcolor])>p{margin:0}", true),
+        ("p+b[title]{margin:0}", true),
+        ("@media (hover){[bgcolor]{margin:0}}", true),
+        // One an engine might read where Sift cannot.
+        ("[bgcolor]:is(p,{}){margin:0}", true),
+        ("td[bgcolor],div[style*='16px'],a[href]{margin:0}", false),
+        ("[title] p,body[class=x]{margin:0}", false),
+        ("p:first-child{margin:0}", false),
+        ("p{color:red}", false),
+    ] {
+        assert_eq!(sheet(css).asks_of_the_page(), asks, "{css}");
+    }
+}
+
+#[test]
+fn a_doubt_that_waits_for_a_pointer_does_not_last() {
+    for (css, lasts) in [
+        ("p:hover{color:red}", false),
+        ("p{color:red}", false),
+        ("p:first-child{color:red}", true),
+        ("p:first-child:hover{color:red}", true),
+        ("@media (hover){p:hover{color:red}}", true),
+        (
+            "p:hover{color:red}p:first-child{background-color:red}",
+            true,
+        ),
+    ] {
+        let c = resolve_css(css, &tree(), &[]);
+        assert_eq!(c[0].is_in_lasting_doubt(), lasts, "{css}");
+    }
+}

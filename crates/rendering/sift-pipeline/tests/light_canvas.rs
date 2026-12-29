@@ -154,7 +154,7 @@ fn the_canvas_comes_before_the_senders_own_styles_so_a_declared_page_wins() {
         false,
         false,
     );
-    let canvas = out.html.find("html{color:#000000}").expect("the canvas");
+    let canvas = out.html.find(&out.canvas.stylesheet()).expect("the canvas");
     let sender = out
         .html
         .find("background-color:#202020")
