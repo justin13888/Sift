@@ -98,45 +98,106 @@ fn expected(facts: &[Fact], ranked: bool, keep: impl Fn(&Fact) -> bool) -> Vec<L
     kept.iter().map(|f| f.id).collect()
 }
 
+/// The account's index and received order as a build before version 12 left them: declared
+/// without the lists of short prefixes, and no message's document in the order (#380).
+fn as_an_earlier_build_left_it(app: &mut App) {
+    let store = &app.account("work").unwrap().store.store;
+    let triggers = [
+        "message_text_insert",
+        "message_text_envelope",
+        "message_text_delete",
+    ]
+    .map(|name| {
+        let sql: String = store
+            .query_row(
+                "SELECT sql FROM sqlite_schema WHERE type = 'trigger' AND name = ?1",
+                [name],
+                |r| r.get(0),
+            )
+            .unwrap();
+        store
+            .execute_batch(&format!("DROP TRIGGER {name};"))
+            .unwrap();
+        sql
+    });
+    store
+        .execute_batch(
+            "CREATE VIRTUAL TABLE earlier USING fts5(
+                 subject, sender, recipients, snippet, body, attachments, tokenize = 'sift'
+             );
+             INSERT INTO earlier (rowid, subject, sender, recipients, snippet, body, attachments)
+                 SELECT rowid, subject, sender, recipients, snippet, body, attachments
+                 FROM message_text;
+             DROP TABLE message_text;
+             ALTER TABLE earlier RENAME TO message_text;
+             DELETE FROM message_text_order;",
+        )
+        .unwrap();
+    for sql in triggers {
+        store.execute_batch(&sql).unwrap();
+    }
+    assert!(sift_store::text::owed(store).unwrap());
+}
+
 #[test]
 fn every_way_of_reading_a_tier_keeps_the_defined_order() {
     let (mut app, facts) = mailbox();
+    assert_the_defined_order(&mut app, &facts);
+}
+
+#[test]
+fn an_index_an_earlier_build_declared_answers_the_same_until_and_after_its_rebuild() {
+    let (mut app, facts) = mailbox();
+    as_an_earlier_build_left_it(&mut app);
+    assert_the_defined_order(&mut app, &facts);
+    // It reads text as this build does, so nothing is missed and nothing is said.
+    let report = app.search("invoice", None, 10).unwrap();
+    assert_eq!(report.rebuilding_accounts, 0);
+
+    let id = app.account("work").unwrap().id;
+    assert!(app.index_owed(id));
+    while let sift_store::text::Rebuild::Stepped { .. } = app.reindex(id).unwrap().unwrap() {}
+    assert!(!app.index_owed(id));
+    assert_the_defined_order(&mut app, &facts);
+}
+
+fn assert_the_defined_order(app: &mut App, facts: &[Fact]) {
     let invoice = |f: &Fact| f.subject || f.sender;
     let cases: Vec<(&str, Vec<LocalId>)> = vec![
-        ("invoice", expected(&facts, true, invoice)),
+        ("invoice", expected(facts, true, invoice)),
         (
             "invoice is:unread",
-            expected(&facts, true, |f| invoice(f) && f.unread),
+            expected(facts, true, |f| invoice(f) && f.unread),
         ),
         (
             "invoice is:read",
-            expected(&facts, true, |f| invoice(f) && !f.unread),
+            expected(facts, true, |f| invoice(f) && !f.unread),
         ),
         // #353: the subject tier narrows to a handful and is looked up; the sender tier
         // after it stays large and is walked for.
         (
             "invoice in:archive",
-            expected(&facts, true, |f| invoice(f) && f.archived),
+            expected(facts, true, |f| invoice(f) && f.archived),
         ),
         (
             "invoice in:archive is:unread",
-            expected(&facts, true, |f| invoice(f) && f.archived && f.unread),
+            expected(facts, true, |f| invoice(f) && f.archived && f.unread),
         ),
-        ("is:unread", expected(&facts, false, |f| f.unread)),
+        ("is:unread", expected(facts, false, |f| f.unread)),
         (
             "is:unread in:archive",
-            expected(&facts, false, |f| f.unread && f.archived),
+            expected(facts, false, |f| f.unread && f.archived),
         ),
-        ("in:inbox", expected(&facts, false, |f| !f.archived)),
+        ("in:inbox", expected(facts, false, |f| !f.archived)),
         ("in:nowhere", Vec::new()),
-        ("from:invoices", expected(&facts, false, |f| f.sender)),
+        ("from:invoices", expected(facts, false, |f| f.sender)),
     ];
     for (query, want) in cases {
         assert!(query == "in:nowhere" || !want.is_empty(), "{query}");
-        assert_eq!(found(&mut app, query, 100), want, "{query}");
+        assert_eq!(found(app, query, 100), want, "{query}");
         // A cut page, and every page after it, are the same order continued.
         for limit in [1, 3, 7] {
-            assert_eq!(paged(&mut app, query, limit), want, "{query} by {limit}");
+            assert_eq!(paged(app, query, limit), want, "{query} by {limit}");
         }
     }
 }
