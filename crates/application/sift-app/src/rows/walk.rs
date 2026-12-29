@@ -337,9 +337,10 @@ pub(crate) fn rows_through(
     )?;
     if let Listed::Tag(tag) = listed {
         // The predicate has each of them carry it. One that may no longer is still listed.
+        let identity = account.capabilities.tag_identity;
         rows.retain(|row| {
             let pending = overlay.for_message(row.id);
-            super::tag::after_pending(account, pending, tag, Some(true)) != Some(false)
+            super::tag::after_pending(identity, pending, tag, Some(true)) != Some(false)
         });
     }
     Ok(rows)

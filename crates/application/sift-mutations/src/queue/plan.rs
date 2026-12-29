@@ -67,16 +67,47 @@ impl Queue {
     /// would be lost whenever the first had taken. Such an intent keeps its place, and the
     /// later one queues behind it.
     ///
+    /// **A pair that would cancel does so only where nothing need be sent** (#483, D-86). The
+    /// first of the two was made of a state that may have changed since, by a sync or by an
+    /// earlier change that is out. `as_asked` is asked whether the message is known to be as the
+    /// later intent wants it, given its other changes that a request has carried or still may.
+    /// Where it is not, the later intent takes the earlier one's place and is sent. It is not
+    /// asked, and the later one is sent, between a [`restore`](Self::restore) and the first
+    /// [`retire_confirmed`](Self::retire_confirmed) after it: what was applied before the restart
+    /// and not yet synced is in no record.
+    ///
     /// **A batch says one thing about each message.** A message named again is planned once,
     /// for the first intent it was named with, and appears once in the plan.
-    pub fn plan(&mut self, batch: impl IntoIterator<Item = (u128, LocalId, Intent)>) -> Plan<'_> {
+    pub fn plan(
+        &mut self,
+        batch: impl IntoIterator<Item = (u128, LocalId, Intent)>,
+        as_asked: impl Fn(LocalId, &Intent, &[&Intent]) -> bool,
+    ) -> Plan<'_> {
         self.index();
         let mut named = HashSet::new();
-        let planned = batch
+        let batch: Vec<(u128, LocalId, Intent)> = batch
             .into_iter()
             .filter(|(_, message, _)| named.insert(*message))
+            .collect();
+        // Gone through once for the whole batch, and only where a pair in it would cancel.
+        let mut others = None;
+        let planned = batch
+            .into_iter()
             .map(|(id, message, intent)| {
-                let (outcome, place) = self.decide(id, message, &intent);
+                let (mut outcome, place) = self.decide(id, message, &intent);
+                if let Enqueued::Annihilated { earlier } = outcome {
+                    let others = others.get_or_insert_with(|| self.in_play(&named));
+                    let others: Vec<&Intent> = others
+                        .get(&message)
+                        .into_iter()
+                        .flatten()
+                        .filter(|other| other.id != earlier)
+                        .map(|other| &other.intent)
+                        .collect();
+                    if self.behind || !as_asked(message, &intent, &others) {
+                        outcome = Enqueued::Replaced { survivor: earlier };
+                    }
+                }
                 Planned {
                     id,
                     message,
@@ -90,6 +121,21 @@ impl Queue {
             queue: self,
             planned,
         }
+    }
+
+    /// Every change to one of `messages` that the server may have taken or may still be sent:
+    /// queued, applied and not yet synced, or stopped after a request had carried it.
+    fn in_play(&self, messages: &HashSet<LocalId>) -> HashMap<LocalId, Vec<&Queued>> {
+        let mut found: HashMap<LocalId, Vec<&Queued>> = HashMap::new();
+        for entry in self.entries.iter().chain(self.confirming.iter()) {
+            let counts = entry.state.contributes_overlay()
+                || entry.state == State::Settled
+                || entry.attempts > 0;
+            if counts && entry.recognised && messages.contains(&entry.message) {
+                found.entry(entry.message).or_default().push(entry);
+            }
+        }
+        found
     }
 
     /// Make the index again, if anything has changed the entries since it was made.

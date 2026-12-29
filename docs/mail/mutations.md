@@ -272,8 +272,25 @@ any other, and one that expired or was quarantined does not.
   message the store does not hold or cannot read, or one carrying a tag that differs only in case from the
   one named, on an account that has not yet declared its tag identity. The undo then takes the tag from
   that message although it was there before, which lasts until the account's first sync after an upgrade.
-- **Moves and junk reports are always enqueued.** A report has an effect at the provider of its own, and
-  archive, delete to trash and move are reversed by the origin below rather than by a state.
+- **An archive, a delete to trash or a move of a message already where it would go changes nothing**
+  (#482), and is held to the same rule. That is where the gesture would leave the message in exactly the
+  locations it is in now, read through the overlay. What a gesture leaves it in follows from what the
+  account declares. On most accounts a move leaves a message in its destination alone. Where locations are
+  labels, which is where archive only removes the inbox and there is no archive to put the message in, a
+  move takes away the inbox, trash and spam and leaves the rest, so a sent message in the inbox is already
+  in the inbox. **It is already there only where Sift knows it, and in every doubtful case the gesture is
+  sent**, because a move that was not needed does no harm and leaving out one that was needed loses the
+  user's change. Three things follow:
+  - A location is known where a pending change put the message there, or where a sync keeps that folder
+    current: it is watched and live. A location stored for any other folder is not enough. A server search
+    records where it found a message, and nothing removes that when the message leaves.
+  - A message held in one folder may be in the inbox, trash or spam too, until that folder has been read
+    to its end. A gesture that would take it out of one of them is sent until then.
+  - The stored locations are not relied on after a restart, or after a sync that left a watched folder with
+    more to read, until a sync has read every watched folder to its end. This is the rule
+    [D-86](#d-86--the-undo-window-withholds-nothing-and-it-belongs-to-the-layer) has for a pair of
+    opposite changes.
+- **Junk reports are always enqueued**, because a report has an effect at the provider of its own.
 
 **An intent that removes a message from the view the user is looking at MUST additionally offer a
 timed undo window** — L-22 in [limits](../limits.md). Today that is archive, delete to trash, move,
@@ -285,21 +302,31 @@ worthless by making it constant.
 
 **A compensation that moves a message puts it back where the gesture took it from.** Archive, delete
 to trash and move are reversed by a move back, and "back" is captured at the gesture, per message,
-because once the change is applied nothing records it. The origin is:
+because once the change is applied nothing records it. It is where the user last had the message: the
+stored locations with every pending change carried out over them (D-51), so a second move made before the
+first has synced is undone to where the first one put it. The origin is:
 
 - **the inbox, where the message was in it.** On an account whose archive semantics are remove from
   inbox, that is the one location archive takes away; on any account it is where triage happens. A
   message in the inbox is often in another location as well — an inbox tab is one — and restoring it
   to that other location leaves it out of the inbox, so an undone archive that reports success would
   have left the message archived;
-- otherwise, a location with no special use before one with a role, since that is a place somebody
+- otherwise, a location the gesture takes the message out of before one it leaves it in;
+- among those, a location with no special use before one with a role, since that is a place somebody
   filed the message; archive, sent and drafts after those; trash and spam last;
 - among locations of the same rank, a stable choice, never the deciding rule.
+
+**An origin need not be known to be current.** Where the only location held for a message is one no sync
+keeps, such as the folder a server search found it in, that is where the undo puts it back, and the undo
+is sent even though the store may never have stopped saying that the message is there. If the message had
+left that folder on another device before the gesture, the undo returns it to where Sift last had it.
 
 It is never "the lowest folder identifier": that is an artefact of the order the provider listed its
 folders in. A bulk gesture captures each message's own origin, so messages taken from different folders
 each return to their own. A message with no captured origin is reported as not undone rather than moved
-to a folder nobody chose.
+to a folder nobody chose. Where locations are labels, that includes a message archived and then deleted:
+no location stands for *archived* there, whether or not the archive has been sent yet. The undo restores
+one location, so a message that a move took out of several returns to the first of them by this order.
 
 Junk reporting is the exception, and deliberately: its compensation is report-not-junk, whose
 destination is the inbox. A message reported from another folder therefore comes back to the inbox
@@ -336,9 +363,10 @@ the single most frequent destructive action in the product.
 
 **The saving arrives anyway, through a rule that already exists.** Intents flush on the scheduler's tick,
 not instantly, and coalescing is permitted *"where the collapsed sequence has the same effect at the
-server as the sequence it replaces"*. An archive and its compensation within one flush interval have no
-net effect at the server and therefore collapse to nothing — so an undo that happens before the next
-flush costs no traffic, without any mechanism that knows what an undo window is. Where the flush already
+server as the sequence it replaces"*. A mark-read and its compensation within one flush interval have no
+net effect at the server and therefore collapse to nothing. An archive and its compensation collapse to
+the move back alone, one request rather than two. So an undo that happens before the next flush costs
+little or no traffic, without any mechanism that knows what an undo window is. Where the flush already
 went out, the compensation is a second round trip, which is the honest cost of having actually done the
 thing the user asked for.
 
@@ -382,6 +410,29 @@ first one's L-17 again. If the provider later refuses the first, the second is n
 try, and D-38 shows the correction. The state is read once, before the gesture is recorded, so a delta that
 lands between the steps of a long one can leave a message in or out that would now be the other.
 
+**Amended (#483): a pair of opposite changes is dropped only where nothing need be sent.** The first of
+the two may have changed something when it was made, and the server have come to the same state by itself
+since: a message marked read here, read on another device too, and then marked unread. Dropping that pair
+lost the mark-unread. So when the second change is made, the pair goes only where the stored state, without
+the overlay, already is what the second asks for, and no other change to the message that a request has
+carried or still may asks for the opposite. Otherwise the second takes the first one's place and is sent.
+It is one request in either case, and it sets a value, so one that was not needed does no harm. Where the
+stored state is not known, the second is sent. **After a restart no pair is dropped until the account's
+first whole sync:** an applied change that no sync had recorded is not journalled (D-51), so nothing says
+that the stored state is behind it. The same holds after a sync that left a watched folder with more to
+read. **Rejected: recording with each intent the state it was made over.**
+What matters is where the server is when the second is made, not where it was at the first. **Rejected:
+always sending the second**, which gives up the saving above for every undo.
+
+**Amended (#482): the same holds of an archive, a delete to trash and a move**, and what an undo of one
+goes back to is read through the overlay ([FR-15](#fr-15--undo)). Archiving a message already in the
+archive used to be sent, and its undo moved the message to another folder it was in. **Rejected: taking
+every stored location as known.** A server search stores where it found a message and no sync removes that,
+so once a delete had synced, its undo found the message already back and left it in trash. **What it
+costs:** most folders are not watched, so a gesture on a message already in one is still sent. And the
+overlay is taken to come true, so where the provider refuses the first of two moves, the undo of the second
+puts the message where the first would have.
+
 **What it costs:** an undo that misses the flush interval costs two provider round trips and doubles that
 action's contribution to [FR-36](../runtime/network-conditions.md)'s accounting. That is a real cost on a
 metered connection, and it is bounded by how often users undo rather than by how often they archive.
@@ -405,12 +456,13 @@ error, and unreproducibly.
 **Intents against different messages are unordered**, which is what makes batching possible at all.
 
 **Coalescing is permitted only where the collapsed sequence has the same effect *at the server* as the
-sequence it replaces.** Marking read and then unread within one flush collapses to nothing, and nothing is
-lost. Reporting junk and then not-junk does **not** collapse, even though the message ends where it
-started, because D-40 above establishes that a report trains the provider's classifier — the two
-reports have durable remote effects that the pair of local states does not describe. That is the test:
-coalescing reasons about final state, and an intent whose point is a side effect has no final state to
-reason about.
+sequence it replaces.** Marking read and then unread within one flush collapses to nothing where the
+message is still unread at the server as far as Sift knows, and to the mark-unread alone where it may not
+be ([D-86](#d-86--the-undo-window-withholds-nothing-and-it-belongs-to-the-layer)). Reporting junk and then
+not-junk does **not** collapse, even though the message ends where it started, because D-40 above
+establishes that a report trains the provider's classifier — the two reports have durable remote effects
+that the pair of local states does not describe. That is the test: coalescing reasons about final state,
+and an intent whose point is a side effect has no final state to reason about.
 
 **An intent expires.** An intent that has not succeeded within L-17 in [limits](../limits.md) stops
 being retried, and

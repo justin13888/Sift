@@ -163,6 +163,10 @@ pub(super) fn watch(app: &mut App, args: &[&str]) -> Output {
     )
     .map_err(|e| e.to_string())?;
     sift_sync::ingest::set_watched(&account.store.store, folder, on).map_err(|e| e.to_string())?;
+    // Its state is the one it had when it was last read, so it reads as live from here.
+    if on {
+        account.queue.fall_behind();
+    }
     Ok(vec![format!(
         "{remote} {}",
         if on {
@@ -246,6 +250,9 @@ pub(super) fn sync(app: &mut App, args: &[&str]) -> Output {
     let report = outcome.map_err(|e| e.to_string())?;
     // D-51 (#329), as `App::sync` does: the delta walked, so applied intents' overlays go.
     account.queue.retire_confirmed();
+    if report.unfinished {
+        account.queue.fall_behind();
+    }
     if refreshed {
         // The new pair completed a request, so D-88's superseded one can go. It is retained
         // until exactly this moment, because against a provider that rotates refresh tokens

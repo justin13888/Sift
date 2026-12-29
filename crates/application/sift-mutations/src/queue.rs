@@ -17,7 +17,9 @@ pub enum Coalesced {
     /// Both survive. The default, and the only safe answer when in doubt.
     Keep,
     /// Both disappear. Permitted only where the collapsed sequence has **the same effect at
-    /// the server** — which for a pair that cancels out means no request at all.
+    /// the server** — which for a pair that cancels out means no request at all. The intents alone
+    /// cannot say that the server is still where the first found it, so [`Queue::plan`] asks, and
+    /// lets the later one win where it may not be (#483).
     Annihilate,
     /// The later one subsumes the earlier.
     LaterWins,
@@ -28,10 +30,10 @@ pub enum Coalesced {
 /// > "Coalescing is permitted only where the collapsed sequence has the same effect **at
 /// > the server**."
 ///
-/// The saving D-86 relies on arrives here for free: an archive and its compensation inside
-/// one flush interval have no net server effect and collapse to nothing, **with no
-/// mechanism that knows what an undo window is**. That is why the undo window withholds
-/// nothing.
+/// The saving D-86 relies on arrives here for free: a mark-read and its compensation inside
+/// one flush interval have no net server effect and collapse to nothing, and an archive and its
+/// compensation to one move, **with no mechanism that knows what an undo window is**. That is why
+/// the undo window withholds nothing.
 #[must_use]
 pub fn coalesce(earlier: &Intent, later: &Intent) -> Coalesced {
     use Intent as I;
@@ -225,6 +227,10 @@ pub struct Queue {
     next_sequence: BTreeMap<LocalId, u64>,
     /// Where each message's last pending entry is, so a plan does not search for it.
     latest: Latest,
+    /// Whether the store may be behind what was applied, with nothing in `confirming` to say so.
+    /// That is so after a restore, because `confirming` is not journalled, and after
+    /// [`fall_behind`](Self::fall_behind), until a sync has walked.
+    behind: bool,
 }
 
 impl Queue {
@@ -254,6 +260,7 @@ impl Queue {
     /// [`Quarantined`](State::Quarantined) — held, shown, and executable by a later build,
     /// per NFR-48. Restoring it as anything else would either drop it or guess at it.
     pub fn restore(&mut self, rows: impl IntoIterator<Item = Restored>) {
+        self.behind = true;
         for row in rows {
             let sequence = row.sequence;
             let seq = self.next_sequence.entry(row.message).or_insert(0);
@@ -280,7 +287,8 @@ impl Queue {
     /// Enqueue an intent, assigning its per-message sequence.
     ///
     /// A [`plan`](Self::plan) of one, applied at once, for a caller with no journal to write
-    /// first. Returns what became of the intent.
+    /// first and no store to ask: it takes the message to be as it was before the earlier intent.
+    /// Returns what became of the intent.
     pub fn enqueue(
         &mut self,
         id: u128,
@@ -288,7 +296,7 @@ impl Queue {
         intent: Intent,
         now_millis: u64,
     ) -> Enqueued {
-        let plan = self.plan([(id, message, intent)]);
+        let plan = self.plan([(id, message, intent)], |_, _, _| true);
         let outcome = plan.planned()[0].outcome;
         plan.apply(now_millis);
         outcome
@@ -533,7 +541,21 @@ impl Queue {
     pub fn retire_confirmed(&mut self) -> usize {
         let retired = self.confirming.len();
         self.confirming.clear();
+        self.behind = false;
         retired
+    }
+
+    /// The store is known to be behind the provider: a sync stopped with more to read, or a
+    /// folder nothing was reading is read again. Until the next
+    /// [`retire_confirmed`](Self::retire_confirmed) it is not taken as grounds to send nothing.
+    pub const fn fall_behind(&mut self) {
+        self.behind = true;
+    }
+
+    /// Whether the store may be behind what was applied, with no overlay left that says so.
+    #[must_use]
+    pub const fn is_behind(&self) -> bool {
+        self.behind
     }
 
     /// The applied intents still awaiting their confirming delta, in the order they settled.

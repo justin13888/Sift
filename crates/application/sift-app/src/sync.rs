@@ -306,15 +306,23 @@ impl App {
         };
         // Whether every watched folder was read: what an applied intent's overlay waits for.
         let whole = std::cell::Cell::new(true);
+        // Whether a folder reads as live with more to read than this walk came to: its pages ran
+        // out, or it is back after being retired and nothing has walked it since.
+        let behind = std::cell::Cell::new(false);
         let walk = |hold: &mut AccountHold<'_, '_, L>| {
             std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 if inbox_only {
                     let walk = sift_sync::run::sync_inbox_held(adapter.as_ref(), hold, pages)?;
                     whole.set(walk.whole);
+                    behind.set(walk.page.unfinished || (walk.discovered > 0 && !walk.whole));
                     return Ok(SyncReport::of(walk.discovered, walk.page));
                 }
                 let folders = sift_sync::run::discover_folders_held(adapter.as_ref(), hold)?;
+                if !folders.discovered.is_empty() {
+                    behind.set(true);
+                }
                 let page = sift_sync::run::sync_account_held(adapter.as_ref(), hold, pages)?;
+                behind.set(page.unfinished);
                 Ok(SyncReport::of(folders.discovered.len(), page))
             }))
         };
@@ -470,6 +478,13 @@ impl App {
             {
                 account.queue.retire_confirmed();
                 account.queue.reconcile();
+            }
+            // After the overlays are gone, or not: what the store has is no longer grounds to
+            // send nothing (#482, #483).
+            if behind.get()
+                && let Some(account) = app.by_id(id)
+            {
+                account.queue.fall_behind();
             }
             // D-38 (#334): a corrected message the walk removed has no row left to mark.
             // Whatever the outcome, because a walk that failed part-way has still removed

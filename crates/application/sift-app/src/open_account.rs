@@ -59,7 +59,10 @@ pub fn insert_message(
         .store
         .store
         .execute(
-            "INSERT INTO message_location (message_id, folder_id) VALUES (?1, 1)",
+            // By its role: a provider may list a tab of the inbox before it, as folder 1.
+            "INSERT INTO message_location (message_id, folder_id)
+             VALUES (?1, COALESCE((SELECT id FROM folder WHERE special_use = 'Inbox'
+                                   ORDER BY id LIMIT 1), 1))",
             rusqlite::params![id.to_bytes().to_vec()],
         )
         .map_err(|e| e.to_string())?;
