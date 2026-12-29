@@ -25,7 +25,7 @@
 
 use std::sync::atomic::Ordering;
 
-use sift_app::search::{Arrived, Cursor, EveryHit, Report, Searching};
+use sift_app::search::{Arrived, Cursor, EveryHit, Report, Searching, Shown};
 use sift_foundation::identity::{AccountId, LocalId};
 
 use crate::Failed;
@@ -74,7 +74,7 @@ enum Asked {
     },
     Every {
         scope: Scope,
-        shown: Vec<LocalId>,
+        shown: Shown,
         arrived: Arrived,
         epoch: u64,
     },
@@ -204,7 +204,8 @@ impl Layer {
     }
 
     /// Select every hit of a query rather than the rows picked — FR-17 (#294). `shown` is what
-    /// the shell's list already holds.
+    /// the shell's list already holds, by who found it: what the local index found is asked the
+    /// query's operators again, and what only a server found is not (#484).
     ///
     /// Nothing is selected from here until `answer` is called with what now is. It is not called
     /// where a newer request, [`Layer::select`] or [`Layer::cancel_search`] comes first.
@@ -217,7 +218,7 @@ impl Layer {
         query: &str,
         account: Option<AccountId>,
         folder: Option<i64>,
-        shown: Vec<LocalId>,
+        shown: Shown,
         answer: impl FnOnce(u64, EveryAnswer) + Send + 'static,
     ) -> Result<u64, Failed> {
         let scope = Scope {

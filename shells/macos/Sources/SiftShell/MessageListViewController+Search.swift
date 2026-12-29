@@ -364,12 +364,13 @@ extension MessageListViewController {
             NSSound.beep()
             return true
         }
-        var shown = base.map(\.id)
-        let count = shown.count
+        // By who found each: the layer asks what it found itself the query again (#484).
+        let local = base.filter { !$0.fromServer }.map(\.id)
+        let server = base.filter(\.fromServer).map(\.id)
         let asked = ask(.everyHit, last.query) { ptr, len, context, ticket in
             sift_select_every_hit(
-                UnsafeMutablePointer(app), ptr, len, last.account, last.folder, &shown, count,
-                Self.onEveryHitAnswer, context, ticket)
+                UnsafeMutablePointer(app), ptr, len, last.account, last.folder,
+                local, local.count, server, server.count, Self.onEveryHitAnswer, context, ticket)
         }
         guard asked else { return false }
         everyHit = nil

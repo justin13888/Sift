@@ -81,7 +81,7 @@ pub mod model {
     pub use sift_app::folder::Folder;
     pub use sift_app::rows::MessageRow;
     pub use sift_app::search::{
-        Cursor, Hit, Operator, Position, Reading, Report, Source, TokenCheck, Values,
+        Cursor, Hit, Operator, Position, Reading, Report, Shown, Source, TokenCheck, Values,
     };
     pub use sift_app::settings::{Scope, Setting, Value};
     pub use sift_app::signin::ServerCheck;

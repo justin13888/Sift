@@ -1,6 +1,7 @@
 //! #271 — the account work that waits lets go of the application across the shell's loop.
 
 use super::*;
+use crate::search::Shown;
 
 // ── #271: the account work that waits lets go of the application ──────────────────────
 
@@ -311,7 +312,7 @@ fn a_search_on_the_shells_loop_fails_a_debug_build() {
         "a next page",
     );
     tripped(
-        &on_the_loop(|| drop(app.every_hit(query, None, None, &[]))),
+        &on_the_loop(|| drop(app.every_hit(query, None, None, &Shown::default()))),
         "every hit",
     );
     let mut begun = app.begin_search(query, None, None, None, 1).expect("begun");
@@ -321,7 +322,7 @@ fn a_search_on_the_shells_loop_fails_a_debug_build() {
     );
     let arrived = app.arrived();
     let mut every = app
-        .begin_every_hit(query, None, None, Vec::new(), arrived)
+        .begin_every_hit(query, None, None, Shown::default(), arrived)
         .expect("begun");
     tripped(
         &on_the_loop(|| drop(every.step(&app, 1))),

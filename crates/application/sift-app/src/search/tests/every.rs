@@ -25,7 +25,11 @@ fn two_accounts() -> App {
 
 /// Every hit, asking each account for `pass` matches at a time.
 fn every_hit_by(app: &App, query: &str, shown: &[LocalId], pass: u32) -> Vec<LocalId> {
-    app.begin_every_hit_by(query, None, None, shown.to_vec(), app.arrived(), pass)
+    let shown = Shown {
+        local: shown.to_vec(),
+        server: Vec::new(),
+    };
+    app.begin_every_hit_by(query, None, None, shown, app.arrived(), pass)
         .unwrap()
         .finish(app)
         .unwrap()
@@ -44,9 +48,14 @@ fn every_hit_reaches_past_the_page_and_across_accounts() {
                 "{query} by {page}"
             );
         }
-        assert_eq!(app.every_hit(query, None, None, &[]).unwrap(), whole);
+        assert_eq!(
+            app.every_hit(query, None, None, &Shown::default()).unwrap(),
+            whole
+        );
         // One account's scope is that account's hits and no other's.
-        let work = app.every_hit(query, Some("work"), None, &[]).unwrap();
+        let work = app
+            .every_hit(query, Some("work"), None, &Shown::default())
+            .unwrap();
         assert!(!work.is_empty() && work.len() < whole.len(), "{query}");
         assert!(
             work.iter()
@@ -76,7 +85,7 @@ fn selecting_every_hit_marks_the_selection_as_made_over_search_results() {
     let mut app = two_accounts();
     app.selection = vec![LocalId::from_u128(7)];
     let count = app
-        .select_every_hit("from:someone", None, None, &[])
+        .select_every_hit("from:someone", None, None, &Shown::default())
         .unwrap();
     assert_eq!(count, 37);
     assert_eq!(app.selection.len(), 37);
@@ -88,7 +97,7 @@ fn selecting_every_hit_marks_the_selection_as_made_over_search_results() {
     // A search that cannot run leaves the selection the user had.
     let before = app.selection.clone();
     assert!(
-        app.select_every_hit("x", Some("nobody"), None, &[])
+        app.select_every_hit("x", Some("nobody"), None, &Shown::default())
             .is_err()
     );
     assert_eq!(app.selection, before);
@@ -102,17 +111,29 @@ fn a_server_hit_is_selected_with_the_local_ones_and_archives_like_them() {
     app.add_replayed_account("mail").unwrap();
     app.sync("mail", 10).unwrap();
     let report = app.search_with_server("quokka", None, 20).unwrap();
-    let shown: Vec<LocalId> = report.hits.iter().map(|h| h.row.id).collect();
+    let of = |source| -> Vec<LocalId> {
+        let hits = report.hits.iter().filter(|h| h.source == source);
+        hits.map(|h| h.row.id).collect()
+    };
+    let shown = Shown {
+        local: of(Source::Local),
+        server: of(Source::Server),
+    };
+    let drawn: Vec<LocalId> = report.hits.iter().map(|h| h.row.id).collect();
     assert!(
         report.hits.iter().any(|h| h.source == Source::Server),
         "no server hit to act on: {:?}",
         report.hits
     );
-    assert!(app.every_hit("quokka", None, None, &[]).unwrap().is_empty());
+    assert!(
+        app.every_hit("quokka", None, None, &Shown::default())
+            .unwrap()
+            .is_empty()
+    );
 
     let count = app.select_every_hit("quokka", None, None, &shown).unwrap();
-    assert_eq!(count, shown.len());
-    assert_eq!(app.selection, shown);
+    assert_eq!(count, drawn.len());
+    assert_eq!(app.selection, drawn);
     // A scope the search refuses is refused here too, rather than answered with the shown rows.
     assert!(
         app.every_hit("quokka", None, Some(i64::MAX), &shown)
@@ -133,6 +154,89 @@ fn a_server_hit_is_selected_with_the_local_ones_and_archives_like_them() {
     app.set_writes_enabled("mail", true).unwrap();
     let flushed = app.flush("mail").unwrap();
     assert_eq!(flushed.error, None, "{flushed:?}");
-    assert_eq!(flushed.report.issued, shown.len(), "{flushed:?}");
-    assert_eq!(flushed.report.applied, shown.len(), "{flushed:?}");
+    assert_eq!(flushed.report.issued, drawn.len(), "{flushed:?}");
+    assert_eq!(flushed.report.applied, drawn.len(), "{flushed:?}");
+}
+
+/// Change one message where it is stored, as a sync would.
+fn change(app: &mut App, id: LocalId, sql: &str) {
+    let owner = app.owner_of_stored(id).unwrap();
+    let store = &app.account(&owner).unwrap().store.store;
+    store.execute(sql, [id.to_bytes().to_vec()]).unwrap();
+}
+
+#[test]
+fn a_shown_local_hit_that_no_longer_answers_the_operators_is_not_selected() {
+    // #484. Drawn, then changed by a sync the drawn results do not follow, in either account.
+    for (query, sql) in [
+        (
+            "in:inbox",
+            "DELETE FROM message_location WHERE message_id = ?1",
+        ),
+        (
+            "newsletter in:inbox",
+            "DELETE FROM message_location WHERE message_id = ?1",
+        ),
+        (
+            "before:1970-01-02",
+            "UPDATE message SET received_at_millis = 86400000 WHERE id = ?1",
+        ),
+    ] {
+        let mut app = two_accounts();
+        let drawn = found(&mut app, query, 1_000);
+        let owned = |app: &App, by: &str| {
+            let mut ids = drawn.iter().copied();
+            ids.find(|id| app.owner_of_stored(*id).as_deref() == Some(by))
+                .unwrap()
+        };
+        let left = [owned(&app, "work"), owned(&app, "home")];
+        for id in left {
+            change(&mut app, id, sql);
+        }
+        let still: Vec<LocalId> = drawn
+            .iter()
+            .copied()
+            .filter(|id| !left.contains(id))
+            .collect();
+        assert_eq!(every_hit_by(&app, query, &drawn, 4), still, "{query}");
+
+        // The same rows, had only the server found them: it may know what this store does not.
+        let shown = Shown {
+            local: still.clone(),
+            server: left.to_vec(),
+        };
+        let every = app.every_hit(query, None, None, &shown).unwrap();
+        assert_eq!(every, [&still[..], &left[..]].concat(), "{query}");
+    }
+}
+
+#[test]
+fn a_shown_local_hit_is_not_asked_its_text_again() {
+    // Evicting a body takes its words from the index, and the message is still what was searched
+    // for. Nor is one dropped for arriving after every hit was first asked for (#294).
+    let mut app = two_accounts();
+    let arrived = app.arrived();
+    let drawn = put(
+        &mut app,
+        "work",
+        &Mail {
+            subject: "Newsletter",
+            ..Mail::default()
+        },
+    );
+    change(
+        &mut app,
+        drawn,
+        "UPDATE message SET subject = '' WHERE id = ?1",
+    );
+    let shown = Shown {
+        local: vec![drawn, drawn],
+        server: vec![drawn],
+    };
+    let every = app
+        .begin_every_hit("newsletter in:inbox", None, None, shown, arrived)
+        .unwrap()
+        .finish(&app)
+        .unwrap();
+    assert_eq!(every.iter().filter(|id| **id == drawn).count(), 1);
 }
