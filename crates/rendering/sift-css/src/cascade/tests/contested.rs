@@ -104,6 +104,54 @@ fn only_the_colour_a_rule_sets_is_contested() {
 }
 
 #[test]
+fn a_rule_in_a_group_sift_cannot_evaluate_is_contested_and_never_competes() {
+    let of = |css: &str| {
+        let c = resolve_css(&format!("p{{color:blue}}{css}"), &tree(), &[]);
+        let ink = c[0].get("color").map(str::to_owned);
+        (ink, [0, 1, 2].map(|at| c[at].ink_is_contested()))
+    };
+    let (blue, red) = (Some("blue".to_owned()), Some("red".to_owned()));
+    let (none, paragraph) = ([false; 3], [true, false, false]);
+    for (css, ink, contested) in [
+        // #475's three, which apply.
+        ("@media not print{p{color:red}}", &red, none),
+        ("@media print,(min-width:1px){p{color:red}}", &red, none),
+        (
+            "@media not all and (max-width:400px){p{color:red}}",
+            &red,
+            none,
+        ),
+        ("@media (hover){p{color:red!important}}", &blue, paragraph),
+        ("@supports (color:red){p{color:red}}", &blue, paragraph),
+        ("@supports (x:y){p{color:red}}", &blue, paragraph),
+        // What is around a group counts, whichever way they are nested, and only while it is open.
+        ("@media (hover){@media all{p{color:red}}}", &blue, paragraph),
+        ("@media all{@media (hover){p{color:red}}}", &blue, paragraph),
+        ("@media print{@media (hover){p{color:red}}}", &blue, none),
+        ("@media (hover){@media print{p{color:red}}}", &blue, none),
+        ("@media (hover){i{color:red}}p{color:red}", &red, none),
+        // The whole selector is known, so what is above the element narrows it too.
+        (
+            "@media (hover){.a > a[title]{color:red}}",
+            &blue,
+            [false, true, false],
+        ),
+        (
+            "@media (hover){.a a{color:red}}",
+            &blue,
+            [false, true, true],
+        ),
+        ("@media (hover){td a,i{color:red}}", &blue, none),
+        // One that is not is contested as it is outside, and a part is still named.
+        ("@media (hover){p:hover{color:red}}", &blue, paragraph),
+        ("@media (hover){p::before{color:red}}", &blue, none),
+        ("@media (hover){p{margin:0}}", &blue, none),
+    ] {
+        assert_eq!(of(css), (ink.clone(), contested), "{css}");
+    }
+}
+
+#[test]
 fn the_pseudo_classes_of_links_match_links() {
     for (selector, expected) in [
         (":link", true),
@@ -192,6 +240,8 @@ fn contested_rules_cost_no_more_than_the_bound() {
         "p:hover{color:red}".repeat(1_000),
         ".a.b:hover{color:red}".repeat(1_000),
         ":not(b){color:red}".repeat(1_000),
+        format!("@media (hover){{{}}}", "i p{color:red}".repeat(1_000)),
+        format!("@media (hover){{{}}}", ".a.b{color:red}".repeat(1_000)),
         format!("p{}{{color:red}}", ":link".repeat(1_000_000)),
         format!("p{}{{color:red}}", "::a".repeat(1_000_000)),
     ] {

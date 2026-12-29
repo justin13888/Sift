@@ -41,6 +41,7 @@
 //! `nothing recomputes` stays true.
 
 mod hint;
+mod media;
 mod sheet;
 mod value;
 
@@ -281,22 +282,22 @@ fn compute(winners: Winners<'_>, parent: Option<&Computed>) -> Computed {
     style
 }
 
-/// Whether a rule that Sift cannot evaluate may set the text and the background of an element.
+/// Whether a rule that Sift cannot evaluate may set the text and the background of an element,
+/// which has the names `above` over it.
 fn contested<E: Element>(
     sheet: &Stylesheet,
     elements: &[E],
     index: usize,
+    above: &Names,
     budget: &mut Budget,
 ) -> Result<[bool; 2], CssError> {
     let mut contested = [false; 2];
-    // What is filed here is one compound, which asks nothing of the elements above.
-    let above = Names::default();
     for selector in sheet.contested.may_match(&elements[index]) {
         let declarations = &sheet.rules[selector.rule];
         budget.took(Work::Candidate, declarations.len());
         let sets = |place: usize| declarations.iter().any(|d| d.property == place);
         let adds = [INK, GROUND].map(|place| sets(place) && !contested[place]);
-        if adds.contains(&true) && selector.matches(elements, index, &above, budget) {
+        if adds.contains(&true) && selector.matches(elements, index, above, budget) {
             for place in [INK, GROUND] {
                 contested[place] |= adds[place];
             }
@@ -364,7 +365,7 @@ pub fn resolve<E: Element, S: AsRef<str>>(
         // Document order guarantees the parent is resolved first, which is why inheritance is
         // one pass.
         let mut style = compute(winners, parent.map(|parent| &computed[parent]));
-        style.contested = contested(sheet, elements, index, budget)?;
+        style.contested = contested(sheet, elements, index, &above, budget)?;
 
         // An override is written for each colour, and for one that is contested.
         let written = style.contested.iter().filter(|contested| **contested);

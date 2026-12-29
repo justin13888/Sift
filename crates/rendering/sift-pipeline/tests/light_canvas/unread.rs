@@ -155,6 +155,46 @@ fn a_colour_behind_a_selector_sift_cannot_evaluate_is_overridden() {
 }
 
 #[test]
+fn a_rule_in_a_group_sift_cannot_evaluate_leaves_no_text_to_a_guess() {
+    // The first three are #475's, and apply. The rest may or may not, so an override is written.
+    for (group, applies) in [
+        ("@media not print", true),
+        ("@media print,(min-width:1px)", true),
+        ("@media not all and (max-width:400px)", true),
+        ("@media (min-resolution:1dpi)", false),
+        ("@media not speech", false),
+        ("@media (width>=1px)", false),
+        ("@supports (color:red)", false),
+        ("@supports not (x:y)", false),
+        ("@media (min-resolution:1dpi){@supports (color:red)", false),
+    ] {
+        let close = "}".repeat(group.matches('{').count());
+        for set in ["color:#222", "background-color:#fff!important"] {
+            let body = format!("<style>{group}{{p{{{set}}}}}{close}</style><p>x</p>");
+            let out = assert_dark_and_legible(&body);
+            let (property, _) = set.split_once(':').expect("a declaration");
+            let written = override_for(&out, "sift-0", property);
+            assert!(written.is_some(), "{body}: {}", out.html);
+            // What is not known to apply gives no colour, only an override of what was there.
+            if !applies {
+                let Canvas::Dark { foreground, .. } = &out.canvas else {
+                    unreachable!("asserted above");
+                };
+                let without = if property == "color" {
+                    foreground
+                } else {
+                    "transparent"
+                };
+                assert_eq!(written, Some(without), "{body}");
+            }
+        }
+    }
+    // One that never applies is nothing to the message.
+    let out = assert_dark_and_legible("<style>@media print{p{color:#222}}</style><p>x</p>");
+    assert_eq!(out.transform, TransformOutcome::Ran { overrides: 0 });
+}
+
+#[test]
 fn a_part_of_an_element_loses_the_senders_colours() {
     // The third of #466's, and the other parts that text is found in. The ink of the element is
     // what the part then has, which is what is checked.

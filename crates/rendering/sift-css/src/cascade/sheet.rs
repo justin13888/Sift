@@ -1,5 +1,6 @@
 //! Reading a stylesheet, and a style attribute, into what the cascade resolves.
 
+use super::media::{self, Truth};
 use super::value::{self, Value};
 use super::{CssError, GROUND, INK, Viewport};
 use crate::selector::{Index, PseudoElement, Reach, Selector, parse_list};
@@ -23,8 +24,9 @@ pub struct Stylesheet {
     /// What each rule declares, in document order, which is the cascade's last tie-break.
     pub(super) rules: Vec<Vec<Declaration>>,
     pub(super) index: Index,
-    /// The rules whose selectors Sift does not model, filed by the elements they could match.
-    /// Only those that set a text or a background colour (D-154).
+    /// The rules whose selectors Sift does not model, and those in a group it cannot tell
+    /// applies, filed by the elements they could match. Only those that set a text or a
+    /// background colour (D-154).
     pub(super) contested: Index,
     parts: BTreeSet<String>,
     unnamed_part: bool,
@@ -41,6 +43,7 @@ impl Stylesheet {
         let mut state = State {
             viewport,
             sheet: Self::default(),
+            certain: true,
             budget,
         };
         parse_rules(&mut Parser::new(&mut input), &mut state, 0);
@@ -60,24 +63,24 @@ impl Stylesheet {
         self.unnamed_part
     }
 
-    /// File one of the selectors of the last rule by what it may colour.
-    fn file(&mut self, selector: Selector, budget: &mut Budget) {
+    /// File one of the selectors of the last rule by what it may colour. A rule that is not
+    /// `certain` to apply competes with none, whatever its selector.
+    fn file(&mut self, selector: Selector, certain: bool, budget: &mut Budget) {
         let rule = self.rules.len() - 1;
-        let reach = selector.reach();
-        if let Reach::Matches(selector) = reach {
-            self.index.file(selector, rule);
-        } else if sets_a_pair(&self.rules[rule]) {
-            match reach {
-                Reach::AtMost(selector) => self.contested.file(selector, rule),
-                Reach::Part(PseudoElement::Named(part)) => {
-                    // One rule is written for each name, however often it is used.
-                    if self.parts.insert(part) {
-                        budget.took(Work::PartRule, 1);
-                    }
-                }
-                Reach::Part(PseudoElement::Unnamed) => self.unnamed_part = true,
-                Reach::Matches(_) | Reach::Nothing => {}
+        match selector.reach() {
+            Reach::Matches(selector) if certain => self.index.file(selector, rule),
+            _ if !sets_a_pair(&self.rules[rule]) => {}
+            Reach::Matches(selector) | Reach::AtMost(selector) => {
+                self.contested.file(selector, rule);
             }
+            Reach::Part(PseudoElement::Named(part)) => {
+                // One rule is written for each name, however often it is used.
+                if self.parts.insert(part) {
+                    budget.took(Work::PartRule, 1);
+                }
+            }
+            Reach::Part(PseudoElement::Unnamed) => self.unnamed_part = true,
+            Reach::Nothing => {}
         }
     }
 }
@@ -98,6 +101,8 @@ pub(super) fn parse_inline(style: &str, budget: &mut Budget) -> Vec<Declaration>
 struct State<'b> {
     viewport: Viewport,
     sheet: Stylesheet,
+    /// Whether every group that is open is known to apply.
+    certain: bool,
     /// Counted rather than returned as an error, because the nested-block API fixes the
     /// error type and threading a custom one through it would obscure the parse. Rules,
     /// selectors and declarations stop being read once it is spent, and the verdict at the end
@@ -137,50 +142,26 @@ fn parse_rules(parser: &mut Parser<'_, '_>, state: &mut State<'_>, depth: u32) {
     }
 }
 
-/// Read an at-rule after its name, and the rules inside it where they apply.
+/// Read an at-rule after its name, and the rules inside it unless they never apply.
+///
+/// D-27 resolves media queries rather than ignoring them, which is what makes the cascade
+/// correct at *a* width, and is the whole of Q-15's problem. The rules of one that cannot be
+/// resolved are contested (D-154).
 fn parse_at_rule(name: &str, parser: &mut Parser<'_, '_>, state: &mut State<'_>, depth: u32) {
-    let mut query = name.to_owned();
-    while let Ok(token) = parser.next_including_whitespace().cloned() {
-        state.budget.took(Work::Token, 1);
-        match token {
-            Token::CurlyBracketBlock => {
-                // D-27 resolves media queries rather than ignoring them, which is what
-                // makes the resolved cascade correct at *a* width — and is the whole of
-                // Q-15's problem.
-                let enter = if query.starts_with("media") {
-                    media_applies(query.trim(), state.viewport)
-                } else {
-                    // @supports is entered; @font-face, @keyframes and @import are not.
-                    // @import in particular is a fetching position, and the sanitizer has
-                    // already refused the element that could have carried one.
-                    query.starts_with("supports")
-                };
-                let _ = parser.parse_nested_block(|p| -> Result<(), ParseError<'_, ()>> {
-                    if enter {
-                        parse_rules(p, state, depth + 1);
-                    }
-                    Ok(())
-                });
-                return;
-            }
-            Token::Semicolon => return,
-            // A parenthesised block is where a media condition lives, and a block token has
-            // to be entered explicitly — skipping it silently drops the condition and makes
-            // every query apply, which is the opposite of resolving them.
-            Token::ParenthesisBlock => {
-                query.push('(');
-                let _ = parser.parse_nested_block(|p| -> Result<(), ParseError<'_, ()>> {
-                    while let Ok(t) = p.next_including_whitespace().cloned() {
-                        state.budget.took(Work::Token, 1);
-                        append(&mut query, &t);
-                    }
-                    Ok(())
-                });
-                query.push(')');
-            }
-            ref other => append(&mut query, other),
+    let truth = media::applies(name, parser, state.viewport, state.budget);
+    state.budget.took(Work::Token, 1);
+    let Ok(Token::CurlyBracketBlock) = parser.next() else {
+        return;
+    };
+    let _ = parser.parse_nested_block(|p| -> Result<(), ParseError<'_, ()>> {
+        if truth != Truth::False {
+            let outside = state.certain;
+            state.certain &= truth == Truth::True;
+            parse_rules(p, state, depth + 1);
+            state.certain = outside;
         }
-    }
+        Ok(())
+    });
 }
 
 /// Read a rule: its selectors, and the block of declarations after them.
@@ -211,7 +192,7 @@ fn parse_style_rule(parser: &mut Parser<'_, '_>, state: &mut State<'_>) {
     {
         state.sheet.rules.push(declarations);
         for selector in selectors {
-            state.sheet.file(selector, state.budget);
+            state.sheet.file(selector, state.certain, state.budget);
         }
     }
 }
@@ -365,39 +346,4 @@ fn append(out: &mut String, token: &Token<'_>) {
         // Writing to a string cannot fail.
         other => drop(other.to_css(out)),
     }
-}
-
-/// Evaluate a media query at the pinned width.
-///
-/// Handles the forms email actually uses: `min-width`, `max-width`, and the `screen` /
-/// `print` media types. **Anything else does not apply** — the same rule as an unsupported
-/// selector, and for the same reason: applying a query nobody evaluated would apply
-/// declarations the engine beside us will not.
-fn media_applies(query: &str, viewport: Viewport) -> bool {
-    let q = query
-        .trim_start_matches("media")
-        .trim()
-        .to_ascii_lowercase();
-    if q.is_empty() {
-        return true;
-    }
-    // `print` is resolved rather than ignored — which is what scope's deferred printing item
-    // means when it says "the machinery is present".
-    if q.contains("print") && !q.contains("screen") {
-        return false;
-    }
-    let mut applies = true;
-    for condition in q.split(" and ") {
-        let c = condition.trim().trim_matches(['(', ')']);
-        if let Some(v) = c.strip_prefix("min-width:") {
-            applies &= pixels(v).is_none_or(|px| viewport.width >= px);
-        } else if let Some(v) = c.strip_prefix("max-width:") {
-            applies &= pixels(v).is_none_or(|px| viewport.width <= px);
-        }
-    }
-    applies
-}
-
-fn pixels(value: &str) -> Option<u32> {
-    value.trim().trim_end_matches("px").trim().parse().ok()
 }

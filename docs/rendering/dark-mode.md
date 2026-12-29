@@ -118,6 +118,16 @@ the sender's colours, the colour graph, and every override stay the ones compute
 recomputes" holds for every input without exception. Magnification that scales the rendered page without
 laying it out again is compatible with this; anything that changes the layout width is not.
 
+**A media query is true, false, or unknown** (#475). The queries mail is written with are evaluated exactly: the
+media types `all`, `screen` and `print`, a least, greatest or exact width in pixels, `not`, `and`, and a list of
+them. Everything else is unknown, and so is every `@supports`, because what the engine supports or was told about
+the screen is not Sift's to guess. A `not` before something unknown stays unknown even where the rest is false,
+because it may be a mistake and an engine takes a query with a mistake in it for false. The rules of a false query
+are skipped. The rules of an unknown one are treated like those with
+[a selector Sift cannot evaluate](#d-154--a-colour-that-no-readable-rule-sets-is-still-darkened). Such rules used
+to be skipped or applied on a guess, and where the guess was wrong the message was dark with the sender's own text
+colour on it.
+
 It was preferred over the other two answers because it is the only one that costs nothing elsewhere.
 Recomputing stages 3 through 6 on a debounced resize puts NFR-41's 30 ms budget onto an interactive drag
 that no requirement bounds. Dropping media-query evaluation from the cascade weakens D-27's own argument
@@ -308,7 +318,8 @@ them. FR-31 is opt-in and has a toggle back to the original, and the other choic
 
 **Chosen:** the cascade reads the colour attributes the sanitizer lets through, and below them the colours the
 body view's engine gives links and `mark` by itself. Where a rule sets a text or a background colour and Sift
-cannot evaluate its selector, every element it could match gets an override.
+cannot evaluate its selector, or the media query or `@supports` around it, every element it could match gets an
+override.
 **Rejected:** dropping the attributes in the sanitizer; showing a message light wherever it has one of these;
 evaluating every pseudo-class; dropping the rules Sift cannot evaluate.
 
@@ -350,6 +361,9 @@ the attributes would change how the message looks with dark mode off.
   contrast rule has checked. A selection gets the system's own two colours instead, because without them the reader
   could not see what is selected.
 - **One Sift cannot name**, such as `::part(x)`, withholds the transform.
+- **A rule in a group that [may or may not apply](#d-27--resolve-the-full-cascade) is treated the same way** (#475).
+  It competes with no other rule, and each element its selector matches gets the override. Where the selector is
+  one Sift can evaluate, all of it narrows the elements, those above the element included.
 - **It is counted like the rest of the cascade.** The rules are filed as [D-150](#d-150--darkening-is-refused-for-the-work-it-takes-and-the-message-is-shown-light)
   has it, each one tried counts towards [L-58](../limits.md), and an element is done with once both its colours
   are known to be overridden.

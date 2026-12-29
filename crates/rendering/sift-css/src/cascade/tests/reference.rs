@@ -119,8 +119,23 @@ fn the_cascade_agrees_with_a_plain_one() {
                 }
                 list.push(selector + from(&["", "", "", "", ":hover", ":link", ":visited"]));
             }
+            let group = from(&[
+                "",
+                "",
+                "",
+                "",
+                "@media not print",
+                "@media print",
+                "@media (hover)",
+                "@supports (x:y)",
+            ]);
+            let (open, close) = if group.is_empty() {
+                ("", "")
+            } else {
+                ("{", "}")
+            };
             css += &format!(
-                "{}{{{}:{}{};{}:{}{}}}",
+                "{group}{open}{}{{{}:{}{};{}:{}{}}}{close}",
                 list.join(","),
                 from(&["color", "background-color", "margin"]),
                 from(VALUES),
