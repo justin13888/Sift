@@ -27,7 +27,7 @@ final class PaneHoldTests: XCTestCase {
 
     func testAnEmptyPaneShowsTheEnvelopeAtOnceAndHoldsNothing() {
         let first = choose(1)
-        XCTAssertEqual(first.step, .head)
+        XCTAssertEqual(first.step, .head(keepsWords: false))
         XCTAssertTrue(first.waits)
         XCTAssertFalse(pane.isHolding)
     }
@@ -56,7 +56,7 @@ final class PaneHoldTests: XCTestCase {
         choose(1)
         XCTAssertTrue(pane.waited())
         let next = choose(2)
-        XCTAssertEqual(next.step, .head)
+        XCTAssertEqual(next.step, .head(keepsWords: true))
         XCTAssertFalse(next.waits)
         XCTAssertFalse(pane.waited(), "loading was said again")
         XCTAssertTrue(pane.drew(2))
@@ -119,6 +119,31 @@ final class PaneHoldTests: XCTestCase {
         pane.empty()
         XCTAssertFalse(pane.isHolding)
         XCTAssertFalse(pane.waited())
-        XCTAssertEqual(choose(3).step, .head)
+        XCTAssertEqual(choose(3).step, .head(keepsWords: false))
+    }
+
+    func testEveryRetryAfterAThrottleIsWaitedForAndSaidToBeLoading() {
+        choose(1)
+        XCTAssertTrue(pane.waited())
+        for _ in 0..<2 {
+            pane.stated(1)
+            let retry = choose(1)
+            XCTAssertEqual(retry.step, .hold, "the words went before L-61 had passed")
+            XCTAssertTrue(retry.waits, "a retry was not waited for")
+            XCTAssertTrue(pane.waited(), "a retry was not said to be loading")
+            XCTAssertFalse(pane.waited(), "it was said twice")
+        }
+        XCTAssertTrue(pane.drew(1))
+    }
+
+    func testAMessagesOwnWordsAreNeverDrawnUnderAnothersEnvelope() {
+        choose(1)
+        pane.stated(1)
+        choose(1)
+        let next = choose(2)
+        XCTAssertEqual(next.step, .head(keepsWords: false))
+        XCTAssertFalse(next.waits, "the wait began again")
+        XCTAssertTrue(pane.waited(), "the next message was never said to be loading")
+        XCTAssertTrue(pane.drew(2))
     }
 }

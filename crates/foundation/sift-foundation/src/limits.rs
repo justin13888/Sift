@@ -383,8 +383,9 @@ pub const L18_BODY_VIEW_IDLE: Duration = Duration::from_secs(30);
 /// before it says that one is loading — #492.
 ///
 /// Counted from when what is on screen stopped being what was chosen, and not begun again by
-/// moving on. Long enough that a body already here is never announced as loading; short enough
-/// that nobody reads the wrong message.
+/// moving on. Long enough that an ordinary body already here is not announced as loading — one of
+/// megabytes takes longer than this to render, and is; short enough that nobody reads the wrong
+/// message.
 pub const L61_READER_LOADING_DELAY: Duration = Duration::from_millis(150);
 
 /// L-19 · Time the pressure signal must stay clear before a shed tier is released.

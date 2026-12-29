@@ -139,7 +139,9 @@ token is revoked before the next document is asked for
 ([D-90](../rendering/webview-isolation.md)), and until the two agree nothing in the reader acts for
 either: not a link, not an attachment, not its images, not find, and not the dwell. A screen reader
 hears that a message has loaded once for each message chosen, and that one is loading only where L-61
-passed. Choosing nothing, and a mailbox that replaces the list, empty the reader at once.
+passed. A retry after a provider's throttle is waited for in the same way and said to be loading in the
+same way, and what was said of one message is never drawn under another's envelope. Choosing nothing, and
+a mailbox that replaces the list, empty the reader at once.
 
 **A save is never superseded** (#262). Each is a file the person confirmed by its path, so a second save
 from the same context does not make the first stale: every save is answered with what it did, and a

@@ -25,16 +25,27 @@ struct PaneHold<Message: Equatable> {
         case drawn(Message)
         /// Another message, or its words, until this one can be drawn.
         case held(until: Message)
-        /// This message's envelope over no body, and whether it has been said to be loading.
-        case headed(Message, said: Bool)
+        /// This message's envelope over no body, and the words under it.
+        case headed(Message, under: Words)
+    }
+
+    /// What stands under an envelope with no body.
+    private enum Words: Equatable {
+        case none
+        /// What was said of this very message: it failed, its provider asked for a wait, or it
+        /// was closed. True of no other, so another message's envelope is never drawn over it.
+        case itsOwn
+        /// That it is loading, which is as true of whichever message is chosen next.
+        case loading
     }
 
     /// What the pane does as a message is asked for.
     enum Step: Equatable {
         /// Leave what is on screen there.
         case hold
-        /// Draw this message's envelope over an empty body: nothing is on screen to keep.
-        case head
+        /// Draw this message's envelope over an empty body: nothing is on screen to keep. What
+        /// the pane says stays only where it says that a message is loading.
+        case head(keepsWords: Bool)
     }
 
     private var pane = Pane.empty
@@ -57,14 +68,15 @@ struct PaneHold<Message: Equatable> {
         switch pane {
         case .empty:
             saidLoaded = false
-            pane = .headed(message, said: false)
-            return (.head, true)
+            pane = .headed(message, under: .none)
+            return (.head(keepsWords: false), true)
         case .drawn(let shown):
             if shown == message {
                 // Words stand in for it — it failed, or was closed — or its document is there.
-                // Either stays until the answer, and only the words can go stale.
+                // Either stays until the answer, and only the words can go stale: a retry after
+                // a throttle is waited for, and said to be loading, as a first open is.
                 guard !drawn else { return (.hold, false) }
-                pane = .headed(message, said: false)
+                pane = .headed(message, under: .itsOwn)
                 return (.hold, true)
             }
             saidLoaded = false
@@ -74,11 +86,12 @@ struct PaneHold<Message: Equatable> {
             saidLoaded = false
             pane = .held(until: message)
             return (.hold, false)
-        case .headed(let shown, let said):
+        case .headed(let shown, let words):
             guard shown != message else { return (.hold, false) }
             saidLoaded = false
-            pane = .headed(message, said: said)
-            return (.head, false)
+            let loading = words == .loading
+            pane = .headed(message, under: loading ? .loading : .none)
+            return (.head(keepsWords: loading), false)
         }
     }
 
@@ -86,10 +99,10 @@ struct PaneHold<Message: Equatable> {
     /// loading — not where it has been drawn meanwhile, and not twice.
     mutating func waited() -> Bool {
         switch pane {
-        case .empty, .drawn, .headed(_, said: true):
+        case .empty, .drawn, .headed(_, under: .loading):
             return false
-        case .held(let message), .headed(let message, said: false):
-            pane = .headed(message, said: true)
+        case .held(let message), .headed(let message, under: _):
+            pane = .headed(message, under: .loading)
             return true
         }
     }

@@ -61,15 +61,22 @@ extension ReaderViewController {
         // screen, and a change of the preference is as good a reason to try it again as any.
         openApp = app
         openContrast = contrast
+        ask(for: row, app: app, contrast: contrast)
+    }
+
+    /// Ask for `row`'s document, with the pane as `PaneHold` has it meanwhile. What a throttled
+    /// open's retry calls too, so that it is waited for as the open was.
+    func ask(for row: MessageRow, app: OpaquePointer, contrast: Bool) {
         let drawn = opened?.message.same(as: row.id) == true
         // The previous message's token dies now, before the next document exists (D-90), and
         // with it everything a control on screen could act through.
         if !drawn { revokeShown() }
         let (step, waits) = pane.ask(for: ShownMessage(id: row.id), drawn: drawn)
-        if step == .head {
+        if case .head(let keepsWords) = step {
             // Made now, so that it is ready for the document.
             _ = body
             drawEnvelopeAlone()
+            if !keepsWords { failure.isHidden = true }
         }
         if waits { waitToSayLoading() }
         requestDocument(row, app: app, contrast: contrast)
@@ -101,7 +108,7 @@ extension ReaderViewController {
         attachments.hold()
     }
 
-    /// The chosen message's envelope over an empty body.
+    /// The chosen message's envelope over an empty body. The words are the caller's to change.
     private func drawEnvelopeAlone() {
         closeFindBar()
         sealedNotice.isHidden = true
@@ -111,7 +118,6 @@ extension ReaderViewController {
         unsubscribe.isHidden = true
         liveBody?.clear()
         liveBody?.isHidden = false
-        // Only a pane that already says it is loading keeps its words for the next message.
         drawEnvelope()
         onFocusTargetMoved?()
     }

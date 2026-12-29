@@ -226,13 +226,15 @@ extension ReaderViewController {
             failure.stringValue = words
         }
         announce(words, from: failure)
-        // A body closed in the meantime (#359) stays closed: only its reopen asks again.
+        let asked = throttles
+        // A body closed in the meantime (#359) stays closed: only its reopen asks again. One
+        // still drawn is asked for again too, unless an answer has come since: the count says.
         DispatchQueue.main.asyncAfter(deadline: .now() + seconds) { [weak self] in
             guard let self, let showing = self.showing, showing.id.same(as: row.id),
-                self.openToken == nil, self.pendingTicket == nil, self.openApp == app,
-                self.closedBody == nil
+                self.openToken == nil || self.throttles == asked,
+                self.pendingTicket == nil, self.openApp == app, self.closedBody == nil
             else { return }
-            self.requestDocument(showing, app: app, contrast: ReaderViewController.increasedContrast)
+            self.ask(for: showing, app: app, contrast: ReaderViewController.increasedContrast)
         }
     }
 
