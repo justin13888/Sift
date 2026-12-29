@@ -30,7 +30,7 @@ pub(super) enum Shorthand<'a> {
 const SUBSTITUTED: &[&str] = &["var", "env", "attr", "if"];
 
 /// Whether a function's value is put in when the style is computed.
-pub(super) fn is_substituted(function: &str) -> bool {
+fn is_substituted(function: &str) -> bool {
     function.starts_with("--")
         || SUBSTITUTED
             .iter()

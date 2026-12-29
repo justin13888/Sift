@@ -58,6 +58,11 @@ as its sender wrote it, and MUST NOT be shown partly transformed. The reasons ab
 the message is missing, and there is no cut for a sender to have placed. Hiding a readable message behind its
 source because Sift declined to recolour it would cost the reader more than the light page does.
 
+**The two are also what comparing a message with itself as sent may cost**, light or dark
+([D-157](rendering/dark-mode.md#d-157--the-page-is-the-senders-as-an-ordinary-browser-would-show-it)). That is
+counted apart from darkening, once for both readings together. A message past either there MUST be shown without the
+grounds that were in question, and may still be darkened.
+
 ## Parse limits
 
 Asserted by the [pipeline](rendering/pipeline.md)'s stages 1 through 3 and by

@@ -304,6 +304,10 @@ once the whole value has been read as an engine reads it and that colour has bee
 to. So no part of a value that names an image reaches the output, however it is spelled, and a value Sift does not
 recognise gives nothing. The vectors are in the corpus beside the others.
 
+**The sanitizer does not judge what the colours look like.** Whether they are kept is decided by comparing its output
+with the message as sent, after it and outside it. That reads the sender's own markup a second time, under the parse
+limits, and only for the answer: nothing it reads is ever written.
+
 ## I8 is the one that will bite
 
 Mutation-based cross-site scripting lives entirely in the serialize-then-reparse round trip: elements whose
@@ -335,9 +339,9 @@ difference the reader cannot see.
 sanitize share of NFR-41's budget roughly doubles; a document that never settles costs the full number of
 passes before it is refused. The pass count is a hypothesis in the same sense as every number here: one
 re-pass has sufficed for every finding, and the margin above it is for constructions nobody has found.
-A document that loses one of its colours, or does not settle with its page's colours kept, is begun again without
-them ([D-157](dark-mode.md#d-157--the-page-is-the-senders-as-an-ordinary-browser-would-show-it)), and the count with
-it. That is one pass more for the first, and up to twice the count for the second.
+A document that is not in the colours it was sent in, or does not settle with its page's colours kept, is begun again
+without them ([D-157](dark-mode.md#d-157--the-page-is-the-senders-as-an-ordinary-browser-would-show-it)), and the
+count with it. That is two passes more for most, and up to twice the count for one that does not settle.
 Specific shapes the fuzzing finds are still fixed in the policy where the fix is local (an anchor inside a
 kept anchor is unwrapped), because a document that settles in one pass costs less than one that needs two.
 

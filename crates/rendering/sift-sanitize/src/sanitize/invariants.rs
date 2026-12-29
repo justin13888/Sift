@@ -369,8 +369,8 @@ fn i8_a_single_pass_that_does_not_settle_is_passed_again() {
     // reparses into: an `rp` moved into a `p` by unwrapping, and headings nested by the
     // adoption agency.
     for html in ["<ruby><p><r><rp>", "<a><h1><a><h6><a>"] {
-        let (once, _) = pass(html, Mode::Whole).expect("bounded");
-        let (twice, _) = pass(&once.html, Mode::Whole).expect("bounded");
+        let once = pass(html, Mode::Whole).expect("bounded");
+        let twice = pass(&once.html, Mode::Whole).expect("bounded");
         assert_ne!(once.html, twice.html, "{html} no longer needs a re-pass");
         assert!(
             check_parse_stability(html).expect("settles"),

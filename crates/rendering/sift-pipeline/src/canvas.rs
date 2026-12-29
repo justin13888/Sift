@@ -15,6 +15,7 @@
 //! cannot be repaired, or that has a colour Sift cannot name, withholds the whole adaptation, and
 //! the reader gets the light original instead: FR-31's asymmetry, applied to the canvas.
 
+use crate::faithful::Page;
 use sift_css::cascade::{Computed, CssError, Stylesheet};
 use sift_css::colour::{Rgb, parse};
 use sift_css::transform::{
@@ -22,7 +23,7 @@ use sift_css::transform::{
 };
 use sift_css::work::Budget;
 use sift_sanitize::document::Element;
-use sift_sanitize::sanitize::{ELEMENT_HANDLE, Page, is_handle};
+use sift_sanitize::sanitize::{ELEMENT_HANDLE, is_handle};
 use sift_sanitize::{PAGE, demote};
 use std::collections::HashSet;
 
@@ -56,7 +57,8 @@ pub enum Canvas {
     /// what an ordinary browser shows. The default whenever the transform did not run.
     Light,
     /// The same with a white ground stated under the message, whatever `html` has. For a message
-    /// that lost one of its colours, whose page may then not be the one its text was chosen for.
+    /// that is not known to be in the colours it was sent in, whose page may then not be the one
+    /// its text was chosen for, and for one that gives no ground at all.
     White,
     /// The sender declared their own dark mode (FR-32), so the page follows the system's
     /// scheme: the sender's dark rules expect a dark page under them, and their light rules a
@@ -286,10 +288,14 @@ pub(crate) fn adapt(
         sent: ground,
         dark: background,
     };
-    let reads_where_it_did = is_partial || {
-        let (inks, grounds) = repainted(page, elements, computed, &painted);
-        reads_where_it_did(&inks, &grounds, budget)?
-    };
+    // Where a rule that Sift cannot evaluate gives a colour, what the text was sent in is not known,
+    // and so neither is what it could be read on. One that waits for a pointer gives none yet.
+    let is_known = !computed.iter().any(Computed::is_in_lasting_doubt);
+    let reads_where_it_did = is_partial
+        || is_known && {
+            let (inks, grounds) = repainted(page, elements, computed, &painted);
+            reads_where_it_did(&inks, &grounds, budget)?
+        };
 
     Ok(Adapted {
         overrides,

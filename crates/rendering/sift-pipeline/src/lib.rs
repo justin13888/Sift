@@ -37,10 +37,12 @@
 mod bind;
 mod canvas;
 mod dark;
+mod faithful;
 
 pub use canvas::Canvas;
 
-use dark::{Message, Shown, dark_transform};
+use dark::{Shown, dark_transform};
+use faithful::Message;
 use sift_block::engine::{Authority, Decision};
 use sift_block::origin::Origin;
 use sift_broker::broker::{Broker, Position};
@@ -219,7 +221,11 @@ pub fn render(selected: &Selected, context: &mut Context<'_>) -> Result<Rendered
     };
 
     // ---- 3. Sanitize. Rewriting happens here, inside the stage I2 is asserted over.
+    // Which of the sender's grounds it keeps is chosen here too, so every stage below is given one
+    // document (D-157).
     let sanitized = sift_sanitize::sanitize::sanitize(&source).map_err(Failure::Sanitize)?;
+    let message = Message::choose(&source, sanitized).map_err(Failure::Sanitize)?;
+    let sanitized = &message.sanitized;
     stages.push("sanitize");
 
     // ---- 4. Cosmetic filter, on structure that can now be trusted.
@@ -257,7 +263,6 @@ pub fn render(selected: &Selected, context: &mut Context<'_>) -> Result<Rendered
     // ---- 6. Transform. Last, so it cannot reintroduce what earlier stages removed, and
     // over the *sanitized* document rather than the sender's — the cascade resolves against
     // what will actually be rendered.
-    let message = Message::new(sanitized);
     let plainer = OnceCell::new();
     let shown = dark_transform(
         &source,
@@ -292,6 +297,7 @@ pub fn render(selected: &Selected, context: &mut Context<'_>) -> Result<Rendered
     let Message {
         sanitized,
         document,
+        ..
     } = plainer.into_inner().unwrap_or(message);
     Ok(Rendered {
         html,

@@ -245,7 +245,7 @@ fn a_foreground_illegible_on_its_ancestors_ground_withholds_the_dark_page() {
         "{:?}",
         out.transform
     );
-    assert_eq!(out.canvas, Canvas::Light);
+    assert_light(&out);
     assert!(
         !out.html.contains("!important"),
         "a withheld transform still wrote overrides: {}",
@@ -399,7 +399,7 @@ fn an_important_that_no_override_competes_with_is_left_as_it_was() {
     let withheld = format!("<div style=\"background-color:#555555\">{body}</div>");
     for (body, dark) in [(&body, false), (&withheld, true)] {
         let out = rendered(&html(body), dark, false);
-        assert_eq!(out.canvas, Canvas::Light);
+        assert_light(&out);
         assert!(out.html.contains(loud), "{}", out.html);
     }
 }
@@ -526,7 +526,7 @@ fn check_inherited_pair(sender: &str, increased_contrast: bool, ran: &mut u32, w
         TransformOutcome::Withheld { unrepaired } => {
             *withheld += 1;
             assert!(unrepaired > 0);
-            assert_eq!(out.canvas, Canvas::Light);
+            assert_light(&out);
         }
         TransformOutcome::Ran { .. } => {
             let Canvas::Dark { foreground, .. } = &out.canvas else {

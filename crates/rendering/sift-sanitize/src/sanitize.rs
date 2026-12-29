@@ -13,12 +13,10 @@ mod colours;
 mod handle;
 mod page;
 mod style;
-mod tags;
+pub(crate) mod tags;
 
 use handle::stamp;
 pub use handle::{ELEMENT_HANDLE, HANDLE_PREFIX, is_handle};
-use page::Evidence;
-pub use page::Page;
 use style::{filter_style, filter_style_element};
 
 /// Why a document was refused.
@@ -102,9 +100,9 @@ pub struct Sanitized {
     /// What was removed, and under which rule. FR-33 item 4 requires "a rule identifier next
     /// to every removal".
     pub removals: Vec<Removal>,
-    /// Whether the colours in `html` are all the sender gave, which is what the page may be made
-    /// from (D-157).
-    pub page: Page,
+    /// Whether `html` has a colour that [`sanitize_without_page`] would leave out. What the text
+    /// was given to go with it may be lost, so whoever shows the message has to ask (D-157).
+    pub has_new_colours: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -148,34 +146,19 @@ fn internal_address(index: usize) -> String {
 /// degrades to the raw view.
 pub fn sanitize(html: &str) -> Result<Sanitized, SanitizeError> {
     match settled(html, Mode::Whole) {
-        Ok(Settled::Yes(out)) => Ok(out),
-        // D-157: without all of the sender's colours, none of the grounds that need them. This is
-        // no less strict, and begins again from what the sender wrote.
-        Ok(Settled::ColourLost { on_image }) => partial(html, on_image),
-        Err(SanitizeError::Unstable) => partial(html, false),
-        Err(error) => Err(error),
+        // This is no less strict, and begins again from what the sender wrote.
+        Err(SanitizeError::Unstable) => sanitize_without_page(html),
+        result => result,
     }
 }
 
-/// [`sanitize`], without the page's own colours, a `background`'s or a table row's, as if the
-/// document had lost one of the others. For a dark page these would make harder to read (D-157).
+/// [`sanitize`], without the page's own colours, a `background`'s or a table row's. For a message
+/// that these would make harder to read (D-157).
 ///
 /// # Errors
 /// As [`sanitize`]'s.
 pub fn sanitize_without_page(html: &str) -> Result<Sanitized, SanitizeError> {
-    partial(html, false)
-}
-
-fn partial(html: &str, on_image: bool) -> Result<Sanitized, SanitizeError> {
-    let mode = if on_image {
-        Mode::PartialWithoutPageInk
-    } else {
-        Mode::Partial
-    };
-    match settled(html, mode)? {
-        Settled::Yes(out) => Ok(out),
-        Settled::ColourLost { .. } => Err(SanitizeError::Unstable),
-    }
+    settled(html, Mode::Partial)
 }
 
 /// Which of the sender's colours a pass keeps (D-157).
@@ -186,31 +169,16 @@ enum Mode {
     /// Not the page's own from `html` and `body`, nor those of a `background` or of a table's
     /// rows, because some other colour of the message is lost.
     Partial,
-    /// Nor the text colours that stylesheets give the page, which were chosen for an image.
-    PartialWithoutPageInk,
-}
-
-/// Where the passes of one mode ended.
-enum Settled {
-    Yes(Sanitized),
-    /// A colour was lost, which only [`Mode::Whole`] minds. `on_image` is whether the page's text
-    /// colours were chosen for an image it does not get.
-    ColourLost {
-        on_image: bool,
-    },
 }
 
 /// Pass over `html`, and then over the output until it stops changing.
-fn settled(html: &str, mode: Mode) -> Result<Settled, SanitizeError> {
+fn settled(html: &str, mode: Mode) -> Result<Sanitized, SanitizeError> {
     let mut before: Option<Sanitized> = None;
     for _ in 0..STABILITY_PASSES {
         let source = before.as_ref().map_or(html, |out| out.html.as_str());
-        let (out, on_image) = pass(source, mode)?;
-        if mode == Mode::Whole && out.page == Page::Partial {
-            return Ok(Settled::ColourLost { on_image });
-        }
+        let out = pass(source, mode)?;
         before = Some(match before {
-            Some(before) if before.html == out.html => return Ok(Settled::Yes(before)),
+            Some(before) if before.html == out.html => return Ok(before),
             Some(before) => settle(out, before),
             None => out,
         });
@@ -234,13 +202,12 @@ fn settle(mut later: Sanitized, earlier: Sanitized) -> Sanitized {
     let mut removals = earlier.removals;
     removals.append(&mut later.removals);
     later.removals = removals;
-    later.page = earlier.page;
+    later.has_new_colours |= earlier.has_new_colours;
     later
 }
 
-/// One policy pass: parse, walk, serialize. Also whether the page's text colours were chosen for
-/// an image that it does not get.
-fn pass(html: &str, mode: Mode) -> Result<(Sanitized, bool), SanitizeError> {
+/// One policy pass: parse, walk, serialize.
+fn pass(html: &str, mode: Mode) -> Result<Sanitized, SanitizeError> {
     // I10: the tree builder consumes bytes under the HTML encoding rules and yields UTF-8
     // regardless of what the document declared, including where declarations contradict.
     // I7: a tag over L-8 is refused before it is tokenized, not once it is in the tree, and a
@@ -253,7 +220,7 @@ fn pass(html: &str, mode: Mode) -> Result<(Sanitized, bool), SanitizeError> {
         removals: Vec::new(),
         elements: 0,
         mode,
-        evidence: Evidence::default(),
+        has_new_colours: false,
     });
 
     walk(&dom.document, 0, false, &state)?;
@@ -261,19 +228,14 @@ fn pass(html: &str, mode: Mode) -> Result<(Sanitized, bool), SanitizeError> {
     restore_leading_newlines(&dom.document);
 
     let state = state.into_inner();
-    let (page, on_image) = match mode {
-        Mode::Whole => state.evidence.verdict(),
-        Mode::Partial | Mode::PartialWithoutPageInk => (Page::Partial, false),
-    };
-    let out = Sanitized {
+    Ok(Sanitized {
         // I10: valid UTF-8 out, for any input bytes and any declared charset.
         html: serialize(&dom.document),
         positions: state.positions,
         links: state.links,
         removals: state.removals,
-        page,
-    };
-    Ok((out, on_image))
+        has_new_colours: state.has_new_colours,
+    })
 }
 
 struct State {
@@ -283,8 +245,8 @@ struct State {
     /// How many elements have been kept, which is the next one's handle.
     elements: usize,
     mode: Mode,
-    /// What became of the sender's colours. Only [`Mode::Whole`] asks.
-    evidence: Evidence,
+    /// See [`Sanitized::has_new_colours`].
+    has_new_colours: bool,
 }
 
 /// `in_anchor` is whether a kept `a` encloses `node` — the one piece of ancestry the policy
@@ -496,7 +458,6 @@ fn classify(node: &Handle, in_anchor: bool, state: &RefCell<State>) -> Verdict {
             // D-157: and except for the page's own colours, for which the body itself stays, with
             // nothing else on it. The `div` is then inside it.
             if matches!(tag.as_str(), "html" | "head" | "body") {
-                page::note_element(&tag, &attrs.borrow(), state);
                 if tag != "body" {
                     return Verdict::Unwrap;
                 }
@@ -520,9 +481,6 @@ fn classify(node: &Handle, in_anchor: bool, state: &RefCell<State>) -> Verdict {
             }
 
             if let Some(rule) = forbidden_outright(&tag) {
-                if tag == "meta" {
-                    page::note_meta(&attrs.borrow(), state);
-                }
                 state.borrow_mut().removals.push(Removal {
                     rule,
                     what: format!("<{tag}>"),
@@ -530,9 +488,7 @@ fn classify(node: &Handle, in_anchor: bool, state: &RefCell<State>) -> Verdict {
                 return Verdict::Drop;
             }
 
-            page::note_element(&tag, &attrs.borrow(), state);
             if !allowlist::element_allowed(&tag) {
-                page::note_unwrapped(&attrs.borrow(), state);
                 state.borrow_mut().removals.push(Removal {
                     rule: "not on the element allowlist",
                     what: format!("<{tag}>"),
@@ -550,7 +506,6 @@ fn classify(node: &Handle, in_anchor: bool, state: &RefCell<State>) -> Verdict {
             // unwrapped: its text stays, and a click on it follows the enclosing link, which
             // is what the reader already saw it inside.
             if tag == "a" && in_anchor {
-                page::note_unwrapped(&attrs.borrow(), state);
                 state.borrow_mut().removals.push(Removal {
                     rule: "I8 no anchor inside an anchor",
                     what: "<a>".to_owned(),
@@ -569,7 +524,7 @@ fn classify(node: &Handle, in_anchor: bool, state: &RefCell<State>) -> Verdict {
 }
 
 /// Elements removed with their contents, because their contents are not text a reader wants.
-fn forbidden_outright(tag: &str) -> Option<&'static str> {
+pub(crate) fn forbidden_outright(tag: &str) -> Option<&'static str> {
     Some(match tag {
         // I1: no script element, and no script embedded via foreign content. `svg` and
         // `math` switch the tree builder into foreign content, where the parsing rules
@@ -640,8 +595,9 @@ fn filter_attributes(
         }
 
         // D-157: a row's ground is newer than the rest, and goes with the page's.
-        let is_partial = state.borrow().mode != Mode::Whole;
-        let is_withheld = is_partial && name == "bgcolor" && allowlist::is_table_row(tag);
+        let is_new = name == "bgcolor" && allowlist::is_table_row(tag);
+        let is_withheld = is_new && state.borrow().mode == Mode::Partial;
+        state.borrow_mut().has_new_colours |= is_new && !is_withheld;
         if is_withheld || !allowlist::attribute_allowed(tag, &name) {
             state.borrow_mut().removals.push(Removal {
                 rule: "not on the attribute allowlist",
@@ -685,7 +641,7 @@ fn filter_attributes(
         } else if name == "style" {
             let mut state = state.borrow_mut();
             let filtered = filter_style(&value, state.mode);
-            state.evidence.note_inline(&filtered);
+            state.has_new_colours |= filtered.has_new_colour;
             let css = filtered.css();
             state.removals.extend(filtered.dropped);
             if css.is_empty() {

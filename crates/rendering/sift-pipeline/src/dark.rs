@@ -9,30 +9,11 @@
 
 use crate::TransformOutcome;
 use crate::canvas::{self, Applied, Canvas};
+use crate::faithful::{CascadeElement, Message, inline_styles};
 use sift_css::cascade::{Stylesheet, Viewport, resolve};
 use sift_css::transform::{Skipped, run};
 use sift_css::work::Budget;
-use sift_sanitize::Sanitized;
-use sift_sanitize::document::{Document, read};
-use sift_sanitize::sanitize::sanitize_without_page;
 use std::cell::OnceCell;
-
-/// A message as stage 3 left it, and read back.
-#[derive(Debug)]
-pub(crate) struct Message {
-    pub sanitized: Sanitized,
-    pub document: Document,
-}
-
-impl Message {
-    pub(crate) fn new(sanitized: Sanitized) -> Self {
-        let document = read(&sanitized.html);
-        Self {
-            sanitized,
-            document,
-        }
-    }
-}
 
 /// How stage 7 shows a message.
 #[derive(Debug)]
@@ -62,7 +43,7 @@ pub(crate) fn dark_transform<'a>(
         message,
         outcome,
         applied: Applied::default(),
-        canvas: Canvas::as_sent(message.sanitized.page, &message.document.stylesheet),
+        canvas: Canvas::as_sent(message.page, &message.document.stylesheet),
     };
     if !enabled {
         return as_sent(TransformOutcome::NotRequested);
@@ -80,11 +61,11 @@ pub(crate) fn dark_transform<'a>(
             return Ok(darkened.shown);
         }
         // Refused by a bound or with other addresses to fetch, it is not this message.
-        let without = sanitize_without_page(source)
+        let without = Message::without_page(source)
             .ok()
-            .filter(|without| without.positions == message.sanitized.positions)
+            .filter(|without| without.sanitized.positions == message.sanitized.positions)
             .ok_or(TransformOutcome::CssRefused)?;
-        let plainer = plainer.get_or_init(|| Message::new(without));
+        let plainer = plainer.get_or_init(|| without);
         darken(plainer, increased_contrast, &mut budget).map(|darkened| darkened.shown)
     });
     darkened.unwrap_or_else(as_sent)
@@ -109,12 +90,7 @@ fn darken<'a>(
     // stated retreat if the non-script height mechanism fails, so one mechanism serves both.
     let sheet = Stylesheet::parse(css, Viewport::default(), budget)?;
     let elements: Vec<CascadeElement<'_>> = document.elements.iter().map(CascadeElement).collect();
-    let inline: Vec<Option<&str>> = document
-        .elements
-        .iter()
-        .map(|e| e.inline_style.as_deref())
-        .collect();
-    let computed = resolve(&sheet, &inline, &elements, budget)?;
+    let computed = resolve(&sheet, &inline_styles(document), &elements, budget)?;
 
     let transformed = match run(css, true, increased_contrast, &computed, budget) {
         Ok(transformed) => transformed,
@@ -125,7 +101,7 @@ fn darken<'a>(
         Err(Skipped::NotEnabled) => return Err(TransformOutcome::NotRequested),
     };
     let adapted = canvas::adapt(
-        message.sanitized.page,
+        message.page,
         &document.elements,
         &computed,
         transformed.overrides,
@@ -150,27 +126,4 @@ fn darken<'a>(
         shown,
         reads_where_it_did: adapted.reads_where_it_did,
     })
-}
-
-/// The cascade's element view over a read-back document.
-struct CascadeElement<'a>(&'a sift_sanitize::document::Element);
-
-impl sift_css::selector::Element for CascadeElement<'_> {
-    fn tag(&self) -> &str {
-        &self.0.tag
-    }
-    /// None. The one there is the sanitizer's handle, and no rule that names one is left. Every
-    /// element has its own, so to file them would only blur what the elements above are known by.
-    fn id(&self) -> Option<&str> {
-        None
-    }
-    fn classes(&self) -> &[String] {
-        &self.0.classes
-    }
-    fn attribute(&self, name: &str) -> Option<&str> {
-        self.0.attribute(name)
-    }
-    fn parent(&self) -> Option<usize> {
-        self.0.parent
-    }
 }

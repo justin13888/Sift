@@ -366,7 +366,9 @@ the attributes would change how the message looks with dark mode off.
   [D-153](#d-153--nothing-of-the-senders-outranks-a-colour-sift-wrote-for-the-dark-page), so it no longer matters
   which elements the rule matches. The value the sender gave it is not read.
 - **Links are the exception.** `:link` and `:any-link` are links, which Sift can tell, and `:visited` is nothing,
-  because the body view [keeps no history](webview-isolation.md).
+  because the body view [keeps no history](webview-isolation.md). `:root` is `html`.
+- **Of a selector in doubt only over a state**, such as `:hover`, all the rest is read, and what is above the element
+  narrows it too. Such a rule colours nothing until a pointer or the keyboard is on the element.
 - **A pseudo-element is a part of an element**, and an override of the element does not reach it. Where a rule
   colours one, such as `::first-line` or `::marker`, Sift adds a rule that takes the sender's colours off that part
   everywhere, in the same layer. The part is then in its element's ink on its element's ground, which is a pair the
@@ -444,11 +446,12 @@ The repair makes it legible, and not what they designed.
 
 **Chosen:** the sanitizer keeps a `body` that has a colour, with nothing on it but its background, text and link
 colours, and keeps the colour of a `background` shorthand. The page is `body`'s background over `html`'s over white,
-with dark mode off and on. Where any colour the sender gave is lost, none of this applies and the message is shown as
+with dark mode off and on. **It applies only where every character is in the colour, and on the ground, that the
+message as sent gives it.** Any other message is shown as
 [D-155](#d-155--the-dark-page-is-made-from-bodys-background-whatever-html-has) has it.
 **Rejected:** a container that carries the colours; a stylesheet of Sift's that repeats them; keeping the shorthand;
-working out what is behind each text from the tree; keeping the new grounds whatever else was lost; keeping the
-sender's class names.
+working out what is behind each text from the tree; keeping the new grounds whatever else was lost; a list of the ways
+a colour can be lost; keeping the sender's class names.
 
 **Why.** The sanitizer took out what a sender gave `body` and kept the colours chosen to go with it. White text for
 a black page was left on Sift's white, and `background` was dropped even where it held nothing but a colour, though
@@ -460,9 +463,12 @@ that is how most mail writes one.
   colours arrive where the sender put them, with the weight in the cascade they had. A container has edges, and text
   and tables overflow them onto a page of another colour.
 - **Colours on `html`'s own `style` go to `body`** where that has none, because no `html` survives.
-- **Text and link colours need a ground beside them.** Alone they were chosen for a page nobody has described, and so
-  was the text of a page that asked for an image and named no colour to go under it. Both are left out. The colours
-  of a visited and of an active link are refused.
+- **The page's own text and link colours stay only where they can be read.** White text on `body` with no ground
+  anywhere behind it is white on white as sent. Sift did not keep that white, and black text is what the reader had.
+  So where any text is in one of these colours on nothing but the view's white, and below the contrast threshold
+  there, the message is shown as D-155 has it. That leaves a text colour which a stylesheet gives `body`, because it
+  was always kept, and may be what a dark box inside is read by. The colours are not left out for want of a ground
+  on the page itself, for the same reason. The colours of a visited and of an active link are refused.
 - **The shorthand is translated and never copied.** It
   [fetches](sanitizer-invariants.md#growing-the-allowlist-is-how-i2-regresses), so all that is
   written is the longhand with its colour and its `!important`. One that a browser would drop gives nothing. One with
@@ -474,29 +480,57 @@ that is how most mail writes one.
 - **A sender with their own dark mode who always gives the page a ground** gets the light page, as in a browser. Text
   they left uncoloured is black there, and would have been the system's white on their white.
 
-**A ground is kept only with all the colours chosen for it.** Sift does not keep class names, so `.note{color:#fff}`
-colours nothing. A black page that was dropped too did no harm. Kept, it has black text on it. So the sanitizer notes
-each colour it could not keep: a rule for a name that some element had and lost; a value that depends on a custom
-property; an image with no colour under it; an element, a stylesheet or a group of rules that was taken out with a
-colour in it; a stylesheet for print, which is read as one for the screen. After any of these it begins again from what
-the sender wrote and keeps the colours it kept before this decision. That costs one more pass, and
-[L-35](../limits.md) is then counted afresh.
+**The two are compared, and nothing is said about how a colour is lost.** Sift does not keep class names, so
+`.note{color:#fff}` colours nothing. A black page that was dropped too did no harm. Kept, it has black text on it. A
+class is one way of many: an element is unwrapped, a paragraph is no longer the first of its page, a custom property
+goes. A list of them was tried, and each reading of it found another. So the cascade of
+[D-27](#d-27--resolve-the-full-cascade) is resolved over the message as it was sent and over what the sanitizer makes
+of it, and the colours of the two are held to each other, character by character.
+
+- **What Sift cannot say is a difference.** That covers a value it cannot work out, an image with no colour under it,
+  something that paints over the text's colour, a stylesheet from elsewhere, and the engine's own dark colours. It
+  covers a whole message in which the sender drew any element elsewhere than in its place, because no position
+  survives, and the tree does not say what such a box was behind.
+- **What it cannot evaluate need not be.** A rule under a condition or a selector that Sift does not model is taken to
+  do the same in both, where it is the same rule, in the same place, for the same text. A sibling's position is not
+  such a selector, because taking out one element moves the others. `:hover` and its like are.
+- **The sender's rules for a dark system** go with the system's page. Without a ground of the page's own that is always
+  there, none of the new ones is put on it.
+- **A message with none of these grounds**, and with no background colour in a stylesheet, has nothing to be asked. It
+  is not compared, and is shown as D-155 has it.
+- **The message as sent is only read.** Nothing of it is shown or fetched, and the document that is shown is the
+  sanitizer's alone.
+- **The comparison has the bounds of L-58 and L-9 to itself**, for both documents together. A message past either is
+  not known to be the same. What darkening it may cost is no less for that.
+
+A message that is not the same is sanitized again from what the sender wrote, with the colours it kept before this
+decision, and [L-35](../limits.md) is then counted afresh.
 
 **A dark page takes them only where all that could be read still can.** The transform makes a dark ground light and a
 light one dark, and repairs each text for the box the tree has it in. White text in a white box without a height is over
 the black page behind it, where it can be read. Darkened for its box it would be grey on grey. So every colour of the
 text is tried on every ground in the message, as sent and as darkened, wherever each is. If any pair that met the
-contrast threshold as sent no longer does, the message is darkened with the colours it kept before this decision.
-Nothing is worked out about which ground is behind which text. Both attempts are paid for out of one
-[L-58](../limits.md), and one L-9, and past either the message is shown as sent.
+contrast threshold as sent no longer does, the message is darkened with the colours it kept before this decision. So is
+one where a rule that Sift cannot evaluate gives a colour as soon as the message is opened, because the pair that was
+sent is then not known. Nothing is worked out about which ground is behind which text. Both attempts are paid for out
+of one [L-58](../limits.md), and one L-9, and past either the message is shown as sent.
 
 **What it costs.** Much marketing mail colours by class, and so gets nothing from this. It looks as it did. So does,
-with dark mode on, mail whose text is lost on another of its grounds once darkened, and it is then darkened twice. With
-dark mode off, text that overflows a light box onto a dark page is as hard to read as it is in a browser, where on
-Sift's own white it was not.
+with dark mode on, mail whose text is lost on another of its grounds once darkened, and it is then darkened twice. A
+message with one of the new grounds, or with a background colour in a stylesheet, is parsed once more and has its cascade
+resolved twice more. One colour lost anywhere takes the new grounds from the whole message. With dark mode off, text
+that overflows a light box onto a dark page is as hard to read as it is in a browser, where on Sift's own white it was
+not.
 
-**Contestable because:** the sanitizer now judges colours, which is no safety matter, in order to say what it lost.
-Keeping class names would make most of that unnecessary, and would also bring back every other rule that names one.
+A newsletter of 230 KB and 5,000 elements, most with a `style` of their own, on a page with a colour, took the pipeline
+22 ms light and 29 ms dark before this decision, and takes 34 ms and 40 ms now. Without a colour on the page it takes
+what it took. That is past NFR-41's 30 ms for a body of 200 KB, which this shape was already near with dark mode on.
+Each is the fastest of seven runs, on a machine at a load average of 7 to 34, so NFR-41 is not judged by them. A
+message made to spend the whole of L-58 on being compared took 1.3 s light, where it had taken 0.1 s.
+
+**Contestable because:** a second reading of the message, as sent, is a second place where Sift and an engine can
+differ, and all that it buys is colour. Keeping class names would make fewer messages differ, and would also bring back
+every other rule that names one.
 
 ## The pass
 

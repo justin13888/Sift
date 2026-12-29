@@ -12,7 +12,7 @@ fn filter_style(value: &str) -> (String, Vec<Removal>) {
 }
 
 fn filter_stylesheet(css: &str) -> Option<(String, Vec<Removal>)> {
-    super::filter_stylesheet(css, Mode::Whole, &mut Evidence::default())
+    super::filter_stylesheet(css, Mode::Whole).map(|out| (out.css, out.dropped))
 }
 
 /// Sanitize on the 2 MB stack a worker thread has. An overflow aborts the test binary, so

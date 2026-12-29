@@ -50,7 +50,7 @@ use std::cell::Cell;
 ///
 /// Every attribute written counts, a duplicate included: the tree builder drops a duplicate,
 /// but only after comparing it with the rest. A tag the input ends inside counts too.
-pub(super) fn parse(html: &str, limit: u64) -> Result<Dom, SanitizeError> {
+pub(crate) fn parse(html: &str, limit: u64) -> Result<Dom, SanitizeError> {
     let mut feeder = Feeder::new(html);
     feeder.feed_all(limit)?;
     feeder.finish()

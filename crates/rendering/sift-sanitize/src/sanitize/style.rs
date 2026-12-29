@@ -1,7 +1,6 @@
 //! Style filtering: a `<style>` element's stylesheet and a `style` attribute's declarations.
 
-use super::colours::{FETCHES, Filtered, may_hold_colour};
-use super::page::{Evidence, Selectors};
+use super::colours::{FETCHES, Filtered};
 use super::{Mode, Removal, State, Verdict};
 use crate::allowlist;
 use crate::css::{Brackets, Lexeme, Lexer, Stop, read_prelude, runs_on, skip_block};
@@ -41,9 +40,6 @@ pub(super) fn filter_style_element(node: &Handle, state: &RefCell<State>) -> Ver
 
     let state = &mut *state.borrow_mut();
     if source.contains('<') {
-        if may_hold_colour(&source) {
-            state.evidence.lose();
-        }
         state.removals.push(Removal {
             rule: "I8 parse stability — a stylesheet containing `<` cannot be raw text",
             what: "<style>".to_owned(),
@@ -51,11 +47,12 @@ pub(super) fn filter_style_element(node: &Handle, state: &RefCell<State>) -> Ver
         return Verdict::Drop;
     }
 
-    let Some((rebuilt, dropped)) = filter_stylesheet(&source, state.mode, &mut state.evidence)
+    let Some(Rebuilt {
+        css,
+        dropped,
+        has_new_colour,
+    }) = filter_stylesheet(&source, state.mode)
     else {
-        if may_hold_colour(&source) {
-            state.evidence.lose();
-        }
         state.removals.push(Removal {
             rule: "I7 bounded — conditional groups nested past L-52",
             what: "<style>".to_owned(),
@@ -63,12 +60,13 @@ pub(super) fn filter_style_element(node: &Handle, state: &RefCell<State>) -> Ver
         return Verdict::Drop;
     };
     state.removals.extend(dropped);
-    if rebuilt.trim().is_empty() {
+    state.has_new_colours |= has_new_colour;
+    if css.trim().is_empty() {
         return Verdict::Drop;
     }
     // Replace the children with the regenerated text. Nothing of the sender's survives.
     let text = Node::new(NodeData::Text {
-        contents: RefCell::new(rebuilt.into()),
+        contents: RefCell::new(css.into()),
     });
     *node.children.borrow_mut() = vec![text];
     Verdict::Keep
@@ -80,6 +78,15 @@ struct Group {
     start: usize,
     /// Where its contents begin in the output.
     body: usize,
+}
+
+/// What [`filter_stylesheet`] makes of a stylesheet.
+#[derive(Debug, Default)]
+struct Rebuilt {
+    css: String,
+    dropped: Vec<Removal>,
+    /// See [`Filtered::has_new_colour`].
+    has_new_colour: bool,
 }
 
 /// Rebuild a stylesheet, rule by rule, or `None` if its groups nest past L-52.
@@ -97,15 +104,10 @@ struct Group {
 /// nests inside one text node, where L-6 does not see it, and a stack the sender can exhaust
 /// aborts the process (NFR-19). Nor is a group's text copied or searched for its end first,
 /// which would cost time in proportion to the square of the depth.
-///
-/// `evidence` is told of every colour in it.
-fn filter_stylesheet(
-    css: &str,
-    mode: Mode,
-    evidence: &mut Evidence,
-) -> Option<(String, Vec<Removal>)> {
+fn filter_stylesheet(css: &str, mode: Mode) -> Option<Rebuilt> {
     let mut out = String::new();
     let mut dropped = Vec::new();
+    let mut has_new_colour = false;
     let mut groups: Vec<Group> = Vec::new();
     let mut lexer = Lexer::new(css);
 
@@ -137,11 +139,6 @@ fn filter_stylesheet(
         let handle = super::handle::named_in(prelude.text);
         let is_refused = refused.is_some() || handle.is_some();
         dropped.extend(handle);
-        // A sheet that is imported, and a block that is passed over, may hold any colour.
-        let may_colour = !matches!(refused.as_deref(), Some("font-face" | "charset" | "page"));
-        if refused.as_deref() == Some("import") {
-            evidence.lose();
-        }
         if let Some(name) = refused {
             dropped.push(Removal {
                 rule: if fetches(&name) { FETCHES } else { AT_RULE },
@@ -150,19 +147,13 @@ fn filter_stylesheet(
         }
 
         match prelude.stop {
-            Stop::Block if is_refused || prelude.text.is_empty() => {
-                let skipped = skip_block(css, &mut lexer);
-                if may_colour && may_hold_colour(skipped) {
-                    evidence.lose();
-                }
-            }
+            Stop::Block if is_refused || prelude.text.is_empty() => skip_block(&mut lexer),
             // A conditional group. Its contents are ordinary rules, so the pass goes on into it;
             // the condition itself is what D-27 evaluates and FR-32 reads.
             Stop::Block if is_group => {
                 if groups.len() as u64 >= L52_CSS_GROUP_DEPTH {
                     return None;
                 }
-                evidence.note_condition(prelude.text);
                 let start = out.len();
                 out.push_str(prelude.text);
                 out.push('{');
@@ -173,14 +164,7 @@ fn filter_stylesheet(
             }
             Stop::Block => {
                 let mut filtered = filter_declarations(css, &mut lexer, true, mode);
-                if filtered.is_about_colour() {
-                    let selectors = Selectors::read(prelude.text);
-                    evidence.note_rule(&selectors, !groups.is_empty(), &filtered);
-                    // Chosen for an image that the page does not get.
-                    if selectors.is_page && mode == Mode::PartialWithoutPageInk {
-                        filtered.kept.retain(|(property, _)| property != "color");
-                    }
-                }
+                has_new_colour |= filtered.has_new_colour;
                 dropped.append(&mut filtered.dropped);
                 let declarations = filtered.css();
                 if !declarations.is_empty() {
@@ -204,7 +188,11 @@ fn filter_stylesheet(
     while let Some(group) = groups.pop() {
         close(&group, &mut out);
     }
-    Some((out, dropped))
+    Some(Rebuilt {
+        css: out,
+        dropped,
+        has_new_colour,
+    })
 }
 
 /// Whether an at-rule of this name is a fetching position.
@@ -261,7 +249,7 @@ fn filter_declarations<'a>(
                 worse(fault, raw_fault(value)).map(Fault::rule)
             };
             match refused {
-                Some(rule) => out.refuse(property, value, rule),
+                Some(rule) => out.refuse(property, rule),
                 None => out.keep(property, value),
             }
         }

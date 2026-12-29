@@ -15,9 +15,12 @@
 //! where I8's parse differentials live.
 
 use crate::dom::{Dom, Handle, NodeData};
+use crate::sanitize::{forbidden_outright, tags};
 use html5ever::driver::ParseOpts;
 use html5ever::tendril::TendrilSink;
-use html5ever::{ns, parse_document};
+use html5ever::{Attribute, ns, parse_document};
+use sift_foundation::limits::L8_ATTRS_PER_ELEMENT;
+use std::ops::Range;
 
 /// One element, flat, with its parent's index.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -64,10 +67,32 @@ pub struct Document {
     /// `<p>one</p><p>two</p>` is two words a reader sees on two lines, not the one word
     /// `onetwo` that concatenating the nodes produces.
     pub searchable_text: String,
+    /// What is written in the message, in order: the element it is in, and where in `visible_text`
+    /// it is. Nothing is there for what is no text and is shown in the element's own colours, such
+    /// as a list's marker, what stands for an image, or the ground of a table's column.
+    pub runs: Vec<(usize, Range<usize>)>,
+}
+
+/// A message as its sender wrote it, read only to be compared with what the sanitizer makes of it
+/// (D-157). **Nothing in it is ever shown.**
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Sent {
+    /// Without what the sanitizer takes out with its text, and with no stylesheet.
+    pub document: Document,
+    /// Each stylesheet, with what its `media` attribute says.
+    pub sheets: Vec<(String, String)>,
+    /// It asks for the engine's own dark colours.
+    pub asks_for_dark: bool,
+    /// It asks for a stylesheet from elsewhere, or for one of several, so what is in `sheets` is not
+    /// known to be what colours it.
+    pub is_styled_elsewhere: bool,
 }
 
 /// Elements whose text content is not text a reader sees.
 const NOT_VISIBLE: &[&str] = &["style", "script", "template", "head", "title"];
+
+/// Elements that show something in their own colours whatever is in them.
+const MARKED: &[&str] = &["li", "img", "col", "colgroup"];
 
 /// Elements a reader sees as a break between the text either side of them.
 const BREAKS_TEXT: &[&str] = &[
@@ -120,17 +145,87 @@ fn break_line(out: &mut Document) {
 pub fn read(html: &str) -> Document {
     let dom = parse_document(Dom::default(), ParseOpts::default()).one(html);
     let mut document = Document::default();
-    walk(&dom.document, None, &mut document, true);
+    walk(&dom.document, None, &mut document, &mut None, true);
     document
 }
 
-fn walk(handle: &Handle, parent: Option<usize>, out: &mut Document, visible: bool) {
+/// Read a message as its sender wrote it. `None` where it is past a bound that the sanitizer holds
+/// it to.
+#[must_use]
+pub fn read_as_sent(html: &str) -> Option<Sent> {
+    let dom = tags::parse(html, L8_ATTRS_PER_ELEMENT).ok()?;
+    let mut sent = Sent::default();
+    let mut document = Document::default();
+    walk(
+        &dom.document,
+        None,
+        &mut document,
+        &mut Some(&mut sent),
+        true,
+    );
+    sent.document = document;
+    Some(sent)
+}
+
+impl Sent {
+    /// Take in what an element says of the whole message, whatever becomes of the element.
+    fn read(&mut self, tag: &str, handle: &Handle, attrs: &[Attribute]) {
+        let of = |name: &str| {
+            let attr = attrs.iter().find(|a| &*a.name.local == name);
+            attr.map(|a| a.value.trim().to_ascii_lowercase())
+        };
+        let holds = |name: &str, what: &str| of(name).is_some_and(|value| value.contains(what));
+        match tag {
+            "meta" => {
+                self.asks_for_dark |= holds("name", "color-scheme") && holds("content", "dark");
+            }
+            "link" => self.is_styled_elsewhere |= holds("rel", "stylesheet"),
+            "style" => {
+                // Of those with titles, an engine takes the ones that share the first.
+                self.is_styled_elsewhere |= of("title").is_some_and(|title| !title.is_empty());
+                let kind = of("type").unwrap_or_default();
+                if !kind.is_empty() && kind != "text/css" {
+                    return;
+                }
+                let mut css = String::new();
+                for child in handle.children.borrow().iter() {
+                    if let NodeData::Text { contents } = &child.data {
+                        css.push_str(&contents.borrow());
+                    }
+                }
+                self.sheets.push((of("media").unwrap_or_default(), css));
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Read `handle` and what is in it. Where the message is read as it was `sent`, what is in none of
+/// its elements goes there.
+fn walk(
+    handle: &Handle,
+    parent: Option<usize>,
+    out: &mut Document,
+    sent: &mut Option<&mut Sent>,
+    visible: bool,
+) {
     let mut here = parent;
     let mut children_visible = visible;
     let mut breaks = false;
 
     if let NodeData::Element { name, attrs, .. } = &handle.data {
         let tag = name.local.to_string();
+        if let Some(sent) = sent {
+            sent.read(&tag, handle, &attrs.borrow());
+            // A stylesheet in one of these is the whole message's all the same.
+            if visible && forbidden_outright(&tag.to_ascii_lowercase()).is_some() {
+                let (unused, sent) = (&mut Document::default(), &mut Some(&mut **sent));
+                for child in handle.children.borrow().iter() {
+                    walk(child, None, unused, sent, false);
+                }
+                return;
+            }
+        }
         // Only the HTML namespace. A foreign element's attributes do not mean what the
         // cascade would take them to mean, and the sanitizer's allowlist already decided
         // what may be here.
@@ -148,7 +243,7 @@ fn walk(handle: &Handle, parent: Option<usize>, out: &mut Document, visible: boo
                 classes: attributes
                     .iter()
                     .find(|(k, _)| k == "class")
-                    .map(|(_, v)| v.split_whitespace().map(str::to_owned).collect())
+                    .map(|(_, v)| v.split_ascii_whitespace().map(str::to_owned).collect())
                     .unwrap_or_default(),
                 inline_style: attributes
                     .iter()
@@ -160,7 +255,12 @@ fn walk(handle: &Handle, parent: Option<usize>, out: &mut Document, visible: boo
                 tag: tag.clone(),
             };
             out.elements.push(element);
-            here = Some(out.elements.len() - 1);
+            let at = out.elements.len() - 1;
+            here = Some(at);
+            if visible && MARKED.contains(&tag.as_str()) {
+                let end = out.visible_text.len();
+                out.runs.push((at, end..end));
+            }
             if NOT_VISIBLE.contains(&tag.as_str()) {
                 children_visible = false;
             }
@@ -168,7 +268,7 @@ fn walk(handle: &Handle, parent: Option<usize>, out: &mut Document, visible: boo
             if breaks {
                 break_line(out);
             }
-            if tag == "style" {
+            if tag == "style" && sent.is_none() {
                 for child in handle.children.borrow().iter() {
                     if let NodeData::Text { contents } = &child.data {
                         out.stylesheet.push_str(&contents.borrow());
@@ -183,15 +283,19 @@ fn walk(handle: &Handle, parent: Option<usize>, out: &mut Document, visible: boo
         && visible
     {
         let text = contents.borrow();
+        let start = out.visible_text.len();
         out.visible_text.push_str(&text);
         out.searchable_text.push_str(&text);
-        if let Some(element) = here.and_then(|at| out.elements.get_mut(at)) {
-            element.has_text |= !text.trim().is_empty();
+        if let Some(at) = here
+            && !text.trim().is_empty()
+        {
+            out.elements[at].has_text = true;
+            out.runs.push((at, start..out.visible_text.len()));
         }
     }
 
     for child in handle.children.borrow().iter() {
-        walk(child, here, out, children_visible);
+        walk(child, here, out, sent, children_visible);
     }
     if breaks {
         break_line(out);
@@ -212,6 +316,47 @@ mod tests {
         let p = d.elements.last().unwrap();
         assert_eq!(p.classes, ["x".to_owned(), "y".to_owned()]);
         assert_eq!(d.elements[p.parent.unwrap()].id.as_deref(), Some("a"));
+    }
+
+    #[test]
+    fn a_run_is_the_text_of_one_element_and_a_mark_has_none() {
+        let d = read("<style>p{}</style><p>a <b>b</b> \n<ul><li>c<img></ul>");
+        let runs: Vec<(&str, &str)> = d
+            .runs
+            .iter()
+            .map(|(at, range)| (&*d.elements[*at].tag, &d.visible_text[range.clone()]))
+            .collect();
+        assert_eq!(
+            runs,
+            [
+                ("p", "a "),
+                ("b", "b"),
+                ("li", ""),
+                ("li", "c"),
+                ("img", "")
+            ]
+        );
+    }
+
+    #[test]
+    fn as_sent_a_message_says_what_colours_it() {
+        let sent = |html: &str| read_as_sent(html).expect("within bounds");
+        let d = sent(
+            "<STYLE media=Print>p{}</STYLE><style type='text/css'>b{}</style><style type=x>i{}\
+             </style><p id=a class='x y'>t<script>s</script><svg><style>u{}</style>v</svg>",
+        );
+        // A stylesheet in what the sanitizer takes out colours the rest all the same.
+        assert_eq!(
+            d.sheets,
+            [("print", "p{}"), ("", "b{}"), ("", "u{}")].map(|(a, b)| (a.into(), b.into()))
+        );
+        assert_eq!(d.document.visible_text.trim(), "t");
+        assert!(d.document.stylesheet.is_empty());
+        assert!(!d.is_styled_elsewhere && !d.asks_for_dark);
+        assert!(sent("<link rel='stylesheet' href=a>").is_styled_elsewhere);
+        assert!(sent("<style title=a>p{}</style>").is_styled_elsewhere);
+        assert!(sent("<meta name=color-scheme content='light dark'>").asks_for_dark);
+        assert_eq!(read_as_sent(&"<div>".repeat(600)), None);
     }
 
     #[test]

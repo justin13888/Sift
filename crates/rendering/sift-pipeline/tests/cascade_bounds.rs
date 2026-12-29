@@ -82,7 +82,8 @@ fn a_message_too_costly_to_darken_is_shown_light_and_whole() {
     ] {
         let dark = rendered(&html, true);
         assert_eq!(dark.transform, TransformOutcome::CssRefused, "{name}");
-        assert_eq!(dark.canvas, Canvas::Light, "{name}");
+        let is_light = matches!(dark.canvas, Canvas::Light | Canvas::White);
+        assert!(is_light, "{name}: {:?}", dark.canvas);
         // The page is the one shown with dark off: no colour changed, and nothing cut short.
         let light = rendered(&html, false);
         assert!(dark.html == light.html, "{name}");
