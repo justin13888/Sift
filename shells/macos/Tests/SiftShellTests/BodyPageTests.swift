@@ -8,29 +8,54 @@ final class BodyPageTests: XCTestCase {
     /// What the core puts ahead of a message whose colours are the sender's.
     private static let light = "<style>:root{color-scheme:light}html{color:#000000}</style>"
 
-    private final class Finished: NSObject, WKNavigationDelegate {
-        let done: XCTestExpectation
-        init(_ done: XCTestExpectation) { self.done = done }
-        func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) { done.fulfill() }
+    /// The part of the body view that has no core behind it, with a web view of its own.
+    private final class Page: PaperedView, WKNavigationDelegate {
+        static let size = NSRect(x: 0, y: 0, width: 300, height: 200)
+        let web = WKWebView(frame: Page.size)
+        var finished: XCTestExpectation?
+
+        init() {
+            super.init(frame: Page.size)
+            web.navigationDelegate = self
+            BodyPage.setPaper(false, beneath: web)
+            addSubview(web)
+        }
+
+        @available(*, unavailable)
+        required init?(coder: NSCoder) { fatalError("not loaded from a nib") }
+
+        func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+            finished?.fulfill()
+        }
     }
 
     private enum Shade { case light, dark, neither }
 
     /// The shade of the last corner of the page, far from anything in the message.
-    private func corner(_ message: String, paper: Bool = true) throws -> Shade {
-        let frame = NSRect(x: 0, y: 0, width: 300, height: 200)
-        let web = WKWebView(frame: frame)
-        BodyPage.setPaper(paper, beneath: web)
+    private func corner(_ message: String) throws -> Shade {
+        let page = Page()
+        let window = window(around: page)
+        defer { window.close() }
+        return try corner(message, on: page)
+    }
+
+    private func window(around page: Page) -> NSWindow {
         let window = NSWindow(
-            contentRect: frame, styleMask: [.borderless], backing: .buffered, defer: false)
+            contentRect: Page.size, styleMask: [.borderless], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         window.appearance = NSAppearance(named: .darkAqua)
-        window.contentView = web
-        let loaded = Finished(expectation(description: "loaded"))
-        web.navigationDelegate = loaded
-        web.loadHTMLString(
-            BodyPage.document(for: Self.light + message, scheme: "sift-test"), baseURL: nil)
-        wait(for: [loaded.done], timeout: 60)
+        window.contentView = page
+        return window
+    }
+
+    /// The same once `message` is what `page` shows.
+    private func corner(_ message: String, isMessage: Bool = true, on page: Page) throws -> Shade {
+        let web = page.web
+        let loaded = expectation(description: "loaded")
+        page.finished = loaded
+        let document = BodyPage.document(for: Self.light + message, scheme: "sift-test")
+        XCTAssertNotNil(page.open(document, at: nil, isMessage: isMessage, in: web))
+        wait(for: [loaded], timeout: 60)
 
         let drawn = expectation(description: "drawn")
         var image: NSImage?
@@ -72,7 +97,16 @@ final class BodyPageTests: XCTestCase {
         ] {
             XCTAssertEqual(try corner(message), .light, message)
         }
-        // It is the view's. With none the window would be behind the text.
-        XCTAssertEqual(try corner("<p>x</p>", paper: false), .neither)
+    }
+
+    func testAViewThatIsClearedShowsTheWindowUntilTheNextMessage() throws {
+        // Fails where a commit does not put the page there, or does not take it away.
+        let page = Page()
+        let window = window(around: page)
+        defer { window.close() }
+        for _ in 0..<2 {
+            XCTAssertEqual(try corner("<p>x</p>", on: page), .light)
+            XCTAssertEqual(try corner("", isMessage: false, on: page), .neither)
+        }
     }
 }

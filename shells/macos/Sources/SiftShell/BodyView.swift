@@ -74,7 +74,7 @@ import WebKit
 /// exactly `layoutWidth` points wide**, whatever the pane does: centred when the pane is wider,
 /// scrolled sideways when it is narrower. Resizing the reader moves the column; it never
 /// reflows the document.
-final class BodyView: NSView {
+final class BodyView: PaperedView {
     /// The width every body is laid out at. **This is the cascade's pinned viewport** —
     /// `sift_css::cascade::Viewport::default()` in the core — and the two must agree, or the
     /// engine evaluates the sender's media queries at a width the transform never saw.
@@ -116,8 +116,6 @@ final class BodyView: NSView {
     /// The navigation that loads the current document, and the token it is for — `nil` for
     /// `clear()`'s, which renders no message. Only this navigation's finish is reported.
     private var loading: (navigation: WKNavigation, token: String?)?
-    /// Whether the document last loaded is a message, rather than `clear()`'s empty one.
-    private var showsMessage = false
 
     override convenience init(frame: NSRect) {
         self.init(frame: frame, instrument: nil)
@@ -267,7 +265,6 @@ final class BodyView: NSView {
     /// Load an assembled document at an address minted for this load alone, for the document
     /// `token` names.
     private func load(_ document: String, token: String?, isMessage: Bool = true) {
-        showsMessage = isMessage
         // Unguessable, so a document cannot name the address its successor will be admitted
         // at; single-use, so it cannot re-enter its own.
         let address = URL(string: "\(BodyView.internalScheme)://document/\(UUID().uuidString)")!
@@ -275,7 +272,7 @@ final class BodyView: NSView {
         // Loaded under the internal scheme so the document's own origin is one nothing else
         // shares — never `about:blank`, which several origins can end up sharing.
         // Whatever was loading before is superseded: its finish, if it comes, is not reported.
-        loading = web.loadHTMLString(document, baseURL: address)
+        loading = open(document, at: address, isMessage: isMessage, in: web)
             .map { (navigation: $0, token: token) }
     }
 
@@ -366,14 +363,6 @@ extension BodyView: WKNavigationDelegate, WKUIDelegate {
         if navigationAction.navigationType == .linkActivated, let url {
             onLink?(url)
         }
-    }
-
-    /// D-157: a message has the engine's opaque page beneath it, and an empty view has the
-    /// window. Changed as the document it is for replaces the one on screen, so neither is seen
-    /// on the other's.
-    func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
-        guard loading?.navigation === navigation else { return }
-        BodyPage.setPaper(showsMessage, beneath: webView)
     }
 
     /// D-52's "rendered" (#261): the whole document — its subresources through the broker

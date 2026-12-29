@@ -1,3 +1,4 @@
+import AppKit
 import WebKit
 
 /// The page a message's document is shown on (D-157), apart from [`BodyView`] so that it can be
@@ -44,8 +45,36 @@ enum BodyPage {
     /// system's where the document asks for its scheme. Without it whatever of the document is
     /// transparent shows the window, which may be dark under a sender's dark text.
     ///
-    /// On for a message, from when it is on screen, and off for a view that shows none.
+    /// [`PaperedView`] says when. A view that has loaded nothing has none.
     static func setPaper(_ isOn: Bool, beneath web: WKWebView) {
         web.setValue(isOn, forKey: "drawsBackground")
+    }
+}
+
+/// The part of [`BodyView`] that loads a document and puts the page beneath it, apart so that it
+/// can be tested in a web view with no core behind it.
+///
+/// Whoever holds the web view makes itself its navigation delegate. That it is told of a commit is
+/// inherited, so a body view cannot be without it.
+class PaperedView: NSView {
+    /// The latest load, and whether it is of a message rather than of the empty document.
+    private var opening: (navigation: WKNavigation, isMessage: Bool)?
+
+    /// Load `document` in `web`, in place of whatever it was loading.
+    func open(
+        _ document: String, at address: URL?, isMessage: Bool, in web: WKWebView
+    ) -> WKNavigation? {
+        let navigation = web.loadHTMLString(document, baseURL: address)
+        opening = navigation.map { (navigation: $0, isMessage: isMessage) }
+        return navigation
+    }
+
+    /// D-157: a message has the engine's opaque page beneath it, and an empty view has the
+    /// window. Changed as the document it is for replaces the one on screen, so neither is seen
+    /// on the other's.
+    @objc(webView:didCommitNavigation:)
+    final func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
+        guard let opening, opening.navigation === navigation else { return }
+        BodyPage.setPaper(opening.isMessage, beneath: webView)
     }
 }
