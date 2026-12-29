@@ -445,15 +445,18 @@ impl TextScope<'_> {
     /// index's own query syntax: a `-`, an `OR`, a `NEAR` or a bracket in a search is text.
     /// The one character that means something inside the quotes is the quote itself, and it
     /// is doubled, which is the syntax's own escape.
+    ///
+    /// Every column is asked for by naming none. The index does not notice that a list names
+    /// them all, and would copy every entry it reads to leave nothing out (#380).
     #[must_use]
     pub fn expression(&self, columns: &[Column]) -> String {
+        let text = self.text.replace('"', "\"\"");
+        let prefix = if self.prefix { "*" } else { "" };
+        if columns == Column::ALL {
+            return format!("\"{text}\"{prefix}");
+        }
         let names: Vec<&str> = columns.iter().map(|c| c.name()).collect();
-        format!(
-            "{{{}}} : \"{}\"{}",
-            names.join(" "),
-            self.text.replace('"', "\"\""),
-            if self.prefix { "*" } else { "" }
-        )
+        format!("{{{}}} : \"{text}\"{prefix}", names.join(" "))
     }
 }
 
@@ -634,6 +637,8 @@ mod tests {
             scope.expression(&[Column::Body]),
             "{body} : \"x OR y NEAR(z)\""
         );
+        // Every column is asked for by naming none (#380), and the text is still quoted.
+        assert_eq!(scope.expression(scope.columns), "\"x OR y NEAR(z)\"");
     }
 
     #[test]

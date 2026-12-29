@@ -634,14 +634,15 @@ unsafe fn read_block(
     block: i64,
 ) -> Result<Vec<u8>, c_int> {
     let at = DATA_START + block * SEALED_BLOCK as i64;
-    // SAFETY: the delegate is live for the life of the file.
-    let size = unsafe { raw_size(inner) }?;
-    if at + SEALED_BLOCK as i64 > size {
-        return Ok(vec![0u8; LOGICAL_BLOCK]);
-    }
     let mut sealed = vec![0u8; SEALED_BLOCK];
-    // SAFETY: as above.
-    unsafe { raw_read(inner, &mut sealed, at) }?;
+    // SAFETY: the delegate is live for the life of the file.
+    match unsafe { raw_read(inner, &mut sealed, at) } {
+        Ok(()) => {}
+        // The read says the file ends before the block does. Asking for the size first said the
+        // same at the price of a system call for every page a search reads (#380).
+        Err(ffi::SQLITE_IOERR_SHORT_READ) => return Ok(vec![0u8; LOGICAL_BLOCK]),
+        Err(rc) => return Err(rc),
+    }
     let number = u32::try_from(block).map_err(|_| ffi::SQLITE_IOERR_READ)?;
     // A block that does not authenticate is not repaired. D-73: a file that fails to
     // authenticate is discarded, and reporting it as an I/O error is what makes the engine

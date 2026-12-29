@@ -284,7 +284,7 @@ impl App {
         let reindex: Vec<Due> = due
             .iter()
             .filter_map(|d| match d {
-                Due::Sync(id) => self.index_stale(*id).then_some(Due::Reindex(*id)),
+                Due::Sync(id) => self.index_owed(*id).then_some(Due::Reindex(*id)),
                 _ => None,
             })
             .collect();
@@ -316,8 +316,18 @@ impl App {
         due
     }
 
-    /// Whether `id`'s full-text index was built by a reading other than the running one, and
-    /// owes D-80's rebuild. A store that cannot say is not rebuilt on the strength of it.
+    /// Whether `id`'s full-text index owes D-80's rebuild: built by a reading other than the
+    /// running one, or declared another way (#380). A store that cannot say is not rebuilt on the
+    /// strength of it.
+    pub(crate) fn index_owed(&self, id: AccountId) -> bool {
+        self.accounts
+            .values()
+            .find(|a| a.id == id)
+            .is_some_and(|a| matches!(sift_store::text::owed(&a.store.store), Ok(true)))
+    }
+
+    /// Whether `id`'s full-text index was built by a reading other than the running one, so a
+    /// search of its text may miss a match. One only declared another way misses none.
     pub(crate) fn index_stale(&self, id: AccountId) -> bool {
         self.accounts
             .values()

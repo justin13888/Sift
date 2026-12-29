@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex};
 
 /// A clock the test moves.
 #[derive(Clone, Default)]
-struct Hand(Arc<Mutex<u64>>);
+pub(super) struct Hand(Arc<Mutex<u64>>);
 
 impl Clock for Hand {
     fn monotonic(&self) -> Monotonic {
@@ -22,7 +22,7 @@ impl Clock for Hand {
 }
 
 impl Hand {
-    fn advance(&self, by: core::time::Duration) {
+    pub(super) fn advance(&self, by: core::time::Duration) {
         *self.0.lock().expect("clock") += u64::try_from(by.as_nanos()).expect("fits");
     }
 }

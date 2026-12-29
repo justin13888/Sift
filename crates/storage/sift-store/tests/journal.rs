@@ -65,7 +65,11 @@ fn an_issued_row_an_earlier_build_left_is_dropped_by_the_upgrade() {
                  DROP TRIGGER folder_unread_moved;
                  DROP TRIGGER folder_unread_deleted;
                  DROP TABLE folder_unread;
-                 DROP INDEX message_tag_carried;",
+                 DROP INDEX message_tag_carried;
+                 DROP TRIGGER message_text_order_insert;
+                 DROP TRIGGER message_text_order_moved;
+                 DROP TRIGGER message_text_order_delete;
+                 DROP TABLE message_text_order;",
             )
             .expect("drop");
         for conn in [&a.store, &a.journal] {

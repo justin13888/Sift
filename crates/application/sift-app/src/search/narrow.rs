@@ -8,7 +8,8 @@
 //! fill a page. Where it names many, it is no help: a common predicate is met early by the
 //! plain walk, so the set is not built at all.
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
+use std::hash::{BuildHasherDefault, Hasher};
 
 use rusqlite::Connection;
 use sift_foundation::identity::LocalId;
@@ -38,7 +39,38 @@ use crate::budget::Passing;
 const SELECTIVE: usize = 60_000;
 
 /// Messages, by their identity's bytes.
-pub(super) type Ids = HashSet<[u8; 16]>;
+pub(super) type Ids = HashSet<[u8; 16], BuildHasherDefault<ByIdentity>>;
+
+/// What is known of each message, by its identity's bytes.
+pub(super) type ById<T> = HashMap<[u8; 16], T, BuildHasherDefault<ByIdentity>>;
+
+/// Hashes an identity by folding it. A search keeps hundreds of thousands of them for one
+/// keystroke, and hashing them as if a stranger had chosen them was a tenth of it (#380).
+/// Nobody did: an identity is minted here, from the clock (D-78).
+#[derive(Default)]
+pub(super) struct ByIdentity(u64);
+
+impl Hasher for ByIdentity {
+    fn write(&mut self, bytes: &[u8]) {
+        for part in bytes.chunks(8) {
+            let mut word = [0; 8];
+            word[..part.len()].copy_from_slice(part);
+            self.write_u64(u64::from_le_bytes(word));
+        }
+    }
+
+    fn write_u64(&mut self, word: u64) {
+        let folded = u128::from(self.0 ^ word) * u128::from(0x9E37_79B9_7F4A_7C15_u64);
+        self.0 = (folded as u64) ^ ((folded >> 64) as u64);
+    }
+
+    /// An identity's length, which is the same for them all.
+    fn write_usize(&mut self, _: usize) {}
+
+    fn finish(&self) -> u64 {
+        self.0
+    }
+}
 
 /// What a [`Listing`] found: the messages every selective source names, or `None` where none
 /// is selective — and, per source, whether it was one of them.
@@ -88,7 +120,7 @@ impl Listing {
             pending,
             at: 0,
             from: Reached::default(),
-            listed: Ids::new(),
+            listed: Ids::default(),
             found: Narrowed { set: None, applied },
         }
     }
@@ -125,7 +157,7 @@ impl Listing {
             }
             self.at += 1;
             self.from = Reached::default();
-            self.listed = Ids::new();
+            self.listed = Ids::default();
         }
         Ok(true)
     }
