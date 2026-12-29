@@ -324,16 +324,11 @@ final class MessageListViewController: NSViewController {
         table.redraw {
             restore(previous)
             // Another mailbox: a message it does not hold is not selected in it, and the reader
-            // does not go on showing it. The table has nothing selected by now, so where there is
-            // no row to select instead it sends no notice, and the reader is told here.
+            // does not go on showing it.
             if replacing, let caret = previous.caret, !rows.contains(where: { $0 == caret }) {
                 table.deselectAll(nil)
                 if !rows.isEmpty { selectOnItsOwn(0) }
             }
-            if ListTable.clearsReader(drawn: drawn, now: asked, isEmpty: rows.isEmpty) {
-                onSelect?(nil)
-            }
-            drawn = asked
             // The newest message, on first fill. A reader that opens on "nothing selected" makes
             // a person click before the product does anything, and the top of the list is what
             // they were going to click. Selected on the list's own account, so the reader shows it
@@ -341,6 +336,13 @@ final class MessageListViewController: NSViewController {
             if wasEmpty, previous.caret == nil, !rows.isEmpty {
                 selectOnItsOwn(0)
             }
+            // Nothing selected sends no notice, so the reader is told here (#491).
+            if ListTable.clearsReader(
+                drawn: drawn, now: asked, isSelected: !table.selectedRowIndexes.isEmpty)
+            {
+                onSelect?(nil)
+            }
+            drawn = asked
         }
         // An open thread's messages may have changed with the list — read, archived, or
         // joined by a reply. Asked again on the next turn of the loop, because asking from

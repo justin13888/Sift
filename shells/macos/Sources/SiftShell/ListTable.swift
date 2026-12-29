@@ -58,9 +58,10 @@ final class ListTable: NSTableView {
     /// The window is gone, so a redraw still queued reports nothing. One opened again has its own.
     var isClosed = false
 
-    /// Whether the reader is cleared: only where the mailbox `now` listed is empty and is not the
-    /// one `drawn` before, `nil` for a search. Archive leaves nothing selected, so that is not asked.
-    static func clearsReader<M: Equatable>(drawn: M?, now: M?, isEmpty: Bool) -> Bool {
-        isEmpty && drawn != now
+    /// Whether the reader is cleared: only where the mailbox `now` listed is not the one `drawn`
+    /// before, `nil` for a search, and the redraw left nothing in it selected. An empty one never
+    /// has anything selected, and one with rows has not where Archive took what was.
+    static func clearsReader<M: Equatable>(drawn: M?, now: M?, isSelected: Bool) -> Bool {
+        !isSelected && drawn != now
     }
 }

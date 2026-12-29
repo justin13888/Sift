@@ -142,14 +142,21 @@ final class ListTableTests: XCTestCase, NSTableViewDataSource, NSTableViewDelega
         XCTAssertFalse(ListTable().isClosed, "a window opened again reports")
     }
 
-    func testOnlyAnotherMailboxThatIsEmptyClearsTheReader() {
-        func clears(_ drawn: String?, _ now: String, isEmpty: Bool) -> Bool {
-            ListTable.clearsReader(drawn: drawn, now: now, isEmpty: isEmpty)
+    func testOnlyAnotherMailboxWithNothingSelectedClearsTheReader() {
+        /// Whether it is cleared once the list of `now` is redrawn as `next`.
+        func clears(_ drawn: String?, _ now: String, _ next: [String]) -> Bool {
+            redraw(as: next)
+            return ListTable.clearsReader(
+                drawn: drawn, now: now, isSelected: !table.selectedRowIndexes.isEmpty)
         }
-        XCTAssertTrue(clears("inbox", "empty", isEmpty: true), "archived, then an empty folder")
-        XCTAssertTrue(clears(nil, "empty", isEmpty: true), "a search left for an empty folder")
-        XCTAssertFalse(clears("inbox", "inbox", isEmpty: true), "the same mailbox emptied")
-        XCTAssertFalse(clears("inbox", "work", isEmpty: false), "another mailbox with rows")
+        pick("b")
+        XCTAssertFalse(clears("inbox", "work", ["b", "x"]), "another that holds the message")
+        XCTAssertFalse(clears("inbox", "inbox", ["x"]), "archived from the same mailbox")
+        XCTAssertTrue(clears("inbox", "work", ["y", "z"]), "archived, then another with rows")
+        XCTAssertTrue(clears("inbox", "empty", []), "archived, then an empty folder")
+        XCTAssertTrue(clears(nil, "empty", []), "a search left for an empty folder")
+        XCTAssertFalse(clears("inbox", "inbox", []), "the same mailbox emptied")
+        XCTAssertFalse(clears("inbox", "inbox", ["a"]), "and filled again")
     }
 
     func testTheListIsAskedBeforeTheTableSelectsEveryRow() {
