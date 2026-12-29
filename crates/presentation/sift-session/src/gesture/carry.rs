@@ -42,7 +42,7 @@ pub(super) struct Item {
 pub(super) struct Carried {
     undo_group: u128,
     /// What each account is to enqueue, by its name.
-    pub(super) shares: BTreeMap<String, Vec<Item>>,
+    shares: BTreeMap<String, Vec<Item>>,
     /// Whether each account asked has the folder a move is to.
     has_destination: HashMap<String, bool>,
     committed: Vec<Item>,
@@ -68,6 +68,67 @@ impl Carried {
 
     fn take(&mut self, owner: String, item: Item) {
         self.shares.entry(owner).or_default().push(item);
+    }
+
+    pub(super) fn has_share(&self, owner: &str) -> bool {
+        self.shares.contains_key(owner)
+    }
+
+    pub(super) fn owners(&self) -> impl Iterator<Item = &str> {
+        self.shares.keys().map(String::as_str)
+    }
+
+    /// How many messages nothing more will be done about.
+    pub(super) fn settled(&self) -> usize {
+        self.committed.len() + self.skipped.len()
+    }
+
+    /// Everything has been read, and [`next_step`](Self::next_step) may be asked. Each share is
+    /// turned round, so that a step comes off its end and moves none of the rest.
+    pub(super) fn ready(&mut self) {
+        for share in self.shares.values_mut() {
+            share.reverse();
+        }
+    }
+
+    pub(super) fn has_more(&self) -> bool {
+        !self.shares.is_empty()
+    }
+
+    /// The next `messages` of one account, in the order they were selected, with the rest of
+    /// its share. The rest is out of this until it is given back.
+    pub(super) fn next_step(&mut self, messages: usize) -> Option<(String, Vec<Item>, Vec<Item>)> {
+        let (owner, mut rest) = self.shares.pop_first()?;
+        let mut step = rest.split_off(rest.len().saturating_sub(messages));
+        step.reverse();
+        Some((owner, step, rest))
+    }
+
+    pub(super) fn put_back(&mut self, owner: String, rest: Vec<Item>) {
+        if !rest.is_empty() {
+            self.shares.insert(owner, rest);
+        }
+    }
+
+    /// Leave alone what is left of a share whose account has just refused a step of it.
+    pub(super) fn refuse_too(&mut self, rest: Vec<Item>) {
+        let why = self.skipped.last().map(|(_, _, why)| why.clone());
+        let why = why.unwrap_or_default();
+        for item in rest {
+            self.refused.insert(item.at);
+            self.skip(item.at, item.message, why.clone());
+        }
+    }
+
+    /// Leave alone a share whose account is no longer there.
+    pub(super) fn lose(&mut self, items: Vec<Item>) {
+        for item in items {
+            self.skip(
+                item.at,
+                item.message,
+                "its account has been removed".to_owned(),
+            );
+        }
     }
 
     /// Put what was done and what was not back in the order the gesture was made over. It was

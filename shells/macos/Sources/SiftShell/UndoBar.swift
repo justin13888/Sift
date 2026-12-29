@@ -58,6 +58,15 @@ final class UndoBar: NSView {
     /// Refresh from the layer. Called after every gesture, and on the countdown's own tick.
     func refresh(app: OpaquePointer) {
         self.app = app
+        // A gesture being carried out in steps (D-156), and nothing to undo until it ends.
+        // Asked for as well as heard, so that a window opened part way draws it too.
+        var progress = SiftGestureProgress()
+        if sift_gesture_progress(UnsafeMutablePointer(app), &progress) == Ok {
+            show(progress)
+            return
+        }
+        let followsProgress = button.isHidden
+        button.isHidden = false
         var record = SiftUndoable()
         guard sift_undoable(UnsafeMutablePointer(app), &record) == Ok else {
             hide()
@@ -74,7 +83,7 @@ final class UndoBar: NSView {
             hide()
             return
         }
-        let appearing = isHidden
+        let appearing = isHidden || followsProgress
         isHidden = false
         let seconds = Int((record.remaining_millis + 999) / 1000)
         let what = SiftText.string(record.intent)
@@ -92,6 +101,19 @@ final class UndoBar: NSView {
                 from: self)
         }
         startTicking()
+    }
+
+    /// Draw how far a long gesture has got, where its undo will be. There is nothing to press:
+    /// a gesture is not stopped part way, and is undone once it has ended (D-86).
+    func show(_ progress: SiftGestureProgress) {
+        timer?.invalidate()
+        timer = nil
+        button.isHidden = true
+        label.stringValue = GestureWords.progress(
+            SiftText.string(progress.intent), undoing: progress.undoing != 0,
+            done: progress.done, of: progress.total)
+        setAccessibilityLabel(label.stringValue)
+        isHidden = false
     }
 
     /// The layer names the intent; the shell supplies the sentence.

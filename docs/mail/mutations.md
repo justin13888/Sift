@@ -186,6 +186,10 @@ makes Sift's own guess about the provider's effect a second writer to the base â
 exists to remove. An applied entry is held in memory and not journalled: what it protects is a gap of one
 whole sync, so a restart inside that gap shows the base until the restarted account's first sync.
 
+**Amended (#469): the overlay of a long gesture grows a step at a time** (FR-17). Each step's entries are
+laid over the base once they are durable, so a list gives up its rows in parts while the gesture runs, and
+what it shows at any moment is what a restart at that moment would show.
+
 **What it costs.** The [data model](../storage/data-model.md) has to represent it, and a read of a message
 is a read of two things rather than one â€” on the path NFR-2's 50 ms folder switch and NFR-6's scrolling
 both run through. Every read path in the [presentation layer](../architecture/presentation-layer.md) reads
@@ -332,6 +336,15 @@ through the ordinary interface for as long as the message exists. Only the *coun
 **It does not survive a quit**, because a compensation offered at the next launch would act on a gesture
 the user has lost the context for, and an undo affordance whose subject the user cannot see is a worse
 promise than no affordance.
+
+**Amended (#469): a gesture carried out in steps has its window from the last of them.** Until then there
+is nothing to undo and no second gesture to make, because a compensation of half a gesture still being
+made has no single answer to what it covers; the undo of the gesture before it is put away for as long, and
+comes back if this one records nothing. **The flush does not wait for the last step.** It sends what has
+been recorded, so a long gesture's first messages may reach the server before its last are recorded here,
+and an undo compensates them as it would any other. Holding the flush until the end would be the
+withholding this decision rejects, for the gestures that take longest. There is no control that stops a
+gesture part way: the undo, moments later, is the one answer to a gesture made by mistake.
 
 **What it costs:** an undo that misses the flush interval costs two provider round trips and doubles that
 action's contribution to [FR-36](../runtime/network-conditions.md)'s accounting. That is a real cost on a
@@ -546,7 +559,9 @@ assigned at the gesture and is what a compensation acts over.
 write however many messages it is over, and what each intent coalesces with is found without searching
 the queue for it, so what a message costs does not grow with the selection. One durable write for each
 message was rejected: it made a gesture over a few thousand take as long as the disk needs for as many
-commits, and left part of it recorded where one was refused.
+commits, and left part of it recorded where one was refused. A gesture past
+[L-60](../limits.md) is one durable write for each step of an account's share instead (FR-17), under the
+one undo group.
 
 **What it costs:** two identifiers and a durable write per issue, on the highest-frequency mutation path
 in the product, which is the write rate D-52 already warns sets the flush wakeup rate against NFR-11 and
@@ -674,6 +689,15 @@ read before the first of them is written. What comes of it is then one of two th
 
 An undo is refused in part by the same rule. What it reversed leaves the undo record and what was refused
 stays in it, so asking again reverses the rest and nothing twice.
+
+**A gesture over more than [L-60](../limits.md) messages is recorded a step at a time (#469)**, because the
+whole of it would hold the window still
+([D-156](../architecture/view-protocol.md#d-156--a-gesture-over-a-long-selection-is-begun-and-carried-out-in-steps)).
+Then **one step of one account's share is what is all or nothing**. Every message is read, and the
+capability gate and the exclusion of what cannot be undone are asked over all of them, before the first
+step is recorded, so a gesture that may not be made changes nothing. A step an account refuses ends that
+account's share: its earlier steps stand, its later ones are not tried, and the other accounts go on. It is
+still one gesture and one undo group, and the undo covers every step that was recorded.
 
 **What a quit or a crash leaves** is what had been recorded, and the next launch sends it. No undo is
 offered for it then ([D-86](#d-86--the-undo-window-withholds-nothing-and-it-belongs-to-the-layer)); each

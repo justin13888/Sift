@@ -228,7 +228,8 @@ Enqueue first costs a durable write inside NFR-7's 16 ms budget for feedback. Th
 that mode is affordable within it; the requirement was never a promise to skip disk.
 
 A gesture over many messages is one enqueue for each account, taken whole or not at all, and the overlay
-follows each account's once it is durable. [FR-17](../mail/mutations.md#fr-17--bulk-operations) states
+follows each account's once it is durable. One past [L-60](../limits.md) is an enqueue for each step of an
+account's share, on the same terms, and the overlay follows each step. [FR-17](../mail/mutations.md#fr-17--bulk-operations) states
 what a refusal, a quit or a crash part way leaves, and what can then be undone.
 
 ## When the machine fails

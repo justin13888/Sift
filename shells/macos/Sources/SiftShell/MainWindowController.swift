@@ -682,6 +682,9 @@ final class MainWindowController: NSObject, NSWindowDelegate {
     /// The row the user is looking at, for the surfaces that act on one.
     var selectedRow: MessageRow? { list.selection }
 
+    /// D-156: a gesture over a long selection got further. Nothing else has changed.
+    func refreshGesture() { undoBar.refresh(app: app) }
+
     func refreshChrome() {
         annunciator.show(app: app)
         undoBar.refresh(app: app)

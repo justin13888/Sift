@@ -83,6 +83,8 @@ fn invoking_an_action_enqueues_a_gesture_and_hides_the_row_before_any_round_trip
         enqueued: 0,
         skipped: 0,
         optimistic: 0,
+        running: 0,
+        total: 0,
     };
     assert_eq!(
         unsafe {
@@ -261,6 +263,8 @@ fn invalid_utf8_on_the_boundary_fails_rather_than_panicking() {
         enqueued: 0,
         skipped: 0,
         optimistic: 0,
+        running: 0,
+        total: 0,
     };
     let status = unsafe {
         sift_invoke_action(
@@ -283,6 +287,8 @@ fn a_null_string_is_a_failure_rather_than_a_dereference() {
         enqueued: 0,
         skipped: 0,
         optimistic: 0,
+        running: 0,
+        total: 0,
     };
     let status = unsafe {
         sift_invoke_action(

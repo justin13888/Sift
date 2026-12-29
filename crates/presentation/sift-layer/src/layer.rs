@@ -9,6 +9,7 @@ use sift_foundation::condition::AttentionReason;
 use sift_runtime::worker::Worker;
 use sift_session::Session;
 
+use crate::carrying::Carrying;
 use crate::documents::OpenDocument;
 use crate::jobs::run_job;
 use crate::post::{Task, abandon_all, ensure_timer, post};
@@ -76,7 +77,7 @@ pub struct Layer {
     /// `account_returned` host callback. Bounded by the number of accounts, because an entry is
     /// keyed on the account rather than appended per refusal.
     pub(crate) refused: Mutex<BTreeMap<String, u128>>,
-    /// D-67's ten and the two that post, registered **once** and unregistered only at shutdown.
+    /// D-67's eleven and the two that post, registered **once** and unregistered only at shutdown.
     ///
     /// Held from initialization rather than at first use because a host callback has no
     /// observation and therefore no generation to discard by — there is nothing to register
@@ -194,6 +195,8 @@ pub struct Layer {
     pub(crate) reads_worker: OnceLock<Worker<Job>>,
     /// What that lane was asked for and what it has read.
     pub(crate) reads: Mutex<Reads>,
+    /// What it has to tell the shell about a gesture it is carrying out in steps (D-156).
+    pub(crate) carrying: Mutex<Carrying>,
     /// Run before each held step of the reads lane, so a test can stand between two.
     #[cfg(any(test, feature = "test-support"))]
     pub(crate) between_reads: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
@@ -346,6 +349,7 @@ impl Layer {
             account_worker: OnceLock::new(),
             reads_worker: OnceLock::new(),
             reads: Mutex::default(),
+            carrying: Mutex::default(),
             #[cfg(any(test, feature = "test-support"))]
             between_reads: Mutex::default(),
             live: Mutex::new(true),

@@ -714,6 +714,8 @@ fn undo_reverses_the_gesture_the_register_could_only_report() {
         enqueued: 0,
         skipped: 0,
         optimistic: 0,
+        running: 0,
+        total: 0,
     };
     assert_eq!(
         unsafe { sift_undo_last(app, &raw mut gesture) },

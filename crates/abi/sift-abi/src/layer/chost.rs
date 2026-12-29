@@ -6,7 +6,7 @@ use core::time::Duration;
 use sift_layer::model::{AccountCondition, AccountId, LocalId, MessageRow};
 
 use super::{SiftArmTimer, SiftInit, SiftSchedule};
-use crate::entry::{SiftCondition, row_of, sift_run_scheduled};
+use crate::entry::{SiftCondition, SiftGestureProgress, row_of, sift_run_scheduled};
 use crate::host::SiftHostCallbacks;
 use crate::repr::{SiftId, SiftRows, SiftStr};
 
@@ -118,5 +118,12 @@ impl sift_layer::Host for CHost {
 
     fn destroy_every_body_view(&self) {
         (self.callbacks.destroy_every_body_view)(self.callbacks.context);
+    }
+
+    fn gesture_progressed(&self, progress: &sift_layer::GestureProgress) {
+        (self.callbacks.gesture_progressed)(
+            self.callbacks.context,
+            SiftGestureProgress::of(progress),
+        );
     }
 }

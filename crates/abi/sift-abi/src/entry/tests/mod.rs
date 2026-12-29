@@ -4,6 +4,7 @@ mod conditions;
 mod discard;
 mod documents;
 mod engine;
+mod gesture;
 mod image_proxy;
 mod lending;
 mod lifecycle;
@@ -67,6 +68,7 @@ extern "C" fn noop_notification(_: *mut c_void, _: SiftId, _: SiftId) {}
 extern "C" fn noop_condition(_: *mut c_void, _: SiftId, _: u32) {}
 extern "C" fn noop_url(_: *mut c_void, _: SiftStr<'_>) {}
 extern "C" fn noop_notice(_: *mut c_void, _: SiftId, _: SiftStr<'_>, _: u32) {}
+extern "C" fn noop_gesture(_: *mut c_void, _: SiftGestureProgress<'_>) {}
 extern "C" fn noop_new_mail(
     _: *mut c_void,
     _: SiftId,
@@ -95,6 +97,7 @@ fn callbacks() -> SiftHostCallbacks {
         account_returned: noop_account,
         reconciliation_notice: noop_notice,
         destroy_every_body_view: noop,
+        gesture_progressed: noop_gesture,
     }
 }
 
@@ -337,6 +340,8 @@ fn do_action(app: *mut SiftApp, id: &str) -> SiftStatus {
         enqueued: 0,
         skipped: 0,
         optimistic: 0,
+        running: 0,
+        total: 0,
     };
     unsafe {
         sift_invoke_action(

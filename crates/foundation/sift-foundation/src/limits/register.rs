@@ -434,6 +434,12 @@ pub const ALL: &[Limit] = &[
         consequence: Queue,
     },
     Limit {
+        id: "L-60",
+        magnitude: Count(L60_GESTURE_STEP_MESSAGES),
+        bounds: "messages one step of a gesture over a long selection reads or records",
+        consequence: Queue,
+    },
+    Limit {
         id: "L-37",
         magnitude: Count(L37_UNREACHABLE_AFTER),
         bounds: "consecutive transport failures before an account is server unreachable",

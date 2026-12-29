@@ -227,14 +227,23 @@ impl App {
                 owners.push(owner);
             }
         }
-        let mut it = owners.into_iter();
-        let first = it.next()?;
-        let mut caps = first.capabilities.clone();
-        for other in it {
-            caps = intersect(&caps, &other.capabilities);
-        }
-        Some(caps)
+        intersection(owners.into_iter())
     }
+
+    /// The same intersection over accounts already known by name, for a gesture that has read
+    /// whose each message is. `None` where none of them is open.
+    #[must_use]
+    pub fn capabilities_over<'a>(
+        &'a self,
+        owners: impl Iterator<Item = &'a str>,
+    ) -> Option<Capabilities> {
+        intersection(owners.filter_map(|name| self.accounts.get(name)))
+    }
+}
+
+fn intersection<'a>(mut accounts: impl Iterator<Item = &'a OpenAccount>) -> Option<Capabilities> {
+    let first = accounts.next()?.capabilities.clone();
+    Some(accounts.fold(first, |caps, other| intersect(&caps, &other.capabilities)))
 }
 
 /// Make the journal agree with what the queue is about to do, in one transaction. One that is

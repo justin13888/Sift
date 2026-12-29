@@ -46,10 +46,55 @@ extension ApplicationShell {
     private func settle(_ gesture: SiftGesture, made: Bool, undoing: Bool) {
         // Nothing to do it to, nothing to reverse, or nothing about it that could be. Every
         // message skipped is the same answer.
-        if !made || (gesture.mutated != 0 && gesture.enqueued == 0) { NSSound.beep() }
+        let running = made && gesture.running != 0
+        if !made || (gesture.mutated != 0 && gesture.enqueued == 0 && !running) { NSSound.beep() }
         for window in windows { window.refreshChrome() }
         guard made else { return }
+        if running {
+            sayALongGestureBegan()
+            return
+        }
         sayWhatWasLeft(skipped: gesture.skipped, enqueued: gesture.enqueued, undoing: undoing)
+    }
+
+    /// Said once, as it begins. Each report after it is drawn and not spoken, because hundreds
+    /// of them would talk over everything else.
+    private func sayALongGestureBegan() {
+        guard let app else { return }
+        var progress = SiftGestureProgress()
+        // It may have ended already, and then its end is what is said.
+        guard sift_gesture_progress(UnsafeMutablePointer(app), &progress) == Ok else { return }
+        announce(
+            GestureWords.progress(
+                SiftText.string(progress.intent), undoing: progress.undoing != 0, done: 0,
+                of: progress.total))
+    }
+
+    /// D-156 — a gesture carried out in steps got further, or ended.
+    func gestureProgressed(
+        _ stage: GestureStage, undoing: Bool, enqueued: UInt32, skipped: UInt32
+    ) {
+        switch stage {
+        case .running:
+            for window in windows { window.refreshGesture() }
+        case .finished:
+            for window in windows { window.refreshChrome() }
+            if !offersTimedUndo {
+                // The undo bar speaks for itself where it appears. Nothing else would say this.
+                announce(GestureWords.ended(enqueued: enqueued, undoing: undoing))
+            }
+            sayWhatWasLeft(skipped: skipped, enqueued: enqueued, undoing: undoing)
+        case .refused:
+            NSSound.beep()
+            for window in windows { window.refreshChrome() }
+            sayWhatWasLeft(skipped: skipped, enqueued: 0, undoing: undoing)
+        }
+    }
+
+    private var offersTimedUndo: Bool {
+        guard let app else { return false }
+        var record = SiftUndoable()
+        return sift_undoable(UnsafeMutablePointer(app), &record) == Ok && record.timed != 0
     }
 
     /// Say that part of a selection was left as it was, where any was (#469): in every window,

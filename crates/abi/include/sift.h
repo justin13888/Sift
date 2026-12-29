@@ -574,7 +574,50 @@ typedef struct {
 } SiftRows_SiftMessageRow;
 
 /**
- * The ten callbacks the shell registers, once, at initialization.
+ * Where a gesture that is carried out in steps has got to. A closed set of values rather than a
+ * C enum, for the reason [`SiftJunkReporting`](super::SiftJunkReporting) is one.
+ */
+typedef uint32_t SiftGestureStage;
+#define SiftGestureStage_RUNNING 0
+/**
+ * It changed something, and `skipped` is what it left.
+ */
+#define SiftGestureStage_FINISHED 1
+/**
+ * It changed nothing: it was not available over the whole selection, or nothing of it could
+ * be recorded. The gesture before it can still be undone.
+ */
+#define SiftGestureStage_REFUSED 2
+
+/**
+ * How far a gesture carried out in steps has got, or how it ended — D-156.
+ */
+typedef struct {
+  SiftGestureStage stage;
+  /**
+   * What it does, or where `undoing` is set what it is taking back. A `'static` name from the
+   * register, like [`SiftUndoable`](super::SiftUndoable)'s.
+   */
+  SiftStr intent;
+  uint8_t undoing;
+  /**
+   * How many messages it has finished with, of `total`. Zero while the selection is still
+   * being checked, when nothing has been changed.
+   */
+  uint32_t done;
+  uint32_t total;
+  /**
+   * How many messages' changes were recorded. Zero until it ends.
+   */
+  uint32_t enqueued;
+  /**
+   * How many were left as they were. Zero until it ends.
+   */
+  uint32_t skipped;
+} SiftGestureProgress;
+
+/**
+ * The eleven callbacks the shell registers, once, at initialization.
  *
  * Every field is required. There is no "optional callback": a shell that cannot destroy
  * its windows cannot honour L3, and a shell that cannot raise re-authentication has an
@@ -712,6 +755,20 @@ typedef struct {
    * body views go with their windows. Never awaited, for L3's reason.
    */
   void (*destroy_every_body_view)(HostContext);
+  /**
+   * **A gesture over a long selection got further, or ended** — D-156 (#469).
+   *
+   * Only for a gesture whose call answered that it is running (`SiftGesture::running`). At most
+   * one report is on its way at a time, and it says how far the gesture had got when the loop
+   * came to it; the end is always reported, and once. Until then every action that changes
+   * mail is unavailable and there is nothing to undo, so a shell asks again for both when it
+   * hears the end.
+   *
+   * Why this is not an observation: every window draws the same progress, and the gesture goes
+   * on when the window it was made in closes. A window opened meanwhile asks
+   * `sift_gesture_progress`.
+   */
+  void (*gesture_progressed)(HostContext, SiftGestureProgress progress);
 } SiftHostCallbacks;
 
 /**
@@ -859,6 +916,16 @@ typedef struct {
    * Whether the overlay hides it before any round trip — NFR-7's 16 ms.
    */
   uint8_t optimistic;
+  /**
+   * Whether it was only begun, because it is over more than L-60 messages (D-156). **Not a
+   * failure and not a result**: `enqueued` and `skipped` are zero, and
+   * `SiftHostCallbacks::gesture_progressed` says how far it gets and how it ends.
+   */
+  uint8_t running;
+  /**
+   * How many messages it is over.
+   */
+  uint32_t total;
 } SiftGesture;
 
 /**
@@ -4244,5 +4311,16 @@ SiftStatus sift_request_set_aside_registry(SiftApp *app,
                                            SiftAnswerCallback callback,
                                            void *context,
                                            uint64_t *ticket);
+
+/**
+ * How far the gesture being carried out in steps has got, for a window that opens while one is
+ * — D-156. The rest is said by `gesture_progressed`, as is how it ended.
+ *
+ * Anything but [`SiftStatus::Ok`] is that none is running, as it is for `sift_undoable`.
+ *
+ * # Safety
+ * `app` and `out` must be valid.
+ */
+SiftStatus sift_gesture_progress(SiftApp *app, SiftGestureProgress *out);
 
 #endif  /* SIFT_ABI_H */

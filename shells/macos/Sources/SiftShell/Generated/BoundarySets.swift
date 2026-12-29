@@ -101,6 +101,13 @@ enum JunkReporting: UInt32, BoundarySet {
     case none = 2
 }
 
+/// `SiftGestureStage_*`.
+enum GestureStage: UInt32, BoundarySet {
+    case running = 0
+    case finished = 1
+    case refused = 2
+}
+
 /// `SIFT_SOURCE_*`.
 enum RowSource: UInt32, BoundarySet {
     case local = 0

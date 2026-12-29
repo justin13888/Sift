@@ -34,6 +34,9 @@ use sift_provider::capability::{Capabilities, JunkReporting};
 use crate::Session;
 
 mod carry;
+mod running;
+pub(crate) use running::Running;
+pub use running::{Ended, Progress, Stepped};
 
 /// D-86's undo record. **In the layer, not the shell.**
 ///
@@ -133,6 +136,8 @@ pub enum Unavailable {
     /// Unflag over a selection where nothing reads as flagged: there is nothing for it to do
     /// (#314). Neither the account nor the scope is the reason.
     NothingFlagged,
+    /// A gesture over a long selection is still being carried out (D-156). It ends on its own.
+    AnotherGestureRunning,
 }
 
 impl Unavailable {
@@ -153,6 +158,7 @@ impl Unavailable {
                 "it cannot be undone, so it is not offered over several search results (FR-17)"
             }
             Self::NothingFlagged => "nothing in the selection is flagged",
+            Self::AnotherGestureRunning => "the gesture before it is still being carried out",
         }
     }
 }
@@ -192,8 +198,17 @@ impl Session {
     /// Whether an action is available — which is what decides whether a shell draws it.
     #[must_use]
     pub fn action_available(&self, id: &str) -> bool {
+        let Some(action) = action::by_id(id).filter(|a| !self.waits_for_a_gesture(a)) else {
+            return false;
+        };
         let capabilities = self.app().selection_capabilities();
-        action::by_id(id).is_some_and(|a| a.is_available(&self.context_for(a, &capabilities)))
+        action.is_available(&self.context_for(action, &capabilities))
+    }
+
+    /// Whether a gesture still being carried out keeps `action` away: everything that changes
+    /// mail, and undo (D-156).
+    fn waits_for_a_gesture(&self, action: &Action) -> bool {
+        self.running.is_some() && (action.mutates.is_some() || action.id == "undo.last-gesture")
     }
 
     /// D-40's junk-reporting value over the selection: the intersection of its accounts'
@@ -217,23 +232,31 @@ impl Session {
     /// change nothing. It stops at the first flagged message.
     #[must_use]
     pub fn selection_has_flagged(&self) -> bool {
-        self.app().selection.iter().any(|&message| {
-            let Some(owner) = self.owner(message) else {
-                return false;
-            };
-            self.app()
-                .accounts()
-                .find(|(name, _)| **name == owner)
-                .and_then(|(_, account)| sift_app::rows::message_row(account, message).ok()?)
-                .is_some_and(|row| row.flagged)
-        })
+        self.app()
+            .selection
+            .iter()
+            .any(|&message| self.reads_flagged(message))
+    }
+
+    fn reads_flagged(&self, message: LocalId) -> bool {
+        let Some(owner) = self.owner(message) else {
+            return false;
+        };
+        self.app()
+            .accounts()
+            .find(|(name, _)| **name == owner)
+            .and_then(|(_, account)| sift_app::rows::message_row(account, message).ok()?)
+            .is_some_and(|row| row.flagged)
     }
 
     /// Why an action is not available, or `None` where it is.
     #[must_use]
     pub fn why_unavailable(&self, id: &str) -> Option<Unavailable> {
-        let capabilities = self.app().selection_capabilities();
         let action = action::by_id(id)?;
+        if self.waits_for_a_gesture(action) {
+            return Some(Unavailable::AnotherGestureRunning);
+        }
+        let capabilities = self.app().selection_capabilities();
         let context = self.context_for(action, &capabilities);
         if action.is_available(&context) {
             return None;
@@ -266,13 +289,16 @@ impl Session {
     #[must_use]
     pub fn palette(&self) -> Vec<&'static Action> {
         let capabilities = self.app().selection_capabilities();
-        action::palette(&self.action_context(&capabilities))
+        let mut offered = action::palette(&self.action_context(&capabilities));
+        offered.retain(|action| !self.waits_for_a_gesture(action));
+        offered
     }
 
-    /// What could be undone right now, if anything.
+    /// What could be undone right now, if anything. Nothing can while a gesture is being
+    /// carried out, and the one before it can again if this one changes nothing.
     #[must_use]
     pub fn undoable(&self) -> Option<&Undoable> {
-        self.undoable.as_ref()
+        self.undoable.as_ref().filter(|_| self.running.is_none())
     }
 }
 

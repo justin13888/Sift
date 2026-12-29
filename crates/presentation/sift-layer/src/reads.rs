@@ -141,10 +141,15 @@ impl Layer {
 
     /// Read every observed list again, off the shell's loop, and deliver those that changed.
     pub(crate) fn ask_rows(&self) {
+        self.rows_changed();
+        let _ = self.dispatch(Job::Reads);
+    }
+
+    /// Note that a list may have changed, for a lane that is already running to find.
+    pub(crate) fn rows_changed(&self) {
         if let Ok(mut reads) = self.reads.lock() {
             reads.rows_asked = true;
         }
-        let _ = self.dispatch(Job::Reads);
     }
 
     /// One account's folders as last read, or `None` where they have not been.
@@ -206,7 +211,7 @@ impl Layer {
     ///
     /// A layer being stopped is looked for at every step, so a read in progress at a quit ends
     /// at the next one — and quit waits for neither (D-70).
-    fn read_step<R>(&self, step: impl FnOnce(&mut Session) -> R) -> Option<R> {
+    pub(crate) fn read_step<R>(&self, step: impl FnOnce(&mut Session) -> R) -> Option<R> {
         #[cfg(any(test, feature = "test-support"))]
         self.before_read_step();
         self.stand_aside();
@@ -225,11 +230,11 @@ fn step_rows() -> u32 {
 
 /// Everything the lane has been asked for, on its thread.
 ///
-/// The lists come first, and again between any two steps of a count: a person who clicks a
-/// folder is waiting for its rows, and nobody is waiting for a count.
+/// The lists and a long gesture come first, and again between any two steps of a count: a person
+/// is waiting for those, and nobody is waiting for a count.
 pub(crate) fn read_now(layer: &Layer) {
     loop {
-        read_windows_if_asked(layer);
+        do_what_is_waited_for(layer);
         let Some(counted) = layer
             .reads
             .lock()
@@ -240,6 +245,17 @@ pub(crate) fn read_now(layer: &Layer) {
         };
         count_now(layer, counted);
         if !layer.is_live() {
+            return;
+        }
+    }
+}
+
+/// Read the lists that were asked for, and carry out the gesture in progress if there is one
+/// (D-156), reading any list asked for meanwhile between two of its steps.
+fn do_what_is_waited_for(layer: &Layer) {
+    loop {
+        read_windows_if_asked(layer);
+        if !layer.carry_on() {
             return;
         }
     }
@@ -324,7 +340,7 @@ fn read_mailboxes(layer: &Layer) -> Result<(), Failed> {
         if read_folders(layer, account).is_err() {
             outcome = Err(Failed);
         }
-        read_windows_if_asked(layer);
+        do_what_is_waited_for(layer);
         let tags = layer.read_step(|session| {
             // Published under the hold that read it: an account whose removal has begun is not
             // there to be read, so nothing can publish it after it was dropped.
@@ -366,7 +382,7 @@ fn read_folders(layer: &Layer, account: AccountId) -> Result<(), Failed> {
         if done {
             return Ok(());
         }
-        read_windows_if_asked(layer);
+        do_what_is_waited_for(layer);
     }
 }
 
@@ -408,7 +424,7 @@ fn count_one(layer: &Layer, search: &Saved) -> Option<Result<Count, Uncounted>> 
     };
     loop {
         match layer.read_step(|session| counting.step(session.app(), step_rows()))? {
-            Ok(None) => read_windows_if_asked(layer),
+            Ok(None) => do_what_is_waited_for(layer),
             Ok(Some(count)) => return Some(Ok(count)),
             Err(why) => return Some(Err(why)),
         }
@@ -460,4 +476,4 @@ pub(crate) fn deliver_counts(layer: &Layer) {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

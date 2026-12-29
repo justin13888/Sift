@@ -258,6 +258,12 @@ pub struct SiftGesture {
     pub skipped: u32,
     /// Whether the overlay hides it before any round trip — NFR-7's 16 ms.
     pub optimistic: u8,
+    /// Whether it was only begun, because it is over more than L-60 messages (D-156). **Not a
+    /// failure and not a result**: `enqueued` and `skipped` are zero, and
+    /// `SiftHostCallbacks::gesture_progressed` says how far it gets and how it ends.
+    pub running: u8,
+    /// How many messages it is over.
+    pub total: u32,
 }
 
 impl SiftGesture {
@@ -267,6 +273,8 @@ impl SiftGesture {
             enqueued: done.enqueued,
             skipped: done.skipped,
             optimistic: u8::from(done.optimistic),
+            running: u8::from(done.running),
+            total: done.total,
         }
     }
 }
@@ -361,6 +369,8 @@ mod caches;
 pub use caches::*;
 mod set_aside;
 pub use set_aside::*;
+mod gesture;
+pub use gesture::*;
 
 #[cfg(test)]
 mod tests;
