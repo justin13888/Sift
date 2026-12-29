@@ -45,8 +45,17 @@ Q-15's pinned layout width, so no height ever crosses back.
 
 Stage ordering is normative. Sanitization precedes cosmetic filtering so the filter operates on a
 structure it can trust; rewriting happens *inside* sanitization so that no absolute external URL survives
-the stage whose output I2 is asserted over; the dark transform runs last because it must not be able to
-reintroduce anything the earlier stages removed.
+the stage whose output I2 is asserted over; the dark transform must not be able to reintroduce anything
+sanitizing removed, so it adds no address, and what binding covers is every one the sanitizer found.
+
+**The order is what each stage may rely on, not the order of the clock (#492).** The transform reads the
+sanitized document and nothing that filtering or binding produces. Those two are also the only stages that
+need the application — the sender's origin, the filter engine, the broker — and they are short, while the
+sender decides how long sanitizing and the transform take. So the transform and the page's assembly run
+straight after sanitizing, with no application held, and filtering and binding follow over the finished
+page as the one step that does hold it ([D-122](../architecture/lifecycle.md)). What comes out is the same
+page. Until that step the message has no capability token and no live document, so a render given up before
+it leaves nothing to revoke.
 
 ## D-92 — The pipeline runs off the shared runtime, and one boundary serves three concerns
 

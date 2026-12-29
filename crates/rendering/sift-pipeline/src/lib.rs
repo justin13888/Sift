@@ -13,9 +13,12 @@
 //! - **Rewriting happens inside sanitization**, not after it. I2 is asserted over the output
 //!   of stage 3, so an external-scheme URL that survived the stage would falsify the
 //!   invariant while every later pass still behaved.
-//! - **The transform runs last**, so it cannot reintroduce what earlier stages removed. A
-//!   dark-mode pass that could add a fetching position would be a hole in the broker's claim
-//!   to see every one of them.
+//! - **The transform reads stage 3's output and adds nothing that fetches**, so it cannot
+//!   reintroduce what sanitizing removed. A dark-mode pass that could add a fetching position
+//!   would be a hole in the broker's claim to see every one of them.
+//!
+//! The order is one of what each stage may rely on. Stage 6 needs nothing of 4 and 5, so
+//! [`prepare`] runs it before them, with no application held, and [`commit`] runs those two.
 //!
 //! **Any stage added later enters above stage 3.** D-39's decryption stage is the named
 //! example: it goes between 1 and 2, so decrypted content passes through sanitization,
@@ -36,13 +39,15 @@
 
 mod bind;
 mod canvas;
+mod prepared;
 
 pub use canvas::Canvas;
+pub use prepared::{Prepared, commit};
 
 use canvas::Applied;
 use sift_block::engine::{Authority, Decision};
 use sift_block::origin::Origin;
-use sift_broker::broker::{Broker, Position};
+use sift_broker::broker::Broker;
 use sift_broker::token::Token;
 use sift_sanitize::document::Document;
 use sift_sanitize::sanitize::{FetchingPosition, Removal, SanitizeError};
@@ -79,6 +84,9 @@ pub enum Failure {
     NothingToRender,
     /// Stage 3 — a bound in the limits register.
     Sanitize(SanitizeError),
+    /// Nobody wants the message any more, so it was given up between two stages (D-92). Not a
+    /// failure of the message's, and nothing is shown for it.
+    Cancelled,
 }
 
 impl core::fmt::Display for Failure {
@@ -87,6 +95,7 @@ impl core::fmt::Display for Failure {
             Self::Parse(why) => write!(f, "the message did not parse: {why}"),
             Self::NothingToRender => write!(f, "the message carries no renderable part"),
             Self::Sanitize(e) => write!(f, "the document exceeded a bound: {e:?}"),
+            Self::Cancelled => write!(f, "nobody was waiting for the message any more"),
         }
     }
 }
@@ -111,7 +120,8 @@ pub struct Rendered {
     pub links: Vec<String>,
     /// What was removed, and under which rule — FR-33 item 4.
     pub removals: Vec<Removal>,
-    /// Which stages ran, in order, for the debug view.
+    /// Which stages the message went through, in the order [`STAGES`] numbers them, for the
+    /// debug view. Not the order of the clock: [`prepare`] runs the sixth before the fourth.
     pub stages: Vec<&'static str>,
     /// Whether the dark transform ran, and why not where it did not.
     pub transform: TransformOutcome,
@@ -194,13 +204,39 @@ pub fn select_from_mime(raw: &[u8]) -> Result<Selected, Failure> {
     })
 }
 
-/// Stages 3 through 7.
+/// Stages 3 through 7, for a caller with nothing to let go of between them.
 ///
 /// # Errors
-/// [`Failure::Sanitize`] on a bound in the limits register, and
-/// [`Failure::NothingToRender`] where stage 2 chose nothing.
+/// As [`prepare`].
 pub fn render(selected: &Selected, context: &mut Context<'_>) -> Result<Rendered, Failure> {
-    let mut stages = Vec::new();
+    let prepared = prepare(selected, context.dark, context.increased_contrast, &|| {
+        false
+    })?;
+    Ok(commit(prepared, context))
+}
+
+/// Stages 3, 6 and 7: everything whose length the sender chooses, and nothing the application
+/// decides. [`commit`] does the other two over what this leaves.
+///
+/// `cancelled` is asked before each stage and never inside one (D-92).
+///
+/// # Errors
+/// [`Failure::Sanitize`] on a bound in the limits register, [`Failure::NothingToRender`] where
+/// stage 2 chose nothing, and [`Failure::Cancelled`] where `cancelled` said so.
+pub fn prepare(
+    selected: &Selected,
+    dark: bool,
+    increased_contrast: bool,
+    cancelled: &dyn Fn() -> bool,
+) -> Result<Prepared, Failure> {
+    let wanted = || {
+        if cancelled() {
+            Err(Failure::Cancelled)
+        } else {
+            Ok(())
+        }
+    };
+    wanted()?;
 
     // Plain text is escaped rather than parsed, and then travels the same road: a `text/plain`
     // part that reached the sanitizer as markup would be a way to author HTML in a part the
@@ -213,81 +249,31 @@ pub fn render(selected: &Selected, context: &mut Context<'_>) -> Result<Rendered
 
     // ---- 3. Sanitize. Rewriting happens here, inside the stage I2 is asserted over.
     let sanitized = sift_sanitize::sanitize::sanitize(&source).map_err(Failure::Sanitize)?;
-    stages.push("sanitize");
+    wanted()?;
 
-    // ---- 4. Cosmetic filter, on structure that can now be trusted.
-    let source_domain = context.origin.domain().unwrap_or("").to_owned();
-    let verdicts: Vec<Decision> = sanitized
-        .positions
-        .iter()
-        .map(|p| decide(context.blocker, &p.original, &source_domain))
-        .collect();
-    stages.push("filter");
-
-    // ---- 5. Bind. D-90: the token is minted per *document*, and every address put under it.
-    let positions: Vec<Position> = sanitized
-        .positions
-        .iter()
-        .map(|p| Position {
-            url: p.original.clone(),
-            declared_length: None,
-            declared_width: p.width,
-            declared_height: p.height,
-            declared_pixels: None,
-            style: p.style.clone(),
-            alt: p.alt.clone(),
-            // Not known without layout; FR-29's other three heuristics carry this case.
-            in_zero_height_container: false,
-            request_type: "image".to_owned(),
-        })
-        .collect();
-    let token = context
-        .broker
-        .open_document(context.origin.clone(), positions);
-    let bound = bind::bind(&sanitized.html, &token, sanitized.positions.len());
-    stages.push("bind");
-
-    // ---- 6. Transform. Last, so it cannot reintroduce what earlier stages removed, and
-    // over the *sanitized* document rather than the sender's — the cascade resolves against
-    // what will actually be rendered.
+    // ---- 6. Transform. Over the *sanitized* document rather than the sender's — the cascade
+    // resolves against what will actually be rendered. It reads nothing stages 4 and 5 leave,
+    // and it adds no address, so what they are given is every one stage 3 found.
     let document = sift_sanitize::document::read(&sanitized.html);
-    let (transform, applied, canvas) =
-        dark_transform(&document, context.dark, context.increased_contrast);
-    stages.push("transform");
+    let (transform, applied, canvas) = dark_transform(&document, dark, increased_contrast);
+    wanted()?;
 
     // ---- 7. Render. The canvas goes first, so a sender's own page background comes later
     // and wins, unless the page is dark. The overrides are appended as a last stylesheet rather
     // than written into the elements: an author-origin declaration Sift added would be
     // indistinguishable from one the sender wrote, and FR-33 could not then show what the
     // transform did.
-    let html = applied.into_page(bound, &canvas);
-    stages.push("render");
+    let html = applied.into_page(sanitized.html, &canvas);
 
-    Ok(Rendered {
+    Ok(Prepared {
         html,
-        token,
         positions: sanitized.positions,
-        verdicts,
         links: sanitized.links,
         removals: sanitized.removals,
-        stages,
         transform,
         canvas,
         text: document.searchable_text,
     })
-}
-
-/// D-10: the filter engine is the authority, and **an absent authority denies**.
-///
-/// With no engine loaded every remote fetch is refused and the reason names the shed. It does
-/// not fall through to the backstop, and it does not reload forty megabytes in response to a
-/// pressure signal — the two failures the rule exists to prevent, and the second is worse
-/// because it is a memory spike triggered by memory pressure.
-fn decide(authority: Option<&Authority>, url: &str, source_domain: &str) -> Decision {
-    match authority {
-        Some(engine) => engine.decide(url, source_domain, "image"),
-        None => Decision::AbsentAuthority,
-    }
 }
 
 /// D-27's steps 2 through 5, over the document that will be rendered, and the canvas they
