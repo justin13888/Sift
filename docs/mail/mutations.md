@@ -272,8 +272,17 @@ any other, and one that expired or was quarantined does not.
   message the store does not hold or cannot read, or one carrying a tag that differs only in case from the
   one named, on an account that has not yet declared its tag identity. The undo then takes the tag from
   that message although it was there before, which lasts until the account's first sync after an upgrade.
-- **Moves and junk reports are always enqueued.** A report has an effect at the provider of its own, and
-  archive, delete to trash and move are reversed by the origin below rather than by a state.
+- **An archive, a delete to trash or a move of a message already where it would go changes nothing**
+  (#482), and is held to the same rule. That is where the gesture would leave the message in exactly the
+  locations it is in now, read through the overlay. What a gesture leaves it in follows from what the
+  account declares. On most accounts a move leaves a message in its destination alone. Where locations are
+  labels, which is where archive only removes the inbox and there is no archive to put the message in, a
+  move takes away the inbox, trash and spam and leaves the rest, so a sent message in the inbox is already
+  in the inbox. Where the effect cannot be said, the gesture does as it was asked. That includes a message
+  that may be in the inbox without Sift knowing: a sync records the folder it walked, so until the inbox
+  has been read to its end, or where it is not watched, a message held elsewhere may be in it too, and one
+  left alone would turn up there after the user had archived it.
+- **Junk reports are always enqueued**, because a report has an effect at the provider of its own.
 
 **An intent that removes a message from the view the user is looking at MUST additionally offer a
 timed undo window** — L-22 in [limits](../limits.md). Today that is archive, delete to trash, move,
@@ -285,21 +294,26 @@ worthless by making it constant.
 
 **A compensation that moves a message puts it back where the gesture took it from.** Archive, delete
 to trash and move are reversed by a move back, and "back" is captured at the gesture, per message,
-because once the change is applied nothing records it. The origin is:
+because once the change is applied nothing records it. It is where the user last had the message: the
+stored locations with every pending change carried out over them (D-51), so a second move made before the
+first has synced is undone to where the first one put it. The origin is:
 
 - **the inbox, where the message was in it.** On an account whose archive semantics are remove from
   inbox, that is the one location archive takes away; on any account it is where triage happens. A
   message in the inbox is often in another location as well — an inbox tab is one — and restoring it
   to that other location leaves it out of the inbox, so an undone archive that reports success would
   have left the message archived;
-- otherwise, a location with no special use before one with a role, since that is a place somebody
+- otherwise, a location the gesture takes the message out of before one it leaves it in;
+- among those, a location with no special use before one with a role, since that is a place somebody
   filed the message; archive, sent and drafts after those; trash and spam last;
 - among locations of the same rank, a stable choice, never the deciding rule.
 
 It is never "the lowest folder identifier": that is an artefact of the order the provider listed its
 folders in. A bulk gesture captures each message's own origin, so messages taken from different folders
 each return to their own. A message with no captured origin is reported as not undone rather than moved
-to a folder nobody chose.
+to a folder nobody chose. Where locations are labels, that includes a message archived and then deleted:
+no location stands for *archived* there, whether or not the archive has been sent yet. The undo restores
+one location, so a message that a move took out of several returns to the first of them by this order.
 
 Junk reporting is the exception, and deliberately: its compensation is report-not-junk, whose
 destination is the inbox. A message reported from another folder therefore comes back to the inbox
@@ -395,6 +409,12 @@ first whole sync:** an applied change that no sync had recorded is not journalle
 that the stored state is behind it. **Rejected: recording with each intent the state it was made over.**
 What matters is where the server is when the second is made, not where it was at the first. **Rejected:
 always sending the second**, which gives up the saving above for every undo.
+
+**Amended (#482): the same holds of an archive, a delete to trash and a move**, and what an undo of one
+goes back to is read through the overlay ([FR-15](#fr-15--undo)). Archiving a message already in the
+archive used to be sent, and its undo moved the message to another folder it was in. **What it costs:** the
+overlay is taken to come true, so where the provider refuses the first of two moves, the undo of the second
+puts the message where the first would have.
 
 **What it costs:** an undo that misses the flush interval costs two provider round trips and doubles that
 action's contribution to [FR-36](../runtime/network-conditions.md)'s accounting. That is a real cost on a

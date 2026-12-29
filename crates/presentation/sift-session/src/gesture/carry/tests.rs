@@ -13,6 +13,7 @@ use super::{Carried, Gesture};
 use crate::Session;
 use crate::gesture::Stepped;
 
+mod moves;
 mod pairs;
 
 const ARCHIVE: &str = "message.archive";

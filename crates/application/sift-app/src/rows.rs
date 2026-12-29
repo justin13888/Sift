@@ -16,8 +16,10 @@ use sift_provider::capability::{ArchiveSemantics, TagIdentity};
 use crate::OpenAccount;
 use crate::pending::Pending;
 
+mod placement;
 mod tag;
 mod walk;
+pub use placement::{Folders, Moved, moved};
 pub use tag::{same_tag, tag_value};
 pub use walk::{Listed, Place, Walk, newest_first, rows_of};
 pub(crate) use walk::{identity, literal, rows_through};
@@ -137,9 +139,9 @@ pub fn message_row(account: &OpenAccount, id: LocalId) -> Result<Option<MessageR
 /// state with what is pending over it (D-51). What keeps a gesture, and its undo, to the
 /// messages it changes (FR-15, #476).
 ///
-/// `None` where there is no state to ask about — an intent that moves, destroys or reports — and
-/// where it is not known: the store has no such message or could not be read, or the message
-/// carries a tag that may be the one named ([`same_tag`]).
+/// `None` where there is no state to ask about — an intent that moves, for which [`moved`] answers,
+/// or one that destroys or reports — and where it is not known: the store has no such message or
+/// could not be read, or the message carries a tag that may be the one named ([`same_tag`]).
 ///
 /// Not [`message_row`], which has no answer for a message the overlay hides: one just archived is
 /// still read or unread. `pending` is the caller's to keep, as [`rows_of`]'s is.

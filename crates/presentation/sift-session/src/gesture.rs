@@ -305,44 +305,6 @@ impl Session {
     }
 }
 
-/// FR-15's origin: the location a gesture takes `message` out of, which is where its
-/// compensation puts it back — `None` where it is in no folder the provider still enumerates.
-///
-/// **The inbox, where the message is in it.** On an account whose archive semantics are remove
-/// from inbox, that is the one location archive takes away, and on any account it is where
-/// triage happens. A message in the inbox is often in another location too — an inbox tab is a
-/// folder of its own (#298) — and it was the lowest local identifier that used to win, which
-/// could be the tab: undoing the archive then moved the message into the tab and left it out
-/// of the inbox (#315).
-///
-/// Elsewhere, a folder with no special use before one with a role, because that is a place
-/// somebody filed it; archive, sent and drafts after those; trash and spam last, since a
-/// message in one of them and anywhere else is on its way out of the other. The local
-/// identifier only breaks a tie between locations of the same rank, so the answer is stable.
-///
-/// The role names are the ones `sift_sync::ingest::special_use_name` writes.
-fn origin(account: &sift_app::OpenAccount, message: LocalId) -> Option<i64> {
-    account
-        .store
-        .store
-        .query_row(
-            "SELECT l.folder_id FROM message_location l JOIN folder f ON f.id = l.folder_id
-             WHERE l.message_id = ?1 AND f.retired = 0
-             ORDER BY CASE COALESCE(f.special_use, '')
-                          WHEN 'Inbox' THEN 0
-                          WHEN '' THEN 1
-                          WHEN 'Trash' THEN 3
-                          WHEN 'Spam' THEN 3
-                          ELSE 2
-                      END,
-                      l.folder_id
-             LIMIT 1",
-            rusqlite::params![message.to_bytes().to_vec()],
-            |r| r.get(0),
-        )
-        .ok()
-}
-
 /// The intent a gesture builds. Parameters come from the gesture, never from the register.
 fn build(kind: MutationKind, parameter: Option<&str>) -> Result<Intent, String> {
     Ok(match kind {

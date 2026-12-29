@@ -19,22 +19,23 @@
 //!
 //! # What was already so is neither
 //!
-//! A message that already reads as the gesture asks is **unchanged**: nothing is enqueued for it
-//! and nothing recorded, so an undo leaves it as it was (FR-15, #476). Leaving it out of the
-//! record alone would still send a change that changes nothing. An undo is held to the same rule.
-//! Whether a change and the opposite one after it cancel is the queue's to decide, by the stored
-//! state at the second (#483).
+//! A message that already reads as the gesture asks, or is already where it would be put, is
+//! **unchanged**: nothing is enqueued for it and nothing recorded, so an undo leaves it as it was
+//! (FR-15, #476, #482). Leaving it out of the record alone would still send a change that changes
+//! nothing. An undo is held to the same rule. Whether a change and the opposite one after it
+//! cancel is the queue's to decide, by the stored state at the second (#483).
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use sift_app::OpenAccount;
 use sift_app::pending::Pending;
+use sift_app::rows::{self, Folders};
 use sift_foundation::identity::LocalId;
 use sift_mutations::intent::Intent;
 use sift_presentation::action::{self, Action};
 use sift_provider::capability::JunkReporting;
 
-use super::{Gesture, Undoable, build, origin};
+use super::{Gesture, Undoable, build};
 use crate::Session;
 
 /// One message of a gesture, with everything about it that had to be read.
@@ -58,6 +59,8 @@ pub(super) struct Carried {
     /// What is pending on each account asked. One for each and not one between them, because a
     /// selection can take turns between accounts and each turn would make it again.
     pending: HashMap<String, Pending>,
+    /// The folders of each account a move was asked about. `None` where they could not be read.
+    folders: HashMap<String, Option<Folders>>,
     /// Every account the gesture is over, those it changes nothing of included.
     owners: BTreeSet<String>,
     committed: Vec<Item>,
@@ -83,25 +86,65 @@ impl Carried {
         self.skipped.push((at, message, why));
     }
 
-    /// Put `item` in its account's share, or among what was already so.
-    fn take(&mut self, account: &OpenAccount, owner: String, item: Item) {
+    /// Put a change to `message` in its account's share, or among what was already so.
+    fn take(
+        &mut self,
+        account: &OpenAccount,
+        owner: String,
+        (at, message, intent): (usize, LocalId, Intent),
+    ) {
         if !self.owners.contains(&owner) {
             self.owners.insert(owner.clone());
         }
         // Where it is not known, the gesture does as it was asked.
-        if self.already_so(account, &owner, &item) == Some(true) {
+        let (already_so, origin) = self.standing(account, &owner, message, &intent);
+        let item = Item {
+            at,
+            message,
+            intent,
+            origin,
+        };
+        if already_so {
             self.unchanged.push(item);
         } else {
             self.shares.entry(owner).or_default().push(item);
         }
     }
 
-    fn already_so(&mut self, account: &OpenAccount, owner: &str, item: &Item) -> Option<bool> {
+    /// Whether `message` is known to be as `intent` asks, and where `intent` takes it out of.
+    ///
+    /// **Where it was is captured now.** FR-15 reverses an archive by moving the message back, and
+    /// "back" is a fact that only exists before the gesture: once the overlay hides the row and
+    /// the provider applies the change, nothing says where it came from. Both are read with what
+    /// is pending over the store (D-51), so a second move is undone to where the first put it.
+    fn standing(
+        &mut self,
+        account: &OpenAccount,
+        owner: &str,
+        message: LocalId,
+        intent: &Intent,
+    ) -> (bool, Option<i64>) {
+        let moves = matches!(
+            intent,
+            Intent::Archive | Intent::DeleteToTrash | Intent::MoveTo { .. }
+        );
         if !self.pending.contains_key(owner) {
             self.pending.insert(owner.to_owned(), Pending::default());
         }
-        let pending = self.pending.get_mut(owner)?;
-        sift_app::rows::already_holds(account, pending, item.message, &item.intent)
+        if moves && !self.folders.contains_key(owner) {
+            self.folders.insert(owner.to_owned(), Folders::of(account));
+        }
+        let Some(pending) = self.pending.get_mut(owner) else {
+            return (false, None);
+        };
+        if !moves {
+            let holds = rows::already_holds(account, pending, message, intent);
+            return (holds == Some(true), None);
+        }
+        let folders = self.folders.get(owner).and_then(Option::as_ref);
+        folders
+            .and_then(|folders| rows::moved(account, pending, folders, message, intent))
+            .map_or((false, None), |moved| (moved.already_there, moved.origin))
     }
 
     pub(super) fn has_share(&self, owner: &str) -> bool {
@@ -121,6 +164,7 @@ impl Carried {
     /// turned round, so that a step comes off its end and moves none of the rest.
     pub(super) fn ready(&mut self) {
         self.pending = HashMap::new();
+        self.folders = HashMap::new();
         for share in self.shares.values_mut() {
             share.reverse();
         }
@@ -284,23 +328,7 @@ impl Session {
                 return Ok(());
             }
         }
-        // **Where it was, captured now.** FR-15 reverses an archive by moving the message
-        // back, and "back" is a fact that only exists before the gesture: once the overlay
-        // hides the row and the provider applies the change, nothing says where it came
-        // from. Read here, or the most common destructive action in the product has no
-        // undo at all — which is exactly what the first run of this showed. Nothing else asks
-        // where it was.
-        let moves = matches!(
-            intent,
-            Intent::Archive | Intent::DeleteToTrash | Intent::MoveTo { .. }
-        );
-        let item = Item {
-            at,
-            message,
-            intent: intent.clone(),
-            origin: moves.then(|| origin(account, message)).flatten(),
-        };
-        carried.take(account, owner, item);
+        carried.take(account, owner, (at, message, intent.clone()));
         Ok(())
     }
 
@@ -449,13 +477,7 @@ impl Session {
         };
         // An undone archive is a move back, and the folder is the whole of it — carried as
         // the intent's parameter.
-        let item = Item {
-            at,
-            message,
-            intent,
-            origin: None,
-        };
-        carried.take(account, owner, item);
+        carried.take(account, owner, (at, message, intent));
     }
 
     /// Take what an undo reversed out of the record, and leave what it could still reverse.
