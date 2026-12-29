@@ -52,4 +52,62 @@ enum GestureWords {
     static func counted(_ count: UInt32) -> String {
         NumberFormatter.localizedString(from: NSNumber(value: count), number: .decimal)
     }
+
+    /// What the undo bar shows (#469): nothing, how far a long gesture has got, or the undo.
+    enum Bar: Equatable {
+        case hidden
+        /// Nothing to press: a gesture is not stopped part way, and is undone once it has ended
+        /// (D-86).
+        case progress(String)
+        /// `announcement` is empty where the undo was already on show.
+        case undo(String, announcement: String)
+    }
+
+    /// The gesture an undo would reverse, as the layer answered.
+    struct Undoable {
+        var intent: String
+        var messages: UInt32
+        var timed: Bool
+        var remainingMillis: UInt64
+        var junk: JunkReporting
+    }
+
+    /// What the bar shows for the layer's two answers: `progress` is the words for a gesture still
+    /// being carried out (D-156), which has nothing to undo until it ends.
+    static func bar(progress: String?, undoable: Undoable?, undoOnShow: Bool) -> Bar {
+        if let progress { return .progress(progress) }
+        // No countdown for an intent that leaves the message in front of the user. It is still
+        // reversible — through the menu, which is where the affordance belongs for something
+        // with no deadline on it.
+        guard let undoable, undoable.timed, undoable.remainingMillis > 0 else { return .hidden }
+        let seconds = (undoable.remainingMillis + 999) / 1000
+        let subject = undoable.messages == 1 ? "1 message" : "\(undoable.messages) messages"
+        let what = "\(done(undoable.intent, junk: undoable.junk)) \(subject)"
+        // Said once, when it appears — not on each tick of the countdown. The message has just
+        // left the list, and this is the only thing on screen that says where it went.
+        return .undo(
+            "\(what) · \(seconds)s",
+            announcement: undoOnShow ? "" : "\(what). Undo with Command-Z.")
+    }
+
+    /// The layer names the intent; the shell supplies the sentence.
+    ///
+    /// A junk report is worded by what its accounts declared when it ran (D-40, #313): a native
+    /// report was a report, and a folder move only was the move it is.
+    private static func done(_ intent: String, junk: JunkReporting) -> String {
+        let report: Bool
+        switch junk {
+        case .nativeReport: report = true
+        // With neither, the layer offers no junk action, so there is nothing of it to undo.
+        case .folderMoveOnly, .none: report = false
+        }
+        switch intent {
+        case "archive": return "Archived"
+        case "delete-to-trash": return "Moved to Trash"
+        case "move-to": return "Moved"
+        case "report-junk": return report ? "Reported as junk" : "Moved to Junk"
+        case "report-not-junk": return report ? "Reported not junk" : "Moved to Inbox"
+        default: return "Changed"
+        }
+    }
 }

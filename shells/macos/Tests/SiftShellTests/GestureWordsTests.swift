@@ -38,6 +38,59 @@ final class GestureWordsTests: XCTestCase {
             GestureWords.ended(enqueued: 300, undoing: true), "Undid the change to 300 messages.")
     }
 
+    private func undoable(
+        _ intent: String = "archive", messages: UInt32 = 300, timed: Bool = true,
+        remaining: UInt64 = 9001, junk: JunkReporting = .none
+    ) -> GestureWords.Undoable {
+        GestureWords.Undoable(
+            intent: intent, messages: messages, timed: timed, remainingMillis: remaining,
+            junk: junk)
+    }
+
+    /// The bar's hand-over: progress while the gesture runs, whatever there is to undo, then the
+    /// undo, said once as it appears and not on the ticks after.
+    func testTheBarGoesFromProgressToTheUndo() {
+        XCTAssertEqual(
+            GestureWords.bar(
+                progress: "Archiving 200 of 300", undoable: undoable(), undoOnShow: true),
+            .progress("Archiving 200 of 300"))
+        XCTAssertEqual(
+            GestureWords.bar(progress: nil, undoable: undoable(), undoOnShow: false),
+            .undo(
+                "Archived 300 messages · 10s",
+                announcement: "Archived 300 messages. Undo with Command-Z."))
+        XCTAssertEqual(
+            GestureWords.bar(
+                progress: nil, undoable: undoable(remaining: 9000), undoOnShow: true),
+            .undo("Archived 300 messages · 9s", announcement: ""))
+    }
+
+    func testTheBarIsHiddenWithNoUndoThatHasTimeLeft() {
+        for none in [nil, undoable(timed: false), undoable(remaining: 0)] {
+            XCTAssertEqual(
+                GestureWords.bar(progress: nil, undoable: none, undoOnShow: true), .hidden)
+        }
+    }
+
+    /// D-40: a report only where the accounts declared one.
+    func testTheUndoSaysWhatWasDone() {
+        for (intent, junk, words) in [
+            ("delete-to-trash", JunkReporting.none, "Moved to Trash 1 message · 1s"),
+            ("move-to", .none, "Moved 1 message · 1s"),
+            ("report-junk", .nativeReport, "Reported as junk 1 message · 1s"),
+            ("report-junk", .folderMoveOnly, "Moved to Junk 1 message · 1s"),
+            ("report-not-junk", .nativeReport, "Reported not junk 1 message · 1s"),
+            ("report-not-junk", .folderMoveOnly, "Moved to Inbox 1 message · 1s"),
+        ] {
+            XCTAssertEqual(
+                GestureWords.bar(
+                    progress: nil,
+                    undoable: undoable(intent, messages: 1, remaining: 1, junk: junk),
+                    undoOnShow: true),
+                .undo(words, announcement: ""))
+        }
+    }
+
     func testALongGestureStillBeingCheckedHasChangedNothing() {
         XCTAssertEqual(
             GestureWords.progress("archive", undoing: false, done: 0, of: 300),

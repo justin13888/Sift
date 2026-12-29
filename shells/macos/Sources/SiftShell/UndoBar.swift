@@ -62,78 +62,48 @@ final class UndoBar: NSView {
         // Asked for as well as heard, so that a window opened part way draws it too.
         var progress = SiftGestureProgress()
         if sift_gesture_progress(UnsafeMutablePointer(app), &progress) == Ok {
-            show(progress)
+            let words = GestureWords.progress(
+                SiftText.string(progress.intent), undoing: progress.undoing != 0,
+                done: progress.done, of: progress.total)
+            show(GestureWords.bar(progress: words, undoable: nil, undoOnShow: undoOnShow))
             return
         }
-        let followsProgress = button.isHidden
-        button.isHidden = false
         var record = SiftUndoable()
-        guard sift_undoable(UnsafeMutablePointer(app), &record) == Ok else {
-            hide()
-            return
+        var undoable: GestureWords.Undoable?
+        if sift_undoable(UnsafeMutablePointer(app), &record) == Ok {
+            undoable = GestureWords.Undoable(
+                intent: SiftText.string(record.intent), messages: record.messages,
+                timed: record.timed != 0, remainingMillis: record.remaining_millis,
+                junk: JunkReporting(crossing: record.junk_reporting))
         }
-        // No countdown for an intent that leaves the message in front of the user. It is still
-        // reversible — through the menu, which is where the affordance belongs for something
-        // with no deadline on it.
-        guard record.timed != 0 else {
-            hide()
-            return
-        }
-        guard record.remaining_millis > 0 else {
-            hide()
-            return
-        }
-        let appearing = isHidden || followsProgress
-        isHidden = false
-        let seconds = Int((record.remaining_millis + 999) / 1000)
-        let what = SiftText.string(record.intent)
-        let subject =
-            record.messages == 1 ? "1 message" : "\(record.messages) messages"
-        let verb = UndoBar.verb(what, junk: JunkReporting(crossing: record.junk_reporting))
-        label.stringValue = "\(verb) \(subject) · \(seconds)s"
-        setAccessibilityLabel("\(label.stringValue). Undo available.")
-        // Said once, when it appears — not on each tick of the countdown. The message has just
-        // left the list, and this is the only thing on screen that says where it went. From the
-        // window in front only: every window draws the same record.
-        if appearing, window?.isMainWindow ?? true {
-            announce(
-                "\(verb) \(subject). Undo with Command-Z.", priority: .high,
-                from: self)
-        }
-        startTicking()
+        show(GestureWords.bar(progress: nil, undoable: undoable, undoOnShow: undoOnShow))
     }
 
-    /// Draw how far a long gesture has got, where its undo will be. There is nothing to press:
-    /// a gesture is not stopped part way, and is undone once it has ended (D-86).
-    func show(_ progress: SiftGestureProgress) {
-        timer?.invalidate()
-        timer = nil
-        button.isHidden = true
-        label.stringValue = GestureWords.progress(
-            SiftText.string(progress.intent), undoing: progress.undoing != 0,
-            done: progress.done, of: progress.total)
-        setAccessibilityLabel(label.stringValue)
-        isHidden = false
-    }
+    private var undoOnShow: Bool { !isHidden && !button.isHidden }
 
-    /// The layer names the intent; the shell supplies the sentence.
-    ///
-    /// A junk report is worded by what its accounts declared when it ran (D-40, #313): a native
-    /// report was a report, and a folder move only was the move it is.
-    private static func verb(_ intent: String, junk: JunkReporting) -> String {
-        let report: Bool
-        switch junk {
-        case .nativeReport: report = true
-        // With neither, the layer offers no junk action, so there is nothing of it to undo.
-        case .folderMoveOnly, .none: report = false
-        }
-        switch intent {
-        case "archive": return "Archived"
-        case "delete-to-trash": return "Moved to Trash"
-        case "move-to": return "Moved"
-        case "report-junk": return report ? "Reported as junk" : "Moved to Junk"
-        case "report-not-junk": return report ? "Reported not junk" : "Moved to Inbox"
-        default: return "Changed"
+    /// Draw what `GestureWords.bar` chose.
+    private func show(_ bar: GestureWords.Bar) {
+        switch bar {
+        case .hidden:
+            hide()
+        case .progress(let words):
+            timer?.invalidate()
+            timer = nil
+            button.isHidden = true
+            label.stringValue = words
+            setAccessibilityLabel(words)
+            isHidden = false
+        case .undo(let words, let announcement):
+            button.isHidden = false
+            label.stringValue = words
+            setAccessibilityLabel("\(words). Undo available.")
+            isHidden = false
+            // From the window in front only: every window draws the same record. An empty
+            // announcement is not spoken.
+            if window?.isMainWindow ?? true {
+                announce(announcement, priority: .high, from: self)
+            }
+            startTicking()
         }
     }
 
