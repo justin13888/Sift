@@ -15,6 +15,8 @@ pub(crate) struct Fake {
     verdicts: Arc<AtomicUsize>,
     /// What it answers when asked for a message's own meeting fields.
     event: Result<Option<wire::calendar::Invitation>, Failure>,
+    /// How a walk of it fails, where it does.
+    pub(crate) walk: Arc<std::sync::Mutex<Option<(Failure, wire::Reason)>>>,
 }
 
 impl Fake {
@@ -26,6 +28,7 @@ impl Fake {
             answers,
             verdicts: Arc::default(),
             event: Ok(None),
+            walk: Arc::default(),
         }
     }
 }
@@ -37,7 +40,14 @@ impl wire::Adapter for Fake {
         &self.capabilities
     }
     fn enumerate_folders(&self) -> Result<Vec<wire::RemoteFolder>, Self::Error> {
-        Ok(Vec::new())
+        match *self.walk.lock().expect("walk") {
+            Some((failure, reason)) => Err(ProviderError {
+                failure,
+                reason,
+                detail: String::new(),
+            }),
+            None => Ok(Vec::new()),
+        }
     }
     fn delta(
         &self,
@@ -114,6 +124,9 @@ impl wire::Adapter for Fake {
     }
     fn classify(&self, error: &Self::Error) -> Failure {
         error.failure
+    }
+    fn reason(&self, error: &Self::Error) -> wire::Reason {
+        error.reason
     }
 }
 
@@ -545,11 +558,8 @@ fn prefetch_keeps_the_event_beside_the_body() {
     ] {
         let (mut app, ids) = inbox(1);
         let fake = Fake {
-            capabilities: crate::shape_named("rich").expect("shape"),
-            fetched: Arc::default(),
-            answers: usize::MAX,
-            verdicts: Arc::default(),
             event: answer,
+            ..Fake::new(Arc::default(), usize::MAX)
         };
         let account = app.account("mail").expect("open").id;
         let ran = after_sync(&mut app, account, &fake).expect("it ran");

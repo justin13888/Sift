@@ -81,7 +81,7 @@ pub use searching::{Arrived, EveryHit, Searching};
 use server::Plan;
 
 /// A server search's loan of one account: whose, its adapter, and the hits it is owed.
-type SearchLoan = (AccountId, crate::Live, usize);
+type SearchLoan = (AccountId, crate::loan::Lent, usize);
 /// FR-20's vocabulary and the per-token reading a shell shows as a query is typed, re-exported
 /// so the boundary reaches the grammar through the application rather than around it.
 pub use sift_index::query::{Field, OPERATORS, Operator, Reading, TokenCheck, Values, check};

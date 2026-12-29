@@ -381,10 +381,10 @@ impl App {
         // The adapter goes back before the result is examined — and before a panic travels on
         // — as it does after a sync, so an account is never left lent to a search that ended.
         lock.with(|app| {
-            app.give_back(id, adapter);
             if answered {
                 app.answered(id);
             }
+            app.give_back(id, adapter);
         });
         match outcome {
             Ok(outcome) => Ok(outcome?

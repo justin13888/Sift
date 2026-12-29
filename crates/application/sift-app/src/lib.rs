@@ -46,6 +46,7 @@ mod announce;
 mod drain;
 mod flush;
 mod journal;
+mod loan;
 mod network;
 mod open_account;
 mod pressure;

@@ -506,10 +506,14 @@ no remote image and no attachment, and **nothing is marked read, here or on a se
 Each choice replaces the set and choosing nothing empties it, so running down a list leaves nothing
 behind it to fetch. **What a person asked for comes first**: nothing is fetched ahead while a reader's
 request waits, and an open of the message being fetched is drawn from that fetch. An account that a sync
-or an open has, or that is not connected yet, is passed over rather than waited for; one that asked Sift
-to slow down is asked for nothing ahead until the delay it named has passed; any other failure of the
-provider gives up the set. No diagnostic line is written, since there would be one for every message
-chosen.
+or an open has, or that is not connected yet, is passed over rather than waited for. So is one whose
+server named a delay that is still running, **whoever it was named to** — an open, a flush, a sync, a
+prefetch or the change stream — because the server asked Sift to wait and not one part of it
+([D-87](../mail/provider-model.md)); a sync's own prefetch waits for the same delay. And so is one whose
+server did not answer when it was last asked for anything ([D-137](../runtime/scheduling.md)), until it
+answers something or the network path changes: a connection that is going to time out would keep the
+account from the open that wants it. Any failure of the provider but a throttle gives up the set. No
+diagnostic line is written, since there would be one for every message chosen.
 
 **This does not reintroduce a floor.** L-38 bounds a sync's prefetch rather than promising a corpus; a
 cache at its mark, a metered network or a pressured machine prefetches nothing, and the state a person sees

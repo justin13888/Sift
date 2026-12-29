@@ -327,6 +327,10 @@ impl App {
         if !self.body_cache_has_room() {
             return Some(Stopped::Budget);
         }
+        // D-87: whoever the delay was named to, nobody is waiting for what would be asked.
+        if self.told_to_wait(id) {
+            return Some(Stopped::Throttled);
+        }
         None
     }
 

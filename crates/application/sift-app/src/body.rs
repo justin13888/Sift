@@ -57,7 +57,7 @@ use sift_provider::erased::{ErasedAdapter, ProviderError};
 use crate::attachment::{Attachment, SavePlan};
 use crate::document::{BodyTarget, Document, Fetched};
 use crate::reach::noted;
-use crate::{App, Live, Locked};
+use crate::{App, Locked, loan::Lent};
 
 mod render;
 
@@ -254,7 +254,7 @@ enum Via {
     /// The caller's: the job serving the request has this account lent already.
     InHand,
     /// Lent for this request alone, and given back after it.
-    Lent(Live),
+    Lent(Lent),
 }
 
 /// One request taken from the queue, with what to ask and through which adapter.
@@ -551,11 +551,15 @@ impl App {
                 ))
             });
             lock.with(|app| {
-                if let Via::Lent(live) = via {
-                    app.give_back(account, live);
-                }
                 if heard {
                     app.answered(account);
+                }
+                // Now, for the job that has the account in hand and may ask for more.
+                if let Err(Failure::Throttled { retry_after_millis }) = &got {
+                    app.asked_to_wait(account, *retry_after_millis);
+                }
+                if let Via::Lent(live) = via {
+                    app.give_back(account, live);
                 }
                 app.finish_body(request, &ask, got);
             });

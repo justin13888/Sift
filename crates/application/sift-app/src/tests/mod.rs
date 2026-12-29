@@ -201,7 +201,7 @@ impl sift_credentials::store::CredentialStore for TokenKeys {
 
 /// A clock the test moves: monotonic nanoseconds and wall milliseconds, together.
 #[derive(Clone, Default)]
-struct Hand(std::sync::Arc<std::sync::Mutex<(u64, u64)>>);
+pub(crate) struct Hand(pub(crate) std::sync::Arc<std::sync::Mutex<(u64, u64)>>);
 
 impl sift_scheduler::clock::Clock for Hand {
     fn monotonic(&self) -> sift_scheduler::clock::Monotonic {
@@ -213,7 +213,7 @@ impl sift_scheduler::clock::Clock for Hand {
 }
 
 impl Hand {
-    fn advance(&self, by: core::time::Duration) {
+    pub(crate) fn advance(&self, by: core::time::Duration) {
         let mut state = self.0.lock().expect("clock");
         state.0 += u64::try_from(by.as_nanos()).expect("fits");
         state.1 += u64::try_from(by.as_millis()).expect("fits");

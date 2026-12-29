@@ -21,11 +21,12 @@
 //! image or attachment is asked for, and nothing is marked read**, here or on a server.
 //!
 //! An account whose adapter another job has, or that has not been connected yet, is passed over
-//! rather than waited for: the open itself will do as well. A throttled account is asked nothing
-//! more ahead until the delay it named has passed; any other failure of the provider ends the
-//! set. The next message chosen is the retry.
+//! rather than waited for: the open itself will do as well. So is one whose server named a delay
+//! that is still running, **whoever it was told to**, and one whose server did not answer the
+//! last time anything asked it ([`App::leaves_ahead`], D-87, D-137). Any failure of the provider
+//! but a throttle ends the set. The next message chosen is the retry.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::VecDeque;
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 
 use sift_foundation::identity::{AccountId, LocalId};
@@ -34,25 +35,22 @@ use sift_provider::adapter::Failure;
 
 use crate::document::BodyTarget;
 use crate::prefetch::{Brought, bring};
-use crate::{App, Live, Locked};
+use crate::{App, Locked, loan::Lent};
 
-/// What is still to be fetched ahead, and who asked not to be asked.
+/// What is still to be fetched ahead.
 #[derive(Debug, Default)]
 pub(crate) struct Ahead {
     /// The set as it was asked for. A list redrawn around the same message asks for the same
     /// one, and what could not be fetched is not asked for again because of it.
     asked: Vec<LocalId>,
     wanted: VecDeque<LocalId>,
-    /// When each throttled account may be asked again, in wall time. One entry an account, and
-    /// none once it has passed.
-    throttled: BTreeMap<AccountId, u64>,
 }
 
 /// One message to fetch, with its account lent for it.
 struct Step {
     message: LocalId,
     target: BodyTarget,
-    adapter: Live,
+    adapter: Lent,
 }
 
 impl App {
@@ -110,14 +108,12 @@ impl App {
         if self.bodies_under_way() {
             return None;
         }
-        let now = self.clock.wall_millis();
-        self.ahead.throttled.retain(|_, until| *until > now);
         while let Some(message) = self.ahead.wanted.pop_front() {
             let Ok(target) = self.body_target(message) else {
                 continue;
             };
             let id = target.account;
-            if self.ahead.throttled.contains_key(&id)
+            if self.leaves_ahead(id)
                 || self.prefetch_gate(id).is_some()
                 || self.prefetch_cached(id, message)
             {
@@ -135,20 +131,19 @@ impl App {
         None
     }
 
-    /// Keep what came back, and remember what the provider said.
+    /// Keep what came back, and end the set where the provider failed.
     fn keep_ahead(&mut self, account: AccountId, message: LocalId, brought: &Brought) {
         if let Some(body) = &brought.body {
             self.keep_prefetched(account, message, body, brought.headers.as_ref());
         }
         match brought.failure {
-            Some(Failure::Throttled { retry_after_millis }) => {
-                let until = self.clock.wall_millis().saturating_add(retry_after_millis);
-                self.ahead.throttled.insert(account, until);
-            }
+            // Recorded as the adapter came back, and the gate reads it: another account's
+            // message is still worth fetching.
+            Some(Failure::Throttled { .. }) | None => {}
             Some(failure) if crate::prefetch::Stopped::of(failure).is_some() => {
                 self.ahead.wanted.clear();
             }
-            _ => {}
+            Some(_) => {}
         }
     }
 }

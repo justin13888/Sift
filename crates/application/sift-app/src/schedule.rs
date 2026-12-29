@@ -117,6 +117,7 @@ impl App {
     pub(crate) fn end_waits(&mut self, id: AccountId) {
         let held = self.by_id(id).is_some_and(|a| {
             a.flush_wait = AnswerWait::default();
+            a.went_unanswered = false;
             std::mem::take(&mut a.poll_wait).holds()
         });
         if held {
@@ -136,6 +137,7 @@ impl App {
         let mut moved = Vec::new();
         for account in self.accounts.values_mut() {
             account.flush_wait = AnswerWait::default();
+            account.went_unanswered = false;
             let wait = std::mem::take(&mut account.poll_wait);
             if !wait.unanswered() {
                 continue;

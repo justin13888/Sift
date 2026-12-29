@@ -3,7 +3,10 @@
 use super::*;
 use crate::body::{Answer, Kind, Request};
 use crate::prefetch::tests::{Fake, Pinned, cached, inbox};
+use crate::tests::Hand;
+use core::time::Duration;
 use sift_net::tier::Tier;
+use sift_provider::adapter::Reason;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -153,10 +156,18 @@ fn an_open_of_the_message_being_fetched_is_drawn_from_that_fetch() {
     assert!(fetched.load(Ordering::Relaxed) <= 2);
 }
 
+/// `app` on a clock the test moves, from the time it is now.
+fn by_hand(app: &mut App) -> Hand {
+    let clock = Hand::default();
+    *clock.0.lock().expect("clock") = (app.clock.monotonic().0, app.clock.wall_millis());
+    app.clock = Box::new(clock.clone());
+    clock
+}
+
 #[test]
 fn a_throttled_account_is_left_alone_until_the_delay_it_named_has_passed() {
     let (mut app, ids, fetched) = reading(4, 0);
-    let now = app.clock.wall_millis();
+    let clock = by_hand(&mut app);
     app.fetch_ahead(&ids[..2]);
     App::fetch_ahead_held(&mut app);
     assert_eq!(fetched.load(Ordering::Relaxed), 1, "asked again at once");
@@ -166,10 +177,84 @@ fn a_throttled_account_is_left_alone_until_the_delay_it_named_has_passed() {
     assert_eq!(fetched.load(Ordering::Relaxed), 1, "asked inside the delay");
 
     // Another message chosen since, or the set would be the one already asked for.
-    app.clock = Box::new(Pinned(now + 120_000));
+    clock.advance(Duration::from_secs(61));
     app.fetch_ahead(&ids[3..]);
     App::fetch_ahead_held(&mut app);
     assert_eq!(fetched.load(Ordering::Relaxed), 2, "never asked again");
+}
+
+/// D-87 — the delay a server names to a reader's open is one its neighbours wait out too.
+#[test]
+fn an_open_that_is_throttled_leaves_its_neighbours_alone() {
+    let (mut app, ids, fetched) = reading(4, 0);
+    let clock = by_hand(&mut app);
+    assert!(app.ask_drawing(document(1, ids[0])));
+    app.fetch_ahead(&ids[1..3]);
+    App::serve_bodies_held(&mut app, None);
+    assert!(app.take_answered()[0].result.is_err());
+    assert_eq!(fetched.load(Ordering::Relaxed), 1);
+    App::fetch_ahead_held(&mut app);
+    assert_eq!(fetched.load(Ordering::Relaxed), 1, "asked inside the delay");
+
+    // A person's own ask is not held here (#454), and a shorter delay ends no longer one.
+    let id = app.account("mail").expect("open").id;
+    app.asked_to_wait(id, 1);
+    clock.advance(Duration::from_secs(59));
+    assert!(app.leaves_ahead(id));
+    clock.advance(Duration::from_secs(2));
+    app.fetch_ahead(&ids[3..]);
+    App::fetch_ahead_held(&mut app);
+    assert_eq!(fetched.load(Ordering::Relaxed), 2, "never asked again");
+}
+
+/// [`reading`], with its walk failing as the test says.
+fn walked(failure: Failure, reason: Reason) -> (App, Vec<LocalId>, Arc<AtomicUsize>, Walk) {
+    let (mut app, ids) = inbox(3);
+    let fetched = Arc::new(AtomicUsize::new(0));
+    let fake = Fake::new(Arc::clone(&fetched), usize::MAX);
+    let walk = Arc::clone(&fake.walk);
+    *walk.lock().expect("walk") = Some((failure, reason));
+    app.account("mail").expect("open").adapter = Some(Box::new(fake));
+    (app, ids, fetched, walk)
+}
+
+type Walk = Arc<std::sync::Mutex<Option<(Failure, Reason)>>>;
+
+#[test]
+fn a_delay_named_to_a_sync_is_waited_out() {
+    let throttled = Failure::Throttled {
+        retry_after_millis: 60_000,
+    };
+    let (mut app, ids, fetched, _) = walked(throttled, Reason::Throttled);
+    let clock = by_hand(&mut app);
+    assert!(app.sync("mail", 1).is_err());
+    app.fetch_ahead(&ids[..2]);
+    App::fetch_ahead_held(&mut app);
+    assert_eq!(fetched.load(Ordering::Relaxed), 0, "asked inside the delay");
+
+    clock.advance(Duration::from_secs(61));
+    app.fetch_ahead(&ids[2..]);
+    App::fetch_ahead_held(&mut app);
+    assert_eq!(fetched.load(Ordering::Relaxed), 1, "never asked again");
+}
+
+/// D-137 — nothing is fetched ahead from a server that is not answering, however long it is
+/// since it was asked, until it has answered something.
+#[test]
+fn an_unreachable_server_is_asked_for_nothing_ahead_until_it_answers() {
+    let (mut app, ids, fetched, walk) = walked(Failure::Transient, Reason::Unreachable);
+    let clock = by_hand(&mut app);
+    let id = app.account("mail").expect("open").id;
+    assert!(app.sync("mail", 1).is_err());
+    clock.advance(Duration::from_secs(60 * 60));
+    app.fetch_ahead(&ids[..2]);
+    App::fetch_ahead_held(&mut app);
+    assert_eq!(fetched.load(Ordering::Relaxed), 0, "it was asked");
+    assert!(app.leaves_ahead(id));
+
+    *walk.lock().expect("walk") = None;
+    app.sync("mail", 1).expect("it answers");
+    assert!(!app.leaves_ahead(id), "left alone for good");
 }
 
 #[test]
