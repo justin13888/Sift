@@ -2,7 +2,7 @@
 
 What crosses the shell boundary, and under what contract.
 
-**Owns:** D-48, D-66, D-67, D-152, D-156.
+**Owns:** D-48, D-66, D-67, D-152, D-156, D-158.
 
 [Shell boundary](shell-boundary.md) settles *that* the boundary is a narrow C ABI and argues why
 ([D-17](shell-boundary.md)). [Presentation layer](presentation-layer.md) settles what the layer beneath it
@@ -177,10 +177,11 @@ and the boundary states which:
 
 - **Take the session.** [D-122](lifecycle.md) guarantees no job holds it across a provider round trip
   — a sync, a flush and a server search each hold it only for their store steps — so a selection, a
-  thread, a query check, a gesture or the next keystroke's local search waits for a store step at
-  most, never for a slow server. A list's rows and a sidebar's counts are not read in the call at all
-  ([D-152](#d-152--a-read-as-long-as-the-mailbox-is-asked-and-made-in-steps)), and they hold the session
-  for one bounded step at a time.
+  thread, a query check or a gesture waits for a store step at most, never for a slow server. A list's
+  rows and a sidebar's counts are not read in the call at all
+  ([D-152](#d-152--a-read-as-long-as-the-mailbox-is-asked-and-made-in-steps)), and neither is a search
+  ([D-158](#d-158--a-search-is-asked-and-the-latest-one-wins)); each holds the session for one step at a
+  time.
 - **Write a gesture's own rows.** A triage gesture journals its intents before it returns (D-51), as one
   transaction for each account it is over, and *always allow this sender* writes one allowance row. Each
   is a write to an account's own files that nothing outside this machine can lengthen, which is why both
@@ -196,18 +197,18 @@ and the boundary states which:
   lists the installation itself holds — its accounts, its saved searches, its settings — are as long as
   the person made them.
 
-**What this does not cover yet is the search** (#464) **and a selection as long as one** (#468). A
-keystroke's local search, the page after it and *select every hit* still run in the call, over the whole
-mailbox. What is then asked of the selection — the tags it carries, whether a message in it is flagged —
-is a lookup for each message selected, which is nothing for the few a person picks and is not for every
-hit. They are the exceptions, not examples of the rule.
+**What this does not cover yet is a selection as long as a search** (#468). What is asked of the
+selection — the tags it carries, whether a message in it is flagged — is a lookup for each message
+selected, which is nothing for the few a person picks and is not for every hit. It is the exception, not
+an example of the rule.
 
 **The rule is checked, not hoped for.** The thread that initializes the boundary is the shell's loop
 by D-48's second rule, and in a debug build — every test — a provider round trip made on that thread
 fails, as does a call the boundary declares blocking (a granted resource's fetch and reads, which a
-shell makes off the engine's thread), and as does any of D-152's reads. A release build checks nothing. **Amended (#271):** there are
-no exceptions — opening the container, completing a browser sign-in, removing an account and storing a
-new password are requests (below), and the guard fails each of them made on the loop.
+shell makes off the engine's thread), and as does any of D-152's reads or any step of a search. A release
+build checks nothing. **Amended (#271):** there are no exceptions — opening the container, completing a
+browser sign-in, removing an account and storing a new password are requests (below), and the guard fails
+each of them made on the loop.
 
 **A resource's bytes reach the engine without the loop waiting for them, and without the loop being
 what a load waits for.** A shell answers the engine on its main thread, so each chunk of a granted
@@ -473,6 +474,81 @@ draws no count, because nothing has been changed yet.
 **Contestable because:** a queue of gestures would let the second one wait its turn rather than be absent.
 It was not taken because what the second is available over depends on what the first did, so it could be
 accepted now and refused when its turn came, with nobody looking.
+
+## D-158 — A search is asked, and the latest one wins
+
+**Chosen:** a search of the mail Sift holds, the page after it, and *select every hit* are each **asked
+for** by a call that reads no store and returns at once, and answered once on the shell's loop. They are
+made on D-152's lane, in its steps. There is **one place** for the three together, and a newer request
+takes the older one's, wherever that had got to: the older one is given up between two of its steps and is
+never answered. *Select every hit* empties the selection when it is asked and fills it when it is
+answered.
+**Rejected:** the search left in the call; a search on a worker under one hold; a queue of searches;
+interrupting the store from the loop when a newer request arrives; keeping the old selection until the new
+one is ready; a selection that grows as it is found.
+
+**Why the latest only.** A person typing asks for a search at every key and wants the answer to the last.
+On a slow disk a queue would answer each in turn, and the results would fall further behind with every key.
+Nobody is waiting for what was replaced, so nothing is owed for it.
+
+**Why nothing is interrupted.** The engine can be told from another thread to abandon the statement it is
+running. The loop would then be reaching into a connection it does not hold, and could as easily stop
+whatever took the session next, a sync's write among them. Asking between two steps costs at most the step
+in progress.
+
+**What a search is over, when mail changes meanwhile.** The session is let go of between two steps, so mail
+can arrive, go or change while a search is made.
+
+- **A match is asked again before it is answered with**, where its account's store has changed since. What
+  was deleted, moved out of view or no longer matches by then is not in the answer. A row already read
+  stands as it was read, as one in a finished search would.
+- **What arrives during a search is not in it.** Every message's identity is later than those before it,
+  so a search has an edge it can hold to.
+- **A page that came up short is filled from what follows.** Its next page starts strictly after the last
+  place looked at, so nothing is repeated between the two and nothing is skipped.
+- **An account removed meanwhile** leaves a search of every account, and ends one of that account alone,
+  which is then answered as failed.
+
+**What a shell must honour:**
+
+- **Asked is not answered, and is not empty.** Until the answer comes a shell says it is searching. It
+  never says that nothing matched, which is a claim about mail nobody has looked at yet. It keeps what it
+  last drew, and what it last drew is still the last query's.
+- **Nothing is owed for a request that was replaced or cancelled.** A shell that stops waiting for one
+  forgets it.
+- **Cancelling is synchronous, and covers everything a search can be waiting for**, the servers' half
+  included, as D-48 says of an observation.
+- **The servers' half is asked after the local one is answered**, and only if nothing newer was asked. A
+  newer local search makes an older servers' answer stale when it is asked, not when it is answered.
+- **A next page is not asked for while something else holds the place**, because it would take it.
+- **A selection of every hit is shown and said while it is gathered.** Nothing is drawn as selected
+  meanwhile, which looks like a selection that was lost. A gesture refused for that reason is refused with
+  the reason.
+- **Results that stand after a newer search failed stop saying that a server is asked.** Asking for the
+  newer one gave that answer up.
+
+**Every hit is selected whole or not at all.** Between the asking and the answer nothing is selected, so a
+gesture made then finds nothing and is refused, and is never made over part of what was asked for. A long
+gesture already under way took its messages with it when it began (D-156), so a selection that arrives
+during it changes nothing in it. The selection covers what had arrived **when it was asked**, and the query
+whose results are on screen, not one still being made. When the servers' results join a list whose every
+hit was selected, the shell asks again with what the list now shows; that adds what it shows and still
+nothing that arrived since. A selection the person makes meanwhile takes the place of the one being
+gathered. If an account is removed in between, the answer is a failure and nothing is selected, because
+part of what was gathered is gone.
+
+**What it costs.** Results are drawn some turns after the key instead of in it, and a search takes slightly
+longer in steps than whole. A search during a sync asks the full-text index about its matches again. A
+long gesture waits for a search made during it. And mail stored while the machine's clock was ahead can
+have an identity later than the edge, and is then left out of a selection of every hit: it does less than
+was asked, never more.
+
+**Contestable because:** one statement in a search cannot be divided. The full-text index answers a
+query's words for one account whole, and asks again whole where that account changed. It is the longest
+thing a search does and grows with the mailbox, so on a slow disk a call from the loop can still wait for
+one of them. A frame bounds everything else a step reads; the entries it only passes over are bounded by
+that and not by L-59. Making that statement shorter is
+[NFR-5](../storage/search.md#nfr-5--latency)'s work, and not this decision's.
 
 ## Change notifications
 

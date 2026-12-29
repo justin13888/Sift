@@ -52,9 +52,70 @@ impl Budget {
     }
 }
 
+/// What is left of a step that passes entries of an index, most of which are not what it wants
+/// (D-158).
+///
+/// A search may pass a whole mailbox to find a page, so counting what it passes as rows would
+/// cut it into thousands of steps that each did next to nothing. Passing is held to the frame
+/// alone. Reading a message to ask something of it is a row like any other, and is held to both.
+#[derive(Debug)]
+pub struct Passing {
+    began: Instant,
+    left: u32,
+    passed: u32,
+}
+
+/// How many entries are passed between two looks at the clock: few enough that, where each is a
+/// page off a cold disk, a step is not many frames late.
+const LOOK: u32 = 8;
+
+impl Passing {
+    /// A step that reads at most `rows` messages, begun now.
+    #[must_use]
+    pub fn of(rows: u32) -> Self {
+        Self {
+            began: Instant::now(),
+            left: rows.max(1),
+            passed: 0,
+        }
+    }
+
+    /// Whether the step is over, one entry having been passed.
+    pub fn entry(&mut self) -> bool {
+        self.passed = self.passed.wrapping_add(1);
+        self.passed.is_multiple_of(LOOK) && self.began.elapsed() >= FRAME
+    }
+
+    /// Whether the step is over, one message having been read.
+    pub fn row(&mut self) -> bool {
+        self.left = self.left.saturating_sub(1);
+        self.left == 0 || self.began.elapsed() >= FRAME
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn passing_ends_at_a_frame_and_reading_at_its_rows_too() {
+        let mut passing = Passing::of(2);
+        for _ in 0..LOOK * 4 {
+            passing.began = Instant::now();
+            assert!(!passing.entry(), "passing an entry is not reading a row");
+        }
+        passing.began = Instant::now();
+        assert!(!passing.row());
+        assert!(passing.row());
+
+        let mut late = Passing::of(50);
+        late.began = Instant::now()
+            .checked_sub(FRAME)
+            .expect("the clock is past one frame");
+        assert!((1..LOOK).all(|_| !late.entry()), "the first always pass");
+        assert!(late.entry());
+        assert!(late.row());
+    }
 
     #[test]
     fn a_step_takes_its_rows_and_no_more() {

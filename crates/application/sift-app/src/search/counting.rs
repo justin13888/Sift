@@ -29,11 +29,11 @@ use sift_foundation::shell_loop::assert_off;
 use sift_index::query::{Query, Term};
 use sift_mutations::queue::Overlay;
 
-use super::matching::{self, seen_as_asked};
+use super::matching::{self, seen_as_asked, still_asked};
 use super::narrow::Source;
 use crate::budget::Budget;
 use crate::pending::Pending;
-use crate::rows::{Listed, Place, identity, literal, overlay_read_state, rows_through};
+use crate::rows::{Listed, Place, identity, overlay_read_state, rows_through};
 use crate::saved::{Count, Uncounted};
 use crate::{App, OpenAccount};
 
@@ -199,53 +199,18 @@ impl Counting {
     /// Ask each of `ids` what the query asks, and keep those that match.
     fn weigh(&mut self, account: &OpenAccount, ids: &[LocalId]) -> Result<(), String> {
         let overlay = self.pending.overlay(account);
-        // Those the user has marked, whose stored read state is not the answer, are let past
-        // the statement's own test of it. One marked against the query needs no reading at all.
-        let (mut asking, mut marked) = (Vec::with_capacity(ids.len()), Vec::new());
-        for id in ids {
-            if let Some(unread) = overlay_read_state(overlay.for_message(*id)) {
-                if !admits(&self.query, unread) {
-                    continue;
-                }
-                marked.push(literal(id));
-            }
-            asking.push(literal(id));
-        }
-        if asking.is_empty() {
-            return Ok(());
-        }
-        // Asked again rather than kept: what a person did since the last step is in it.
-        let marked = marked.join(", ");
-        let Some(asked) = matching::asked(account, &self.query, None, self.folder, &marked)? else {
-            return Ok(());
-        };
-        let mut sql = format!(
-            "SELECT m.id FROM message m WHERE m.id IN ({})",
-            asking.join(", ")
-        );
-        for clause in &asked.clauses {
-            sql.push_str(" AND ");
-            sql.push_str(clause);
-        }
-        let mut stmt = account
-            .store
-            .store
-            .prepare(&sql)
-            .map_err(|e| e.to_string())?;
-        let keys = stmt
-            .query_map(rusqlite::params_from_iter(&asked.values), |r| {
-                r.get::<_, Vec<u8>>(0)
+        // One marked against the query needs no reading at all, and one counted needs none again.
+        let asking: Vec<LocalId> = ids
+            .iter()
+            .copied()
+            .filter(|id| {
+                !self.matched.contains(id)
+                    && overlay_read_state(overlay.for_message(*id))
+                        .is_none_or(|unread| admits(&self.query, unread))
             })
-            .map_err(|e| e.to_string())?
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(|e| e.to_string())?;
-        let mut satisfying = Vec::with_capacity(keys.len());
-        for key in keys {
-            let id = identity(&key)?;
-            if !self.matched.contains(&id) {
-                satisfying.push(id);
-            }
-        }
+            .collect();
+        // Asked again rather than kept: what a person did since the last step is in it.
+        let satisfying = still_asked(account, &self.query, self.folder, overlay, &asking)?;
         for row in rows_through(account, overlay, &Listed::All, &satisfying)? {
             if self.matched.len() < ENOUGH && seen_as_asked(&self.query, &row) {
                 self.matched.insert(row.id);
@@ -407,7 +372,7 @@ impl Candidates {
 
 /// The received times a query's dates leave: after the first, and no later than the second.
 /// Only what bounds the walk; the predicates still ask each message.
-fn dates(query: &Query) -> (i64, i64) {
+pub(super) fn dates(query: &Query) -> (i64, i64) {
     let millis = |m: u64| i64::try_from(m).unwrap_or(i64::MAX);
     query
         .terms

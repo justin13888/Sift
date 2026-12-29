@@ -1,5 +1,6 @@
 //! The server half of a search: which accounts are asked, with which terms, and what comes back.
 
+use super::searching::{Assembling, Gathering, step_rows};
 use super::*;
 use crate::reach::noted;
 
@@ -75,8 +76,8 @@ impl App {
     /// Each account's adapter is lent to this call for its conversation, and the application
     /// is let go of for the provider's search request and for every envelope fetch, so a
     /// gesture on the shell's loop made while a server search is out waits for a store read or
-    /// write rather than for a provider. It is held for the plan, the local reads, the ingest
-    /// of what was found, and the merge.
+    /// write rather than for a provider. It is held for the plan, for each step of the local
+    /// reads and of the merge's (D-158), and for the ingest of what was found.
     ///
     /// An account whose adapter another job has out is not waited for: its half is skipped
     /// and the report says it is busy, as [`App::search_with_server_in`] has always said. An
@@ -93,17 +94,22 @@ impl App {
         limit: u32,
     ) -> Result<Report, String> {
         let query = Query::parse(input);
-        let names = lock
+        let scope = lock
             .with(|app| {
-                let names = app.scope(account)?;
+                let scope = app.scope(account)?;
                 app.check_folder(account, folder)?;
-                Ok::<_, String>(names)
+                Ok::<_, String>(scope)
             })
             .ok_or(UNREACHABLE)??;
-        let (mut owner, mut candidates) = lock
-            .with(|app| app.local_candidates(&names, &query, folder, None, limit))
-            .ok_or(UNREACHABLE)??;
-        let local: BTreeSet<u128> = candidates.iter().map(|c| c.message).collect();
+        let (ids, names): (Vec<AccountId>, Vec<String>) = scope.into_iter().unzip();
+        // The local reads are a search's, and as long: taken in the same steps (D-158).
+        let mut gathering = Gathering::new(&ids, folder, None, limit.saturating_add(1), None);
+        while !lock
+            .with(|app| gathering.step(app, &query, step_rows()))
+            .ok_or(UNREACHABLE)??
+        {}
+        let mut gathered = gathering.gathered;
+        let local: BTreeSet<u128> = gathered.candidates.iter().map(|c| c.message).collect();
 
         let mut notes = Vec::new();
         let mut failed = 0;
@@ -177,10 +183,10 @@ impl App {
             let labelled = lock
                 .with(|app| label(app, id, &query, &local_only, &found, &local, folder))
                 .ok_or(UNREACHABLE)??;
-            for (id, source, features) in labelled {
-                owner.insert(id.as_u128(), name);
-                candidates.push(Result_ {
-                    message: id.as_u128(),
+            for (message, source, features) in labelled {
+                gathered.owner.insert(message.as_u128(), id);
+                gathered.candidates.push(Result_ {
+                    message: message.as_u128(),
                     source,
                     features,
                     local_score: None,
@@ -188,9 +194,16 @@ impl App {
             }
         }
 
-        let mut report = lock
-            .with(|app| app.assemble(&query, candidates, &owner, limit))
-            .ok_or(UNREACHABLE)??;
+        let mut assembling = Assembling::new(&query, gathered, folder, Some(limit as usize));
+        let ended = loop {
+            if let Some(ended) = lock
+                .with(|app| assembling.step(app, &query, step_rows()))
+                .ok_or(UNREACHABLE)??
+            {
+                break ended;
+            }
+        };
+        let mut report = assembling.into_report(&query, &ended);
         // NFR-52 after a write (D-102, #290): what the asked servers' hits took in may have
         // carried an account past its budget. Once the results are chosen, so that none of
         // them — the server's hits, by their nature the oldest mail and the first a pass would
@@ -488,13 +501,12 @@ fn label(
         return Ok(Vec::new());
     };
     let account: &OpenAccount = account;
-    let count = u32::try_from(found.len()).unwrap_or(u32::MAX);
-    let passing: Vec<LocalId> = matching(account, local_only, count, Some(found), folder, None)?
+    let passing: Vec<LocalId> = matching_only(account, local_only, found, folder)?
         .into_iter()
         .map(|(id, _)| id)
         .filter(|id| !local.contains(&id.as_u128()))
         .collect();
-    let also_local = matching(account, query, count, Some(&passing), folder, None)?;
+    let also_local = matching_only(account, query, &passing, folder)?;
     let also: BTreeSet<u128> = also_local.iter().map(|(id, _)| id.as_u128()).collect();
     let server_only: Vec<LocalId> = passing
         .iter()

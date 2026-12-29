@@ -23,19 +23,8 @@ fn a_server_search_lets_go_of_the_session_across_its_round_trip() {
     let handle = app as usize;
     let calls: [(&str, LoopCall); 6] = [
         ("sift_search", |app, _| {
-            let query = "quokka";
-            let mut out = core::mem::MaybeUninit::uninit();
-            unsafe {
-                sift_search(
-                    app,
-                    query.as_ptr(),
-                    query.len(),
-                    SiftId::from_u128(0),
-                    0,
-                    20,
-                    out.as_mut_ptr(),
-                )
-            }
+            let founds: &'static search::Founds = Box::leak(Box::default());
+            search::ask_local(app, "quokka", search::EVERYWHERE, None, 20, founds).0
         }),
         ("sift_select", |app, message| unsafe {
             sift_select(app, &raw const message, 1)
@@ -120,6 +109,70 @@ fn a_server_search_lets_go_of_the_session_across_its_round_trip() {
             .is_none(),
         "the search brought the removed account back"
     );
+    let _ = unsafe { sift_shutdown(app) };
+}
+
+/// #464, D-158 — a search and its next page read no store in the call that asks for them. While
+/// something else holds the session both return at once, the later takes the earlier one's place,
+/// and its answer comes on the hop and nowhere else. A selection of every hit is answered there
+/// too.
+#[test]
+fn a_search_is_asked_and_answered_on_the_hop() {
+    let posted: &'static Posted = Box::leak(Box::default());
+    let app = start_holding(posted);
+    let mut account = SiftId::from_u128(0);
+    assert_eq!(
+        unsafe { sift_add_replayed_account(app, "mail".as_ptr(), 4, &raw mut account) },
+        SiftStatus::Ok
+    );
+    sync_and_settle(app, "mail");
+    run_posted(posted);
+    let founds: &'static search::Founds = Box::leak(Box::default());
+    let query = "before:2999-01-01";
+    let layer = unsafe { layer(app) }.expect("a live layer");
+
+    let held = layer.session.lock().expect("session");
+    let handle = app as usize;
+    let (told, asked) = std::sync::mpsc::channel();
+    assert!(
+        returns_promptly(move || {
+            let app = handle as *mut SiftApp;
+            let top = SiftSearchCursor::of(None);
+            for after in [Some(top), None] {
+                let _ = told.send(search::ask_local(
+                    app,
+                    query,
+                    search::EVERYWHERE,
+                    after,
+                    20,
+                    founds,
+                ));
+            }
+        }),
+        "a search waited for the session"
+    );
+    drop(held);
+    let asked: Vec<_> = asked.iter().collect();
+    assert_eq!(asked, [(SiftStatus::Ok, 1), (SiftStatus::Ok, 2)]);
+    settle(app);
+    assert!(
+        founds.lock().expect("founds").is_empty(),
+        "answered somewhere other than the shell's loop"
+    );
+    run_posted(posted);
+    let found = std::mem::take(&mut *founds.lock().expect("founds"));
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!((found[0].ticket, found[0].status), (2, SiftStatus::Ok));
+
+    let selected: &'static search::Selected = Box::leak(Box::default());
+    let ticket = search::ask_every_hit(app, query, SiftId::from_u128(0), selected).expect("asked");
+    settle(app);
+    assert!(selected.lock().expect("selected").is_empty());
+    run_posted(posted);
+    let answers = selected.lock().expect("selected");
+    assert_eq!(answers.len(), 1);
+    assert_eq!(answers[0].0, ticket);
+    assert!(answers[0].1.expect("selected") > 0);
     let _ = unsafe { sift_shutdown(app) };
 }
 

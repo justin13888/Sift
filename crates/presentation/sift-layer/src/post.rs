@@ -32,6 +32,7 @@ use crate::jobs::run_tick;
 use crate::layer::Layer;
 use crate::reads::{deliver_counts, deliver_windows};
 use crate::search::deliver_search;
+use crate::searching::deliver_found;
 use crate::sign_in::deliver_sign_in;
 
 /// The scheduled work a ticket names.
@@ -57,6 +58,8 @@ pub(crate) enum Task {
     Counted,
     /// A gesture over a long selection got further, or ended. Tell the shell (D-156).
     Progressed,
+    /// A search of what is held was made. Hand it to whoever asked, if it is still wanted (D-158).
+    Found,
 }
 
 /// One ticket's work, and the layer it is for.
@@ -160,6 +163,7 @@ pub fn run_scheduled(ticket: u64) {
         Task::Listed => deliver_windows(layer),
         Task::Counted => deliver_counts(layer),
         Task::Progressed => deliver_progress(layer),
+        Task::Found => deliver_found(layer),
     }
 }
 

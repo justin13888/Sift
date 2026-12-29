@@ -49,13 +49,11 @@ fn corpus() -> (App, Vec<LocalId>, Vec<LocalId>) {
 /// rows beside them, and D-79's order across both.
 fn answered(app: &App, query: &str, limit: u32, server: &[LocalId]) -> Report {
     let query = Query::parse(query);
-    let names = vec!["work".to_owned()];
-    let (mut owner, mut candidates) = app
-        .local_candidates(&names, &query, None, None, limit)
-        .unwrap();
+    let work = app.scope(Some("work")).unwrap()[0].0;
+    let mut gathered = gathered(app, &query, limit + 1);
     for (&id, &received) in server.iter().zip(SERVER.iter()) {
-        owner.insert(id.as_u128(), "work");
-        candidates.push(Result_ {
+        gathered.owner.insert(id.as_u128(), work);
+        gathered.candidates.push(Result_ {
             message: id.as_u128(),
             source: merge::Source::Server,
             features: Features {
@@ -65,7 +63,12 @@ fn answered(app: &App, query: &str, limit: u32, server: &[LocalId]) -> Report {
             local_score: None,
         });
     }
-    app.assemble(&query, candidates, &owner, limit).unwrap()
+    let mut assembling = Assembling::new(&query, gathered, None, Some(limit as usize));
+    loop {
+        if let Some(ended) = assembling.step(app, &query, 3).unwrap() {
+            return assembling.into_report(&query, &ended);
+        }
+    }
 }
 
 #[test]
@@ -90,6 +93,13 @@ fn a_page_the_server_answered_pages_on_to_every_local_match_once() {
             assert!(
                 page.hits.iter().all(|h| h.source == Source::Local),
                 "by {limit}: a continuation is local only"
+            );
+            // Which would otherwise be followed for ever.
+            assert!(
+                page.hits
+                    .iter()
+                    .all(|h| !shown.contains(&(h.row.id, h.source))),
+                "by {limit}: a page repeated what an earlier one showed"
             );
             shown.extend(page.hits.iter().map(|h| (h.row.id, h.source)));
             next = page.next;

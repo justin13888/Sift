@@ -14,6 +14,7 @@ use crate::documents::OpenDocument;
 use crate::jobs::run_job;
 use crate::post::{Task, abandon_all, ensure_timer, post};
 use crate::reads::Reads;
+use crate::searching::Local;
 use crate::work::{
     AccountRequests, BodySinks, Flow, Flushes, Job, Launch, ServerSearch, SignIn, Sink,
 };
@@ -148,15 +149,22 @@ pub struct Layer {
     pub(crate) notices: Mutex<BTreeMap<(u128, &'static str), u64>>,
     /// Which search is current — FR-21's supersession.
     ///
-    /// Every local search, every server request and every cancellation takes the next value,
-    /// and a server answer is delivered only while its own value is still the current one. So
-    /// a slow provider's answer to an older query never replaces the rows of a fresher local
-    /// one, which is what typing produces: each keystroke's local half lands at once, and the
-    /// server half it outran arrives afterwards and is discarded.
+    /// Every local search takes the next value when it is asked, and so do every server request
+    /// and every cancellation, and a server answer is delivered only while its own value is
+    /// still the current one. So a slow provider's answer to an older query never replaces the
+    /// rows of a fresher local one, which is what typing produces: the server half a keystroke
+    /// outran arrives afterwards and is discarded.
     pub(crate) search_generation: AtomicU64,
     /// The server half of a search: what was asked, and what came back, between the call on
     /// the shell's loop, the worker that runs it, and the hop that delivers it.
     pub(crate) server_search: Mutex<ServerSearch>,
+    /// The search of what is held that was asked for last, between its call, the reads lane and
+    /// the hop (D-158).
+    pub(crate) local_search: Mutex<Local>,
+    /// Which selection is current (D-158). Whatever selects something else, or takes away what
+    /// was selected, takes the next value, and every hit of a search is selected only while the
+    /// value it was asked under is still this one.
+    pub(crate) selection_epoch: AtomicU64,
     /// FR-1's sign-in by password, between the call that asks for it, the worker that asks the
     /// server, and the hop that answers the shell (#248).
     pub(crate) sign_in: Mutex<SignIn>,
@@ -341,6 +349,8 @@ impl Layer {
             notices: Mutex::default(),
             search_generation: AtomicU64::new(0),
             server_search: Mutex::default(),
+            local_search: Mutex::default(),
+            selection_epoch: AtomicU64::new(0),
             sign_in: Mutex::default(),
             flushes: Mutex::default(),
             accounts: Mutex::default(),

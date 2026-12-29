@@ -150,12 +150,15 @@ impl Layer {
     }
 
     /// D-99's selection, by identity and never by index. `from_search` says it was made over
-    /// search results, where permanent delete is absent over several hits — FR-17 (#294).
+    /// search results, where permanent delete is absent over several hits — FR-17 (#294). It
+    /// takes the place of a selection of every hit that is still being gathered (D-158).
     ///
     /// # Errors
     /// The session is poisoned.
     pub fn select(&self, messages: Vec<LocalId>, from_search: bool) -> Result<(), Failed> {
         let mut session = self.locked()?;
+        self.withdraw_every();
+        self.selection_changed();
         let app = session.app_mut();
         app.selection = messages;
         app.selection_from_search = from_search;

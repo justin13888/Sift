@@ -269,28 +269,71 @@ fn a_removal_lets_go_of_the_application_across_its_erasure() {
     );
 }
 
+/// Run `work` as the shell's loop, and answer the words it panicked with.
+#[cfg(debug_assertions)]
+fn on_the_loop(work: impl FnOnce()) -> String {
+    let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        sift_foundation::shell_loop::enter();
+        work();
+    }));
+    sift_foundation::shell_loop::leave();
+    let payload = caught.expect_err("it ran on the shell's loop and nothing failed");
+    payload
+        .downcast_ref::<String>()
+        .cloned()
+        .or_else(|| payload.downcast_ref::<&str>().map(|s| (*s).to_owned()))
+        .unwrap_or_default()
+}
+
+#[cfg(debug_assertions)]
+fn tripped(why: &str, what: &str) {
+    assert!(why.contains("shell's loop"), "{what}: {why}");
+}
+
+/// D-158 — a search, its next page and the selection of every hit read every account's store, so
+/// one that is started, or taken one step further, on the shell's loop fails a debug build.
+#[test]
+#[cfg(debug_assertions)]
+fn a_search_on_the_shells_loop_fails_a_debug_build() {
+    let mut app = App::new();
+    app.add_replayed_account("mail").expect("added");
+    app.sync("mail", 4).expect("synced");
+    let query = "before:2999-01-01";
+    let first = app.search(query, None, 1).expect("searched");
+    let next = first.next.expect("more than one message");
+
+    tripped(
+        &on_the_loop(|| drop(app.search(query, None, 1))),
+        "a search",
+    );
+    tripped(
+        &on_the_loop(|| drop(app.search_after(query, None, None, next, 1))),
+        "a next page",
+    );
+    tripped(
+        &on_the_loop(|| drop(app.every_hit(query, None, None, &[]))),
+        "every hit",
+    );
+    let mut begun = app.begin_search(query, None, None, None, 1).expect("begun");
+    tripped(
+        &on_the_loop(|| drop(begun.step(&app, 1))),
+        "a search's next step",
+    );
+    let arrived = app.arrived();
+    let mut every = app
+        .begin_every_hit(query, None, None, Vec::new(), arrived)
+        .expect("begun");
+    tripped(
+        &on_the_loop(|| drop(every.step(&app, 1))),
+        "every hit's next step",
+    );
+}
+
 /// #262's guard, extended (#271): each of these waits on the credential store, the disk or
 /// a provider, and a debug build fails it on the thread that is the shell's loop.
 #[test]
 #[cfg(debug_assertions)]
 fn the_account_work_that_waits_fails_a_debug_build_on_the_shells_loop() {
-    fn on_the_loop(work: impl FnOnce()) -> String {
-        let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            sift_foundation::shell_loop::enter();
-            work();
-        }));
-        sift_foundation::shell_loop::leave();
-        let payload = caught.expect_err("it ran on the shell's loop and nothing failed");
-        payload
-            .downcast_ref::<String>()
-            .cloned()
-            .or_else(|| payload.downcast_ref::<&str>().map(|s| (*s).to_owned()))
-            .unwrap_or_default()
-    }
-    let tripped = |why: &str, what: &str| {
-        assert!(why.contains("shell's loop"), "{what}: {why}");
-    };
-
     // Opening the container.
     let scratch =
         Scratch(std::env::temp_dir().join(format!("sift-app-guard-open-{}", std::process::id())));

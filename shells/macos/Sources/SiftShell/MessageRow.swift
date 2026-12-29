@@ -85,6 +85,12 @@ extension SiftId {
         }
     }
 
+    /// The same bytes as something a set can hold without a string for each — a selection is as
+    /// long as a search is.
+    var words: SIMD2<UInt64> {
+        withUnsafeBytes(of: bytes) { $0.loadUnaligned(as: SIMD2<UInt64>.self) }
+    }
+
     static var zero: SiftId {
         SiftId(bytes: (0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0))
     }

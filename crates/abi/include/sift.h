@@ -1422,9 +1422,10 @@ typedef struct {
 } SiftSearch;
 
 /**
- * The server half's answer, delivered on the shell's main loop.
+ * A search's answer, delivered on the shell's main loop: the local half's, a next page's, or
+ * the server half's.
  *
- * `generation` is the one [`sift_search_server`] handed back; a shell that asked again since
+ * `generation` is the number the call that asked handed back; a shell that asked again since
  * will not receive this one, but it may compare anyway. `status` is [`SiftStatus::Ok`] with
  * the merged result, or an error with an empty one. D-48's rule holds inside: receive,
  * record, return.
@@ -1433,6 +1434,36 @@ typedef void (*SiftSearchCallback)(void *context,
                                    uint64_t generation,
                                    SiftStatus status,
                                    SiftSearch result);
+
+/**
+ * A contiguous, borrowed array of fixed-layout records.
+ *
+ * The alternative — an opaque row handle with a per-field accessor — was excluded
+ * arithmetically rather than on taste. FR-6's list row carries about ten fields, and
+ * NFR-6 requires 60 fps with **zero dropped frames over a 10,000-row fling**. That is a
+ * hundred thousand boundary crossings per fling, against one delivery.
+ *
+ * # Safety
+ *
+ * Borrowed for the duration of the delivery. Each record's text fields are [`SiftStr`]
+ * pointing into layer-owned storage with the same lifetime.
+ */
+typedef struct {
+  const SiftId *ptr;
+  size_t len;
+} SiftRows_SiftId;
+
+/**
+ * What [`sift_select_every_hit`] selected, delivered on the shell's main loop.
+ *
+ * `ticket` is the one the call wrote. `selected` is every message now selected, valid for the
+ * callback only: how many the next action applies to, and which of the rows a shell shows are
+ * among them. D-48's rule holds inside: receive, record, return.
+ */
+typedef void (*SiftSelectionCallback)(void *context,
+                                      uint64_t ticket,
+                                      SiftStatus status,
+                                      SiftRows_SiftId selected);
 
 /**
  * One operator name FR-20's grammar accepts.
@@ -3033,13 +3064,25 @@ SiftStatus sift_same_mailbox(SiftApp *app, const uint8_t *label, size_t label_le
  * nothing, and concludes they have no attachments has been misled by a filter that was never
  * evaluated.
  *
- * **It takes the session, and waits for no provider to take it** (#262): a server half
- * running on the worker ([`sift_search_server`]) holds the session only across its store
- * steps and lets go of it for every round trip (D-122), so this call waits for a store read
- * at most.
+ * **It returns at once, and reads no store to do it** (D-158, #464). The search is made off
+ * the shell's loop, and the answer arrives through `callback` on it, by D-48's hop, with the
+ * ticket written to `out_ticket` as its `generation`. Until then a shell says it is searching
+ * — never that nothing matched.
+ *
+ * **The latest request wins.** The next call here, to [`sift_search_more`] or to
+ * [`sift_select_every_hit`], and [`sift_cancel_search`], each take this one's place: it is
+ * given up between two of its steps, and its callback is never called. A call here also makes
+ * a server half still out stale ([`sift_search_server`]).
+ *
+ * The callback's status is [`SiftStatus::Ok`] with the result, or an error with an empty one
+ * where a store refused or the folder is not one the account has. Everything it borrows is
+ * valid for the callback only (D-66). An error from this call itself — a folder with no
+ * account among them — asks for nothing and is followed by no callback.
  *
  * # Safety
- * `app` and `out` must be valid; the strings must point to their lengths in UTF-8.
+ * `app` and `out_ticket` must be valid; the query must point to its length in UTF-8.
+ * `context` must stay valid until the answer arrives, another request takes its place or
+ * [`sift_cancel_search`] returns.
  */
 SiftStatus sift_search(SiftApp *app,
                        const uint8_t *query,
@@ -3047,20 +3090,22 @@ SiftStatus sift_search(SiftApp *app,
                        SiftId account,
                        int64_t folder,
                        uint32_t limit,
-                       SiftSearch *out);
+                       SiftSearchCallback callback,
+                       void *context,
+                       uint64_t *out_ticket);
 
 /**
  * The next page of a search — #293.
  *
  * Takes what [`sift_search`] took, and the `next` of the result whose page this follows,
- * whichever half answered it. Returns the local results that come after it in the same D-79
- * order, with their own `more` and `next`, so a shell that reaches the end of its list asks
- * for the next page with the cursor it was last handed — and stops where `more` is zero.
+ * whichever half answered it. Answers with the local results that come after it in the same
+ * D-79 order, with their own `more` and `next`, so a shell that reaches the end of its list
+ * asks for the next page with the cursor it was last handed — and stops where `more` is zero.
+ * It is answered as [`sift_search`] is, and takes the place of a local search still being made.
  *
- * **It supersedes nothing.** A server half still out is not cancelled, and its answer, when it
- * arrives, is the first page again: a shell asks for the next page once the server half has
- * answered or was never asked, and appends what this returns. The rows replace the previous
- * search's in the layer's keeping, as every search's do, so a shell copies them out first.
+ * **A server half still out is not cancelled**, and its answer, when it arrives, is the first
+ * page again: a shell asks for the next page once the server half has answered or was never
+ * asked, and appends what this answers.
  *
  * # Safety
  * As [`sift_search`].
@@ -3072,7 +3117,9 @@ SiftStatus sift_search_more(SiftApp *app,
                             int64_t folder,
                             SiftSearchCursor after,
                             uint32_t limit,
-                            SiftSearch *out);
+                            SiftSearchCallback callback,
+                            void *context,
+                            uint64_t *out_ticket);
 
 /**
  * FR-17 — select **every** hit of a search, not only the rows a shell has drawn (#294).
@@ -3085,13 +3132,23 @@ SiftStatus sift_search_more(SiftApp *app,
  * it, so permanent delete is absent over it. A gesture then acts on all of it as one undo
  * group, and the flush batches it to each account's declared size.
  *
- * `out_count` is how many messages were selected — what a shell says the next action
- * applies to. An account the installation does not hold is an error, and so is a store that
- * refused; the selection is then left as it was.
+ * **It returns at once, with nothing selected** (D-158, #464). The hits are gathered off the
+ * shell's loop and selected on it, just before `callback` is told what now is: a gesture made
+ * in between finds nothing selected and is refused, and one already being carried out keeps
+ * the messages it began with. What is selected is every hit that had arrived when this was
+ * called. Asked again for the same query while its answer is still the selection — as a shell
+ * does when the servers have added to its list — it adds what `shown` gained and nothing that
+ * arrived meanwhile.
+ *
+ * It takes the place of a local search still being made, and is never answered once a newer
+ * request, [`sift_select`], [`sift_select_hits`] or [`sift_cancel_search`] has taken its own.
+ * It is answered with an error, and nothing is selected, where a store refused or an account
+ * was removed meanwhile. An error from this call itself — an account the installation does not
+ * hold among them — leaves the selection as it was, and is followed by no callback.
  *
  * # Safety
- * `app` and `out_count` must be valid; the query must point to its length in UTF-8, and
- * `shown` to `shown_count` identifiers.
+ * `app` and `out_ticket` must be valid; the query must point to its length in UTF-8, and
+ * `shown` to `shown_count` identifiers. `context` as for [`sift_search`].
  */
 SiftStatus sift_select_every_hit(SiftApp *app,
                                  const uint8_t *query,
@@ -3100,7 +3157,9 @@ SiftStatus sift_select_every_hit(SiftApp *app,
                                  int64_t folder,
                                  const SiftId *shown,
                                  size_t shown_count,
-                                 uint32_t *out_count);
+                                 SiftSelectionCallback callback,
+                                 void *context,
+                                 uint64_t *out_ticket);
 
 /**
  * FR-21 — the server half of a search, run on the layer's worker (#49, D-19).
@@ -3120,11 +3179,12 @@ SiftStatus sift_select_every_hit(SiftApp *app,
  *
  * **Nothing on the shell's loop waits for it** (#182, #262). The worker holds the session
  * only for the plan, the store reads, the ingest of what was found and the merge, and lets go
- * of it for the provider's search request and every envelope fetch (D-122), so the next
- * keystroke's [`sift_search`], a selection or a gesture waits for a store step at most — never
- * for a slow server. Each held step finds its account again by identity, so an account removed
- * while its request was out contributes nothing and its half is reported skipped; and a query
- * changed meanwhile makes this answer stale, which is never delivered.
+ * of it for the provider's search request and every envelope fetch (D-122), so a selection or
+ * a gesture waits for a store step at most — never for a slow server — and the next
+ * keystroke's [`sift_search`] waits for nothing. Each held step finds its account again by
+ * identity, so an account removed while its request was out contributes nothing and its half
+ * is reported skipped; and a query changed meanwhile makes this answer stale, which is never
+ * delivered.
  *
  * The callback's status is [`SiftStatus::Ok`] with the merged result, or an error with an
  * empty one where the store refused — the local rows the shell already shows stand. A
@@ -3146,12 +3206,13 @@ SiftStatus sift_search_server(SiftApp *app,
                               uint64_t *out_generation);
 
 /**
- * Stop waiting for the server half — FR-21.
+ * Stop waiting for either half of a search, and for a selection of every hit — FR-21, D-158.
  *
  * After this returns, no answer to any request made before it is delivered, so a shell may
- * free the context it handed [`sift_search_server`]. Called when a search is cleared and when
- * the view that asked goes away. Synchronous for the reason [`sift_cancel_observation`] is:
- * a delivery computed before the cancel finds nothing to call.
+ * free the context it handed [`sift_search`], [`sift_search_more`], [`sift_search_server`] or
+ * [`sift_select_every_hit`]. Called when a search is cleared and when the view that asked goes
+ * away. A selection that was still being gathered is left empty. Synchronous for the reason
+ * [`sift_cancel_observation`] is: a delivery computed before the cancel finds nothing to call.
  *
  * # Safety
  * `app` must be valid.

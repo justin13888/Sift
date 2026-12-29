@@ -134,6 +134,16 @@ impl Gate {
             .expect("the lane never took a step");
     }
 
+    /// Let it take one step, and wait for nothing.
+    pub(crate) fn onward(&self) {
+        self.onward.send(()).expect("the lane");
+    }
+
+    /// Whether it is stopped again `within` that long, rather than out of steps to take.
+    pub(crate) fn arrives(&self, within: Duration) -> bool {
+        self.arrived.recv_timeout(within).is_ok()
+    }
+
     /// Let it take `steps`, and wait until it is stopped again.
     pub(crate) fn step(&self, steps: usize) {
         for _ in 0..steps {
@@ -241,6 +251,9 @@ fn each_of_these_reads_refuses_the_shells_loop() {
             folder: None,
         };
         let _ = s.app().saved_search_count(&saved);
+    });
+    refused("a search", &|s| {
+        let _ = s.app().begin_search("is:unread", None, None, None, 5);
     });
     refused("an observed window", &|s| {
         s.observe(sift_session::Watching::Messages {

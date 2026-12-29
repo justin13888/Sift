@@ -137,7 +137,7 @@ fn the_selections_tags_and_the_accounts_tags_cross_the_boundary_by_name() {
 fn an_accounts_folders_cross_the_boundary_and_scope_what_takes_one() {
     // #196: sync discovered folders and nothing listed them back, so no shell could move
     // to one, step between them, or narrow a search to one.
-    let app = start(drop_it, ignored_root());
+    let app = start(run_inline, ignored_root());
     let name = "mail";
     let mut id = SiftId::from_u128(0);
     assert_eq!(
@@ -214,35 +214,22 @@ fn an_accounts_folders_cross_the_boundary_and_scope_what_takes_one() {
     );
 
     // A folder scope needs the account it belongs to, and must be one of its folders.
-    let query = "anything";
     let search = |account: SiftId, folder: i64| {
-        let mut found = SiftSearch {
-            rows: SiftRows::empty(),
-            interpretation: SiftStr::null(),
-            caveats: SiftStr::null(),
-            delegable_accounts: 0,
-            sources: SiftRows::empty(),
-            failed_accounts: 0,
-            more: 0,
-            next: SiftSearchCursor::of(None),
-        };
-        unsafe {
-            sift_search(
-                app,
-                query.as_ptr(),
-                query.len(),
-                account,
-                folder,
-                20,
-                &raw mut found,
-            )
-        }
+        let founds: &'static search::Founds = Box::leak(Box::default());
+        let (asked, _) = search::ask_local(app, "anything", (account, folder), None, 20, founds);
+        settle(app);
+        let answered = founds.lock().expect("founds").pop().map(|f| f.status);
+        (asked, answered)
     };
-    assert_eq!(search(id, 2), SiftStatus::Ok);
-    assert_ne!(search(SiftId::from_u128(0), 2), SiftStatus::Ok);
-    assert_ne!(
+    assert_eq!(search(id, 2), (SiftStatus::Ok, Some(SiftStatus::Ok)));
+    assert_eq!(
+        search(SiftId::from_u128(0), 2),
+        (SiftStatus::Failed, None),
+        "a refused call was answered as well"
+    );
+    assert_eq!(
         search(id, 3),
-        SiftStatus::Ok,
+        (SiftStatus::Ok, Some(SiftStatus::Failed)),
         "a retired folder is no scope"
     );
     let mut observation = SiftObservation::NONE;

@@ -412,6 +412,8 @@ extension MainWindowController: LayerHolder {
         // Closing ends an edit in the search field, which must not start a search: that would
         // hand the list its pointer back.
         searchField.target = nil
+        // This waits for nothing, and the list is the context of each answer still to come.
+        list.cancelSearches()
         list.app = nil
         reader.letGoOfLayer()
     }

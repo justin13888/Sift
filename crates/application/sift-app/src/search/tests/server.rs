@@ -282,25 +282,33 @@ impl crate::Locked for RemoveAt<'_> {
 
 #[test]
 fn an_account_removed_between_its_plan_and_its_request_skips_its_half() {
-    // The steps are: scope, local candidates, plan, then the request's first hold. An
-    // account removed just before that hold is a skipped half with a note, not a failed
-    // search.
-    let mut app = synced();
-    let mut steps = RemoveAt {
-        app: &mut app,
-        step: 0,
-        at: 4,
-    };
-    let report = App::search_with_server_held(&mut steps, "quokka", None, None, 20).unwrap();
-    assert!(report.hits.iter().all(|h| h.source != Source::Server));
-    assert!(
-        report
+    // The steps are: scope, each of the local reads', plan, then the request's first hold. An
+    // account removed just before any of them is no failure of the search, and one removed just
+    // before that hold is a skipped half with a note.
+    let mut noted = 0;
+    for at in 1.. {
+        let mut app = synced();
+        let mut steps = RemoveAt {
+            app: &mut app,
+            step: 0,
+            at,
+        };
+        let report = App::search_with_server_held(&mut steps, "quokka", None, None, 20).unwrap();
+        assert!(steps.step >= at, "no removal was met before the request");
+        assert!(
+            report.hits.iter().all(|h| h.source != Source::Server),
+            "removed at step {at}"
+        );
+        if report
             .caveats
             .iter()
-            .any(|c| c.contains("the account was removed")),
-        "{:?}",
-        report.caveats
-    );
+            .any(|c| c.contains("the account was removed"))
+        {
+            noted = at;
+            break;
+        }
+    }
+    assert!(noted > 3, "noted at step {noted}");
 }
 
 #[test]

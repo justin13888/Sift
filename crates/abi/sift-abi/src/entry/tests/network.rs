@@ -57,35 +57,9 @@ fn the_reported_network_decides_the_tier_and_offline_skips_the_server_half() {
     assert_eq!(tier(app), SIFT_TIER_OFFLINE_NO_PATH);
 
     let query = "quokka";
-    let mut found = SiftSearch {
-        rows: SiftRows::empty(),
-        interpretation: SiftStr::null(),
-        caveats: SiftStr::null(),
-        delegable_accounts: 0,
-        sources: SiftRows::empty(),
-        failed_accounts: 0,
-        more: 0,
-        next: SiftSearchCursor::of(None),
-    };
-    assert_eq!(
-        unsafe {
-            sift_search(
-                app,
-                query.as_ptr(),
-                query.len(),
-                SiftId::from_u128(0),
-                0,
-                20,
-                &raw mut found,
-            )
-        },
-        SiftStatus::Ok
-    );
-    assert_eq!(
-        found.delegable_accounts, 0,
-        "the shell was sent to ask offline"
-    );
-    let caveats = text(found.caveats);
+    let found = search::found(app, query, None, 20);
+    assert_eq!(found.delegable, 0, "the shell was sent to ask offline");
+    let caveats = found.caveats;
     assert!(
         caveats.contains("was not searched on its server")
             && caveats.contains("no network connection"),

@@ -40,7 +40,7 @@ final class MainWindowController: NSObject, NSWindowDelegate {
     private var synced: Set<String> = []
     let searchField = NSSearchField()
     /// FR-19's search status, beside the search field in the toolbar — see `SearchStatusBar`.
-    private let searchStatus = SearchStatusBar(frame: .zero)
+    let searchStatus = SearchStatusBar(frame: .zero)
     /// FR-20's completion and the query's reading as it is typed.
     private lazy var assistant = SearchAssistant(field: searchField, app: app)
     /// The last search's outcome, while one is on screen.
@@ -247,8 +247,11 @@ final class MainWindowController: NSObject, NSWindowDelegate {
             guard let self else { return }
             self.reader.show(nil, app: self.app, chosen: false)
             self.wireKeyViewLoop()
-            announce(everyHitSentence(count), from: self.list.focusTarget)
+            let said = count.map(everyHitSentence) ?? SearchWords.everyHitFailed
+            announce(said, from: self.list.focusTarget)
+            if count == nil { self.showNotice(said) }
         }
+        list.onSelectingEveryHit = { [weak self] in self?.selectingEveryHitChanged() }
 
         // D-4's unified inbox is the zero anchor: every account, merged on one comparator.
         list.observe(app: app, account: .zero)
@@ -389,21 +392,13 @@ final class MainWindowController: NSObject, NSWindowDelegate {
         return words
     }
 
-    /// The layer's `name` markup as typographic quotes.
-    private static func unquote(_ text: String) -> String {
-        let parts = text.split(separator: "`", omittingEmptySubsequences: false)
-        return parts.enumerated().map { index, part in
-            index == 0 ? String(part) : (index % 2 == 1 ? "\u{201C}" : "\u{201D}") + part
-        }.joined()
-    }
-
     /// Put the search's state into words beside the search field.
     ///
     /// The item says the scope and the count; its popover opens with the whole of it — the
     /// query, the scope and the count — then what in the query was not understood, then the
     /// server's trouble in plain words with a way to ask again, then what the search could not
     /// look at.
-    private func renderSearchStatus(announce: Bool) {
+    func renderSearchStatus(announce: Bool) {
         let notes = queryNotes.map { ($0, SearchStatusBar.Tone.warning) }
         guard let outcome else {
             if notes.isEmpty {
@@ -418,8 +413,15 @@ final class MainWindowController: NSObject, NSWindowDelegate {
             return
         }
         placeSearchStatus(true)
-        if outcome.localFailed {
+        if outcome.pending {
             searchStatus.show(
+                compact: SearchWords.searching, count: nil,
+                headline: SearchWords.searchingHeadline(outcome.query), lines: notes,
+                retry: false, closable: true, announce: false)
+            return
+        }
+        if outcome.localFailed {
+            showSearchStatus(
                 compact: "Search didn\u{2019}t run", count: nil,
                 headline: "Search didn\u{2019}t run",
                 lines: [
@@ -429,7 +431,7 @@ final class MainWindowController: NSObject, NSWindowDelegate {
                         .failure
                     )
                 ] + notes,
-                retry: true, closable: true, announce: announce)
+                retry: true, announce: announce)
             return
         }
 
@@ -497,12 +499,12 @@ final class MainWindowController: NSObject, NSWindowDelegate {
         // The caveats are the layer's sentences; the backticks around account names are its
         // markup, not something to show.
         for caveat in outcome.caveats.split(separator: "\n") where !caveat.isEmpty {
-            lines.append((Self.unquote(String(caveat)), .note))
+            lines.append((SearchWords.unquote(String(caveat)), .note))
         }
-        searchStatus.show(
+        showSearchStatus(
             compact: scope.prefix(1).uppercased() + scope.dropFirst(),
             count: asking ? "\(count)\u{2026}" : count, headline: title, lines: lines,
-            retry: retry, closable: true, announce: announce)
+            retry: retry, announce: announce)
     }
 
     /// Put the status item beside the field, or take it away. **Absent rather than blank**

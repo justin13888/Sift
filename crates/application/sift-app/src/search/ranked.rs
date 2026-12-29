@@ -14,8 +14,8 @@
 //!
 //! The index answers which documents match and in which fields, as sorted lists of its own
 //! identities — one list per field group, read straight off the index, with no message row
-//! touched. The field credit is computed from those lists here, which splits the matches into
-//! at most eight tiers of equal weight, taken from the heaviest down:
+//! touched ([`super::weigh`]). The field credit is computed from those lists, which splits the
+//! matches into at most eight tiers of equal weight, taken from the heaviest down:
 //!
 //! - **A small tier** is looked up directly: its rows, and only those, joined to their messages
 //!   and sorted. Its cost is its size.
@@ -27,11 +27,19 @@
 //!
 //! Where the operators name their candidates from an index of their own, a tier is small or
 //! large by what is left of it once they have narrowed it, not by its matches (#353) — see
-//! [`looked_up`].
+//! [`LookingUp`].
 //!
 //! The structured operators are the same predicates as anywhere else. The walk asks them of a
 //! member only once its tier is the one being filled, so a row that could never be shown is
 //! never read for them.
+//!
+//! # A step at a time (D-158)
+//!
+//! [`Ranking`] holds everything it knows itself and borrows nothing, so the application is let go
+//! of between any two of its steps. Each of the phases above resumes from a place of its own: a
+//! document number, a member not yet looked up, or an entry of the order index. Whatever changes
+//! in the meantime is met by its caller, which asks again of what a ranking names before any of it
+//! is shown.
 
 use std::collections::{HashMap, HashSet, VecDeque};
 
@@ -39,9 +47,11 @@ use rusqlite::Connection;
 use rusqlite::types::Value;
 use sift_foundation::identity::LocalId;
 use sift_index::merge::Features;
-use sift_index::query::{Column, TextScope};
 
 use super::Position;
+use super::weigh::Weighing;
+use crate::budget::{Budget, Passing};
+use crate::rows::literal;
 
 /// A tier at most this large, before the walk begins, is looked up row by row. A lookup costs a
 /// message row; a walk, once begun, costs an index entry per message it passes. A small tier
@@ -52,53 +62,25 @@ use super::Position;
 /// the same order.
 const DIRECT_TIER: usize = if cfg!(test) { 5 } else { 256 };
 
-/// The field groups D-79 credits, and the rest: a match anywhere is a match, but only these
-/// three earn weight.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Group {
-    Subject,
-    Sender,
-    /// The preview and the body are both the text of the message.
-    Body,
-    /// Recipients and attachment names: they find a message, and earn it nothing.
-    Other,
-}
-
-impl Group {
-    const ALL: [Self; 4] = [Self::Subject, Self::Sender, Self::Body, Self::Other];
-
-    fn of(column: Column) -> Self {
-        match column {
-            Column::Subject => Self::Subject,
-            Column::Sender => Self::Sender,
-            Column::Snippet | Column::Body => Self::Body,
-            Column::Recipients | Column::Attachments => Self::Other,
-        }
-    }
-
-    /// The credit this group earns: `Position`'s weight, subject 4, sender 2, body 1.
-    const fn weight(self) -> u8 {
-        match self {
-            Self::Subject => 4,
-            Self::Sender => 2,
-            Self::Body => 1,
-            Self::Other => 0,
-        }
-    }
-}
-
 /// The predicates every row must also satisfy, as `matching` writes them: clauses over the
 /// message aliased `m`, and their positional values in order.
-pub(super) struct Predicates<'a> {
-    pub clauses: &'a [String],
-    pub values: &'a [Value],
+#[derive(Default)]
+pub(super) struct Predicates {
+    pub clauses: Vec<String>,
+    pub values: Vec<Value>,
 }
 
 /// The candidates the operators name from their own indexes, and what each must still satisfy:
 /// the predicates without the clauses the candidates already answer.
-pub(super) struct Narrowing<'a> {
-    pub set: Option<&'a HashSet<[u8; 16]>>,
-    pub asked: &'a Predicates<'a>,
+#[derive(Default)]
+pub(super) struct Narrowing {
+    pub set: Option<HashSet<[u8; 16]>>,
+    pub asked: Predicates,
+}
+
+/// Where the walk of the order index starts: before every entry it holds.
+pub(super) fn before_all() -> (i64, Vec<u8>) {
+    (i64::MAX, vec![0xFF; 17])
 }
 
 /// One tier of equal weight, as the walk fills it.
@@ -115,254 +97,478 @@ struct Tier {
 }
 
 impl Tier {
+    const fn new(weight: u8, size: usize) -> Self {
+        Self {
+            weight,
+            size,
+            passed: 0,
+            unasked: VecDeque::new(),
+            rows: Vec::new(),
+        }
+    }
+
     fn complete(&self) -> bool {
-        self.passed == self.size && self.unasked.is_empty()
+        self.passed >= self.size && self.unasked.is_empty()
     }
 }
 
-/// One account's leading `cut` rows that satisfy every text scope and every predicate, in
-/// D-79's order, after `after` where it is given. `relevance` is whether the field credit
-/// orders them at all; without it every match weighs the same and the order is D-55's.
-///
-/// `narrowing` is what the structured operators name from indexes of their own, where they
-/// name few enough to be worth it ([`super::narrow`]); a match outside it is passed over
-/// without being read.
-pub(super) fn ranked(
-    store: &Connection,
-    scopes: &[(TextScope<'_>, bool)],
-    relevance: bool,
-    predicates: &Predicates<'_>,
-    narrowing: &Narrowing<'_>,
-    cut: i64,
-    after: Option<Position>,
-) -> Result<Vec<(LocalId, Features)>, String> {
-    let want = usize::try_from(cut).unwrap_or(usize::MAX);
-    if want == 0 {
-        return Ok(Vec::new());
-    }
-    let weighted = weigh(store, scopes, relevance)?;
+/// The tiers one walk serves, and every message in them with the index of its tier.
+struct Walked {
+    tiers: Vec<Tier>,
+    tier_of: HashMap<[u8; 16], usize>,
+}
 
-    // The tiers, heaviest first. One wholly before the place to continue from has been shown.
-    let mut by_weight: [Vec<i64>; 8] = Default::default();
-    for &(doc, weight) in &weighted {
-        if after.is_none_or(|place| weight <= place.weight) {
-            by_weight[usize::from(weight)].push(doc);
+/// One account's leading rows that satisfy every text scope and every predicate, in D-79's order,
+/// being found.
+pub(super) struct Ranking {
+    predicates: Predicates,
+    narrowing: Narrowing,
+    /// How many rows are asked for.
+    want: usize,
+    /// The place in the order they come after.
+    after: Option<Position>,
+    found: Vec<(LocalId, u8, u64)>,
+    stage: Stage,
+}
+
+enum Stage {
+    /// Which documents match, and in which fields.
+    Weighing(Weighing),
+    /// A small tier, looked up by its documents.
+    Direct {
+        weighted: Vec<(i64, u8)>,
+        weight: u8,
+        left: Vec<i64>,
+        rows: Vec<(LocalId, u64)>,
+    },
+    /// Which message each member of the walked tiers is.
+    Keying {
+        walked: Walked,
+        members: Vec<(i64, usize)>,
+        at: usize,
+    },
+    /// The leading tiers that narrowing left small.
+    LookingUp(LookingUp),
+    /// The walk of the order index, after the last entry it passed.
+    Walking {
+        walked: Walked,
+        place: (i64, Vec<u8>),
+        ended: bool,
+    },
+    Done,
+}
+
+/// The leading tiers that narrowing left small, looked up rather than walked for (#353).
+///
+/// Whether a tier is walked is first decided on its size among every match, before the
+/// operators' candidates are known. A narrowed tier keeps only the matches the operators also
+/// name, so a heavy tier large enough to walk can come out of keying with a few hundred
+/// members spread over the whole mailbox — and completing it walks most of D-55's order index
+/// to reach its oldest. Measured at the full scale corpus, that walk was most of what an
+/// operator combined with a word read beyond the word alone. Decided again on the narrowed
+/// size, such a tier costs what a small tier costs anywhere: its members' rows.
+///
+/// Only the leading tiers can be: once one is walked, the same walk serves every lighter one.
+/// A tier looked up is complete, and its members leave `tier_of` so the walk passes over them.
+struct LookingUp {
+    walked: Walked,
+    /// The tier being looked up, and its members still to read. `None` before it has been
+    /// decided that it is small.
+    at: usize,
+    left: Option<Vec<LocalId>>,
+}
+
+impl Ranking {
+    /// A text query's rows. `narrowing` is what the structured operators name from indexes of
+    /// their own, where they name few enough to be worth it ([`super::narrow`]); a match outside
+    /// it is passed over without being read.
+    pub(super) fn new(
+        weighing: Weighing,
+        predicates: Predicates,
+        narrowing: Narrowing,
+        want: usize,
+        after: Option<Position>,
+    ) -> Self {
+        Self {
+            predicates,
+            narrowing,
+            want,
+            after,
+            found: Vec::new(),
+            stage: if want == 0 {
+                Stage::Done
+            } else {
+                Stage::Weighing(weighing)
+            },
         }
     }
-    let mut found: Vec<(LocalId, u8, u64)> = Vec::new();
-    let mut walked: Vec<Tier> = Vec::new();
-    for weight in (0..8u8).rev() {
-        let docs = &by_weight[usize::from(weight)];
-        if docs.is_empty() {
-            continue;
+
+    /// A structured query's rows in D-55's order, when its operators name few enough candidates
+    /// from an index of their own to walk the order index for them rather than read a message
+    /// row per entry (#340).
+    pub(super) fn listed(narrowing: Narrowing, want: usize, after: Option<Position>) -> Self {
+        let named = narrowing.set.as_ref().map_or(0, HashSet::len);
+        let tier_of = narrowing
+            .set
+            .iter()
+            .flatten()
+            .map(|id| (*id, 0))
+            .collect::<HashMap<_, _>>();
+        Self {
+            predicates: Predicates::default(),
+            narrowing,
+            want,
+            after,
+            found: Vec::new(),
+            stage: if want == 0 || named == 0 {
+                Stage::Done
+            } else {
+                Stage::Walking {
+                    walked: Walked {
+                        tiers: vec![Tier::new(0, named)],
+                        tier_of,
+                    },
+                    place: before_all(),
+                    ended: false,
+                }
+            },
         }
-        let need = want - found.len();
-        if need == 0 {
-            break;
-        }
-        if walked.is_empty() && docs.len() <= DIRECT_TIER {
-            let from = after.filter(|place| place.weight == weight);
-            for (id, received) in direct(store, Members::Documents(docs), predicates, from, need)? {
-                found.push((id, weight, received));
-            }
-        } else {
-            walked.push(Tier {
+    }
+
+    /// Read some more, and answer whether the rows are known.
+    ///
+    /// # Errors
+    /// The store refused.
+    pub(super) fn step(&mut self, store: &Connection, rows: u32) -> Result<bool, String> {
+        self.stage = match core::mem::replace(&mut self.stage, Stage::Done) {
+            Stage::Weighing(mut weighing) => match weighing.step(store)? {
+                None => Stage::Weighing(weighing),
+                Some(mut weighted) => {
+                    // A tier wholly before the place to continue from has been shown.
+                    if let Some(place) = self.after {
+                        weighted.retain(|&(_, weight)| weight <= place.weight);
+                    }
+                    self.next_tier(weighted, 8)
+                }
+            },
+            Stage::Direct {
+                weighted,
                 weight,
-                size: docs.len(),
-                passed: 0,
-                unasked: VecDeque::new(),
-                rows: Vec::new(),
-            });
-        }
+                mut left,
+                rows: mut kept,
+            } => {
+                let mut budget = Budget::of(rows);
+                while !left.is_empty()
+                    && let Some(some) = budget.take()
+                {
+                    let docs = left.split_off(left.len().saturating_sub(some as usize));
+                    let from = self.after.filter(|place| place.weight == weight);
+                    let members = Members::Documents(&docs);
+                    kept.extend(looked_up(store, members, &self.predicates, from)?);
+                }
+                if left.is_empty() {
+                    self.take(weight, kept);
+                    self.next_tier(weighted, weight)
+                } else {
+                    Stage::Direct {
+                        weighted,
+                        weight,
+                        left,
+                        rows: kept,
+                    }
+                }
+            }
+            Stage::Keying {
+                mut walked,
+                members,
+                at,
+            } => {
+                let mut passing = Passing::of(rows);
+                let narrow = self.narrowing.set.as_ref();
+                match keyed(store, &members, at, narrow, &mut walked, &mut passing)? {
+                    Some(at) => Stage::Keying {
+                        walked,
+                        members,
+                        at,
+                    },
+                    None if narrow.is_some() => Stage::LookingUp(LookingUp {
+                        walked,
+                        at: 0,
+                        left: None,
+                    }),
+                    None => Stage::Walking {
+                        walked,
+                        place: before_all(),
+                        ended: false,
+                    },
+                }
+            }
+            Stage::LookingUp(looking) => self.look_up(store, looking, rows)?,
+            Stage::Walking {
+                walked,
+                place,
+                ended,
+            } => self.walk(store, walked, place, ended, rows)?,
+            Stage::Done => Stage::Done,
+        };
+        Ok(matches!(self.stage, Stage::Done))
     }
-    if !walked.is_empty() {
-        let need = want - found.len();
+
+    /// The rows, once [`step`](Self::step) has said they are known, with D-79's features their
+    /// weight stands for.
+    pub(super) fn into_rows(self) -> Vec<(LocalId, Features)> {
+        self.found
+            .into_iter()
+            .map(|(id, weight, received)| (id, featured(weight, received)))
+            .collect()
+    }
+
+    /// How many rows are still wanted.
+    const fn need(&self) -> usize {
+        self.want.saturating_sub(self.found.len())
+    }
+
+    /// A tier looked up whole, taken into the answer in D-55's order.
+    fn take(&mut self, weight: u8, mut rows: Vec<(LocalId, u64)>) {
+        newest_first(&mut rows);
+        rows.truncate(self.need());
+        self.found.extend(
+            rows.into_iter()
+                .map(|(id, received)| (id, weight, received)),
+        );
+    }
+
+    /// What the heaviest tier lighter than `below` is read by. The tiers are taken heaviest
+    /// first, and from the first large one down they are all walked for at once.
+    fn next_tier(&self, weighted: Vec<(i64, u8)>, below: u8) -> Stage {
+        if self.need() == 0 {
+            return Stage::Done;
+        }
+        let mut sizes = [0_usize; 8];
+        for &(_, weight) in &weighted {
+            sizes[usize::from(weight)] += 1;
+        }
+        let left: Vec<(u8, usize)> = (0..below)
+            .rev()
+            .map(|weight| (weight, sizes[usize::from(weight)]))
+            .filter(|&(_, size)| size > 0)
+            .collect();
+        let Some(&(weight, size)) = left.first() else {
+            return Stage::Done;
+        };
+        if size <= DIRECT_TIER {
+            let left = weighted
+                .iter()
+                .filter(|&&(_, w)| w == weight)
+                .map(|&(doc, _)| doc)
+                .collect();
+            return Stage::Direct {
+                weighted,
+                weight,
+                left,
+                rows: Vec::new(),
+            };
+        }
         let members: Vec<(i64, usize)> = weighted
             .iter()
             .filter_map(|&(doc, weight)| {
-                walked
-                    .iter()
-                    .position(|t| t.weight == weight)
+                left.iter()
+                    .position(|&(w, _)| w == weight)
                     .map(|tier| (doc, tier))
             })
             .collect();
-        let narrow = narrowing.set;
-        let mut tier_of = keyed(store, &members, narrow, &mut walked)?;
-        let asked = if narrow.is_some() {
-            narrowing.asked
-        } else {
-            predicates
-        };
-        if narrow.is_some() {
-            looked_up(store, &mut tier_of, &mut walked, asked, after, need)?;
+        Stage::Keying {
+            walked: Walked {
+                // Their sizes are what keying leaves of them.
+                tiers: left.iter().map(|&(w, _)| Tier::new(w, 0)).collect(),
+                tier_of: HashMap::with_capacity(members.len()),
+            },
+            members,
+            at: 0,
         }
-        walk(store, &tier_of, &mut walked, asked, after, need)?;
-        let mut need = need;
-        for tier in walked {
-            let take = tier.rows.len().min(need);
-            need -= take;
+    }
+
+    /// Whether what the operators name was listed decides which predicates are left to ask.
+    const fn asked(&self) -> &Predicates {
+        if self.narrowing.set.is_some() {
+            &self.narrowing.asked
+        } else {
+            &self.predicates
+        }
+    }
+
+    fn look_up(
+        &self,
+        store: &Connection,
+        mut looking: LookingUp,
+        rows: u32,
+    ) -> Result<Stage, String> {
+        let taken: usize = looking.walked.tiers[..looking.at]
+            .iter()
+            .map(|tier| tier.rows.len())
+            .sum();
+        let need = self.need().saturating_sub(taken);
+        let at = looking.at;
+        let walked = &mut looking.walked;
+        let small = |tier: &&mut Tier| need > 0 && tier.size <= DIRECT_TIER;
+        let Some(tier) = walked.tiers.get_mut(at).filter(small) else {
+            return Ok(Stage::Walking {
+                walked: looking.walked,
+                place: before_all(),
+                ended: false,
+            });
+        };
+        let left = looking.left.get_or_insert_with(|| {
+            let mut left = Vec::with_capacity(tier.size);
+            walked.tier_of.retain(|id, t| {
+                if *t == at {
+                    left.push(LocalId::from_bytes(*id));
+                }
+                *t != at
+            });
+            left
+        });
+        let from = self.after.filter(|place| place.weight == tier.weight);
+        let mut budget = Budget::of(rows);
+        while !left.is_empty()
+            && let Some(some) = budget.take()
+        {
+            let ids = left.split_off(left.len().saturating_sub(some as usize));
+            tier.rows.extend(looked_up(
+                store,
+                Members::Messages(&ids),
+                self.asked(),
+                from,
+            )?);
+        }
+        if left.is_empty() {
+            newest_first(&mut tier.rows);
+            tier.rows.truncate(need);
+            tier.passed = tier.size;
+            looking.at += 1;
+            looking.left = None;
+        }
+        Ok(Stage::LookingUp(looking))
+    }
+
+    /// Fill the walked tiers from D-55's order index, newest first, until the first rows across
+    /// them in D-79's order are known.
+    fn walk(
+        &mut self,
+        store: &Connection,
+        mut walked: Walked,
+        mut place: (i64, Vec<u8>),
+        mut ended: bool,
+        rows: u32,
+    ) -> Result<Stage, String> {
+        let want = self.need();
+        let settled = {
+            let mut ask = Asker::new(store, self.asked())?;
+            let mut passing = Passing::of(rows);
+            let mut settled = settle(&mut walked.tiers, want, &mut ask, &mut passing)?;
+            if settled == Settled::Open && !ended {
+                let mut stmt = store
+                    .prepare_cached(
+                        "SELECT id, received_at_millis FROM message INDEXED BY message_order
+                         WHERE (received_at_millis, id) < (?1, ?2)
+                         ORDER BY received_at_millis DESC, id DESC",
+                    )
+                    .map_err(|e| e.to_string())?;
+                let mut entries = stmt
+                    .query(rusqlite::params![place.0, place.1])
+                    .map_err(|e| e.to_string())?;
+                loop {
+                    let Some(row) = entries.next().map_err(|e| e.to_string())? else {
+                        // The walk ran out: everything left is complete. Ask what has not been
+                        // asked.
+                        ended = true;
+                        for tier in &mut walked.tiers {
+                            tier.passed = tier.size;
+                        }
+                        settled = settle(&mut walked.tiers, want, &mut ask, &mut passing)?;
+                        break;
+                    };
+                    let key: Vec<u8> = row.get(0).map_err(|e| e.to_string())?;
+                    let received: i64 = row.get(1).map_err(|e| e.to_string())?;
+                    let id = crate::rows::identity(&key)?;
+                    place = (received, key);
+                    if let Some(&tier) = walked.tier_of.get(&id.to_bytes()) {
+                        pass(&mut walked.tiers[tier], id, received, self.after);
+                        settled = settle(&mut walked.tiers, want, &mut ask, &mut passing)?;
+                        if settled != Settled::Open {
+                            break;
+                        }
+                    }
+                    if passing.entry() {
+                        settled = Settled::Paused;
+                        break;
+                    }
+                }
+            }
+            settled
+        };
+        if settled == Settled::Paused {
+            return Ok(Stage::Walking {
+                walked,
+                place,
+                ended,
+            });
+        }
+        for tier in walked.tiers {
+            let take = tier.rows.len().min(self.need());
             for &(id, received) in &tier.rows[..take] {
-                found.push((id, tier.weight, received));
+                self.found.push((id, tier.weight, received));
             }
         }
-    }
-    Ok(featured(found))
-}
-
-/// A structured query's leading `cut` rows in D-55's order, when its operators name few
-/// enough candidates from an index of their own — `narrow` — to walk the order index for
-/// them rather than read a message row per step (#340). `after` continues past a place.
-pub(super) fn listed(
-    store: &Connection,
-    predicates: &Predicates<'_>,
-    narrow: &HashSet<[u8; 16]>,
-    cut: i64,
-    after: Option<Position>,
-) -> Result<Vec<(LocalId, Features)>, String> {
-    let want = usize::try_from(cut).unwrap_or(usize::MAX);
-    if want == 0 || narrow.is_empty() {
-        return Ok(Vec::new());
-    }
-    let mut tiers = [Tier {
-        weight: 0,
-        size: narrow.len(),
-        passed: 0,
-        unasked: VecDeque::new(),
-        rows: Vec::new(),
-    }];
-    let tier_of: HashMap<[u8; 16], usize> = narrow.iter().map(|id| (*id, 0)).collect();
-    walk(store, &tier_of, &mut tiers, predicates, after, want)?;
-    let [tier] = tiers;
-    Ok(featured(
-        tier.rows
-            .into_iter()
-            .take(want)
-            .map(|(id, received)| (id, 0, received))
-            .collect(),
-    ))
-}
-
-/// Each row with D-79's features its weight stands for.
-fn featured(found: Vec<(LocalId, u8, u64)>) -> Vec<(LocalId, Features)> {
-    found
-        .into_iter()
-        .map(|(id, weight, received)| {
-            (
-                id,
-                Features {
-                    matched_subject: weight & 4 != 0,
-                    matched_sender: weight & 2 != 0,
-                    matched_body: weight & 1 != 0,
-                    // Filled by the caller, which knows the query's terms.
-                    matched_phrase: false,
-                    terms_present: 0,
-                    terms_total: 0,
-                    received_millis: received,
-                },
-            )
-        })
-        .collect()
-}
-
-/// Every document matching every scope, ascending, with its weight.
-fn weigh(
-    store: &Connection,
-    scopes: &[(TextScope<'_>, bool)],
-    relevance: bool,
-) -> Result<Vec<(i64, u8)>, String> {
-    let mut matched: Option<Vec<i64>> = None;
-    // Per credited group, every document any scope matched there.
-    let mut credit: [Vec<i64>; 3] = Default::default();
-    for (scope, _) in scopes {
-        let mut found: Vec<i64> = Vec::new();
-        if relevance {
-            for group in Group::ALL {
-                let columns: Vec<Column> = scope
-                    .columns
-                    .iter()
-                    .copied()
-                    .filter(|c| Group::of(*c) == group)
-                    .collect();
-                if columns.is_empty() {
-                    continue;
-                }
-                let list = documents(store, &scope.expression(&columns))?;
-                found = union(&found, &list);
-                if let Some(slot) = slot(group) {
-                    credit[slot] = union(&credit[slot], &list);
-                }
-            }
-        } else {
-            found = documents(store, &scope.expression(scope.columns))?;
-        }
-        let so_far = match matched {
-            None => found,
-            Some(so_far) => intersection(&so_far, &found),
-        };
-        if so_far.is_empty() {
-            return Ok(Vec::new());
-        }
-        matched = Some(so_far);
-    }
-    let mut cursors = [0usize; 3];
-    Ok(matched
-        .unwrap_or_default()
-        .into_iter()
-        .map(|doc| {
-            // Each list is ascending, as `matched` is, so one cursor apiece walks them.
-            let mut weight = 0;
-            for group in [Group::Subject, Group::Sender, Group::Body] {
-                let Some(slot) = slot(group) else { continue };
-                let list = &credit[slot];
-                let at = &mut cursors[slot];
-                while *at < list.len() && list[*at] < doc {
-                    *at += 1;
-                }
-                if list.get(*at) == Some(&doc) {
-                    weight += group.weight();
-                }
-            }
-            (doc, weight)
-        })
-        .collect())
-}
-
-const fn slot(group: Group) -> Option<usize> {
-    match group {
-        Group::Subject => Some(0),
-        Group::Sender => Some(1),
-        Group::Body => Some(2),
-        Group::Other => None,
+        Ok(Stage::Done)
     }
 }
 
-/// The index's own identities of the documents `expression` matches, ascending.
-fn documents(store: &Connection, expression: &str) -> Result<Vec<i64>, String> {
-    let mut stmt = store
-        .prepare_cached("SELECT rowid FROM message_text WHERE message_text MATCH ?1 ORDER BY rowid")
-        .map_err(|e| e.to_string())?;
-    let rows = stmt
-        .query_map([expression], |r| r.get::<_, i64>(0))
-        .map_err(|e| e.to_string())?;
-    rows.collect::<Result<Vec<_>, _>>()
-        .map_err(|e| e.to_string())
+/// The walk has passed `id`, a member of `tier`.
+fn pass(tier: &mut Tier, id: LocalId, received: i64, after: Option<Position>) {
+    let received = u64::try_from(received).unwrap_or(0);
+    tier.passed += 1;
+    // The place's own tier continues after it; a lighter one from its top.
+    // Compared as the store compares them: received time, then identity's bytes.
+    let shown = after.is_some_and(|place| {
+        place.weight == tier.weight
+            && (received, id.to_bytes()) >= (place.received_millis, place.message.to_bytes())
+    });
+    if !shown {
+        tier.unasked.push_back((id, received));
+    }
 }
 
-/// The members of a tier [`direct`] looks up.
+/// D-55's order.
+fn newest_first(rows: &mut [(LocalId, u64)]) {
+    rows.sort_unstable_by_key(|&(id, received)| core::cmp::Reverse((received, id.to_bytes())));
+}
+
+/// D-79's features a weight stands for. The rest are the caller's, which knows the query's terms.
+pub(super) fn featured(weight: u8, received_millis: u64) -> Features {
+    Features {
+        matched_subject: weight & 4 != 0,
+        matched_sender: weight & 2 != 0,
+        matched_body: weight & 1 != 0,
+        received_millis,
+        ..Features::default()
+    }
+}
+
+/// The members of a tier that are looked up.
 enum Members<'a> {
     /// By the index's own identities, before anything narrowed them.
     Documents(&'a [i64]),
     /// By their messages' identities, once [`keyed`] has named them.
-    Messages(&'a [[u8; 16]]),
+    Messages(&'a [LocalId]),
 }
 
-/// A small tier's rows, looked up one by one and sorted — its cost is its size.
-fn direct(
+/// Some of a small tier's rows, looked up one by one — its cost is its size.
+fn looked_up(
     store: &Connection,
     members: Members<'_>,
-    predicates: &Predicates<'_>,
+    predicates: &Predicates,
     from: Option<Position>,
-    want: usize,
 ) -> Result<Vec<(LocalId, u64)>, String> {
     // Identities of ours rather than the user's text, so literals rather than one parameter
     // each — as `matching` writes the overlay's.
@@ -378,17 +584,11 @@ fn direct(
         ),
         Members::Messages(ids) => format!(
             "SELECT m.id, m.received_at_millis FROM message m WHERE m.id IN ({})",
-            ids.iter()
-                .map(|id| {
-                    let hex: String = id.iter().map(|b| format!("{b:02X}")).collect();
-                    format!("X'{hex}'")
-                })
-                .collect::<Vec<_>>()
-                .join(", ")
+            ids.iter().map(literal).collect::<Vec<_>>().join(", ")
         ),
     };
-    let mut values = predicates.values.to_vec();
-    for clause in predicates.clauses {
+    let mut values = predicates.values.clone();
+    for clause in &predicates.clauses {
         sql.push_str(" AND ");
         sql.push_str(clause);
     }
@@ -401,8 +601,6 @@ fn direct(
         );
         values.push(from.message.to_bytes().to_vec().into());
     }
-    sql.push_str(" ORDER BY m.received_at_millis DESC, m.id DESC LIMIT ?");
-    values.push(i64::try_from(want).unwrap_or(i64::MAX).into());
     let mut stmt = store.prepare(&sql).map_err(|e| e.to_string())?;
     let rows = stmt
         .query_map(rusqlite::params_from_iter(values), |r| {
@@ -412,148 +610,77 @@ fn direct(
     let mut kept = Vec::new();
     for row in rows {
         let (key, received) = row.map_err(|e| e.to_string())?;
-        kept.push((identity(key)?, u64::try_from(received).unwrap_or(0)));
+        kept.push((
+            crate::rows::identity(&key)?,
+            u64::try_from(received).unwrap_or(0),
+        ));
     }
     Ok(kept)
 }
 
-/// Which message each member is, and the tier it is in: the key table, read across the
-/// members' range in its own order — sequential pages rather than a probe each. A member
-/// outside `narrow` is left out, and each tier's size is what is left.
+/// Which message each member from `at` on is, and the tier it is in: the key table, read across
+/// the members' range in its own order — sequential pages rather than a probe each. A member
+/// outside `narrow` is left out, and each tier's size is what is left. Answers where it stopped,
+/// where that is before the end.
 fn keyed(
     store: &Connection,
     members: &[(i64, usize)],
+    mut at: usize,
     narrow: Option<&HashSet<[u8; 16]>>,
-    tiers: &mut [Tier],
-) -> Result<HashMap<[u8; 16], usize>, String> {
-    let mut tier_of: HashMap<[u8; 16], usize> = HashMap::with_capacity(members.len());
-    for tier in tiers.iter_mut() {
-        tier.size = 0;
-    }
-    if let (Some(first), Some(last)) = (members.first(), members.last()) {
-        let mut stmt = store
-            .prepare_cached(
-                "SELECT docid, message_id FROM message_text_key
-                 WHERE docid BETWEEN ?1 AND ?2 ORDER BY docid",
-            )
-            .map_err(|e| e.to_string())?;
-        let mut rows = stmt.query([first.0, last.0]).map_err(|e| e.to_string())?;
-        let mut at = 0;
-        while let Some(row) = rows.next().map_err(|e| e.to_string())? {
-            let doc: i64 = row.get(0).map_err(|e| e.to_string())?;
-            while at < members.len() && members[at].0 < doc {
-                at += 1;
-            }
-            if let Some(&(_, tier)) = members.get(at).filter(|m| m.0 == doc) {
-                let key: Vec<u8> = row.get(1).map_err(|e| e.to_string())?;
-                let id = identity(key)?.to_bytes();
-                if narrow.is_none_or(|n| n.contains(&id)) {
-                    tier_of.insert(id, tier);
-                    tiers[tier].size += 1;
-                }
-            }
-        }
-    }
-    Ok(tier_of)
-}
-
-/// Look up, rather than walk for, each leading tier that narrowing left small (#353).
-///
-/// Whether a tier is walked is first decided on its size among every match, before the
-/// operators' candidates are known. A narrowed tier keeps only the matches the operators also
-/// name, so a heavy tier large enough to walk can come out of [`keyed`] with a few hundred
-/// members spread over the whole mailbox — and completing it walks most of D-55's order index
-/// to reach its oldest. Measured at the full scale corpus, that walk was most of what an
-/// operator combined with a word read beyond the word alone. Decided again on the narrowed
-/// size, such a tier costs what a small tier costs anywhere: its members' rows.
-///
-/// Only the leading tiers can be: once one is walked, the same walk serves every lighter one.
-/// A tier looked up is complete, and its members leave `tier_of` so the walk passes over them.
-fn looked_up(
-    store: &Connection,
-    tier_of: &mut HashMap<[u8; 16], usize>,
-    tiers: &mut [Tier],
-    predicates: &Predicates<'_>,
-    after: Option<Position>,
-    want: usize,
-) -> Result<(), String> {
-    let mut need = want;
-    for (at, tier) in tiers.iter_mut().enumerate() {
-        if need == 0 || tier.size > DIRECT_TIER {
-            break;
-        }
-        let ids: Vec<[u8; 16]> = tier_of
-            .iter()
-            .filter(|&(_, &t)| t == at)
-            .map(|(id, _)| *id)
-            .collect();
-        tier_of.retain(|_, t| *t != at);
-        if !ids.is_empty() {
-            let from = after.filter(|place| place.weight == tier.weight);
-            tier.rows = direct(store, Members::Messages(&ids), predicates, from, need)?;
-        }
-        tier.passed = tier.size;
-        need -= tier.rows.len();
-    }
-    Ok(())
-}
-
-/// Fill `tiers` from one walk of D-55's order index, newest first, until the first `want`
-/// rows across them in D-79's order are known. `tier_of` is every message in a walked tier,
-/// with the index of its tier.
-fn walk(
-    store: &Connection,
-    tier_of: &HashMap<[u8; 16], usize>,
-    tiers: &mut [Tier],
-    predicates: &Predicates<'_>,
-    after: Option<Position>,
-    want: usize,
-) -> Result<(), String> {
-    let mut ask = Asker::new(store, predicates)?;
+    walked: &mut Walked,
+    passing: &mut Passing,
+) -> Result<Option<usize>, String> {
+    let (Some(first), Some(last)) = (members.get(at), members.last()) else {
+        return Ok(None);
+    };
     let mut stmt = store
         .prepare_cached(
-            "SELECT id, received_at_millis FROM message INDEXED BY message_order
-             ORDER BY received_at_millis DESC, id DESC",
+            "SELECT docid, message_id FROM message_text_key
+             WHERE docid BETWEEN ?1 AND ?2 ORDER BY docid",
         )
         .map_err(|e| e.to_string())?;
-    let mut rows = stmt.query([]).map_err(|e| e.to_string())?;
-    if settle(tiers, want, &mut ask)? {
-        return Ok(());
-    }
+    let mut rows = stmt.query([first.0, last.0]).map_err(|e| e.to_string())?;
     while let Some(row) = rows.next().map_err(|e| e.to_string())? {
-        let key: Vec<u8> = row.get(0).map_err(|e| e.to_string())?;
-        let id = identity(key)?;
-        let Some(&tier) = tier_of.get(&id.to_bytes()) else {
-            continue;
-        };
-        let received = u64::try_from(row.get::<_, i64>(1).map_err(|e| e.to_string())?).unwrap_or(0);
-        let t = &mut tiers[tier];
-        t.passed += 1;
-        // The place's own tier continues after it; a lighter one from its top.
-        // Compared as the store compares them: received time, then identity's bytes.
-        let shown = after.is_some_and(|place| {
-            place.weight == t.weight
-                && (received, id.to_bytes()) >= (place.received_millis, place.message.to_bytes())
-        });
-        if !shown {
-            t.unasked.push_back((id, received));
+        let doc: i64 = row.get(0).map_err(|e| e.to_string())?;
+        while at < members.len() && members[at].0 < doc {
+            at += 1;
         }
-        if settle(tiers, want, &mut ask)? {
-            return Ok(());
+        if let Some(&(_, tier)) = members.get(at).filter(|m| m.0 == doc) {
+            let key: Vec<u8> = row.get(1).map_err(|e| e.to_string())?;
+            let id = crate::rows::identity(&key)?.to_bytes();
+            if narrow.is_none_or(|n| n.contains(&id)) {
+                walked.tier_of.insert(id, tier);
+                walked.tiers[tier].size += 1;
+            }
+            at += 1;
+        }
+        if passing.entry() {
+            return Ok((at < members.len()).then_some(at));
         }
     }
-    // The walk ran out: everything left is complete. Ask what has not been asked.
-    for tier in tiers.iter_mut() {
-        tier.passed = tier.size;
-    }
-    settle(tiers, want, &mut ask)?;
-    Ok(())
+    Ok(None)
+}
+
+/// What the walk knows of the rows it is filling.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Settled {
+    /// The wanted rows are known.
+    Known,
+    /// More entries must be passed first.
+    Open,
+    /// The step is over before either could be said.
+    Paused,
 }
 
 /// Whether the first `want` rows across `tiers` in D-79's order are known — every heavier
 /// tier complete, and enough of the one being filled. The predicates are asked of a tier's
 /// passed members here, and only of the tier being filled, in order, until it has enough.
-fn settle(tiers: &mut [Tier], want: usize, ask: &mut Asker<'_>) -> Result<bool, String> {
+fn settle(
+    tiers: &mut [Tier],
+    want: usize,
+    ask: &mut Asker<'_>,
+    passing: &mut Passing,
+) -> Result<Settled, String> {
     let mut need = want;
     for tier in tiers.iter_mut() {
         while tier.rows.len() < need {
@@ -563,16 +690,19 @@ fn settle(tiers: &mut [Tier], want: usize, ask: &mut Asker<'_>) -> Result<bool, 
             if ask.passes(id)? {
                 tier.rows.push((id, received));
             }
+            if ask.reads() && passing.row() {
+                return Ok(Settled::Paused);
+            }
         }
         if tier.rows.len() >= need {
-            return Ok(true);
+            return Ok(Settled::Known);
         }
         if !tier.complete() {
-            return Ok(false);
+            return Ok(Settled::Open);
         }
         need -= tier.rows.len();
     }
-    Ok(true)
+    Ok(Settled::Known)
 }
 
 /// The predicates, asked of one message at a time.
@@ -582,22 +712,27 @@ struct Asker<'a> {
 }
 
 impl<'a> Asker<'a> {
-    fn new(store: &'a Connection, predicates: &Predicates<'a>) -> Result<Self, String> {
+    fn new(store: &'a Connection, predicates: &'a Predicates) -> Result<Self, String> {
         if predicates.clauses.is_empty() {
             return Ok(Self {
                 stmt: None,
-                values: predicates.values,
+                values: &predicates.values,
             });
         }
         let mut sql = "SELECT 1 FROM message m WHERE m.id = ?".to_owned();
-        for clause in predicates.clauses {
+        for clause in &predicates.clauses {
             sql.push_str(" AND ");
             sql.push_str(clause);
         }
         Ok(Self {
             stmt: Some(store.prepare_cached(&sql).map_err(|e| e.to_string())?),
-            values: predicates.values,
+            values: &predicates.values,
         })
+    }
+
+    /// Whether asking reads anything.
+    const fn reads(&self) -> bool {
+        self.stmt.is_some()
     }
 
     fn passes(&mut self, id: LocalId) -> Result<bool, String> {
@@ -609,69 +744,5 @@ impl<'a> Asker<'a> {
         values.extend_from_slice(self.values);
         stmt.exists(rusqlite::params_from_iter(values))
             .map_err(|e| e.to_string())
-    }
-}
-
-fn identity(key: Vec<u8>) -> Result<LocalId, String> {
-    let bytes: [u8; 16] = key
-        .try_into()
-        .map_err(|_| "identity is not 16 bytes".to_owned())?;
-    Ok(LocalId::from_bytes(bytes))
-}
-
-/// Two ascending lists, merged without repeats.
-fn union(a: &[i64], b: &[i64]) -> Vec<i64> {
-    let mut out = Vec::with_capacity(a.len() + b.len());
-    let (mut i, mut j) = (0, 0);
-    while i < a.len() && j < b.len() {
-        match a[i].cmp(&b[j]) {
-            core::cmp::Ordering::Less => {
-                out.push(a[i]);
-                i += 1;
-            }
-            core::cmp::Ordering::Greater => {
-                out.push(b[j]);
-                j += 1;
-            }
-            core::cmp::Ordering::Equal => {
-                out.push(a[i]);
-                i += 1;
-                j += 1;
-            }
-        }
-    }
-    out.extend_from_slice(&a[i..]);
-    out.extend_from_slice(&b[j..]);
-    out
-}
-
-/// What two ascending lists share.
-fn intersection(a: &[i64], b: &[i64]) -> Vec<i64> {
-    let mut out = Vec::new();
-    let (mut i, mut j) = (0, 0);
-    while i < a.len() && j < b.len() {
-        match a[i].cmp(&b[j]) {
-            core::cmp::Ordering::Less => i += 1,
-            core::cmp::Ordering::Greater => j += 1,
-            core::cmp::Ordering::Equal => {
-                out.push(a[i]);
-                i += 1;
-                j += 1;
-            }
-        }
-    }
-    out
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn lists_merge_and_meet_in_order() {
-        assert_eq!(union(&[1, 3, 5], &[2, 3, 6]), vec![1, 2, 3, 5, 6]);
-        assert_eq!(union(&[], &[4]), vec![4]);
-        assert_eq!(intersection(&[1, 3, 5, 7], &[3, 4, 7]), vec![3, 7]);
-        assert_eq!(intersection(&[1], &[]), Vec::<i64>::new());
     }
 }
