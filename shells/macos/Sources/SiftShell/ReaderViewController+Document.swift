@@ -49,33 +49,13 @@ extension ReaderViewController {
         show(showing, app: openApp)
     }
 
-    /// Ask the layer for `row`'s body, and show that it is being fetched (#258).
+    /// Ask the layer for `row`'s body (#258).
     ///
-    /// **Never waits.** The layer answers from its cache, or queues the request for whatever
-    /// has the account — a sync serves it between its pages — and the answer arrives on this
-    /// loop through `documentArrived`. A different message clears the pane to a loading state
-    /// at once; the same message re-rendered (the transform, a contrast change, loading withheld
-    /// content) keeps what is on screen until its new document replaces it.
+    /// **Never waits, for a provider or for a render** (#492). The layer renders what its cache
+    /// holds, or queues the request for whatever has the account — a sync serves it between its
+    /// pages — and the answer arrives on this loop through `documentArrived`. What is on screen
+    /// meanwhile is `render`'s.
     func requestDocument(_ row: MessageRow, app: OpaquePointer, contrast: Bool) {
-        if opened?.message.same(as: row.id) != true {
-            opened = nil
-            sourceTicket = nil
-            failure.isHidden = false
-            failure.stringValue = "Loading\u{2026}"
-            // NFR-27: the pane changed under a selection made elsewhere — the list has the
-            // keyboard — so the change is said aloud, quietly.
-            announce("Loading message", priority: .low, from: failure)
-            sealedNotice.isHidden = true
-            hidePlainText()
-            hideBars()
-            attachments.clear()
-            unsubscribe.isHidden = true
-            unsubscribeDestination = nil
-            links = []
-            // The previous message's token dies now, before the next document exists (D-90).
-            liveBody?.clear()
-            openToken = nil
-        }
         // The relay is retained for the request and released by the one answer the layer
         // guarantees it — never the reader itself (#98, see `ReaderRelay`).
         relay.app = app
@@ -153,9 +133,7 @@ extension ReaderViewController {
             return
         }
         throttles = 0
-        opened = document
-        present(document, row: row, app: app)
-        announce("Message loaded", priority: .low, from: view)
+        draw(document, row: row, app: app)
         if document.verifying { requestVerdict(document, app: app) }
     }
 
@@ -238,10 +216,16 @@ extension ReaderViewController {
         // At least a second, and never longer than a minute: a delay the server names is a
         // floor, and a reader that waits an hour on its word is one nobody watches.
         let seconds = min(max(Double(retryAfter) / 1000, 1), 60)
-        failure.isHidden = false
-        failure.stringValue =
+        let words =
             "The mail server asked Sift to wait. Trying again in \(Int(seconds.rounded(.up))) s\u{2026}"
-        announce(failure.stringValue, from: failure)
+        if opened == nil {
+            drawWords(words)
+        } else {
+            // A render again of the message on screen: it stays, with the words beside it.
+            failure.isHidden = false
+            failure.stringValue = words
+        }
+        announce(words, from: failure)
         // A body closed in the meantime (#359) stays closed: only its reopen asks again.
         DispatchQueue.main.asyncAfter(deadline: .now() + seconds) { [weak self] in
             guard let self, let showing = self.showing, showing.id.same(as: row.id),

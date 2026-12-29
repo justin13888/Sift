@@ -129,6 +129,16 @@ it. A shell compares the ticket it is answered with against the one it is waitin
 discards the rest — the selection moved on while the answer was fetched — closing any document a
 discarded answer still carried.
 
+**What a reader shows meanwhile (#492).** The message on screen stays there until the chosen one can be
+drawn whole, its envelope and its body together, so a body that is already on this machine replaces it
+with nothing in between. After [L-61](../limits.md) the chosen message's envelope is drawn over an empty
+body, and it is said, on screen and to a screen reader, to be loading. **What is held is a picture.** Its
+token is revoked before the next document is asked for
+([D-90](../rendering/webview-isolation.md)), and until the two agree nothing in the reader acts for
+either: not a link, not an attachment, not its images, not find, and not the dwell. A screen reader
+hears that a message has loaded once for each message chosen, and that one is loading only where L-61
+passed. Choosing nothing, and a mailbox that replaces the list, empty the reader at once.
+
 **A save is never superseded** (#262). Each is a file the person confirmed by its path, so a second save
 from the same context does not make the first stale: every save is answered with what it did, and a
 written file is never reported as failed. A save's plan is resolved first, in the call, from the

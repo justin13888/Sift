@@ -69,6 +69,13 @@ final class AttachmentBar: NSView {
         self.ticket = ticket
     }
 
+    /// Leave the list drawn and let go of the message it is of: another has been chosen, and a
+    /// press meanwhile saves nothing of either (#492).
+    func hold() {
+        ticket = nil
+        app = nil
+    }
+
     /// Hide the bar and stop waiting for any listing.
     func clear() {
         ticket = nil

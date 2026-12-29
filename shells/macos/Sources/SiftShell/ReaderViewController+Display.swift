@@ -4,6 +4,7 @@ import CSift
 extension ReaderViewController {
     /// Re-render the open message with the transform flipped.
     func toggleDarkTransform(app: OpaquePointer?) {
+        guard acts() else { return }
         dark.toggle()
         render(showing, app: app)
     }
@@ -23,6 +24,7 @@ extension ReaderViewController {
             NSSound.beep()
             return
         }
+        guard acts() else { return }
         let wanted = !plain
         plain = wanted
         // One text view serves both, so asking for one view leaves the other.
@@ -49,6 +51,7 @@ extension ReaderViewController {
             NSSound.beep()
             return
         }
+        guard acts() else { return }
         let wanted = !raw
         raw = wanted
         if wanted { plain = false }

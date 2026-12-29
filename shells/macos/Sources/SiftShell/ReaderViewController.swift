@@ -31,9 +31,9 @@ final class ReaderRelay {
 /// the resource broker requires every affordance be native, and why "12 images not loaded" is
 /// a label in this file rather than markup in that one.
 final class ReaderViewController: NSViewController {
-    private let sender = NSTextField(labelWithString: "")
-    private let subject = NSTextField(labelWithString: "")
-    private let received = NSTextField(labelWithString: "")
+    let sender = NSTextField(labelWithString: "")
+    let subject = NSTextField(labelWithString: "")
+    let received = NSTextField(labelWithString: "")
     let failure = NSTextField(labelWithString: "")
     /// D-39's state, in place of a body Sift cannot read. The words are this shell's: the
     /// layer says only which state and which scheme (D-56).
@@ -43,7 +43,7 @@ final class ReaderViewController: NSViewController {
     let invitation = InvitationCard(frame: .zero)
     let blockedBar = BlockedContentBar(frame: .zero)
     let attachments = AttachmentBar(frame: .zero)
-    private let empty = NSTextField(labelWithString: "No message selected")
+    let empty = NSTextField(labelWithString: "No message selected")
     /// D-3's body view, **made for the first message shown, and torn down L-18 after the
     /// reader last showed one** (#98).
     ///
@@ -67,7 +67,7 @@ final class ReaderViewController: NSViewController {
     private var idleTeardown: DispatchWorkItem?
     /// Why the body view went while a message stayed on screen, or `nil` (#359). Its envelope
     /// stays, and the message is shown again by `reopenBody` rather than by a list delivery.
-    private(set) var closedBody: BodyClosure?
+    var closedBody: BodyClosure?
     /// L2's way back to the message on screen, shown only while its body is closed for memory.
     let reopen = NSButton()
 
@@ -278,7 +278,7 @@ final class ReaderViewController: NSViewController {
 
     /// The empty state, which is a *stated* one rather than a blank pane — a blank pane is
     /// indistinguishable from something that failed to draw.
-    private func showNothing() {
+    func showNothing() {
         // The document goes now (D-90: its token dies with the navigation away from it); the
         // view goes after L-18 unless a message is shown first.
         if let liveBody {
@@ -387,7 +387,8 @@ final class ReaderViewController: NSViewController {
         _ = view
         idleTeardown?.cancel()
         idleTeardown = nil
-        guard liveBody != nil else { return }
+        // A body on its way to a view not made yet counts: the layer gives up on it with the rest.
+        guard liveBody != nil || pendingTicket != nil else { return }
         guard showing != nil else {
             tearDownBody()
             return
@@ -401,6 +402,10 @@ final class ReaderViewController: NSViewController {
         links = []
         tearDownBody()
         closedBody = reason
+        // The message chosen is the one whose body did not come: the one held, if any, is over.
+        drawEnvelope()
+        if let row = showing { pane.stated(ShownMessage(id: row.id)) }
+        stopWaiting()
         sealedNotice.isHidden = true
         hidePlainText()
         hideBars()
@@ -501,14 +506,15 @@ final class ReaderViewController: NSViewController {
             openToken != nil || pendingTicket != nil || closedBody != nil, openApp == app
         {
             showing = row
-            showEnvelope(row)
+            // Not over a message still on screen from before: this one's comes with its body.
+            if !pane.isHolding { showEnvelope(row) }
             return
         }
         render(row, app: app)
     }
 
     /// The envelope in the native chrome above the body.
-    private func showEnvelope(_ row: MessageRow) {
+    func showEnvelope(_ row: MessageRow) {
         subject.stringValue = row.subject.isEmpty ? "(no subject)" : row.subject
         // NFR-54 requires the address be shown beside the display name rather than instead of
         // it: a display name alone is a sender's own claim about who they are.
@@ -517,76 +523,13 @@ final class ReaderViewController: NSViewController {
         view.setAccessibilityLabel("\(row.subject), from \(row.sender)")
     }
 
-    /// Open `row`'s document and draw everything from it — the one path that reloads the body.
-    func render(_ row: MessageRow?, app: OpaquePointer?) {
-        // Force the load *first*, so it cannot happen part-way through this method and undo
-        // it on the way out. `loadViewIfNeeded()` says this more clearly and is macOS 14; the
-        // deployment target is 13 under D-46, and reading `view` is the same gesture.
-        _ = view
-        // Every render opens a body view again, so whatever closed the last one is over.
-        closedBody = nil
-        reopen.isHidden = true
-        // A different message, or none: the reader has left the one it was attending to.
-        if let attending, row.map({ attending.message.same(as: $0.id) }) != true {
-            leave()
-        }
-        guard let row else {
-            showing = nil
-            dark = false
-            plain = false
-            raw = false
-            // An answer still on its way is one nobody is waiting for; it is closed on arrival.
-            pendingTicket = nil
-            sourceTicket = nil
-            opened = nil
-            openToken = nil
-            openApp = nil
-            openContrast = nil
-            showNothing()
-            return
-        }
-        // A different message starts from the shipped default: the transform is a decision
-        // about one message, and carrying it into the next one silently would make it a mode.
-        // A find is about one message too, so the bar closes with it.
-        if showing?.id.same(as: row.id) != true {
-            dark = false
-            plain = false
-            raw = false
-            closeFindBar()
-        }
-        showing = row
-        empty.isHidden = true
-        subject.isHidden = false
-        sender.isHidden = false
-        received.isHidden = false
-        body.isHidden = false
-
-        showEnvelope(row)
-
-        guard let app else {
-            failure.isHidden = true
-            sealedNotice.isHidden = true
-            plain = false
-            raw = false
-            hidePlainText()
-            hideBars()
-            attachments.clear()
-            body.clear()
-            pendingTicket = nil
-            sourceTicket = nil
-            opened = nil
-            openToken = nil
-            openApp = nil
-            openContrast = nil
-            return
-        }
-        let contrast = ReaderViewController.increasedContrast
-        // Kept whether or not this open succeeds: a failed render is still the message on
-        // screen, and a change of the preference is as good a reason to try it again as any.
-        openApp = app
-        openContrast = contrast
-        requestDocument(row, app: app, contrast: contrast)
-    }
+    /// What is on screen while the message chosen next is on its way (#492).
+    var pane = PaneHold<ShownMessage>()
+    /// L-61's wait, while the pane does not show the message chosen.
+    var loadingWait: DispatchWorkItem?
+    /// Told when what takes the keyboard in the reader may have changed on its own: a document
+    /// is drawn after the selection that asked for it, not with it.
+    var onFocusTargetMoved: (() -> Void)?
 
     /// The body requested and not yet answered, by the ticket the layer issued (#258). An
     /// answer to any other ticket is one the reader has moved on from.
@@ -636,35 +579,6 @@ final class ReaderViewController: NSViewController {
     /// The message the layer has been told about, and the layer it was told — so it can be
     /// told the reader left, whatever happens to `showing` and `openApp` in between.
     var attending: (message: SiftId, app: OpaquePointer)?
-
-    /// FR-9: a body that cannot be rendered degrades to a stated absence rather than to a
-    /// blank pane, because a blank pane is indistinguishable from a bug.
-    func showFailure(_ words: String) {
-        // A message that failed to open is not being read, whatever an earlier render said.
-        leave()
-        failure.isHidden = false
-        failure.stringValue = words
-        // NFR-27: a message that failed to open is a change the person did not cause and
-        // cannot see from the list, where the keyboard is.
-        announce(words, priority: .high, from: failure)
-        sealedNotice.isHidden = true
-        // No text either: the failure stands in for every view, so the toggles are off. The
-        // menu acts on an open message, and a body that failed to open is not one.
-        plain = false
-        raw = false
-        opened = nil
-        hidePlainText()
-        hideBars()
-        attachments.clear()
-        unsubscribe.isHidden = true
-        unsubscribeDestination = nil
-        liveBody?.clear()
-        links = []
-        // Cleared with the document it named. Nothing can reach the consent buttons while the
-        // bar is hidden, so this is not the only guard — but a field that outlives its token is
-        // one an added code path could use without noticing.
-        openToken = nil
-    }
 
     /// Close a document nobody will draw.
     static func close(token: String, app: OpaquePointer?) {

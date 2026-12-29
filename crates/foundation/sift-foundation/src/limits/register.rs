@@ -278,6 +278,12 @@ pub const ALL: &[Limit] = &[
         consequence: Deadline,
     },
     Limit {
+        id: "L-61",
+        magnitude: Time(L61_READER_LOADING_DELAY),
+        bounds: "time the message before stays on screen before the chosen one is said to load",
+        consequence: Deadline,
+    },
+    Limit {
         id: "L-19",
         magnitude: Time(L19_PRESSURE_DWELL),
         bounds: "time the pressure signal must stay clear before a shed tier is released",

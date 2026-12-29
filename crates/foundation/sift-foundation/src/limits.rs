@@ -1,6 +1,6 @@
 //! Every numeric bound Sift enforces at runtime, in one place.
 //!
-//! Owns L-1 through L-60. See `docs/limits.md`.
+//! Owns L-1 through L-61. See `docs/limits.md`.
 //!
 //! # Why this is a register rather than a scattered set of constants
 //!
@@ -378,6 +378,14 @@ pub const L17_INTENT_EXPIRY: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 /// single allocation in the running application does not persist through an interruption.
 /// D-90 defines what counts as visible, and it is minimization rather than occlusion.
 pub const L18_BODY_VIEW_IDLE: Duration = Duration::from_secs(30);
+
+/// L-61 · Time a reader keeps the message before on screen while the chosen one is on its way,
+/// before it says that one is loading — #492.
+///
+/// Counted from when what is on screen stopped being what was chosen, and not begun again by
+/// moving on. Long enough that a body already here is never announced as loading; short enough
+/// that nobody reads the wrong message.
+pub const L61_READER_LOADING_DELAY: Duration = Duration::from_millis(150);
 
 /// L-19 · Time the pressure signal must stay clear before a shed tier is released.
 ///

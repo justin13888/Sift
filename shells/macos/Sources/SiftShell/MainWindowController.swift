@@ -214,6 +214,7 @@ final class MainWindowController: NSObject, NSWindowDelegate {
         split.splitView.setPosition(240, ofDividerAt: 0)
         split.splitView.setPosition(240 + 380, ofDividerAt: 1)
 
+        reader.onFocusTargetMoved = { [weak self] in self?.wireKeyViewLoop() }
         // The reader follows the list's selection. D-54: native rows over one body view, and
         // the body view belongs to the reader rather than to the row.
         list.onSelect = { [weak self] row in
