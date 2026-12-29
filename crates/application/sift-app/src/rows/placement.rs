@@ -90,7 +90,10 @@ pub struct Folders {
     /// message is neither in it nor to be put back there (D-83).
     roles: BTreeMap<i64, Option<Role>>,
     archive: ArchiveSemantics,
-    /// Those in which the store having a message means that it is there: watched, and live.
+    /// Those a sync reads the changes of: watched, and live.
+    walked: BTreeSet<i64>,
+    /// Those in which the store having a message means that it is there: the same, and none while
+    /// the store may be behind.
     current: BTreeSet<i64>,
     /// The inbox, the bin and spam, where the store not having a message there does not mean that
     /// it is not: any that is not current, or whose history has not been read to its end.
@@ -117,6 +120,7 @@ impl Folders {
         let mut read = Self {
             roles: BTreeMap::new(),
             archive: account.capabilities.archive,
+            walked: BTreeSet::new(),
             current: BTreeSet::new(),
             unread: BTreeSet::new(),
             one_each: account.capabilities.location_cardinality == LocationCardinality::ExactlyOne,
@@ -128,7 +132,11 @@ impl Folders {
             let retired: bool = r.get(2).ok()?;
             let role = (!retired).then(|| Role::named(name.as_deref()));
             read.roles.insert(folder, role);
-            let current = r.get(3).ok()? && !account.queue.is_behind();
+            let walked: bool = r.get(3).ok()?;
+            if walked {
+                read.walked.insert(folder);
+            }
+            let current = walked && !account.queue.is_behind();
             if current {
                 read.current.insert(folder);
             }
@@ -191,6 +199,13 @@ impl Folders {
     pub(crate) fn keeps_state(&self, store: &rusqlite::Connection, message: LocalId) -> bool {
         self.stored(store, message)
             .is_some_and(|at| !at.is_disjoint(&self.current))
+    }
+
+    /// Whether the next sync will report a change to the state of `message`. Unlike
+    /// [`keeps_state`](Self::keeps_state), that is so while the store may still be behind.
+    pub(crate) fn is_walked(&self, store: &rusqlite::Connection, message: LocalId) -> bool {
+        self.stored(store, message)
+            .is_some_and(|at| !at.is_disjoint(&self.walked))
     }
 
     /// Where a message that is `at` is once `intent` is carried out. `None` where that cannot be

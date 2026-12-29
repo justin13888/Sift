@@ -190,6 +190,20 @@ whole sync, so a restart inside that gap shows the base until the restarted acco
 laid over the base once they are durable, so a list gives up its rows in parts while the gesture runs, and
 what it shows at any moment is what a restart at that moment would show.
 
+**Amended (#498): where no sync reads a message, a read of it by identifier writes the base.** A message
+that a server search found is in no folder a sync walks, so no delta ever reports what became of a change to
+it. Its entry was still retired after a sync, and the list went back to the state from before the change.
+Now, once the provider has applied a read, flag or tag change to a message in no watched and live folder,
+Sift asks for that message by its identifier, as [D-129](../storage/data-model.md) does, and writes the
+read, flag and tag state it is told. It writes nothing else of the message, so its folders and thread stay
+the delta's. This is the provider's word and not Sift's guess, so a change the provider altered, or one
+another device has made since, is what is shown. A read that fails writes nothing and removes nothing: the
+list goes back to the old state, and a gesture is sent all the same
+([FR-15](#fr-15--undo)). **Rejected: writing the applied change into the base**, for the reason above.
+**Rejected: keeping the entry for good**, which would hold a change made elsewhere out of sight and be lost
+at a restart. **What it costs:** one more request for each batch that changes such messages. A change
+another device makes later is still not seen until something reads the message again.
+
 **What it costs.** The [data model](../storage/data-model.md) has to represent it, and a read of a message
 is a read of two things rather than one — on the path NFR-2's 50 ms folder switch and NFR-6's scrolling
 both run through. Every read path in the [presentation layer](../architecture/presentation-layer.md) reads

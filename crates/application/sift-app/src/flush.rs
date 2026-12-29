@@ -7,6 +7,9 @@ use crate::{
     sync::Asked,
 };
 use sift_foundation::identity::AccountId;
+use sift_scheduler::clock::Monotonic;
+
+mod read_back;
 
 impl App {
     /// Send what is queued for one account, once.
@@ -117,6 +120,10 @@ impl App {
         // open, before the adapter goes back (#258).
         if lock.serves_bodies() && lock.with(|app| app.bodies_pending()).unwrap_or(false) {
             App::serve_bodies_held(lock, Some((id, adapter.as_ref())));
+        }
+        // What no sync will say of the batch is asked for now (#498).
+        if let Ok(outcomes) = &answer {
+            read_back::applied(lock, id, adapter.as_ref(), issued.ids(), outcomes);
         }
         // Deferred before the answer is what never left: a message with no remote identifier
         // yet. Anything deferred beyond it, the provider answered as transient.
@@ -339,16 +346,11 @@ impl App {
         let recorded = journal::record_settled(&account.store.journal, &ids, &account.queue);
         account.adapter = Some(adapter);
         account.lent = false;
-        // D-87: the stated delay becomes the floor `begin_flush` honours. Saturating, because
-        // the number is the server's and its nanoseconds can exceed what the clock holds.
+        // D-87: the stated delay becomes the floor `begin_flush` honours.
         if let Err(failure) = &outcome
             && let Some(millis) = failure.report.retry_after_millis
         {
-            let nanos = u64::try_from(core::time::Duration::from_millis(millis).as_nanos())
-                .unwrap_or(u64::MAX);
-            account.flush_not_before = Some(sift_scheduler::clock::Monotonic(
-                now.0.saturating_add(nanos),
-            ));
+            account.flush_not_before = Some(floor(now, millis));
         }
         let queued = account.queue.len();
         let (report, error, ended) = match outcome {
@@ -384,6 +386,16 @@ impl App {
             notices,
         })
     }
+}
+
+/// When a delay of `millis` stated at `now` is over. Saturating, because the number is the
+/// server's and its nanoseconds can exceed what the clock holds.
+fn floor(now: Monotonic, millis: u64) -> Monotonic {
+    let nanos = core::time::Duration::from_millis(millis).as_nanos();
+    Monotonic(
+        now.0
+            .saturating_add(u64::try_from(nanos).unwrap_or(u64::MAX)),
+    )
 }
 
 /// What one turn of the flush did, including the turn an unauthorized account does not take.

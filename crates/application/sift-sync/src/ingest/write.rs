@@ -492,6 +492,48 @@ fn write_verdict(
     Ok(())
 }
 
+/// Write the read, flag and tag state each of `envelopes` states, for a message read back after a
+/// change to it that no delta will report (#498, D-51). One transaction. Returns how many rows it
+/// wrote.
+///
+/// **Its state and nothing else.** This is not a delta and not a search: a message not held is not
+/// inserted, and one that is keeps its folders, its thread and its provenance.
+///
+/// # Errors
+/// See [`IngestError`].
+pub fn write_states(store: &mut Connection, envelopes: &[Envelope]) -> Result<usize, IngestError> {
+    let tx = store.transaction()?;
+    let mut written = 0;
+    for envelope in envelopes {
+        written += write_state(&tx, envelope)?;
+    }
+    tx.commit()?;
+    Ok(written)
+}
+
+/// Write what `envelope` says of the read, flag and tag state of a message already held.
+///
+/// A label change is a tag change as often as a read-state one (FR-37), and the envelope is the
+/// provider's whole word on both. Without the tags, one removed anywhere stays on the message here
+/// (#312).
+pub(super) fn write_state(tx: &Transaction<'_>, envelope: &Envelope) -> Result<usize, IngestError> {
+    let written = tx.execute(
+        "UPDATE message SET flags = ?2 WHERE remote_id = ?1",
+        params![envelope.id.0, flags::word(envelope.read, envelope.flagged)],
+    )?;
+    let local: Option<Vec<u8>> = tx
+        .query_row(
+            "SELECT id FROM message WHERE remote_id = ?1",
+            params![envelope.id.0],
+            |r| r.get(0),
+        )
+        .optional()?;
+    if let Some(local) = local.and_then(|k| <[u8; 16]>::try_from(k).ok()) {
+        write_tags(tx, LocalId::from_bytes(local), &envelope.tags)?;
+    }
+    Ok(written)
+}
+
 pub(super) fn write_tags(
     tx: &Transaction<'_>,
     message: LocalId,

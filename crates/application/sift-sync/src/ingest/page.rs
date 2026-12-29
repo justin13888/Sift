@@ -187,24 +187,7 @@ pub fn apply_page_within(
             }
             Change::FlagsChanged { id } => {
                 if let Some(envelope) = envelopes.iter().find(|e| e.id == *id) {
-                    let changed = tx.execute(
-                        "UPDATE message SET flags = ?2 WHERE remote_id = ?1",
-                        params![id.0, flags::word(envelope.read, envelope.flagged)],
-                    )?;
-                    report.updated += changed;
-                    // A label change is a tag change as often as a read-state one (FR-37),
-                    // and the refetched envelope is the provider's whole word on both.
-                    // Without this, a tag removed anywhere stays on the message here (#312).
-                    let local: Option<Vec<u8>> = tx
-                        .query_row(
-                            "SELECT id FROM message WHERE remote_id = ?1",
-                            params![id.0],
-                            |r| r.get(0),
-                        )
-                        .optional()?;
-                    if let Some(local) = local.and_then(|k| <[u8; 16]>::try_from(k).ok()) {
-                        write_tags(&tx, LocalId::from_bytes(local), &envelope.tags)?;
-                    }
+                    report.updated += write_state(&tx, envelope)?;
                 }
             }
             Change::Removed { id } => {

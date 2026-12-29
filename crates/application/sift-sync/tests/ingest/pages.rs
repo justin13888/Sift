@@ -146,6 +146,46 @@ fn a_flag_change_rewrites_a_held_messages_tags_from_its_refetched_envelope() {
 }
 
 #[test]
+fn a_state_read_back_writes_the_state_and_nothing_else_of_the_message() {
+    // #498: it is no delta and no search, so an envelope that says more than the state is not
+    // believed about the rest, and one for a message not held adds none.
+    let s = Scratch::new("read-back");
+    let mut account = s.open();
+    ingest::reconcile_folders(&account.store, &[inbox(), archive()]).unwrap();
+    let mut found = envelope("m1", "one", 100);
+    found.tags = vec!["Receipts".into()];
+    ingest::ingest_found(&mut account.store, &[found], &ids()).unwrap();
+    let rest = |account: &Account| -> (Vec<u8>, Option<Vec<u8>>, String, i64) {
+        account
+            .store
+            .query_row(
+                "SELECT m.id, m.thread_id, m.provenance, l.folder_id
+                 FROM message m JOIN message_location l ON l.message_id = m.id",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            )
+            .unwrap()
+    };
+    let before = rest(&account);
+
+    let mut now = envelope("m1", "another subject", 900);
+    now.read = true;
+    now.flagged = true;
+    now.folders = vec![RemoteFolderId("ARCH".into())];
+    let written =
+        ingest::write_states(&mut account.store, &[now, envelope("m2", "two", 1)]).unwrap();
+
+    assert_eq!(written, 1);
+    assert_eq!(rest(&account), before);
+    let count = |sql: &str| -> i64 { account.store.query_row(sql, [], |r| r.get(0)).unwrap() };
+    assert_eq!(count("SELECT count(*) FROM message"), 1);
+    assert_eq!(count("SELECT count(*) FROM message_location"), 1);
+    assert_eq!(count("SELECT count(*) FROM message_tag"), 0);
+    let flags = sift_store::flags::word(true, true);
+    assert_eq!(count("SELECT flags FROM message"), flags);
+}
+
+#[test]
 fn reapplying_a_page_changes_nothing_the_second_time() {
     // D-82 leans on this and records it as its weak point: cursor-first makes early deltas
     // redundant rather than lost, which is only safe because reapplication is safe.

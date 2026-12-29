@@ -7,6 +7,7 @@
 use std::collections::BTreeMap;
 use std::sync::{Mutex, MutexGuard};
 
+use sift_app::rows;
 use sift_provider::adapter::{
     Adapter, Change, Cursor, Delta, Envelope, Failure, MutationOutcome, Operation, PartDescriptor,
     Provenance, RemoteFolder, RemoteFolderId, RemoteMessageId, SearchTerm, SpecialUse,
@@ -64,6 +65,24 @@ impl Held {
 struct Mailbox {
     messages: BTreeMap<String, Held>,
     sent: Vec<Operation>,
+    /// How many messages each read by identifier asked for, and what comes of one.
+    read: Vec<usize>,
+    reads: Reads,
+    /// Whether a change is refused, in the provider's own terms.
+    refuses: bool,
+    /// What another device makes of a message as soon as a change to it is applied.
+    elsewhere: Option<fn(&mut Held)>,
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+enum Reads {
+    #[default]
+    Answered,
+    Failed,
+    Throttled,
+    /// Answered, and with nothing said of any message.
+    Silent,
+    Panicked,
 }
 
 #[derive(Clone)]
@@ -135,7 +154,17 @@ impl Adapter for Server {
         })
     }
     fn fetch_envelopes(&self, ids: &[RemoteMessageId]) -> Result<Vec<Envelope>, Unasked> {
-        let mailbox = self.mailbox();
+        let mut mailbox = self.mailbox();
+        mailbox.read.push(ids.len());
+        match mailbox.reads {
+            Reads::Answered => {}
+            Reads::Failed | Reads::Throttled => return Err(Unasked),
+            Reads::Silent => return Ok(Vec::new()),
+            Reads::Panicked => {
+                drop(mailbox);
+                panic!("scripted");
+            }
+        }
         let answer = ids.iter().filter_map(|id| {
             let held = mailbox.messages.get(&id.0)?;
             Some(Envelope {
@@ -159,6 +188,10 @@ impl Adapter for Server {
     }
     fn apply(&self, batch: &[WireMutation]) -> Result<Vec<MutationOutcome>, Unasked> {
         let mut mailbox = self.mailbox();
+        if mailbox.refuses {
+            return Ok(vec![MutationOutcome::Refused; batch.len()]);
+        }
+        let elsewhere = mailbox.elsewhere;
         for WireMutation {
             message, operation, ..
         } in batch
@@ -172,6 +205,9 @@ impl Adapter for Server {
                 Operation::RemoveTag(_) => held.tagged = false,
                 other => panic!("{other:?} was not asked for"),
             }
+            if let Some(elsewhere) = elsewhere {
+                elsewhere(held);
+            }
         }
         Ok(vec![MutationOutcome::Applied; batch.len()])
     }
@@ -183,7 +219,12 @@ impl Adapter for Server {
         Ok(ids.into_iter().map(RemoteMessageId).collect())
     }
     fn classify(&self, _: &Unasked) -> Failure {
-        Failure::Transient
+        match self.mailbox().reads {
+            Reads::Throttled => Failure::Throttled {
+                retry_after_millis: 3_600_000,
+            },
+            _ => Failure::Transient,
+        }
     }
 }
 
@@ -195,7 +236,7 @@ fn searched(messages: &[Held]) -> (Session, Server, Vec<LocalId>) {
         capabilities: sift_app::authorize::replayed().capabilities().clone(),
         mailbox: Arc::new(Mutex::new(Mailbox {
             messages: messages.iter().enumerate().map(named).collect(),
-            sent: Vec::new(),
+            ..Mailbox::default()
         })),
     };
     let mut app = App::new();
@@ -296,9 +337,6 @@ fn marking_a_found_message_read_again_and_then_unread_leaves_it_unread() {
 fn the_opposite_of_a_change_to_a_found_message_is_sent_after_a_sync() {
     for (first, second, _) in PAIRS {
         for undone in [false, true] {
-            if !undone && !offered_again().any(|action| action == second) {
-                continue; // The list reads unflagged again, so unflag is not offered over it.
-            }
             for stepped in [false, true] {
                 let what = format!("{first}, undone: {undone}, stepped: {stepped}");
                 let (mut session, server, _) = searched(&[Held::for_action(FILED, first, false)]);
@@ -418,5 +456,121 @@ fn a_change_is_sent_after_a_restart_until_a_whole_sync_has_read_the_folder() {
         assert!(server.held("m0").holds(action), "{action}");
         let again = make(&mut session, Some(action), false);
         assert_eq!(again.unchanged.len(), 1, "{action}");
+    }
+}
+
+/// `message` as the lists draw it. It is in one folder's list and no other's.
+fn listed(session: &mut Session, message: LocalId) -> Held {
+    let account = session.app_mut().account(NAME).expect("open");
+    let named = |rows: Vec<rows::MessageRow>| rows.iter().any(|row| row.id == message);
+    let row = rows::message_row(account, message).expect("read");
+    let row = row.expect("still held");
+    let folders: Vec<&'static str> = [INBOX, FILED]
+        .into_iter()
+        .filter(|name| {
+            let store = &account.store.store;
+            let folder = store
+                .query_row("SELECT id FROM folder WHERE remote_id = ?1", [name], |r| {
+                    r.get(0)
+                })
+                .expect("a folder");
+            named(rows::folder_rows(account, folder, 50).expect("rows"))
+        })
+        .collect();
+    assert_eq!(folders.len(), 1, "{folders:?}");
+    Held {
+        folder: folders[0],
+        read: !row.unread,
+        flagged: row.flagged,
+        tagged: named(rows::tag_rows(account, "work", 50).expect("rows")),
+    }
+}
+
+#[test]
+fn a_found_message_reads_as_it_was_changed_after_a_sync() {
+    for (action, _, _) in PAIRS {
+        let (mut session, server, ids) = searched(&[
+            Held::for_action(FILED, action, false),
+            Held::for_action(FILED, action, false),
+        ]);
+        server.mailbox().read.clear();
+        make(&mut session, Some(action), false);
+        flush(&mut session);
+        assert_eq!(server.mailbox().read, [2], "{action}: one read for both");
+        session.app_mut().sync(NAME, 10).expect("synced");
+        for (at, id) in ids.iter().enumerate() {
+            let listed = listed(&mut session, *id);
+            assert!(listed.holds(action), "{action}: {listed:?}");
+            assert_eq!(listed, server.held(&format!("m{at}")), "{action}");
+        }
+    }
+}
+
+#[test]
+fn what_is_read_back_is_what_the_provider_has_and_nothing_but_its_state() {
+    // Another device has marked it unread again, starred it and moved it, all since the change was
+    // applied. Where it is stays the delta's to say.
+    let (mut session, server, ids) = searched(&[Held::for_action(FILED, "message.flag", false)]);
+    server.mailbox().elsewhere = Some(|held| {
+        *held = Held {
+            folder: "somewhere no one has listed",
+            read: false,
+            flagged: true,
+            tagged: true,
+        };
+    });
+    make(&mut session, Some("message.mark-read"), false);
+    settle(&mut session);
+    let expected = Held {
+        folder: FILED,
+        ..server.held("m0")
+    };
+    assert_eq!(listed(&mut session, ids[0]), expected);
+}
+
+#[test]
+fn a_read_back_that_says_nothing_changes_nothing_and_the_next_gesture_is_still_sent() {
+    for (first, second, _) in PAIRS {
+        for reads in [Reads::Failed, Reads::Silent, Reads::Panicked] {
+            let what = format!("{first}, {reads:?}");
+            let was = Held::for_action(FILED, first, false);
+            let (mut session, server, ids) = searched(core::slice::from_ref(&was));
+            server.mailbox().reads = reads;
+            make(&mut session, Some(first), false);
+            settle(&mut session);
+            assert_eq!(listed(&mut session, ids[0]), was, "{what}");
+            assert!(server.held("m0").holds(first), "{what}");
+            make(&mut session, None, false);
+            flush(&mut session);
+            assert!(server.held("m0").holds(second), "{what}");
+        }
+    }
+}
+
+#[test]
+fn a_delay_a_server_names_when_asked_to_read_back_holds_the_next_batch() {
+    let (mut session, server, _) = searched(&[Held::for_action(FILED, "message.flag", false)]);
+    server.mailbox().reads = Reads::Throttled;
+    make(&mut session, Some("message.flag"), false);
+    let flushed = session.app_mut().flush(NAME).expect("flushed");
+    assert_eq!((flushed.report.applied, flushed.queued), (1, 0));
+    make(&mut session, Some("message.mark-read"), false);
+    let held = session.app_mut().flush(NAME).expect("held");
+    assert_eq!((held.report.applied, held.queued), (0, 1));
+    assert_eq!(server.sent(), 1);
+}
+
+#[test]
+fn only_an_applied_change_to_a_message_no_sync_reads_is_read_back() {
+    for (folder, refuses) in [(INBOX, false), (FILED, true)] {
+        let was = Held::for_action(folder, "message.flag", false);
+        let (mut session, server, ids) = searched(core::slice::from_ref(&was));
+        server.mailbox().refuses = refuses;
+        server.mailbox().read.clear();
+        make(&mut session, Some("message.flag"), false);
+        session.app_mut().flush(NAME).expect("flushed");
+        assert!(server.mailbox().read.is_empty(), "{folder}");
+        session.app_mut().sync(NAME, 10).expect("synced");
+        assert_eq!(listed(&mut session, ids[0]).flagged, !refuses, "{folder}");
     }
 }
