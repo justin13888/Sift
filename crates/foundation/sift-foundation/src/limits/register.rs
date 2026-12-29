@@ -424,7 +424,7 @@ pub const ALL: &[Limit] = &[
     Limit {
         id: "L-44",
         magnitude: Count(L44_REBUILD_STEP_ENTRIES),
-        bounds: "index entries one step of a full-text index rebuild re-reads",
+        bounds: "index entries one step of a full-text index rebuild re-reads, or rows it discards",
         consequence: Queue,
     },
     Limit {

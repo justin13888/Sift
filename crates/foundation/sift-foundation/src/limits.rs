@@ -285,11 +285,12 @@ pub const L42_ACCOUNT_PAGE_CACHE: u64 = 4 * MIB;
 /// large a match set grows. Past it the count says *more than this* rather than a number.
 pub const L43_SAVED_SEARCH_COUNT: u64 = 99;
 
-/// L-44 · Index entries one step of a full-text index rebuild re-reads — D-81, #339.
+/// L-44 · Index entries one step of a full-text index rebuild re-reads, or rows of a replaced
+/// index one step discards — D-81, #339, #495.
 ///
 /// Each step is one transaction and one hold of the application, so a shell action waits behind
-/// one step rather than the account's whole text. It bounds the entries and not the step's
-/// time, which the engine's own work adds to (#495).
+/// one step rather than the account's whole text. It bounds the entries and rows and not the
+/// step's time, which the engine's merges of the index and the disk add to.
 pub const L44_REBUILD_STEP_ENTRIES: u64 = 200;
 
 /// L-59 · Rows one step of a list's or a count's read examines — D-152.

@@ -652,7 +652,8 @@ fn a_fresh_account_records_the_running_reading() {
         crate::text::built_with(&a.store).expect("version"),
         crate::text::TOKENIZER_VERSION
     );
-    assert!(!crate::text::stale(&a.store).expect("stale"));
+    // Declared again in the one step the open takes, with nothing left to discard (#495).
+    assert!(!crate::text::owed(&a.store).expect("owed"));
 }
 
 #[test]

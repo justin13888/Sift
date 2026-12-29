@@ -222,6 +222,14 @@ impl Drop for Run {
     }
 }
 
+/// Copy a file byte by byte and onto the disk. The system's own copy shares the original's blocks
+/// until each is written, and the first checkpoint then waited half a second for that.
+fn copy_out(from: &Path, to: &Path) -> std::io::Result<()> {
+    let mut out = std::fs::File::create(to)?;
+    std::io::copy(&mut std::fs::File::open(from)?, &mut out)?;
+    out.sync_all()
+}
+
 fn millis(d: Duration) -> f64 {
     d.as_secs_f64() * 1000.0
 }
@@ -245,8 +253,8 @@ fn rebuild_cost() {
         AccountPaths::under(&made, ID),
         AccountPaths::under(&run.0, ID),
     );
-    std::fs::copy(&from.store, &to.store).expect("store");
-    std::fs::copy(&from.journal, &to.journal).expect("journal");
+    copy_out(&from.store, &to.store).expect("store");
+    copy_out(&from.journal, &to.journal).expect("journal");
 
     let a = open(&run.0);
     let mut seen = Box::new(Watch::default());
