@@ -212,6 +212,7 @@ does not. The other lines are kept by hand.
 | `ApplicationShell+Windows.swift` | Whether everything is paused, and pausing every account | Moves: #453 |
 | `MessageListViewController.swift` | Which row is selected first | Waits. It is about this list |
 | `MessageListViewController+Search.swift` | When to ask for the next page of a search and how the server's half joins it; what stays drawn while a search is made | Waits. The core ranks and merges the hits; what is left is when this list asks |
+| `PaneHold.swift` | What the reader keeps on screen while the message chosen next is on its way, when it says that one is loading, and that each message is said to have loaded once | Stays. It is the state of one pane: the layer answers the newest request, and only the reader knows what it is still showing |
 | `QueueList.swift` | Which of the selected changes each action takes, and what is asked first | Waits. It is tested here, and the layer already says which can be retried |
 | `ReaderViewController+Document.swift` | When to ask again for a message the provider throttled | Moves: #454 |
 | `SearchAssistant.swift` | What completes the word being typed in a search | Moves: #452. The words for each operator stay |

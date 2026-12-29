@@ -74,16 +74,15 @@ impl<'a> Testing<'a> {
     /// not within `limit` of being waited for.
     #[must_use]
     pub fn settle(&self, limit: Duration) -> bool {
-        // The account lane first: a removal it finishes hands a revocation to the other.
-        [
-            &self.layer.account_worker,
-            &self.layer.worker,
-            &self.layer.account_worker,
-            // The reads last: every other lane ends in a signal that asks for them.
-            &self.layer.reads_worker,
-        ]
-        .into_iter()
-        .all(|lane| lane.get().is_some_and(|worker| worker.wait_idle(limit)))
+        self.layer.lanes_idle(limit)
+    }
+
+    /// Call `before` before every render, on its lane's thread, with nothing held.
+    ///
+    /// # Panics
+    /// The hook is poisoned.
+    pub fn before_render(&self, before: impl Fn() + Send + Sync + 'static) {
+        *self.layer.before_render.lock().expect("before") = Some(std::sync::Arc::new(before));
     }
 
     /// Hold the account lane where it is: its next job waits until what is returned is dropped.

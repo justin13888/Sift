@@ -8,13 +8,29 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 /// A provider whose every message is one short plain-text part signed by `signer.test`,
 /// which counts the parts and the verdicts it is asked for and throttles once it has
 /// answered `answers` parts.
-struct Fake {
+pub(crate) struct Fake {
     capabilities: sift_provider::capability::Capabilities,
     fetched: Arc<AtomicUsize>,
     answers: usize,
     verdicts: Arc<AtomicUsize>,
     /// What it answers when asked for a message's own meeting fields.
     event: Result<Option<wire::calendar::Invitation>, Failure>,
+    /// How a walk of it fails, where it does.
+    pub(crate) walk: Arc<std::sync::Mutex<Option<(Failure, wire::Reason)>>>,
+}
+
+impl Fake {
+    /// One whose verdicts nobody counts and whose messages are no invitations.
+    pub(crate) fn new(fetched: Arc<AtomicUsize>, answers: usize) -> Self {
+        Self {
+            capabilities: crate::shape_named("rich").expect("shape"),
+            fetched,
+            answers,
+            verdicts: Arc::default(),
+            event: Ok(None),
+            walk: Arc::default(),
+        }
+    }
 }
 
 impl wire::Adapter for Fake {
@@ -24,7 +40,14 @@ impl wire::Adapter for Fake {
         &self.capabilities
     }
     fn enumerate_folders(&self) -> Result<Vec<wire::RemoteFolder>, Self::Error> {
-        Ok(Vec::new())
+        match *self.walk.lock().expect("walk") {
+            Some((failure, reason)) => Err(ProviderError {
+                failure,
+                reason,
+                detail: String::new(),
+            }),
+            None => Ok(Vec::new()),
+        }
     }
     fn delta(
         &self,
@@ -102,11 +125,14 @@ impl wire::Adapter for Fake {
     fn classify(&self, error: &Self::Error) -> Failure {
         error.failure
     }
+    fn reason(&self, error: &Self::Error) -> wire::Reason {
+        error.reason
+    }
 }
 
 /// An account whose inbox holds `n` unread messages with remote identifiers, newest last,
 /// on an unmetered network, received a second apart and ending a second ago — inside L-39.
-fn inbox(n: u64) -> (App, Vec<LocalId>) {
+pub(crate) fn inbox(n: u64) -> (App, Vec<LocalId>) {
     let mut app = App::new();
     app.add_account("mail", "rich").expect("add");
     app.set_network_tier(Tier::Unrestricted);
@@ -151,11 +177,8 @@ fn run_counting(app: &mut App, answers: usize) -> (Option<Prefetched>, usize, us
     let fetched = Arc::new(AtomicUsize::new(0));
     let verdicts = Arc::new(AtomicUsize::new(0));
     let fake = Fake {
-        capabilities: crate::shape_named("rich").expect("shape"),
-        fetched: Arc::clone(&fetched),
-        answers,
         verdicts: Arc::clone(&verdicts),
-        event: Ok(None),
+        ..Fake::new(Arc::clone(&fetched), answers)
     };
     let id = app.account("mail").expect("open").id;
     let ran = after_sync(app, id, &fake);
@@ -200,7 +223,7 @@ fn prefetch_reads_and_stores_the_verdict_beside_the_body() {
         assert_eq!(app.origin_of_stored(id), attested);
     }
 
-    let queued = app.request_body(crate::body::Request {
+    let queued = app.ask_drawing(crate::body::Request {
         ticket: 1,
         message: ids[2],
         kind: crate::body::Kind::Document {
@@ -247,7 +270,7 @@ fn prefetch_asks_again_where_the_unsubscribe_header_was_never_read() {
 }
 
 /// `(message, opened_millis)` for every entry, in message order.
-fn cached(app: &mut App) -> Vec<(LocalId, i64)> {
+pub(crate) fn cached(app: &mut App) -> Vec<(LocalId, i64)> {
     let store = &app.account("mail").expect("open").store.store;
     let mut stmt = store
         .prepare("SELECT message_id, opened_millis FROM body_cache ORDER BY message_id")
@@ -477,7 +500,7 @@ fn the_log_line_names_counts_and_a_reason_and_nothing_else() {
 
 /// The system clock's monotonic time, with the wall clock pinned to `.0` — the recorded
 /// corpus was received long before today, which L-39 would leave out.
-struct Pinned(u64);
+pub(crate) struct Pinned(pub(crate) u64);
 
 impl sift_scheduler::clock::Clock for Pinned {
     fn monotonic(&self) -> sift_scheduler::clock::Monotonic {
@@ -535,11 +558,8 @@ fn prefetch_keeps_the_event_beside_the_body() {
     ] {
         let (mut app, ids) = inbox(1);
         let fake = Fake {
-            capabilities: crate::shape_named("rich").expect("shape"),
-            fetched: Arc::default(),
-            answers: usize::MAX,
-            verdicts: Arc::default(),
             event: answer,
+            ..Fake::new(Arc::default(), usize::MAX)
         };
         let account = app.account("mail").expect("open").id;
         let ran = after_sync(&mut app, account, &fake).expect("it ran");

@@ -1,6 +1,6 @@
 //! Every numeric bound Sift enforces at runtime, in one place.
 //!
-//! Owns L-1 through L-60. See `docs/limits.md`.
+//! Owns L-1 through L-62. See `docs/limits.md`.
 //!
 //! # Why this is a register rather than a scattered set of constants
 //!
@@ -379,6 +379,15 @@ pub const L17_INTENT_EXPIRY: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 /// D-90 defines what counts as visible, and it is minimization rather than occlusion.
 pub const L18_BODY_VIEW_IDLE: Duration = Duration::from_secs(30);
 
+/// L-61 · Time a reader keeps the message before on screen while the chosen one is on its way,
+/// before it says that one is loading — #492.
+///
+/// Counted from when what is on screen stopped being what was chosen, and not begun again by
+/// moving on. Long enough that an ordinary body already here is not announced as loading — one of
+/// megabytes takes longer than this to render, and is; short enough that nobody reads the wrong
+/// message.
+pub const L61_READER_LOADING_DELAY: Duration = Duration::from_millis(150);
+
 /// L-19 · Time the pressure signal must stay clear before a shed tier is released.
 ///
 /// The hysteresis D-93 requires. Without it a system oscillating around the threshold
@@ -489,6 +498,13 @@ pub const L38_PREFETCH_BODIES_PER_SYNC: u64 = 25;
 /// morning's or a weekend's mail is ready to read before the trip, and a backlog left unread
 /// for longer is fetched when somebody opens it. A hypothesis, like every number here.
 pub const L39_PREFETCH_RECENCY: Duration = Duration::from_secs(7 * 24 * 60 * 60);
+
+/// L-62 · Messages beside the one being read whose bodies are fetched before anybody opens
+/// them — D-73, #492.
+///
+/// The one after it and the one before it, whichever way a person moves next. They replace the
+/// last message's, so this is also the most that ever waits.
+pub const L62_FETCHED_AHEAD: u64 = 2;
 
 /// L-40 · Longest a provider's change stream is held waiting for a change before it ends.
 ///

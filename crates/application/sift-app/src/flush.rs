@@ -2,11 +2,13 @@
 //! next one.
 
 use crate::{
-    App, Live, Locked, Remote, UNREACHABLE, diagnostics, journal,
+    App, Locked, Remote, UNREACHABLE, diagnostics, journal,
+    loan::Lent,
     reach::{SignIn, answers},
     sync::Asked,
 };
 use sift_foundation::identity::AccountId;
+use sift_provider::erased::ErasedAdapter;
 
 impl App {
     /// Send what is queued for one account, once.
@@ -279,8 +281,8 @@ impl App {
         });
         // Nothing to send, or the marker could not be written: returned at once, because a
         // failed flush must not leave an account unreachable, for the same reason a failed
-        // sync must not.
-        account.adapter = Some(adapter);
+        // sync must not. Nobody was asked anything, so nothing was said.
+        account.adapter = Some(adapter.done().0);
         account.lent = false;
         let queued = account.queue.len();
         // NFR-55 — only the failure. An empty queue on every fire would be a line a minute
@@ -304,7 +306,7 @@ impl App {
     fn end_flush(
         &mut self,
         id: AccountId,
-        adapter: Live,
+        adapter: Lent,
         issued: sift_mutations::flush::Issued,
         answer: Result<
             Vec<sift_provider::adapter::MutationOutcome>,
@@ -326,6 +328,8 @@ impl App {
         } else if !answered && asked == Asked::ByTheWheel {
             self.flush_unanswered(id);
         }
+        let (adapter, said) = adapter.done();
+        self.heed(id, said);
         let now = self.clock.monotonic();
         // Removed while the batch was out: its queue went with it under FR-4, so the answer
         // has nothing to settle, and the adapter nothing to go back to. One still being removed
@@ -437,7 +441,7 @@ enum Begun {
     /// A batch is durable as `Issued` and the adapter is lent to send it.
     Out {
         id: AccountId,
-        adapter: Live,
+        adapter: Lent,
         issued: sift_mutations::flush::Issued,
     },
 }

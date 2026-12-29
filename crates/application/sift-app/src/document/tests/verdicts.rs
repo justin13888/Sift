@@ -363,7 +363,7 @@ fn a_cached_open_without_a_verdict_queues_exactly_one_read() {
     let (mut app, id, counter) = cached_unverified();
 
     assert!(
-        app.request_body(document_request(1, id)),
+        app.ask_drawing(document_request(1, id)),
         "no read was queued"
     );
     let first = drawn(&mut app);
@@ -373,7 +373,7 @@ fn a_cached_open_without_a_verdict_queues_exactly_one_read() {
     assert_eq!(verdict_reads(&app, id), vec![UNASKED]);
 
     // Opened again — a toggle re-renders — and still one read.
-    assert!(app.request_body(document_request(2, id)));
+    assert!(app.ask_drawing(document_request(2, id)));
     assert!(drawn(&mut app).verifying);
     assert_eq!(verdict_reads(&app, id), vec![UNASKED]);
 
@@ -407,7 +407,7 @@ fn the_reader_is_told_what_the_verdict_changes() {
         if allowed {
             assert!(app.resources.allow_origin("mail", &signer()));
         }
-        assert!(app.request_body(document_request(1, id)));
+        assert!(app.ask_drawing(document_request(1, id)));
         let first = drawn(&mut app);
         assert!(app.request_body(Request {
             ticket: 2,
@@ -434,7 +434,7 @@ fn the_reader_is_told_what_the_verdict_changes() {
 
         // Opened again — the reload a reader makes where content became permitted — it is
         // drawn under the verdict, and nothing more is read.
-        assert!(!app.request_body(document_request(3, id)));
+        assert!(!app.ask_drawing(document_request(3, id)));
         let again = drawn(&mut app);
         assert!(!again.verifying && again.may_always_allow);
         assert_eq!(again.blocked, 0, "allowed: {allowed}");
@@ -467,7 +467,7 @@ fn an_adapter_without_the_per_message_read_queues_nothing() {
             panics: false,
         }));
 
-        assert!(!app.request_body(document_request(1, id)), "{declared:?}");
+        assert!(!app.ask_drawing(document_request(1, id)), "{declared:?}");
         let opened = drawn(&mut app);
         assert!(!opened.verifying, "{declared:?}");
         assert!(verdict_reads(&app, id).is_empty());
@@ -489,7 +489,7 @@ fn an_adapter_without_the_per_message_read_queues_nothing() {
         let account = app.account("mail").expect("open");
         account.lent = true;
         let adapter = account.adapter.take();
-        assert!(!app.request_body(document_request(3, id)), "{declared:?}");
+        assert!(!app.ask_drawing(document_request(3, id)), "{declared:?}");
         assert!(!drawn(&mut app).verifying);
         assert!(!app.bodies_pending());
         let account = app.account("mail").expect("open");
@@ -510,7 +510,7 @@ fn no_read_is_queued_where_the_verdict_is_stored() {
     sift_sync::ingest::store_opened_headers(store, id, &signed()).expect("stored");
 
     assert!(
-        !app.request_body(document_request(1, id)),
+        !app.ask_drawing(document_request(1, id)),
         "a read was queued"
     );
     let opened = drawn(&mut app);
@@ -534,7 +534,7 @@ fn no_read_is_queued_where_the_verdict_is_stored() {
     // And unasked: the cached open's own read, served with no reader waiting, stores the
     // verdict and answers a ticket no reader holds.
     let (mut app, id, counter) = cached_unverified();
-    assert!(app.request_body(document_request(1, id)));
+    assert!(app.ask_drawing(document_request(1, id)));
     drop(drawn(&mut app));
     App::serve_bodies_held(&mut app, None);
     let answered = app.take_answered();

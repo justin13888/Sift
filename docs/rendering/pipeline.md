@@ -45,8 +45,17 @@ Q-15's pinned layout width, so no height ever crosses back.
 
 Stage ordering is normative. Sanitization precedes cosmetic filtering so the filter operates on a
 structure it can trust; rewriting happens *inside* sanitization so that no absolute external URL survives
-the stage whose output I2 is asserted over; the dark transform runs last because it must not be able to
-reintroduce anything the earlier stages removed.
+the stage whose output I2 is asserted over; the dark transform must not be able to reintroduce anything
+sanitizing removed, so it adds no address, and what binding covers is every one the sanitizer found.
+
+**The order is what each stage may rely on, not the order of the clock (#492).** The transform reads the
+sanitized document and nothing that filtering or binding produces. Those two are also the only stages that
+need the application — the sender's origin, the filter engine, the broker — and they are short, while the
+sender decides how long sanitizing and the transform take. So the transform and the page's assembly run
+straight after sanitizing, with no application held, and filtering and binding follow over the finished
+page as the one step that does hold it ([D-122](../architecture/lifecycle.md)). What comes out is the same
+page. Until that step the message has no capability token and no live document, so a render given up before
+it leaves nothing to revoke.
 
 ## D-92 — The pipeline runs off the shared runtime, and one boundary serves three concerns
 
@@ -277,6 +286,40 @@ Hypotheses, validated against the [reference environment](../product/reference-e
 | **NFR-3** | Cached message open to body first paint under 80 ms at p95 |
 | **NFR-4** | Uncached message open to body painted under 600 ms at p95 on a 50 Mbps link |
 | **NFR-41** | Stages 3 through 6 complete in under 30 ms at p95 for a 200 KB body |
+
+**Measured for #492, and no verdict on NFR-3.** On the [reference rig](../product/reference-environment.md),
+in a release build, 40 opens of a cached body at a time, from the shell's request to its answer on the
+loop. The rig was building other work throughout, and what the engine then takes to paint is not in the
+figures, so they are not taken under [the protocol](../product/reference-environment.md#the-protocol) and
+neither pass nor fail the target. The ranges are over three runs, each with the dark transform and without.
+
+| Body | Request to answer, median | Request to answer, p95 | The call that asks, p95 | Longest another call waits during one open, median |
+|---|---|---|---|---|
+| 190 KB newsletter | 33 to 82 ms | 52 to 148 ms | under 0.2 ms | 5 to 20 ms |
+| 3 MB newsletter | 403 to 625 ms | 484 to 1146 ms | under 0.2 ms | 11 to 54 ms |
+
+**What they do show** is that the loop no longer waits for a render: the call that asks returns at once
+whatever the body's size. What another call can still wait for is the held step, which writes to the
+store. The longest single wait was 148 ms for the smaller body and 1.4 seconds for the larger. How much of
+that is the store and how much the other work on the machine was not separated.
+
+**Preparing a neighbour's rendering ahead was considered and not built (#496).** The bodies either side of
+the message being read are [fetched ahead](../storage/cache-and-blobs.md) and rendered only when opened.
+Rendering them ahead too could save at most the render itself, which on ordinary mail is too little to
+notice for the memory it would hold. The times below are the figures of the reviews of #490 and #492 and
+not runs under the protocol; the memory is estimated from what a rendering holds, not measured.
+
+| Body | Most it could save on one open | What two prepared neighbours would hold |
+|---|---|---|
+| About an eighth of a 190 KB newsletter | 6 to 8 ms | under 0.2 MB |
+| 190 KB newsletter, in the page's own colours, light and dark | 22 to 27 ms | about 1 MB |
+| One near [L-57 or L-58](../limits.md) | 0.5 to 1 second | up to tens of MB near L-1, which a sensible budget would refuse |
+
+The mail it would help most is the mail whose rendering it could not afford to keep. It would also render
+up to two more messages for each one chosen, most of them never opened, and what a render allocates and
+frees is not all given back: the runs of [NFR-56](../runtime/memory-pressure.md) with a message shown
+already range from 148.6 to 205.2 MB against 197 (#461). **What reopens it** is a run under the protocol
+that fails NFR-3, and then #490 is tried first, because it speeds every open and holds nothing.
 
 NFR-41 constrains the sanitizer, blocker, and transform together, because they are one user-visible delay.
 It is also why the transform is a static pass over parsed CSS rather than anything iterative — see

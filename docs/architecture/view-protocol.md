@@ -121,11 +121,27 @@ whoever has the account under [D-122](lifecycle.md). That is why a shell may han
 it keeps alive until the answer, and release it there.
 
 **A newer request supersedes an older one from the same context for the same kind.** One still waiting
-is withdrawn and answered as failed; one already being served is answered as failed when it arrives,
-and a document rendered for it is revoked rather than handed over, so no token outlives a reader that
-never saw it. A shell compares the ticket it is answered with against the one it is waiting for and
-discards the rest — the selection moved on while the answer was fetched — closing any document a
-discarded answer still carried.
+is withdrawn and answered as failed; one already being served is answered as failed when it arrives.
+**Amended (#492): a superseded body is answered as failed at once**, even while it is being fetched or
+rendered, and no document is registered for it, so moving through messages leaves nothing behind but the
+newest. A body that had already come for it is kept, and written to the cache by whatever renders rather
+than by the call that superseded it, which writes nothing. FR-8's *load once* ends for the message left as
+the next one is asked for, not as it is drawn. One rendered and not yet handed over is revoked, so no
+token outlives a reader that never saw it. A shell compares the ticket it is answered with against the
+one it is waiting for and discards the rest — the selection moved on while the answer was fetched —
+closing any document a discarded answer still carried.
+
+**What a reader shows meanwhile (#492).** The message on screen stays there until the chosen one can be
+drawn whole, its envelope and its body together, so a body that is already on this machine replaces it
+with nothing in between. After [L-61](../limits.md) the chosen message's envelope is drawn over an empty
+body, and it is said, on screen and to a screen reader, to be loading. **What is held is a picture.** Its
+token is revoked before the next document is asked for
+([D-90](../rendering/webview-isolation.md)), and until the two agree nothing in the reader acts for
+either: not a link, not an attachment, not its images, not find, and not the dwell. A screen reader
+hears that a message has loaded once for each message chosen, and that one is loading only where L-61
+passed. A retry after a provider's throttle is waited for in the same way and said to be loading in the
+same way, and what was said of one message is never drawn under another's envelope. Choosing nothing, and
+a mailbox that replaces the list, empty the reader at once.
 
 **A save is never superseded** (#262). Each is a file the person confirmed by its path, so a second save
 from the same context does not make the first stale: every save is answered with what it did, and a
@@ -171,12 +187,14 @@ reader that never reports *rendered* — its load failed, or was superseded — 
 ### What a call on the shell's loop may wait for
 
 **Amended (#262): a call on the shell's loop never waits on a provider, the network, or a disk write
-whose size someone else decides** ([D-19](overview.md) as amended). Everything that does is one of the
+whose size someone else decides** ([D-19](overview.md) as amended) — **or, amended (#492), on the
+rendering of a message**, whose size its sender decided. Everything that does is one of the
 requests above, or work the layer's worker does unasked. What a call may still do is bounded local work,
 and the boundary states which:
 
 - **Take the session.** [D-122](lifecycle.md) guarantees no job holds it across a provider round trip
-  — a sync, a flush and a server search each hold it only for their store steps — so a selection, a
+  — a sync, a flush and a server search each hold it only for their store steps — nor across the
+  sanitizing or transforming of a body, so a selection, a
   thread, a query check or a gesture waits for a store step at most, never for a slow server. A list's
   rows and a sidebar's counts are not read in the call at all
   ([D-152](#d-152--a-read-as-long-as-the-mailbox-is-asked-and-made-in-steps)), and neither is a search
@@ -205,10 +223,11 @@ an example of the rule.
 **The rule is checked, not hoped for.** The thread that initializes the boundary is the shell's loop
 by D-48's second rule, and in a debug build — every test — a provider round trip made on that thread
 fails, as does a call the boundary declares blocking (a granted resource's fetch and reads, which a
-shell makes off the engine's thread), and as does any of D-152's reads or any step of a search. A release
-build checks nothing. **Amended (#271):** there are no exceptions — opening the container, completing a
-browser sign-in, removing an account and storing a new password are requests (below), and the guard fails
-each of them made on the loop.
+shell makes off the engine's thread), as does rendering a body, and as does any
+of D-152's reads or any step of a search. A release build checks nothing. **Amended
+(#271):** there are no exceptions — opening the container, completing a browser sign-in, removing an
+account and storing a new password are requests (below), and the guard fails each of them made on the
+loop.
 
 **A resource's bytes reach the engine without the loop waiting for them, and without the loop being
 what a load waits for.** A shell answers the engine on its main thread, so each chunk of a granted

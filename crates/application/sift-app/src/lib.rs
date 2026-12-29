@@ -17,6 +17,7 @@
 //! It holds no window, no selection and no observation. Those are the presentation layer's,
 //! which sits above this one.
 
+mod ahead;
 pub mod attachment;
 pub mod attention;
 pub mod authorize;
@@ -45,6 +46,7 @@ mod announce;
 mod drain;
 mod flush;
 mod journal;
+mod loan;
 mod network;
 mod open_account;
 mod pressure;
@@ -326,6 +328,8 @@ pub struct App {
     image_releases: BTreeMap<sift_scheduler::wheel::TimerId, String>,
     /// Bodies, sources and attachment lists asked for and not yet handed over (#258).
     bodies: body::Bodies,
+    /// D-73's messages to fetch before anybody opens them (#492).
+    ahead: ahead::Ahead,
     /// D-52's mark-read dwell, per message a reader has in front of it — #261.
     attention: attention::Attention,
     /// NFR-14's body cache — its hit, miss and eviction counts. The entries themselves are in
@@ -501,6 +505,7 @@ impl App {
             unverified: BTreeMap::new(),
             image_releases: BTreeMap::new(),
             bodies: body::Bodies::default(),
+            ahead: ahead::Ahead::default(),
             attention: attention::Attention::default(),
             body_cache: body_cache::Counters::default(),
             database_cache_releases: 0,

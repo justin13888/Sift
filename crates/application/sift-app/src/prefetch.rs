@@ -97,7 +97,7 @@ impl Stopped {
     }
 
     /// The failure that ends a run, or `None` for one that only skips its message.
-    const fn of(failure: Failure) -> Option<Self> {
+    pub(crate) const fn of(failure: Failure) -> Option<Self> {
         match failure {
             Failure::Throttled { .. } => Some(Self::Throttled),
             Failure::Transient | Failure::Unknown => Some(Self::Transport),
@@ -171,48 +171,24 @@ pub(crate) fn after_sync<L: Locked + ?Sized>(
             Some(Ok(false)) => continue,
             Some(Ok(true)) => {}
         }
-        let remote = RemoteMessageId(remote);
-        let body = match fetch(adapter, &remote) {
-            Ok(Some(body)) => body,
-            Ok(None) => continue,
-            Err(failure) => match Stopped::of(failure) {
-                Some(stopped) => {
-                    run.stopped = stopped;
+        let brought = bring(adapter, &RemoteMessageId(remote), verdict);
+        if let Some(body) = &brought.body {
+            let headers = brought.headers.as_ref();
+            match lock.with(|app| app.keep_prefetched(id, message, body, headers)) {
+                None => {
+                    run.stopped = Stopped::Gone;
                     break;
                 }
-                None => continue,
-            },
-        };
-        // The verdict, as the open path reads it: a read that failed stores nothing and the
-        // body is kept regardless — the cached open reads it again — but a failure that ends a
-        // run ends this one, after the body it already has is kept.
-        let mut after_keep = None;
-        // Only where the adapter declares the per-message read (#269): elsewhere the verdict
-        // came with the envelope, or there is none, and asking would be a wasted request.
-        let report = if verdict && adapter.capabilities().reads_verdict_per_message() {
-            match adapter.opened_headers(&remote) {
-                Ok(report) => Some(report),
-                Err(e) => {
-                    after_keep = Stopped::of(e.failure);
-                    None
+                Some(Some(bytes)) => {
+                    run.bodies += 1;
+                    run.bytes += bytes;
                 }
+                // The message went, or an open got there first: nothing to keep.
+                Some(None) => {}
             }
-        } else {
-            None
-        };
-        match lock.with(|app| app.keep_prefetched(id, message, &body, report.as_ref())) {
-            None => {
-                run.stopped = Stopped::Gone;
-                break;
-            }
-            Some(Some(bytes)) => {
-                run.bodies += 1;
-                run.bytes += bytes;
-            }
-            // The message went, or an open got there first: nothing to keep.
-            Some(None) => {}
         }
-        if let Some(stopped) = after_keep {
+        // A failure that ends a run ends this one after the body it already has is kept.
+        if let Some(stopped) = brought.failure.and_then(Stopped::of) {
             run.stopped = stopped;
             break;
         }
@@ -220,6 +196,46 @@ pub(crate) fn after_sync<L: Locked + ?Sized>(
     let elapsed = started.elapsed();
     lock.with(|app| app.diagnose(&event(id, &run, elapsed)));
     Some(run)
+}
+
+/// What was brought of one message nobody has opened.
+pub(crate) struct Brought {
+    /// `None` where nothing came, or the message has nothing worth keeping.
+    pub(crate) body: Option<Body>,
+    /// FR-28's verdict, where it was asked for and read.
+    pub(crate) headers: Option<sift_provider::adapter::OpenedHeaders>,
+    /// The first failure, of either read.
+    pub(crate) failure: Option<Failure>,
+}
+
+/// Ask for one message's body and, where `verdict` says it is still to be read, its verdict —
+/// everything an open of it would ask for, with nothing of the application held.
+///
+/// A verdict that could not be read leaves the body to be kept regardless: the cached open
+/// reads it again.
+pub(crate) fn bring(
+    adapter: &dyn ErasedAdapter,
+    remote: &RemoteMessageId,
+    verdict: bool,
+) -> Brought {
+    let (body, failure) = match fetch(adapter, remote) {
+        Ok(body) => (body, None),
+        Err(failure) => (None, Some(failure)),
+    };
+    let mut brought = Brought {
+        body,
+        headers: None,
+        failure,
+    };
+    // Only where the adapter declares the per-message read (#269): elsewhere the verdict came
+    // with the envelope, or there is none, and asking would be a wasted request.
+    if verdict && brought.body.is_some() && adapter.capabilities().reads_verdict_per_message() {
+        match adapter.opened_headers(remote) {
+            Ok(headers) => brought.headers = Some(headers),
+            Err(e) => brought.failure = Some(e.failure),
+        }
+    }
+    brought
 }
 
 /// The structure, the parts and the event an open of this message would fetch.
@@ -291,7 +307,7 @@ fn event(id: AccountId, run: &Prefetched, elapsed: std::time::Duration) -> Event
 
 impl App {
     /// Why prefetch may not go on for this account now, or `None` where it may.
-    fn prefetch_gate(&mut self, id: AccountId) -> Option<Stopped> {
+    pub(crate) fn prefetch_gate(&mut self, id: AccountId) -> Option<Stopped> {
         let Some(name) = self
             .accounts
             .iter()
@@ -310,6 +326,10 @@ impl App {
         }
         if !self.body_cache_has_room() {
             return Some(Stopped::Budget);
+        }
+        // D-87: whoever the delay was named to, nobody is waiting for what would be asked.
+        if self.told_to_wait(id) {
+            return Some(Stopped::Throttled);
         }
         None
     }
@@ -381,7 +401,7 @@ impl App {
     }
 
     /// Whether the body cache already holds this message.
-    fn prefetch_cached(&mut self, id: AccountId, message: LocalId) -> bool {
+    pub(crate) fn prefetch_cached(&mut self, id: AccountId, message: LocalId) -> bool {
         self.by_id(id).is_some_and(|account| {
             account
                 .store
@@ -403,7 +423,9 @@ impl App {
     /// attesting nothing, one the adapter does not offer as nothing — and **only where none is
     /// stored yet**, so an open or a sync that stored one while the read was out is not
     /// overwritten.
-    fn keep_prefetched(
+    ///
+    /// A document waiting to ask a provider for this body is rendered from it instead (#492).
+    pub(crate) fn keep_prefetched(
         &mut self,
         id: AccountId,
         message: LocalId,
@@ -422,9 +444,12 @@ impl App {
         }
         let now = self.clock.wall_millis();
         let account = self.by_id(id)?;
-        crate::body_cache::put_unopened(&account.store.store, message, body, now).ok()
+        let kept =
+            crate::body_cache::put_unopened(&account.store.store, message, body, now).ok()?;
+        self.body_arrived(message);
+        Some(kept)
     }
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

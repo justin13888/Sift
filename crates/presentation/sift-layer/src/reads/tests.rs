@@ -52,9 +52,7 @@ impl Loop {
     /// Turn until every lane is idle and nothing is left to run.
     pub(crate) fn settle(&self, layer: &Layer) {
         loop {
-            for lane in [&layer.worker, &layer.account_worker, &layer.reads_worker] {
-                assert!(lane.get().expect("a lane").wait_idle(BOUND), "a lane hung");
-            }
+            assert!(layer.lanes_idle(BOUND), "a lane hung");
             if !self.turn() {
                 return;
             }

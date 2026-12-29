@@ -79,6 +79,28 @@ unsafe fn select(
     guard(|| unsafe { layer(app)?.select(messages(ids, count)?, from_search) })
 }
 
+/// Fetch the bodies of the messages either side of the one being read, before anybody opens one
+/// — D-73 (#492).
+///
+/// Given in the order a person is likeliest to move to them, the row below first; no more than
+/// L-62 are taken. **Each call replaces the last**, and a count of zero empties the set: a shell
+/// calls this whenever the message it is showing, or the row beside it, changes.
+///
+/// It returns at once and nothing is answered. A reader's request comes first, the rules of
+/// D-73's other prefetch hold, and no message is opened or marked read by it.
+///
+/// # Safety
+/// As [`sift_select`].
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sift_fetch_ahead(
+    app: *mut SiftApp,
+    ids: *const SiftId,
+    count: usize,
+) -> SiftStatus {
+    // SAFETY: the caller's obligation.
+    guard(|| unsafe { layer(app)?.fetch_ahead(&messages(ids, count)?) })
+}
+
 /// [`sift_reader_attention`]: the whole document finished loading in the body view.
 pub const SIFT_ATTENTION_RENDERED: u32 = 0;
 /// [`sift_reader_attention`]: the reader moved to another message, or closed.

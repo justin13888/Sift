@@ -233,7 +233,10 @@ the folder and not the message — is defensible and loses the thing users most 
 its store work — reading what to ask the provider, and writing what came back — and **never across a
 provider round trip**. For the length of one job — a sync's turn, a flush's batch, or one account's
 search request and the envelope fetch for its unheld hits — an account's adapter is *lent* to that job,
-and each of its round trips runs with nothing else held.
+and each of its round trips runs with nothing else held. **Amended (#492): a body is rendered with
+nothing held either.** Whether the cache held it or a provider just answered with it, its sanitizing, its
+forms and its transform run on a lane of the blocking pool that no job with an adapter shares; only
+the lookups before them and the settling after them take the application.
 **Rejected:** holding the application for a whole account's walk, which is what moving the work onto
 [D-19](overview.md)'s blocking pool left behind; a lock per account; one adapter shared between threads; lending the adapter per round trip rather than
 per job; a gesture on the shell's loop waiting for the job that has its account's adapter; a second
@@ -259,11 +262,12 @@ do may happen. Each case is decided here rather than left to whichever interleav
 |---|---|
 | A second sync, flush, or server search of the **same account** is asked for | It is refused as busy; a server search reports that account's half as skipped. It does not reconnect — the adapter is lent, not lost — and it does not wait. One conversation per account at a time |
 | A gesture that **needs no provider** — selecting, observing, triaging, searching what is held | It proceeds at once. It never waits for a round trip |
-| A **read** that needs the provider — opening a message's body, its source, or its attachment list | It is **asked, not made**: the call returns at once and is answered later, on the shell's loop, through a callback of its own. The body cache is consulted first, and a body it holds is answered with no provider asked and no adapter lent. Otherwise the request is **queued for whoever has the account**: the job that has it lent serves it between two of its held steps — a sync between its pages, a flush or a server search between its round trips — through the conversation it already has open, and with nobody holding the account the worker borrows it for the request alone. It is never refused as busy, and never makes a second conversation |
+| A **read** that needs the provider — opening a message's body, its source, or its attachment list | It is **asked, not made**: the call returns at once and is answered later, on the shell's loop, through a callback of its own. The body cache is consulted first, and a body it holds is rendered on the lane renders have and answered with no provider asked, no adapter lent, and no round trip waited for (#492). Otherwise the request is **queued for whoever has the account**: the job that has it lent serves it between two of its held steps — a sync between its pages, a flush or a server search between its round trips — through the conversation it already has open, and with nobody holding the account the worker borrows it for the request alone. It is never refused as busy, and never makes a second conversation |
 | **Saving an attachment** | **Amended (#262):** queued exactly as a read is, and served the same way — by the job that has the account between two of its held steps, or by the worker borrowing a free account for it alone. The fetch and the write to disk are both made with the application let go of. It is never refused as busy, and nothing on the shell's loop waits for it: the answer arrives through the save's own callback |
 | The **runtime panel's own flush** | **Amended (#262):** a job like any other, asked from the shell's loop and run on the worker; the call returns at once and the answer arrives through its own callback. If another job has **its own account's** adapter out, the flush is ended as busy rather than queued behind that conversation. The layer remembers the refusal, and the main-loop hop after the adapter comes back tells the shell, through a [D-67](view-protocol.md) host callback, that the account is back and the flush may be asked again. An adapter lent for another account does not refuse it. A job does not return its adapter between its round trips, for the reason the next paragraph gives |
 | The user **triages a message whose earlier intent is in flight** | [D-85](../mail/mutations.md)'s durable marker is written under the hold *before* the request leaves, exactly as before. The new intent — an undo included — is queued behind the issued one: coalescing considers only intents not yet issued, and the account has one flush out at a time, so the new intent cannot be sent until the issued one is answered. Per-message order holds |
 | The **account is removed** | Every held step finds the account again by identity. Finding none, the job stops: a page already fetched is discarded, an answer to a flush has no queue left to settle, and the adapter is dropped. Nothing is written for an account that no longer exists, and removal already discards its queue under FR-4. **Amended ([D-147](../security/credentials.md)):** until the erasure has succeeded the account can still come back, so its adapter is returned to it and an answer to a flush is settled, and nothing else of the job is written. What the adapter declares is written if the account goes back in the list |
+| A **body is being rendered** | **Added (#492):** anything else proceeds: the render holds nothing. If its account has been removed by the time it is done, nothing is written or registered for it and the request is answered as failed. If a newer request has taken its place, the older one has already been answered, its render stops at the next stage boundary, and it registers no document; a body that was fetched for it is kept as a prefetched one is, unopened |
 | The job **fails inside a round trip** | The adapter is returned before the failure travels further, so an account is never left lent to a job that has ended |
 
 **Two things are not narrowed.** The page and its cursor are still written in one transaction, and the
@@ -289,6 +293,16 @@ conversation per account, delays a read by at most the round trip in flight rath
 and costs nothing at idle: a job with nothing queued takes the check in the same hold as its own step.
 A **throttle** — the provider asking for a delay — is the read's own answer, carried with the delay, so
 the shell asks again after it rather than reporting the message as unreadable.
+
+**Why a render holds nothing (#492).** A body is as long, and its stylesheet as involved, as its sender
+made it, so rendering one is work whose size someone else decides — the thing this decision keeps out of
+a hold. Before the amendment a body from the cache was rendered in the call that asked, on the shell's
+loop, and a fetched one with the application held, so every other call waited for it there instead. Two
+steps are still held. Finding the body first is a lookup. Settling it afterwards — filtering its remote
+resources, minting its token, writing what was learned from it — reads and writes what other calls also
+change, and is bounded by the finished page rather than by the cascade that made it. It has a lane of its
+own because a lane is occupied for a job's whole length: behind a sync, a body already on this machine
+would wait for that sync's provider.
 
 **Why the save and the panel's flush left the shell's loop (#262).** The version before that amendment
 still made both in the call that asked: refused as busy while a job had the account, and otherwise

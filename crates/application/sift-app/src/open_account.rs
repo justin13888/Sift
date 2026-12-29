@@ -246,6 +246,13 @@ pub struct OpenAccount {
     /// How long the wheel's flush waits after consecutive failures (D-137). A person's own
     /// flush is not held by it, and a change they make ends it. Not persisted, as `poll_wait`.
     pub(crate) flush_wait: AnswerWait,
+    /// The instant the longest delay this account's server has named runs out, whoever it was
+    /// told to (D-87, #492). What is fetched before anybody opens it waits for it; a flush has
+    /// [`Self::flush_not_before`]. Not persisted, as that is not.
+    pub(crate) not_before: Option<sift_scheduler::clock::Monotonic>,
+    /// Whether the last exchange of the last loan went unanswered, and nothing has been
+    /// answered since. A person's failed requests say it too, which D-137's waits leave out.
+    pub(crate) went_unanswered: bool,
     /// The poll the wheel holds for this account, so that a wait beginning or ending moves
     /// this account's poll and nothing else on the wheel.
     pub(crate) poll_timer: Option<sift_scheduler::wheel::TimerId>,
@@ -396,6 +403,22 @@ pub trait Locked {
     fn serves_bodies(&self) -> bool {
         true
     }
+
+    /// Documents are waiting to be rendered (#492): `true` where somebody other than the caller
+    /// renders them, and has now been told. The default is a hold with nobody else to give them
+    /// to, so its caller renders them itself.
+    fn renders_elsewhere(&mut self) -> bool {
+        false
+    }
+
+    /// A render found that a provider has to be asked for something: the body, where the cache
+    /// does not hold it, or its verdict. The default leaves it queued for the caller's own next
+    /// look.
+    fn wants_provider(&mut self) {}
+
+    /// The application has been let go of and a render is about to begin: where a test stands
+    /// to show that nothing else waits for one.
+    fn let_go(&mut self) {}
 }
 
 impl Locked for App {

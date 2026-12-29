@@ -384,10 +384,15 @@ impl App {
             .ok_or("no account holds this message")?;
         let account = self.accounts.get(&owner).ok_or("the account vanished")?;
         put(&account.store.store, message, body, now)?;
-        if self.body_cache_live().1 > self.body_cache_budget().0 {
-            self.tend_bodies(Some(message));
-        }
+        self.tend_over_budget(message);
         Ok(())
+    }
+
+    /// Run a pass where the cache is past its budget, sparing the message just put.
+    pub(crate) fn tend_over_budget(&mut self, put: LocalId) {
+        if self.body_cache_live().1 > self.body_cache_budget().0 {
+            self.tend_bodies(Some(put));
+        }
     }
 
     /// The cache's report: live size, entries, budget, and what it has done.

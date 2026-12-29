@@ -66,7 +66,7 @@ fn the_declared_destination_wins_and_is_offered_from_the_cache_with_nothing_aske
         let account = app.account("mail").expect("open");
         account.adapter = None;
 
-        assert!(!app.request_body(document_request(1, id)), "{header}");
+        assert!(!app.ask_drawing(document_request(1, id)), "{header}");
         let document = drawn(&mut app);
         assert_eq!(document.unsubscribe.expect("offered").link.target, offered);
         assert_eq!(document.fetching_positions, 0);
@@ -121,7 +121,7 @@ fn a_message_stored_before_the_header_was_read_gains_it_at_its_next_open() {
         .expect("as an earlier build left it");
 
     assert!(
-        app.request_body(document_request(1, id)),
+        app.ask_drawing(document_request(1, id)),
         "no read was queued"
     );
     let first = drawn(&mut app);
@@ -145,7 +145,7 @@ fn a_message_stored_before_the_header_was_read_gains_it_at_its_next_open() {
     assert_eq!(now.link.target, DECLARED);
     assert!(!now.unattested);
 
-    assert!(!app.request_body(document_request(3, id)), "asked again");
+    assert!(!app.ask_drawing(document_request(3, id)), "asked again");
     assert_eq!(drawn(&mut app).unsubscribe, Some(now));
     assert_eq!(asked(&counter), 1);
 }

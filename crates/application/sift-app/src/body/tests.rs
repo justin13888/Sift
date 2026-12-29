@@ -21,7 +21,7 @@ fn document(ticket: u64, message: LocalId) -> Request {
 
 /// #258 — a body NFR-14's cache holds opens with no provider asked and no adapter lent:
 /// the account's adapter is out with a job the whole time, and the request is still
-/// answered at once, with the body, and the job's lend is untouched.
+/// answered by the render alone, with the body, and the job's lend is untouched.
 #[test]
 fn a_cached_body_opens_without_a_lend() {
     let mut app = App::new();
@@ -37,7 +37,7 @@ fn a_cached_body_opens_without_a_lend() {
     let adapter = account.adapter.take();
 
     assert!(
-        !app.request_body(document(1, id)),
+        !app.ask_drawing(document(1, id)),
         "a cached body was queued for a provider"
     );
     let answered = app.take_answered();
@@ -157,7 +157,7 @@ fn a_request_borrows_a_free_account_and_waits_for_a_lent_one() {
     );
 
     // A newer request withdraws a waiting one, which is answered rather than lost. A source,
-    // because the body is cached now and would be answered at once.
+    // because the body is cached now and would not wait for the account.
     let account = app.account("mail").expect("open");
     account.lent = true;
     let adapter = account.adapter.take();

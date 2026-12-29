@@ -21,7 +21,7 @@ fn drawn_while_building(allowed: bool) -> (App, LocalId, Document) {
     }
     building(&mut app);
     assert!(
-        !app.request_body(document_request(1, id)),
+        !app.ask_drawing(document_request(1, id)),
         "a read was queued for a verdict already stored"
     );
     let document = drawn(&mut app);
@@ -146,7 +146,7 @@ fn a_body_refused_only_for_the_absent_engine_is_refreshed_when_it_arrives() {
     );
 
     // The reader opens it again, and it is final.
-    assert!(!app.request_body(document_request(3, id)));
+    assert!(!app.ask_drawing(document_request(3, id)));
     let again = drawn(&mut app);
     assert_eq!(again.blocked, 0);
     assert!(!again.verifying);
@@ -172,7 +172,7 @@ fn a_body_the_engine_cannot_change_does_not_wait_for_it() {
     let (mut app, id, _) = drawn_while_building(true);
     app.memory_pressure(sift_governor::Pressure::Warning);
     let _ = app.finish_filter_build(built());
-    assert!(!app.request_body(document_request(2, id)));
+    assert!(!app.ask_drawing(document_request(2, id)));
     let document = drawn(&mut app);
     assert_eq!(document.blocked, 1);
     assert!(!document.verifying);
@@ -206,7 +206,7 @@ fn a_verdict_that_arrives_before_the_engine_waits_for_it() {
     let (mut app, id, counter) = cached_unverified();
     assert!(app.resources.allow_origin("mail", &signer()));
     building(&mut app);
-    assert!(app.request_body(document_request(1, id)));
+    assert!(app.ask_drawing(document_request(1, id)));
     assert!(drawn(&mut app).verifying);
     assert!(ask(&mut app, 2, id));
     App::serve_bodies_held(&mut app, None);
@@ -274,7 +274,7 @@ fn a_verdict_read_that_fails_leaves_the_body_waiting_for_the_engine() {
                     kind: Kind::Source,
                 }));
             }
-            assert!(app.request_body(document_request(1, id)));
+            assert!(app.ask_drawing(document_request(1, id)));
             let document = drawn(&mut app);
             assert!(document.verifying && document.blocked == 1, "{what}");
             assert!(ask(&mut app, 2, id));

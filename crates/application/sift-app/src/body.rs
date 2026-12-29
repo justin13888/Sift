@@ -18,17 +18,19 @@
 //! and the shell's loop waits for nothing: the answer is collected here and handed over on a
 //! later hop.
 //!
-//! # Cache first
+//! # Cache first, and rendered by nobody the shell waits for
 //!
 //! A body NFR-14's cache holds ([`crate::body_cache`]) needs no provider and no lend at all, so
-//! [`App::request_body`] answers it at once; a miss is fetched by whoever has the account, and
-//! what the fetch brought back is kept.
+//! a document goes to whoever renders ([`render`]), who reads the cache and draws it without
+//! waiting for a provider round trip on any account; a miss is fetched by whoever has the
+//! account, what the fetch brought back is kept, and it is rendered in the same place. **The
+//! call that asks renders nothing** (#492): how long a body takes is its sender's choice.
 //!
 //! # A cached body's verdict, read behind it
 //!
 //! A cache hit asks no provider, so a body opened from the cache before its message's FR-28
 //! verdict was stored is drawn under a null origin (#269). It is not held back for the verdict:
-//! the hit answers at once, and **one** read of the verdict is queued here like any other
+//! the hit is answered first, and **one** read of the verdict is queued here like any other
 //! request — [`Kind::Verdict`], under [`UNASKED`] until a reader asks to hear what it changes.
 //! The answer, [`Reconsidered`], says whether the sender can now carry a durable allowance and
 //! whether the body should be opened again; the documents drawn under null are attested in
@@ -55,12 +57,15 @@ use sift_provider::erased::{ErasedAdapter, ProviderError};
 use crate::attachment::{Attachment, SavePlan};
 use crate::document::{BodyTarget, Document, Fetched};
 use crate::reach::noted;
-use crate::{App, Live, Locked};
+use crate::{App, Locked, loan::Lent};
+
+mod render;
 
 /// What a request asks for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
-    /// The rendered body, as [`App::open_document`] renders it.
+    /// The rendered body, as [`App::open_document`] renders it: queued for whoever renders,
+    /// whether or not a provider has to be asked for it first (#492).
     Document {
         dark: bool,
         increased_contrast: bool,
@@ -176,6 +181,14 @@ pub struct Answered {
 #[derive(Debug, Default)]
 pub struct Bodies {
     pending: VecDeque<Request>,
+    /// Documents waiting to be rendered — bounded by the readers, as `pending` is.
+    renders: VecDeque<render::Waiting>,
+    /// Bodies a provider sent for documents withdrawn on the shell's loop, for whoever renders to
+    /// write to the cache. At most the documents that waited for a render, and written first.
+    unshown: VecDeque<render::Unshown>,
+    /// Documents a provider is being asked for or a render is being made of, by ticket: what
+    /// stops the render, and what says its answer is still to be made.
+    out: BTreeMap<u64, (Request, render::Wanted)>,
     answered: VecDeque<Answered>,
     /// Readers' [`Kind::Verdict`] requests whose verdict is settled and whose answer still
     /// turns on the filter engine being built (#120). Emptied when the build comes back,
@@ -244,7 +257,7 @@ enum Via {
     /// The caller's: the job serving the request has this account lent already.
     InHand,
     /// Lent for this request alone, and given back after it.
-    Lent(Live),
+    Lent(Lent),
 }
 
 /// One request taken from the queue, with what to ask and through which adapter.
@@ -265,27 +278,18 @@ struct Step {
 impl App {
     /// Ask for a body, a source or an attachment list — #258.
     ///
-    /// **Answered at once where no provider is needed** — a body the cache holds, an
-    /// attachment list from the structure a live document was opened from, a message no
-    /// account holds — and queued otherwise. Returns whether it was queued, which is whether
-    /// somebody now has to serve it ([`App::serve_bodies_held`]). Nothing here reaches a
-    /// provider, and no adapter is lent.
-    ///
-    /// **A cached body whose verdict is still to be read** is answered at once all the same,
-    /// and queues that read — once per message, however often it is opened — so this returns
-    /// true for it too: somebody has the read to serve (#269).
+    /// **Answered at once where there is nothing to do** — an attachment list from the
+    /// structure a live document was opened from, a message no account holds — and queued
+    /// otherwise. Returns whether it was queued, which is whether somebody now has to serve it:
+    /// a document through [`App::serve_renders_held`], which asks the cache first, and the rest
+    /// through [`App::serve_bodies_held`]. Nothing here reaches a provider, no adapter is lent,
+    /// and nothing is rendered (#492).
     pub fn request_body(&mut self, request: Request) -> bool {
         let answered = match request.kind {
-            Kind::Document {
-                dark,
-                increased_contrast,
-            } => self
-                .open_cached(request.message, dark, increased_contrast, false)
-                .map(|opened| {
-                    opened
-                        .map(|d| Answer::Document(Box::new(d)))
-                        .map_err(Failure::Failed)
-                }),
+            Kind::Document { .. } => {
+                self.leave_allowed_once(request.message);
+                None
+            }
             Kind::Attachments => self
                 .opened_structure(request.message)
                 .map(|parts| Ok(Answer::Attachments(crate::attachment::listed(parts)))),
@@ -304,19 +308,14 @@ impl App {
                 .is_none()
                 .then(|| Err(Failure::Failed("no account holds this message".to_owned())))
         });
-        match answered {
-            Some(result) => {
-                let verifying = matches!(&result, Ok(Answer::Document(d)) if d.verifying);
+        match (answered, request.kind) {
+            (Some(result), _) => {
                 self.answer_body(request, result);
-                // A document may be waiting for the filter engine alone, which no read brings.
-                verifying
-                    && !self.verdict_settled(request.message)
-                    && self.queue_verdict(request.message, UNASKED)
+                false
             }
-            None if request.kind == Kind::Verdict => {
-                self.queue_verdict(request.message, request.ticket)
-            }
-            None => {
+            (None, Kind::Document { .. }) => self.queue_stored(request),
+            (None, Kind::Verdict) => self.queue_verdict(request.message, request.ticket),
+            (None, _) => {
                 self.bodies.pending.push_back(request);
                 true
             }
@@ -417,10 +416,15 @@ impl App {
         true
     }
 
-    /// Withdraw a request still waiting — a newer one from the same reader supersedes it.
-    /// It is answered as failed, so every request is answered exactly once; one already
-    /// being served is not withdrawn, and its answer is the caller's to discard.
+    /// Withdraw a request — a newer one from the same reader supersedes it. It is answered as
+    /// failed, so every request is answered exactly once. **A document is withdrawn wherever it
+    /// is**, being fetched or rendered included, and its render stops at the next stage (D-92);
+    /// any other request already being served is not, and its answer is the caller's to discard.
     pub fn withdraw_body(&mut self, ticket: u64) -> bool {
+        if let Some(request) = self.withdraw_document(ticket) {
+            self.answer_superseded(request);
+            return true;
+        }
         let pending = self.bodies.pending.iter().position(|r| r.ticket == ticket);
         let waiting = &mut self.bodies.awaiting_engine;
         let request = match pending {
@@ -433,17 +437,24 @@ impl App {
         let Some(request) = request else {
             return false;
         };
-        self.answer_body(
-            request,
-            Err(Failure::Failed("superseded by a newer request".to_owned())),
-        );
+        self.answer_superseded(request);
         true
     }
 
-    /// Whether any request is waiting for a provider.
+    fn answer_superseded(&mut self, request: Request) {
+        let why = "superseded by a newer request".to_owned();
+        self.answer_body(request, Err(Failure::Failed(why)));
+    }
+
+    /// Whether any request is waiting to be served, by a provider or by a render.
     #[must_use]
     pub fn bodies_pending(&self) -> bool {
-        !self.bodies.pending.is_empty()
+        !self.bodies.pending.is_empty() || self.renders_pending()
+    }
+
+    /// Whether anything a reader asked for is waiting, or out with a provider or a render.
+    pub(crate) fn bodies_under_way(&self) -> bool {
+        self.bodies_pending() || !self.bodies.out.is_empty()
     }
 
     /// Whether any answer is waiting for a hop.
@@ -479,11 +490,21 @@ impl App {
     /// announced through [`Locked::answered`] as it is made, so a reader is not kept waiting
     /// for the rest of the queue — or of the job.
     ///
-    /// Returns how many were served.
+    /// **A document is rendered elsewhere** where `lock` has an elsewhere
+    /// ([`Locked::renders_elsewhere`]), so that the provider's conversation goes on meanwhile;
+    /// a hold that does not renders it here, between two requests.
+    ///
+    /// Returns how many a provider was asked for.
     pub fn serve_bodies_held<L: Locked + ?Sized>(
         lock: &mut L,
         in_hand: Option<(AccountId, &dyn ErasedAdapter)>,
     ) -> usize {
+        fn hand_over<L: Locked + ?Sized>(lock: &mut L) {
+            if lock.with(|app| app.renders_pending()) == Some(true) && !lock.renders_elsewhere() {
+                App::serve_renders_held(lock);
+            }
+        }
+        hand_over(lock);
         let mut served = 0;
         while let Some(Some(next)) = lock.with(|app| app.next_body(in_hand.map(|(id, _)| id))) {
             let step = match next {
@@ -536,15 +557,20 @@ impl App {
                 ))
             });
             lock.with(|app| {
-                if let Via::Lent(live) = via {
-                    app.give_back(account, live);
-                }
                 if heard {
                     app.answered(account);
+                }
+                // Now, for the job that has the account in hand and may ask for more.
+                if let Err(Failure::Throttled { retry_after_millis }) = &got {
+                    app.asked_to_wait(account, *retry_after_millis);
+                }
+                if let Via::Lent(live) = via {
+                    app.give_back(account, live);
                 }
                 app.finish_body(request, &ask, got);
             });
             served += 1;
+            hand_over(lock);
             lock.answered();
             if panicked {
                 break;
@@ -639,6 +665,9 @@ impl App {
                     }
                 },
             };
+            if let Ask::Document(_) = &ask {
+                self.bodies.take_out(request);
+            }
             return Some(Next::Step(Step { request, ask, via }));
         }
         None
@@ -662,9 +691,22 @@ impl App {
         answered
     }
 
-    /// The last held step of a served request: render what came back, and queue the answer.
+    /// The last held step of a served request: queue the answer, or a document's render.
     fn finish_body(&mut self, request: Request, ask: &Ask, got: Result<Got, Failure>) {
         let owner = &ask.target().owner;
+        let got = match got {
+            Ok(Got::Document(fetched)) => {
+                self.queue_fetched(request, ask.target().account, *fetched);
+                return;
+            }
+            // Superseded while the provider was asked, and answered then.
+            _ if matches!(ask, Ask::Document(_))
+                && self.bodies.out.remove(&request.ticket).is_none() =>
+            {
+                return;
+            }
+            got => got,
+        };
         // FR-28's read: stored as the open path stores it. One that found nothing is held; one
         // that failed or was not offered is not, and the next cached open asks again.
         if let Ok(Got::Verdict(report)) = got {
@@ -685,23 +727,12 @@ impl App {
                 return;
             }
         };
-        let result = match (got, request.kind) {
-            (
-                Got::Document(fetched),
-                Kind::Document {
-                    dark,
-                    increased_contrast,
-                },
-            ) => self
-                .render_fetched(request.message, owner, *fetched, dark, increased_contrast)
-                .map(|d| Answer::Document(Box::new(d)))
-                .map_err(Failure::Failed),
-            (Got::Source(source), _) => Ok(Answer::Source(source)),
-            (Got::Attachments(parts), _) => {
-                Ok(Answer::Attachments(crate::attachment::listed(&parts)))
-            }
-            (Got::Saved { written, warning }, _) => Ok(Answer::Saved { written, warning }),
-            (Got::Document(_) | Got::Verdict(_), _) => {
+        let result = match got {
+            Got::Source(source) => Ok(Answer::Source(source)),
+            Got::Attachments(parts) => Ok(Answer::Attachments(crate::attachment::listed(&parts))),
+            Got::Saved { written, warning } => Ok(Answer::Saved { written, warning }),
+            // Both went their own way above.
+            Got::Document(_) | Got::Verdict(_) => {
                 Err(Failure::Failed("an answer of the wrong kind".to_owned()))
             }
         };

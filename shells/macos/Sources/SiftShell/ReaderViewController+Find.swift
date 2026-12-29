@@ -8,6 +8,8 @@ extension ReaderViewController {
     /// the query so a new one can be typed over it, which is what the platform's own find does.
     func beginFind() {
         _ = view
+        // The text on screen is not the chosen message's yet, so there is nothing to find in.
+        guard acts() else { return }
         // The plain-text view finds with the text system's own bar: the text is native, so
         // the platform's find applies to it directly and the body's bar has nothing to search.
         if !plainScroll.isHidden {
@@ -58,7 +60,7 @@ extension ReaderViewController {
     /// the engine's find answers that and not a count.
     private func findAgain(backwards: Bool) {
         let query = findField.stringValue
-        guard !query.isEmpty, let body = liveBody else {
+        guard !query.isEmpty, !pane.isHolding, let body = liveBody else {
             findReport.stringValue = ""
             return
         }

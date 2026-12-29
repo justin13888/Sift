@@ -3510,6 +3510,22 @@ SiftStatus sift_select(SiftApp *app, const SiftId *ids, size_t count);
 SiftStatus sift_select_hits(SiftApp *app, const SiftId *ids, size_t count);
 
 /**
+ * Fetch the bodies of the messages either side of the one being read, before anybody opens one
+ * — D-73 (#492).
+ *
+ * Given in the order a person is likeliest to move to them, the row below first; no more than
+ * L-62 are taken. **Each call replaces the last**, and a count of zero empties the set: a shell
+ * calls this whenever the message it is showing, or the row beside it, changes.
+ *
+ * It returns at once and nothing is answered. A reader's request comes first, the rules of
+ * D-73's other prefetch hold, and no message is opened or marked read by it.
+ *
+ * # Safety
+ * As [`sift_select`].
+ */
+SiftStatus sift_fetch_ahead(SiftApp *app, const SiftId *ids, size_t count);
+
+/**
  * What a reader reports about the message in front of it — D-52's mark-read dwell (#261).
  *
  * `state` is one of the `SIFT_ATTENTION_` constants. The dwell starts only once the body view
@@ -3692,18 +3708,19 @@ SiftStatus sift_thread_rows(SiftApp *app,
 /**
  * Ask for a message's body: its chosen part, run through the seven stages (#258).
  *
- * **Returns at once, and never waits on a provider.** A body the cache holds is rendered and
- * answered on the next hop with no provider asked and no adapter lent. Otherwise the request
- * is queued for whoever has the account: a job that has it lent — a sync between its pages, a
- * flush or a server search between its round trips — serves it through the conversation it
- * already has open, and otherwise the worker borrows the account for it alone. It is never
- * refused as busy (D-122 as amended).
+ * **Returns at once, and never waits on a provider or on a render.** A body the cache holds is
+ * rendered on a lane of its own, with the session let go of, no provider asked and no adapter
+ * lent (#492). Otherwise the request is queued for whoever has the account: a job that has it
+ * lent — a sync between its pages, a flush or a server search between its round trips — serves
+ * it through the conversation it already has open, and otherwise the worker borrows the
+ * account for it alone; what it fetched is then rendered in the same way. It is never refused
+ * as busy (D-122 as amended).
  *
  * The answer arrives through `callback`, on the shell's main loop, exactly once for the
  * ticket written to `ticket`. A newer request with the same `context` supersedes this one,
- * which is then answered as failed, and its document — where one was rendered — revoked
- * rather than handed over. A shell may therefore retain `context` for the request and release
- * it in the callback.
+ * which is then answered as failed without waiting for its fetch or its render, and registers
+ * no document; one rendered and not yet handed over is revoked. A shell may therefore retain
+ * `context` for the request and release it in the callback.
  *
  * `dark` asks for the dark transform. `increased_contrast` is the system's increased-contrast
  * preference, which raises the threshold the transform's contrast repair targets. Each is

@@ -2,8 +2,10 @@
 //! refresh in front of it, and the loan of an account's adapter to the job.
 
 use crate::{
-    AccessRefusal, App, Live, Locked, OpenAccount, OutOfReach, REPLAYED_KIND, UNREACHABLE,
-    Unreached, authorize, diagnostics, prefetch,
+    AccessRefusal, App, Locked, OpenAccount, OutOfReach, REPLAYED_KIND, UNREACHABLE, Unreached,
+    authorize, diagnostics,
+    loan::Lent,
+    prefetch,
     reach::{NotRenewed, Reached, SignIn, unanswered},
     takes_password,
 };
@@ -14,7 +16,7 @@ use sift_store::account::Account;
 /// A sync's loan of one account, and what was read with it.
 struct SyncLoan {
     id: AccountId,
-    adapter: Live,
+    adapter: Lent,
     /// Whether the account's address is still unknown.
     address_unknown: bool,
     /// NFR-52's budget, which the walk's backfill stops at.
@@ -676,7 +678,7 @@ impl App {
     /// There is no such account, it has no adapter, or **its adapter is already lent**. That
     /// last is refused rather than waited for or reconnected around: one conversation per
     /// account at a time.
-    pub(crate) fn lend(&mut self, name: &str) -> Result<(AccountId, Live), Unreached> {
+    pub(crate) fn lend(&mut self, name: &str) -> Result<(AccountId, Lent), Unreached> {
         use diagnostics::Skip;
         let gone = |why: String| Unreached::new(Skip::NotAProvider, why);
         if self.account(name).map_err(gone)?.lent {
@@ -696,7 +698,7 @@ impl App {
             .take()
             .ok_or_else(|| gone("this account has no provider behind it".to_owned()))?;
         account.lent = true;
-        Ok((account.id, adapter))
+        Ok((account.id, Lent::new(adapter)))
     }
 
     /// Whether the network path was last reported up — online, rather than offline, limited
@@ -719,8 +721,10 @@ impl App {
     }
 
     /// Return a lent adapter. An account removed while it was out has nothing to return it to,
-    /// and the adapter is dropped.
-    pub(crate) fn give_back(&mut self, id: AccountId, adapter: Live) {
+    /// and the adapter is dropped. What its server said meanwhile is recorded ([`Self::heed`]).
+    pub(crate) fn give_back(&mut self, id: AccountId, adapter: Lent) {
+        let (adapter, said) = adapter.done();
+        self.heed(id, said);
         if let Some(account) = self.by_id_or_leaving(id) {
             if let Some(password) = account.fresh_password.take() {
                 adapter.present_credential(&password);

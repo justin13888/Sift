@@ -100,6 +100,11 @@ impl Streams {
         backoff.max(self.throttled.get(&id).copied())
     }
 
+    /// Whether a delay the account's server named to its stream is still running.
+    pub(crate) fn told_to_wait(&self, id: AccountId, now: Monotonic) -> bool {
+        self.throttled.get(&id).is_some_and(|until| *until > now)
+    }
+
     /// How many streams are out on threads.
     #[must_use]
     pub(crate) fn held(&self) -> usize {

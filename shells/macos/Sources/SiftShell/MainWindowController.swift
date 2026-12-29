@@ -214,12 +214,15 @@ final class MainWindowController: NSObject, NSWindowDelegate {
         split.splitView.setPosition(240, ofDividerAt: 0)
         split.splitView.setPosition(240 + 380, ofDividerAt: 1)
 
+        reader.onFocusTargetMoved = { [weak self] in self?.wireKeyViewLoop() }
         // The reader follows the list's selection. D-54: native rows over one body view, and
         // the body view belongs to the reader rather than to the row.
         list.onSelect = { [weak self] row in
             guard let self else { return }
             // A row the list selected on its own is shown and never marked read (D-52).
             self.reader.show(row, app: self.app, chosen: !self.list.selectingOnItsOwn)
+            // After the reader has asked for its own, which comes first.
+            self.list.fetchAhead(around: row)
             // Moving on is when the message left behind has had its dwell (#285).
             self.sidebar.countsMayHaveChanged(app: self.app)
             // The reader's keyboard target is the body, or nothing with no message open.
@@ -230,6 +233,7 @@ final class MainWindowController: NSObject, NSWindowDelegate {
         list.onEveryHit = { [weak self] count in
             guard let self else { return }
             self.reader.show(nil, app: self.app, chosen: false)
+            self.list.fetchAhead(around: nil)
             self.wireKeyViewLoop()
             let said = count.map(everyHitSentence) ?? SearchWords.everyHitFailed
             announce(said, from: self.list.focusTarget)
