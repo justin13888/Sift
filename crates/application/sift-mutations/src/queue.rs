@@ -227,8 +227,9 @@ pub struct Queue {
     next_sequence: BTreeMap<LocalId, u64>,
     /// Where each message's last pending entry is, so a plan does not search for it.
     latest: Latest,
-    /// Whether an earlier run may have applied what no sync has recorded. `confirming` is not
-    /// journalled, so after a restore nothing says what was in it, until a sync has walked.
+    /// Whether the store may be behind what was applied, with nothing in `confirming` to say so.
+    /// That is so after a restore, because `confirming` is not journalled, and after
+    /// [`fall_behind`](Self::fall_behind), until a sync has walked.
     behind: bool,
 }
 
@@ -542,6 +543,19 @@ impl Queue {
         self.confirming.clear();
         self.behind = false;
         retired
+    }
+
+    /// The store is known to be behind the provider: a sync stopped with more to read, or a
+    /// folder nothing was reading is read again. Until the next
+    /// [`retire_confirmed`](Self::retire_confirmed) it is not taken as grounds to send nothing.
+    pub const fn fall_behind(&mut self) {
+        self.behind = true;
+    }
+
+    /// Whether the store may be behind what was applied, with no overlay left that says so.
+    #[must_use]
+    pub const fn is_behind(&self) -> bool {
+        self.behind
     }
 
     /// The applied intents still awaiting their confirming delta, in the order they settled.

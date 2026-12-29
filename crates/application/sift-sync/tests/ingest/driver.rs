@@ -224,6 +224,33 @@ fn a_presence_and_a_state_change_on_a_held_message_refresh_it_once_and_an_unheld
 }
 
 #[test]
+fn a_live_folder_left_with_more_to_read_says_so() {
+    // #482. It stays live across the pages of a delta, so nothing in the store shows that the
+    // turn's pages ran out before the delta did.
+    let s = Scratch::new("driver-unfinished");
+    let mut account = s.open();
+    let adapter = Scripted::new(vec![inbox()]).answering(
+        vec![
+            page(vec![], "c1", false),
+            page(vec![], "c2", true),
+            page(vec![], "c3", true),
+            page(vec![], "c4", false),
+            Err("cursor"),
+        ],
+        vec![],
+    );
+    run::discover_folders(&adapter, &account).unwrap();
+    let folder = ingest::folder_local_id(&account.store, &RemoteFolderId("INBOX".into())).unwrap();
+    for (turn, unfinished) in [false, true, false, true].into_iter().enumerate() {
+        let report = run::sync_account(&adapter, &mut account, &ids(), 2).unwrap();
+        assert_eq!(report.unfinished, unfinished, "turn {turn}");
+        let state = ingest::state_of(&account.store, folder).unwrap();
+        let expected = if turn == 3 { "Recovering" } else { "Live" };
+        assert_eq!(state.as_deref(), Some(expected), "turn {turn}");
+    }
+}
+
+#[test]
 fn an_invalidated_cursor_is_recovery_and_the_next_turn_takes_a_fresh_one() {
     // D-82: `Invalidated` is not a resting state. NFR-18 forbids requiring the user to ask.
     let s = Scratch::new("driver-invalidated");

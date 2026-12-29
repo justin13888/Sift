@@ -35,6 +35,10 @@ pub struct PageReport {
     /// Messages D-53's backfill listed and did not fetch, because NFR-52's budget had bound
     /// the walk ([`crate::budget`]) — the mail local search no longer covers, counted.
     pub passed_over: usize,
+    /// Whether a folder was left with more to read: its pages for this turn ran out, or its
+    /// cursor died. A folder that was live stays so, and the store is behind it until a later
+    /// turn has read the rest.
+    pub unfinished: bool,
 }
 
 /// An arrival D-44 could have joined and did not, because the candidates the scope proposed
@@ -73,6 +77,7 @@ impl PageReport {
         self.rejoined += other.rejoined;
         self.near_misses.extend_from_slice(&other.near_misses);
         self.passed_over += other.passed_over;
+        self.unfinished |= other.unfinished;
     }
 
     fn arrived(&mut self, arrival: Arrival) {

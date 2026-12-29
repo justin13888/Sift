@@ -14,8 +14,8 @@ const SENT: i64 = 5;
 const SPAM: i64 = 6;
 const KEPT: i64 = 8;
 
-/// One account that keeps every message in some folder, whose inbox has been read to its end,
-/// with `located` messages selected, each in the folders given for it.
+/// One account that keeps every message in some folder, whose folders are all watched and have
+/// been read to their end, with `located` messages selected, each in the folders given for it.
 fn filed(located: &[&[i64]]) -> (Session, Vec<LocalId>) {
     let mut app = App::new();
     app.add_account("alpha", "rich").expect("add");
@@ -28,8 +28,8 @@ fn filed(located: &[&[i64]]) -> (Session, Vec<LocalId>) {
              VALUES (2, 'work', NULL, 'Work', 0), (3, 'bin', 'Trash', 'Bin', 0),
                     (4, 'old', 'Archive', 'Old', 0), (5, 'sent', 'Sent', 'Sent', 0),
                     (6, 'junk', 'Spam', 'Junk', 0), (8, 'kept', NULL, 'Kept', 0);
-             UPDATE folder SET watched = 1 WHERE id = 1;
-             INSERT INTO folder_sync_state (folder_id, state) VALUES (1, 'Live')
+             UPDATE folder SET watched = 1;
+             INSERT INTO folder_sync_state (folder_id, state) SELECT id, 'Live' FROM folder WHERE 1
              ON CONFLICT(folder_id) DO UPDATE SET state = 'Live'",
         )
         .expect("folders");
@@ -286,6 +286,122 @@ fn a_message_that_may_be_in_the_inbox_too_is_archived_until_the_inbox_has_been_r
         account.capabilities.location_cardinality = LocationCardinality::ExactlyOne;
         account.store.store.execute(unread, []).expect("unread");
         assert_eq!(put(&mut session, ARCHIVE, None, false).unchanged, ids);
+    }
+}
+
+/// Have the store take `change` as something other than a gesture leaves it.
+fn stored(session: &mut Session, change: &str) {
+    let account = session.app_mut().account("alpha").expect("open");
+    account.store.store.execute(change, []).expect("stored");
+}
+
+/// Have a whole sync end, so that nothing applied is waiting to be seen any more.
+fn synced(session: &mut Session) {
+    let account = session.app_mut().account("alpha").expect("open");
+    account.queue.retire_confirmed();
+}
+
+#[test]
+fn an_undo_takes_a_message_a_search_found_back_to_a_folder_no_sync_reads() {
+    // A server search writes where it found a message, and no sync takes that away again. So the
+    // store has the message in `Work` still, whatever was done with it since.
+    for unread in [
+        "UPDATE folder SET watched = 0 WHERE id = 2",
+        "UPDATE folder_sync_state SET state = 'Recovering' WHERE folder_id = 2",
+        "DELETE FROM folder_sync_state WHERE folder_id = 2",
+    ] {
+        for (action, folder, into) in [
+            (DELETE, None, TRASH),
+            (MOVE, Some(KEPT), KEPT),
+            (ARCHIVE, None, ARCHIVED),
+        ] {
+            // Whether or not the folder it went to is one a sync reads.
+            for after in [&[WORK][..], &[WORK, into]] {
+                for stepped in [false, true] {
+                    let what = format!("{action}, then in {after:?}, stepped: {stepped}: {unread}");
+                    let (mut session, ids) = filed(&[&[WORK]]);
+                    stored(&mut session, unread);
+                    put(&mut session, action, folder, stepped);
+                    apply_all(&mut session, "alpha");
+                    synced(&mut session);
+                    locate(&mut session, ids[0], after);
+                    let undone = made(&mut session, None, "", stepped);
+                    assert_eq!(undone.enqueued, ids, "{what}");
+                    assert_eq!(intents(&mut session), [(ids[0], to(WORK))], "{what}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_message_is_already_somewhere_only_where_a_sync_reads_that_folder() {
+    // It was moved out of `Work` on another device, which nothing here would have heard of. One
+    // folder for each message, or labels, makes no difference to that.
+    let unread = "UPDATE folder SET watched = 0 WHERE id = 2";
+    for cardinality in [
+        LocationCardinality::OneOrMore,
+        LocationCardinality::ExactlyOne,
+    ] {
+        for labels in [false, true] {
+            let what = format!("{cardinality:?}, labels: {labels}");
+            let account = if labels { labelled } else { filed };
+            let (mut session, ids) = account(&[&[WORK]]);
+            let declared = &mut session.app_mut().account("alpha").expect("open");
+            declared.capabilities.location_cardinality = cardinality;
+            let known = put(&mut session, MOVE, Some(WORK), false);
+            assert_eq!(known.unchanged, ids, "{what}");
+            stored(&mut session, unread);
+            let gesture = put(&mut session, MOVE, Some(WORK), false);
+            assert_eq!(gesture.enqueued, ids, "{what}");
+            // This one Sift put there itself.
+            let again = put(&mut session, MOVE, Some(WORK), false);
+            assert_eq!(again.unchanged, ids, "{what}");
+        }
+    }
+}
+
+#[test]
+fn a_message_that_may_be_in_the_bin_too_is_moved_until_the_bin_has_been_read() {
+    // A label on a message in the bin does not bring it back. Moving it to that label does.
+    for (folder, name) in [(TRASH, "the bin"), (SPAM, "spam")] {
+        let (mut session, ids) = labelled(&[&[WORK]]);
+        let unread = format!("UPDATE folder SET watched = 0 WHERE id = {folder}");
+        stored(&mut session, &unread);
+        // An archive takes a message out of neither.
+        let archived = put(&mut session, ARCHIVE, None, false);
+        assert_eq!(archived.unchanged, ids, "{name}");
+        let moved = put(&mut session, MOVE, Some(WORK), false);
+        assert_eq!(moved.enqueued, ids, "{name}");
+    }
+}
+
+#[test]
+fn a_move_after_a_restart_is_made_until_the_first_whole_sync() {
+    // Moved from the archive to the inbox just before Sift quit: applied, and no sync has said
+    // so. The store has it in the archive, and nothing remembers the move.
+    for (labels, action, folder, at) in [
+        (false, ARCHIVE, None, ARCHIVED),
+        (false, MOVE, Some(WORK), WORK),
+        (false, DELETE, None, TRASH),
+        (true, ARCHIVE, None, SENT),
+        (true, MOVE, Some(WORK), WORK),
+        (true, DELETE, None, TRASH),
+    ] {
+        let what = format!("{action} at {at}, labels: {labels}");
+        let account = if labels { labelled } else { filed };
+        let (mut session, ids) = account(&[&[at]]);
+        let queue = &mut session.app_mut().account("alpha").expect("open").queue;
+        queue.restore([]);
+        let gesture = put(&mut session, action, folder, false);
+        assert_eq!(gesture.enqueued, ids, "{what}");
+        // What was done since the restart is known.
+        let again = put(&mut session, action, folder, false);
+        assert_eq!(again.unchanged, ids, "{what}");
+        apply_all(&mut session, "alpha");
+        synced(&mut session);
+        let after = put(&mut session, action, folder, false);
+        assert_eq!(after.unchanged, ids, "{what}");
     }
 }
 

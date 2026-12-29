@@ -434,12 +434,16 @@ fn walk_folder<A: Adapter + ?Sized, H: Hold + ?Sized>(
 where
     A::Error: core::fmt::Display,
 {
-    let mut total = PageReport::default();
+    let mut total = PageReport {
+        unfinished: true,
+        ..PageReport::default()
+    };
     for _ in 0..max_pages {
         match one_page(adapter, hold, folder, remote, window)? {
             Turn::Applied { report, more } => {
                 total.absorb(&report);
                 if !more {
+                    total.unfinished = false;
                     break;
                 }
             }

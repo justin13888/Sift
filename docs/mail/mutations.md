@@ -278,10 +278,18 @@ any other, and one that expired or was quarantined does not.
   account declares. On most accounts a move leaves a message in its destination alone. Where locations are
   labels, which is where archive only removes the inbox and there is no archive to put the message in, a
   move takes away the inbox, trash and spam and leaves the rest, so a sent message in the inbox is already
-  in the inbox. Where the effect cannot be said, the gesture does as it was asked. That includes a message
-  that may be in the inbox without Sift knowing: a sync records the folder it walked, so until the inbox
-  has been read to its end, or where it is not watched, a message held elsewhere may be in it too, and one
-  left alone would turn up there after the user had archived it.
+  in the inbox. **It is already there only where Sift knows it, and in every doubtful case the gesture is
+  sent**, because a move that was not needed does no harm and leaving out one that was needed loses the
+  user's change. Three things follow:
+  - A location is known where a pending change put the message there, or where a sync keeps that folder
+    current: it is watched and live. A location stored for any other folder is not enough. A server search
+    records where it found a message, and nothing removes that when the message leaves.
+  - A message held in one folder may be in the inbox, trash or spam too, until that folder has been read
+    to its end. A gesture that would take it out of one of them is sent until then.
+  - The stored locations are not relied on after a restart, or after a sync that left a watched folder with
+    more to read, until a sync has read every watched folder to its end. This is the rule
+    [D-86](#d-86--the-undo-window-withholds-nothing-and-it-belongs-to-the-layer) has for a pair of
+    opposite changes.
 - **Junk reports are always enqueued**, because a report has an effect at the provider of its own.
 
 **An intent that removes a message from the view the user is looking at MUST additionally offer a
@@ -307,6 +315,11 @@ first has synced is undone to where the first one put it. The origin is:
 - among those, a location with no special use before one with a role, since that is a place somebody
   filed the message; archive, sent and drafts after those; trash and spam last;
 - among locations of the same rank, a stable choice, never the deciding rule.
+
+**An origin need not be known to be current.** Where the only location held for a message is one no sync
+keeps, such as the folder a server search found it in, that is where the undo puts it back, and the undo
+is sent even though the store may never have stopped saying that the message is there. If the message had
+left that folder on another device before the gesture, the undo returns it to where Sift last had it.
 
 It is never "the lowest folder identifier": that is an artefact of the order the provider listed its
 folders in. A bulk gesture captures each message's own origin, so messages taken from different folders
@@ -406,13 +419,17 @@ carried or still may asks for the opposite. Otherwise the second takes the first
 It is one request in either case, and it sets a value, so one that was not needed does no harm. Where the
 stored state is not known, the second is sent. **After a restart no pair is dropped until the account's
 first whole sync:** an applied change that no sync had recorded is not journalled (D-51), so nothing says
-that the stored state is behind it. **Rejected: recording with each intent the state it was made over.**
+that the stored state is behind it. The same holds after a sync that left a watched folder with more to
+read. **Rejected: recording with each intent the state it was made over.**
 What matters is where the server is when the second is made, not where it was at the first. **Rejected:
 always sending the second**, which gives up the saving above for every undo.
 
 **Amended (#482): the same holds of an archive, a delete to trash and a move**, and what an undo of one
 goes back to is read through the overlay ([FR-15](#fr-15--undo)). Archiving a message already in the
-archive used to be sent, and its undo moved the message to another folder it was in. **What it costs:** the
+archive used to be sent, and its undo moved the message to another folder it was in. **Rejected: taking
+every stored location as known.** A server search stores where it found a message and no sync removes that,
+so once a delete had synced, its undo found the message already back and left it in trash. **What it
+costs:** most folders are not watched, so a gesture on a message already in one is still sent. And the
 overlay is taken to come true, so where the provider refuses the first of two moves, the undo of the second
 puts the message where the first would have.
 

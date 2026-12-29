@@ -11,11 +11,18 @@
 //! what it declares: archiving there only removes the inbox, and it has no archive to put the
 //! message in. One that must keep every message somewhere declares the first and has the second.
 //!
-//! **What the store does not say.** A sync records the folder it walked, and a message can be in
-//! others. So the store having a message out of the inbox means that it is out only once the inbox
-//! has been read to its end. Until then an archive or a delete of one is carried out, or it would
-//! turn up in the inbox after the person had put it away. A folder that is not watched is another
-//! matter: nothing shows the message there, so nothing was asked about it.
+//! **What the store does not say.** A move that was not needed does no harm, and one that was needed
+//! and not made loses what the person did. So a message is already where it would go only where that
+//! is known, and otherwise the move is made. A location is known from a pending change that put the
+//! message there, or from the store where a sync keeps that folder current. The store alone is not
+//! enough: a server search writes where it found a message, in folders no sync reads, and nothing
+//! takes that away when the message leaves. Nor is it enough that the store does not have a message
+//! in the inbox, the bin or spam, until that folder has been read to its end. And after a restart
+//! the store is not believed at all until a whole sync, as for a pair of opposite changes (#483).
+//!
+//! An origin is held to less, because an undo has to put the message somewhere: it is where the
+//! store and what is pending have the message, known or not. The undo to one that is not known is a
+//! move like any other, so it is made.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -81,8 +88,13 @@ pub struct Folders {
     /// message is neither in it nor to be put back there (D-83).
     roles: BTreeMap<i64, Option<Role>>,
     archive: ArchiveSemantics,
-    /// Whether a message the store does not have in the inbox is known not to be in it.
-    tells_inbox: bool,
+    /// Those in which the store having a message means that it is there: watched, and live.
+    current: BTreeSet<i64>,
+    /// The inbox, the bin and spam, where the store not having a message there does not mean that
+    /// it is not: any that is not current, or whose history has not been read to its end.
+    unread: BTreeSet<i64>,
+    /// Whether a message is in one folder only, so that knowing where it is says where it is not.
+    one_each: bool,
 }
 
 impl Folders {
@@ -92,25 +104,39 @@ impl Folders {
         let mut stmt = account
             .store
             .store
-            .prepare_cached("SELECT id, special_use, retired FROM folder")
+            // A storage budget that stopped the history short leaves the place it stopped at (#357).
+            .prepare_cached(
+                "SELECT f.id, f.special_use, f.retired,
+                        f.watched = 1 AND s.state IS 'Live',
+                        s.backfill_position IS NOT NULL
+                 FROM folder f LEFT JOIN folder_sync_state s ON s.folder_id = f.id",
+            )
             .ok()?;
-        let roles = stmt
-            .query_map([], |r| {
-                let name: Option<String> = r.get(1)?;
-                let retired: bool = r.get(2)?;
-                Ok((r.get(0)?, (!retired).then(|| Role::named(name.as_deref()))))
-            })
-            .ok()?
-            .collect::<Result<_, _>>()
-            .ok()?;
-        let tells_inbox = account.capabilities.location_cardinality
-            == LocationCardinality::ExactlyOne
-            || inbox_is_read(account);
-        Some(Self {
-            roles,
+        let mut read = Self {
+            roles: BTreeMap::new(),
             archive: account.capabilities.archive,
-            tells_inbox,
-        })
+            current: BTreeSet::new(),
+            unread: BTreeSet::new(),
+            one_each: account.capabilities.location_cardinality == LocationCardinality::ExactlyOne,
+        };
+        let mut rows = stmt.query([]).ok()?;
+        while let Some(r) = rows.next().ok()? {
+            let folder: i64 = r.get(0).ok()?;
+            let name: Option<String> = r.get(1).ok()?;
+            let retired: bool = r.get(2).ok()?;
+            let role = (!retired).then(|| Role::named(name.as_deref()));
+            read.roles.insert(folder, role);
+            let current = r.get(3).ok()? && !account.queue.is_behind();
+            if current {
+                read.current.insert(folder);
+            }
+            let short: bool = r.get(4).ok()?;
+            let shows = matches!(role, Some(Role::Inbox | Role::Trash | Role::Spam));
+            if shows && (short || !current) {
+                read.unread.insert(folder);
+            }
+        }
+        Some(read)
     }
 
     fn role(&self, folder: i64) -> Option<Role> {
@@ -206,22 +232,6 @@ impl Folders {
     }
 }
 
-/// Whether the inbox is watched, live, and holds its whole history: a storage budget that stopped
-/// the walk short leaves the place it stopped at (#357).
-fn inbox_is_read(account: &OpenAccount) -> bool {
-    account
-        .store
-        .store
-        .query_row(
-            "SELECT EXISTS (SELECT 1 FROM folder f JOIN folder_sync_state s ON s.folder_id = f.id
-                            WHERE f.special_use = 'Inbox' AND f.retired = 0 AND f.watched = 1
-                              AND s.state = 'Live' AND s.backfill_position IS NULL)",
-            [],
-            |r| r.get(0),
-        )
-        .unwrap_or(false)
-}
-
 /// What `intent` does to where `message` is, with what is pending on it carried out first. `None`
 /// for an intent that is not an archive, a delete to trash or a move.
 ///
@@ -247,8 +257,26 @@ pub fn moved(
         return None;
     }
     let pending = pending.overlay(account).for_message(message);
-    let stored = folders.stored(account, message);
-    let Some(before) = pending.iter().fold(stored, |at, i| folders.after(at, i)) else {
+    let Some(stored) = folders.stored(account, message) else {
+        return Some(Moved::default());
+    };
+    // To the end even where one change leaves it nowhere that can be said: a later one may again.
+    let carried = |at| pending.iter().fold(at, |at, i| folders.after(at, i));
+    let unmoved = |at| {
+        let at = carried(Some(at));
+        at.is_some() && folders.after(at.clone(), intent) == at
+    };
+    // It is somewhere between the locations that are known and all those it may be in. Where the
+    // intent changes nothing about either, it changes nothing.
+    let known: BTreeSet<i64> = stored.intersection(&folders.current).copied().collect();
+    let mut possible = stored.clone();
+    if !folders.one_each || known.is_empty() {
+        possible.extend(&folders.unread);
+    }
+    let already_there = (folders.one_each || folders.with(Role::Inbox).is_some())
+        && unmoved(known)
+        && unmoved(possible);
+    let Some(before) = carried(Some(stored)) else {
         return Some(Moved::default());
     };
     let after = folders.after(Some(before.clone()), intent);
@@ -260,12 +288,8 @@ pub fn moved(
             (*role != Role::Inbox, stays, role.rank(), *folder)
         })
         .map(|(folder, _)| folder);
-    // Every pending change of place says whether the message is in the inbox once it is made.
-    let inbox_known = folders.tells_inbox
-        || before.iter().any(|f| folders.role(*f) == Some(Role::Inbox))
-        || super::last_placement(pending).is_some();
     Some(Moved {
-        already_there: inbox_known && after == Some(before),
+        already_there,
         origin,
     })
 }

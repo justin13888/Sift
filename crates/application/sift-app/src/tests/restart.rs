@@ -318,6 +318,36 @@ fn an_opposite_change_after_a_restart_is_sent_whatever_the_first_came_to() {
     assert_eq!(left, expected);
 }
 
+/// #482, #483: what the store has is grounds to send nothing only once a sync has read every
+/// watched folder to its end. A launch leaves it behind, and so does a sync whose pages ran out.
+#[test]
+fn the_store_is_behind_until_a_sync_has_read_every_folder_to_its_end() {
+    let scratch = Scratch(
+        std::env::temp_dir().join(format!("sift-app-restart-behind-{}", std::process::id())),
+    );
+    let root = &scratch.0;
+    let _ = std::fs::remove_dir_all(root);
+    let keys = std::sync::Arc::new(Keys::default());
+    let mut app = launch(root, &keys);
+    app.add_replayed_account("mail").expect("added");
+    let read = |app: &mut App| {
+        for _ in 0..3 {
+            app.sync("mail", 10).expect("sync");
+        }
+        !app.account("mail").expect("open").queue.is_behind()
+    };
+    assert!(read(&mut app));
+    drop(app);
+
+    let mut app = launch(root, &keys);
+    assert!(app.account("mail").expect("open").queue.is_behind());
+    assert!(read(&mut app));
+    // No page at all, so every folder has more to read.
+    app.sync("mail", 0).expect("sync");
+    assert!(app.account("mail").expect("open").queue.is_behind());
+    assert!(read(&mut app));
+}
+
 /// #351: identifiers drawn after a restart start past every one the journal holds — pending or
 /// settled, intent or undo group. Before this every launch counted from one, so the first
 /// intent of a relaunch took the identifier of a pending one restored from the last run: the
