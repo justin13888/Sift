@@ -15,6 +15,7 @@ use crate::gesture::Stepped;
 
 mod moves;
 mod pairs;
+mod unsynced;
 
 const ARCHIVE: &str = "message.archive";
 
@@ -26,6 +27,7 @@ fn two_accounts(each: usize) -> (Session, Vec<LocalId>) {
     for name in ["alpha", "beta"] {
         app.add_account(name, "rich").expect("add");
         let account = app.account(name).expect("open");
+        crate::gesture::keep_current(account);
         let ids: Vec<LocalId> = (0..each).map(|_| account.ids.next()).collect();
         for (at, id) in ids.iter().enumerate() {
             sift_app::insert_message(account, *id, "a message", 100 + at as u64).expect("insert");

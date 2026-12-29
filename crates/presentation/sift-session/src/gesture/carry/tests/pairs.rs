@@ -3,7 +3,7 @@
 use super::*;
 
 /// Each state gesture with the one opposite to it, and the tag either names.
-const PAIRS: [(&str, &str, Option<&str>); 6] = [
+pub(super) const PAIRS: [(&str, &str, Option<&str>); 6] = [
     ("message.mark-read", "message.mark-unread", None),
     ("message.mark-unread", "message.mark-read", None),
     ("message.flag", "message.unflag", None),

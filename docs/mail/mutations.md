@@ -256,14 +256,23 @@ visible and correctable by the user, while marking read wrongly hides mail they 
 Reversal is executed as that compensation, never as a queue retraction.
 
 **An undo reverses the messages its gesture changed, and no others.** Marking a selection read, flagging
-it, or adding or removing a tag, and the opposite of each, changes only the messages not already so. The
-rest are left out of the gesture: nothing is enqueued for them, and the undo leaves them as they were
-before it. Whether a message is already so is what the user sees, the stored state with the pending
-overlay over it (D-51), so a change still on its way counts, on a message the list no longer shows as on
-any other, and one that expired or was quarantined does not.
+it, or adding or removing a tag, and the opposite of each, changes only the messages not already so.
+Whether a message is already so is what the user sees, the stored state with the pending overlay over it
+(D-51), so a change still on its way counts, on a message the list no longer shows as on any other, and
+one that expired or was quarantined does not. The undo leaves the messages that were already so as they
+were before the gesture.
 
-- **The undo is held to the same rule.** A message that already reads as it did before the gesture has
-  nothing to reverse, and an undo of nothing but those is done, not refused.
+- **What is sent is a separate question** (#498). Nothing is enqueued for a message that is *known* to be
+  as asked, and in every doubtful case the change is sent, as for a move below: one that was not needed
+  does no harm, and leaving out one that was needed loses the user's change. The state is known where a
+  pending change sets it, or where a sync keeps the message current: the store has it in at least one
+  folder that is watched and live. One such folder is enough, because a sync of it reports a change to a
+  message's read, flag or tag state wherever else the message is. A message that a server search found in a
+  folder no sync reads is therefore sent every change, even one it seems to have already, and after a
+  restart so is every message until a sync has read every watched folder to its end. A message that was
+  sent a change it seemed to have already is not one the undo reverses.
+- **The undo is held to the same rule.** A message known to be as it was before the gesture is sent
+  nothing, and an undo of nothing but those is done, not refused.
 - **A gesture that changes nothing is not a failure**, and the undo of the gesture before it stays.
 - **Whether a message carries a tag is asked by the account's own rule.** A server may return a tag in
   another case than it was given, so two names are one tag where the account's
@@ -404,8 +413,8 @@ nothing must therefore never be enqueued, and that also saves its journal row an
 for is so. A gesture made in the call then says nothing; one carried out in steps said that it began, so it
 says that nothing needed changing.
 
-What it costs: where the server differs from what is shown, a gesture asking for what is shown sends
-nothing to settle it, and the next delta shows the difference. A repeated gesture no longer starts the
+What it costs: where the server differs from what is shown in a folder a sync keeps current, a gesture
+asking for what is shown sends nothing to settle it, and the next delta shows the difference. A repeated gesture no longer starts the
 first one's L-17 again. If the provider later refuses the first, the second is not behind it as a second
 try, and D-38 shows the correction. The state is read once, before the gesture is recorded, so a delta that
 lands between the steps of a long one can leave a message in or out that would now be the other.
@@ -432,6 +441,19 @@ so once a delete had synced, its undo found the message already back and left it
 costs:** most folders are not watched, so a gesture on a message already in one is still sent. And the
 overlay is taken to come true, so where the provider refuses the first of two moves, the undo of the second
 puts the message where the first would have.
+
+**Amended (#498): a read, flag or tag state is believed on the same terms as a location.** Both rules above
+asked the store without asking whether anything keeps it current. A message a server search found, in a
+folder no sync reads, was marked read, and a sync ended. The store still said unread, so marking it unread
+sent nothing and the server kept it as read. Now the stored state keeps a change from being sent, or lets a
+pair cancel, only where a watched and live folder has the message and nothing says that the store is behind.
+So "an intent that changes nothing is never enqueued" holds of what Sift knows, and the undo record holds
+what the user saw change ([FR-15](#fr-15--undo)). **Rejected: recording everything that is sent.** Marking
+every search result read would then make those that were read already unread when it was undone. **Rejected:
+asking for each folder of the message to be current.** Most folders are not watched, so nearly every message
+with a tag or a second folder would be sent what it has. **What it costs:** requests that change nothing, for
+messages in folders that are not watched, and for every message after a restart until a whole sync. Where two
+devices disagree about such a message, the undo reverses what this one showed.
 
 **What it costs:** an undo that misses the flush interval costs two provider round trips and doubles that
 action's contribution to [FR-36](../runtime/network-conditions.md)'s accounting. That is a real cost on a

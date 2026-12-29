@@ -19,6 +19,8 @@
 //! takes that away when the message leaves. Nor is it enough that the store does not have a message
 //! in the inbox, the bin or spam, until that folder has been read to its end. And after a restart
 //! the store is not believed at all until a whole sync, as for a pair of opposite changes (#483).
+//! The read, flag and tag state of a message is believed on the same terms
+//! ([`Folders::keeps_state`]).
 //!
 //! An origin is held to less, because an undo has to put the message somewhere: it is where the
 //! store and what is pending have the message, known or not. The undo to one that is not known is a
@@ -155,10 +157,8 @@ impl Folders {
 
     /// Where the store has `message`, less the folders that are retired. `None` where it has no
     /// such message, could not be read, or names a folder that came after these were read.
-    fn stored(&self, account: &OpenAccount, message: LocalId) -> Option<BTreeSet<i64>> {
-        let mut stmt = account
-            .store
-            .store
+    fn stored(&self, store: &rusqlite::Connection, message: LocalId) -> Option<BTreeSet<i64>> {
+        let mut stmt = store
             .prepare_cached(
                 "SELECT l.folder_id FROM message m
                  LEFT JOIN message_location l ON l.message_id = m.id
@@ -181,6 +181,16 @@ impl Folders {
             }
         }
         known.then_some(at)
+    }
+
+    /// Whether the read, flag and tag state the store has of `message` is the provider's latest:
+    /// a sync keeps at least one folder it is in current (#498). One is enough whatever else it
+    /// is in, because a folder's delta reports a change to the state of a message there, and the
+    /// state is the message's and not the folder's. Nor need the folder have been read to its
+    /// end: that is asked before saying where a message is *not*.
+    pub(crate) fn keeps_state(&self, store: &rusqlite::Connection, message: LocalId) -> bool {
+        self.stored(store, message)
+            .is_some_and(|at| !at.is_disjoint(&self.current))
     }
 
     /// Where a message that is `at` is once `intent` is carried out. `None` where that cannot be
@@ -257,7 +267,7 @@ pub fn moved(
         return None;
     }
     let pending = pending.overlay(account).for_message(message);
-    let Some(stored) = folders.stored(account, message) else {
+    let Some(stored) = folders.stored(&account.store.store, message) else {
         return Some(Moved::default());
     };
     // To the end even where one change leaves it nowhere that can be said: a later one may again.
@@ -293,3 +303,6 @@ pub fn moved(
         origin,
     })
 }
+
+#[cfg(test)]
+mod tests;

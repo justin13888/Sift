@@ -163,9 +163,15 @@ impl App {
             .map(|(message, intent)| (self.next_intent_id(), message, intent))
             .collect();
         let account = self.account(owner)?;
+        // Read once for the batch, and only where a pair in it could cancel.
+        let folders = batch
+            .iter()
+            .any(|(_, _, intent)| rows::wanted(intent).is_some())
+            .then(|| rows::Folders::of(account))
+            .flatten();
         let (store, tags) = (&account.store.store, account.capabilities.tag_identity);
         let plan = account.queue.plan(batch, |message, intent, others| {
-            rows::nothing_to_send(store, tags, message, intent, others)
+            rows::nothing_to_send(store, tags, folders.as_ref(), message, intent, others)
         });
         journal(&account.store.journal, plan.planned(), undo_group, now)?;
         for planned in plan.planned() {

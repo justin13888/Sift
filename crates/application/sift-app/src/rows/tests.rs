@@ -58,8 +58,9 @@ fn what_a_message_already_holds_is_read_through_what_is_pending() {
     let untag = |name: &str| Intent::RemoveTag {
         name: name.to_owned(),
     };
-    let mut holds =
-        |account: &OpenAccount, intent: &Intent| already_holds(account, &mut pending, id, intent);
+    let mut holds = |account: &OpenAccount, intent: &Intent| {
+        already_holds(account, &mut pending, None, id, intent).shown
+    };
 
     // The store's word, where nothing is pending: unread, unflagged and untagged.
     assert_eq!(holds(account, &Intent::MarkRead), Some(false));
@@ -88,8 +89,14 @@ fn what_a_message_already_holds_is_read_through_what_is_pending() {
     assert_eq!(holds(account, &Intent::ReportJunk), None);
     let nobody = LocalId::from_u128(2);
     assert_eq!(
-        already_holds(account, &mut Pending::default(), nobody, &Intent::Flag),
-        None
+        already_holds(
+            account,
+            &mut Pending::default(),
+            None,
+            nobody,
+            &Intent::Flag
+        ),
+        AsAsked::default()
     );
 }
 
@@ -109,7 +116,7 @@ fn a_tag_in_another_case_is_held_only_as_the_account_says() {
         crate::insert_message(account, id, "a message", 100).expect("insert");
         synced_tag(account, id, stored);
         let held = |account: &OpenAccount, intent: &Intent| {
-            already_holds(account, &mut Pending::default(), id, intent)
+            already_holds(account, &mut Pending::default(), None, id, intent).shown
         };
         let listed = |account: &OpenAccount| tag_rows(account, stored, 50).expect("rows").len();
 
@@ -164,8 +171,8 @@ fn a_tag_typed_in_another_normalization_form_is_the_one_stored() {
     account.queue.enqueue(1, pending, add(decomposed), 0);
     synced_tag(account, synced, decomposed);
     for id in [pending, synced] {
-        let holds = already_holds(account, &mut Pending::default(), id, &add(composed));
-        assert_eq!(holds, Some(true));
+        let holds = already_holds(account, &mut Pending::default(), None, id, &add(composed));
+        assert_eq!(holds.shown, Some(true));
     }
 }
 

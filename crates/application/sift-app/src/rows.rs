@@ -135,45 +135,69 @@ pub fn message_row(account: &OpenAccount, id: LocalId) -> Result<Option<MessageR
     .pop())
 }
 
-/// Whether `message` is already in the state `intent` asks for, as a row shows it: the stored
-/// state with what is pending over it (D-51). What keeps a gesture, and its undo, to the
-/// messages it changes (FR-15, #476).
+/// Whether a message is already in the state an intent asks for ([`already_holds`]), which is two
+/// questions. Each is `None` where it cannot be said.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct AsAsked {
+    /// By what Sift knows, which decides whether the change is sent: what is pending says, or the
+    /// store does of a message a sync keeps current ([`Folders::keeps_state`], #498).
+    pub known: Option<bool>,
+    /// As a row shows it, which decides whether an undo has anything to take back: the stored
+    /// state, however old, with what is pending over it (D-51).
+    pub shown: Option<bool>,
+}
+
+/// Whether `message` is already in the state `intent` asks for. What keeps a gesture, and its undo,
+/// to the messages it changes (FR-15, #476).
 ///
-/// `None` where there is no state to ask about — an intent that moves, for which [`moved`] answers,
-/// or one that destroys or reports — and where it is not known: the store has no such message or
-/// could not be read, or the message carries a tag that may be the one named ([`same_tag`]).
+/// Neither is said where there is no state to ask about — an intent that moves, for which [`moved`]
+/// answers, or one that destroys or reports — nor where the store has no such message or could not
+/// be read, nor where the message carries a tag that may be the one named ([`same_tag`]).
 ///
 /// Not [`message_row`], which has no answer for a message the overlay hides: one just archived is
-/// still read or unread. `pending` is the caller's to keep, as [`rows_of`]'s is.
+/// still read or unread. `pending` and `folders` are the caller's to keep, as [`rows_of`]'s is.
 #[must_use]
 pub fn already_holds(
     account: &OpenAccount,
     pending: &mut Pending,
+    folders: Option<&Folders>,
     message: LocalId,
     intent: &sift_mutations::intent::Intent,
-) -> Option<bool> {
-    let identity = account.capabilities.tag_identity;
-    let wanted = wanted(intent)?;
-    let stored = stored_state(&account.store.store, identity, message, intent)?;
+) -> AsAsked {
+    let (store, identity) = (&account.store.store, account.capabilities.tag_identity);
+    let Some(wanted) = wanted(intent) else {
+        return AsAsked::default();
+    };
+    let Some(stored) = stored_state(store, identity, message, intent) else {
+        return AsAsked::default();
+    };
     let pending = pending.overlay(account).for_message(message);
-    Some(after_pending(identity, pending, intent, stored)? == wanted)
+    let over = |state| Some(after_pending(identity, pending, intent, state)? == wanted);
+    let kept = folders.is_some_and(|folders| folders.keeps_state(store, message));
+    AsAsked {
+        known: over(stored.filter(|_| kept)),
+        shown: over(stored),
+    }
 }
 
-/// Whether nothing need be sent for `message` to end as `intent` asks: the store has it so, and
-/// none of `others`, its changes the server may have taken or may still be sent, asks otherwise.
-/// What lets a change and the opposite one after it cancel (#483, D-86).
+/// Whether nothing need be sent for `message` to end as `intent` asks: the store is known to have
+/// it so ([`Folders::keeps_state`]), and none of `others`, its changes the server may have taken or
+/// may still be sent, asks otherwise. What lets a change and the opposite one after it cancel
+/// (#483, #498, D-86).
 ///
 /// The stored state alone, and not what is pending over it: the pending change is one of the two
 /// that would go. Each of the others is asked on its own, because any of them may be refused.
 pub(crate) fn nothing_to_send(
     store: &rusqlite::Connection,
     identity: TagIdentity,
+    folders: Option<&Folders>,
     message: LocalId,
     intent: &sift_mutations::intent::Intent,
     others: &[&sift_mutations::intent::Intent],
 ) -> bool {
     let wanted = wanted(intent);
     wanted.is_some()
+        && folders.is_some_and(|folders| folders.keeps_state(store, message))
         && stored_state(store, identity, message, intent) == Some(wanted)
         && others.iter().all(|other| {
             after_pending(identity, core::slice::from_ref(*other), intent, wanted) == wanted
@@ -182,7 +206,7 @@ pub(crate) fn nothing_to_send(
 
 /// Unread, flagged or tagged, whichever `intent` is about: whether it wants that. `None` where it
 /// asks for no such state.
-const fn wanted(intent: &sift_mutations::intent::Intent) -> Option<bool> {
+pub(crate) const fn wanted(intent: &sift_mutations::intent::Intent) -> Option<bool> {
     use sift_mutations::intent::Intent;
     match intent {
         Intent::MarkUnread | Intent::Flag | Intent::AddTag { .. } => Some(true),

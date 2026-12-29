@@ -19,11 +19,14 @@
 //!
 //! # What was already so is neither
 //!
-//! A message that already reads as the gesture asks, or is already where it would be put, is
+//! A message known to be as the gesture asks, or to be already where it would be put, is
 //! **unchanged**: nothing is enqueued for it and nothing recorded, so an undo leaves it as it was
-//! (FR-15, #476, #482). Leaving it out of the record alone would still send a change that changes
-//! nothing. An undo is held to the same rule. Whether a change and the opposite one after it
-//! cancel is the queue's to decide, by the stored state at the second (#483).
+//! (FR-15, #476, #482). An undo is held to the same rule. Whether a change and the opposite one
+//! after it cancel is the queue's to decide, by the stored state at the second (#483).
+//!
+//! **One that only reads as asked is sent the change, and is not recorded** (#498). Nothing keeps
+//! the state of a message in a folder no sync reads, so leaving the change out could lose it. But
+//! the person saw nothing change, and an undo that marked it unread would be changing it.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
@@ -46,6 +49,18 @@ pub(super) struct Item {
     intent: Intent,
     /// Where the gesture takes it out of, for its compensation to put it back.
     origin: Option<i64>,
+    /// Whether an undo takes it back: the message did not already read as asked.
+    recorded: bool,
+}
+
+/// What a gesture finds of one message.
+#[derive(Default)]
+struct Standing {
+    /// It is known to be as asked, so there is nothing to send.
+    already_so: bool,
+    /// It reads as asked, known or not, so there is nothing to undo.
+    reads_so: bool,
+    origin: Option<i64>,
 }
 
 /// A gesture between its first read and its record.
@@ -59,7 +74,7 @@ pub(super) struct Carried {
     /// What is pending on each account asked. One for each and not one between them, because a
     /// selection can take turns between accounts and each turn would make it again.
     pending: HashMap<String, Pending>,
-    /// The folders of each account a move was asked about. `None` where they could not be read.
+    /// The folders of each account asked. `None` where they could not be read.
     folders: HashMap<String, Option<Folders>>,
     /// Every account the gesture is over, those it changes nothing of included.
     owners: BTreeSet<String>,
@@ -97,21 +112,22 @@ impl Carried {
             self.owners.insert(owner.clone());
         }
         // Where it is not known, the gesture does as it was asked.
-        let (already_so, origin) = self.standing(account, &owner, message, &intent);
+        let standing = self.standing(account, &owner, message, &intent);
         let item = Item {
             at,
             message,
             intent,
-            origin,
+            origin: standing.origin,
+            recorded: !standing.reads_so,
         };
-        if already_so {
+        if standing.already_so {
             self.unchanged.push(item);
         } else {
             self.shares.entry(owner).or_default().push(item);
         }
     }
 
-    /// Whether `message` is known to be as `intent` asks, and where `intent` takes it out of.
+    /// Whether `message` is as `intent` asks, and where `intent` takes it out of.
     ///
     /// **Where it was is captured now.** FR-15 reverses an archive by moving the message back, and
     /// "back" is a fact that only exists before the gesture: once the overlay hides the row and
@@ -123,7 +139,7 @@ impl Carried {
         owner: &str,
         message: LocalId,
         intent: &Intent,
-    ) -> (bool, Option<i64>) {
+    ) -> Standing {
         let moves = matches!(
             intent,
             Intent::Archive | Intent::DeleteToTrash | Intent::MoveTo { .. }
@@ -131,20 +147,28 @@ impl Carried {
         if !self.pending.contains_key(owner) {
             self.pending.insert(owner.to_owned(), Pending::default());
         }
-        if moves && !self.folders.contains_key(owner) {
+        if !self.folders.contains_key(owner) {
             self.folders.insert(owner.to_owned(), Folders::of(account));
         }
         let Some(pending) = self.pending.get_mut(owner) else {
-            return (false, None);
+            return Standing::default();
         };
-        if !moves {
-            let holds = rows::already_holds(account, pending, message, intent);
-            return (holds == Some(true), None);
-        }
         let folders = self.folders.get(owner).and_then(Option::as_ref);
+        if !moves {
+            let holds = rows::already_holds(account, pending, folders, message, intent);
+            return Standing {
+                already_so: holds.known == Some(true),
+                reads_so: holds.shown == Some(true),
+                origin: None,
+            };
+        }
         folders
             .and_then(|folders| rows::moved(account, pending, folders, message, intent))
-            .map_or((false, None), |moved| (moved.already_there, moved.origin))
+            .map_or_else(Standing::default, |moved| Standing {
+                already_so: moved.already_there,
+                reads_so: moved.already_there,
+                origin: moved.origin,
+            })
     }
 
     pub(super) fn has_share(&self, owner: &str) -> bool {
@@ -243,7 +267,7 @@ impl Session {
     /// a move, a name for a tag. `confirmed` answers FR-14's single exception, and is ignored
     /// by every action that does not require it.
     ///
-    /// A message selected twice is acted on once, and one that already reads as asked not at all
+    /// A message selected twice is acted on once, and one known to be as asked not at all
     /// ([`Gesture::unchanged`]).
     ///
     /// # Errors
@@ -384,24 +408,24 @@ impl Session {
             return Err(why);
         }
         carried.in_order();
-        // The record is kept only where there is something to take back. A gesture that
-        // enqueued nothing has nothing to compensate, and offering undo for it would be a
-        // control that does nothing. The one before it can still be undone.
-        if !carried.committed.is_empty() {
+        // The record is kept only where there is something to take back. A gesture that changed
+        // nothing the person saw has nothing to compensate, whatever it sent, and offering undo
+        // for it would be a control that does nothing. The one before it can still be undone.
+        let changed = carried.committed.iter().filter(|item| item.recorded);
+        let undone: Vec<_> = changed
+            .map(|item| (item.message, item.intent.clone(), item.origin))
+            .collect();
+        if !undone.is_empty() {
             self.undoable = Some(Undoable {
                 undo_group: carried.undo_group,
                 action: action.id,
                 intent: intent.name(),
-                messages: carried.committed.len(),
+                messages: undone.len(),
                 at_millis: now,
                 timed: intent.removes_from_view(),
                 junk_reporting,
             });
-            self.undone = carried
-                .committed
-                .iter()
-                .map(|item| (item.message, item.intent.clone(), item.origin))
-                .collect();
+            self.undone = undone;
         }
         Ok(carried.into_gesture(action.id, intent.name(), intent.applies_optimistically()))
     }
@@ -433,7 +457,7 @@ impl Session {
     ///
     /// **An undo is refused in part as a gesture is.** What was compensated leaves the record,
     /// and what an account's journal refused stays in it, so asking again takes back the rest
-    /// and nothing twice. What already reads as it did before the gesture leaves the record too:
+    /// and nothing twice. What is known to be as it was before the gesture leaves the record too:
     /// there is nothing to reverse about it, and where that is all of it the undo is done.
     ///
     /// # Errors

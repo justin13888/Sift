@@ -201,18 +201,21 @@ fn a_crash_between_issuing_and_answering_leaves_intents_reconciling() {
 fn an_undo_inside_one_flush_interval_reaches_the_server_as_nothing() {
     // D-86's saving, end to end: mark-read then mark-unread has no net effect at the server,
     // so the pair collapses and nothing is issued — with no mechanism that knows what an
-    // undo window is.
-    let mut cmds = base();
+    // undo window is. Of an account a sync keeps current: elsewhere the second is sent (#498).
+    let mut cmds = live();
     cmds.extend([
-        "ingest work A",
-        "select #1",
+        "sync mail",
+        "select #3",
         "do message.mark-read",
+        "queue mail",
         "do message.mark-unread",
-        "queue work",
+        "queue mail",
     ]);
+    let out = session(&cmds);
+    assert!(out.contains("mark-read  Pending"), "{out}");
     assert!(
-        session(&cmds).contains("(queue empty)"),
-        "the pair survived to become two round trips"
+        out.contains("(queue empty)"),
+        "the pair survived to become a round trip: {out}"
     );
 }
 

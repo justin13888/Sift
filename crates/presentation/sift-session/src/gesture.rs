@@ -99,9 +99,10 @@ pub struct Gesture {
     pub intent: Option<&'static str>,
     /// D-85's group. One per gesture, so undo takes back the gesture rather than a message.
     pub undo_group: u128,
-    /// What was durably enqueued, in selection order.
+    /// What was durably enqueued, in selection order. Of these, an undo takes back what did not
+    /// already read as asked (#498), which [`Undoable::messages`] counts.
     pub enqueued: Vec<LocalId>,
-    /// What was already as the gesture asked, in the same order. Nothing was enqueued for it and
+    /// What was known to be as the gesture asked, in the same order. Nothing was enqueued for it and
     /// an undo leaves it alone (FR-15, #476).
     pub unchanged: Vec<LocalId>,
     /// What was left alone although it was to be changed, and why, in the same order. A message
@@ -332,6 +333,21 @@ fn build(kind: MutationKind, parameter: Option<&str>) -> Result<Intent, String> 
     })
 }
 
+/// Have a sync keep every watched folder of `account` current, which an account with no provider
+/// never has: without it nothing the store says of a message is known (#498).
+#[cfg(test)]
+fn keep_current(account: &sift_app::OpenAccount) {
+    account
+        .store
+        .store
+        .execute(
+            "INSERT INTO folder_sync_state (folder_id, state)
+             SELECT id, 'Live' FROM folder WHERE watched = 1",
+            [],
+        )
+        .expect("live");
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -343,6 +359,7 @@ mod tests {
         let mut app = App::new();
         app.add_account("mail", "rich").expect("add");
         let account = app.account("mail").expect("open");
+        keep_current(account);
         account
             .store
             .store
