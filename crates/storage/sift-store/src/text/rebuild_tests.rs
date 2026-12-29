@@ -164,6 +164,155 @@ fn the_writes_made_between_steps_are_in_the_index_swapped_in() {
     assert_eq!(matches(&conn, "arriving"), 1);
 }
 
+/// Received order as the store keeps it with documents, and as its two sources say it is.
+fn orders(conn: &Connection) -> [Vec<(i64, Vec<u8>, i64)>; 2] {
+    [
+        "SELECT received_at_millis, message_id, docid FROM message_text_order
+         ORDER BY received_at_millis DESC, message_id DESC",
+        "SELECT m.received_at_millis, m.id, k.docid
+         FROM message m JOIN message_text_key k ON k.message_id = m.id
+         ORDER BY m.received_at_millis DESC, m.id DESC",
+    ]
+    .map(|sql| {
+        conn.prepare(sql)
+            .expect("prepare")
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .expect("query")
+            .collect::<Result<_, _>>()
+            .expect("rows")
+    })
+}
+
+/// A store from before version 12, whose index reads text as this build does and is declared
+/// another way: nothing is stale, and a rebuild is owed (#380).
+fn earlier_store(conn: &Connection) {
+    stale_store(conn);
+    stamp(conn).expect("stamp");
+    conn.execute("DELETE FROM message_text_order", [])
+        .expect("before the order");
+    assert!(!stale(conn).expect("stale"));
+    assert!(!declared(conn).expect("declared"));
+    assert!(owed(conn).expect("owed"));
+}
+
+#[test]
+fn an_index_declared_another_way_is_rebuilt_and_its_order_entered() {
+    let conn = Connection::open_in_memory().expect("open");
+    earlier_store(&conn);
+    assert!(matches!(
+        rebuild_step(&conn).expect("step"),
+        Rebuild::Stepped { .. }
+    ));
+    let passed = u32::try_from(reached(&conn)).expect("reached");
+    // Moved, deleted and arrived between steps, on each side of where the rebuild has reached.
+    for n in [1, passed + 50] {
+        conn.execute(
+            "UPDATE message SET received_at_millis = 90 WHERE id = ?1",
+            [key(n)],
+        )
+        .expect("moved");
+    }
+    for n in [2, passed + 51] {
+        conn.execute("DELETE FROM message WHERE id = ?1", [key(n)])
+            .expect("delete");
+    }
+    insert(&conn, ENTRIES + 1, "quokka arriving mid-rebuild");
+
+    rebuild(&conn).expect("rebuild");
+    assert_whole(&conn);
+    assert!(!owed(&conn).expect("owed"));
+    assert_eq!(rebuild_step(&conn).expect("again"), Rebuild::Current);
+    let [kept, meant] = orders(&conn);
+    assert_eq!(kept.len(), ENTRIES as usize - 1);
+    assert_eq!(kept, meant);
+
+    // The triggers keep it from here.
+    insert(&conn, ENTRIES + 2, "after");
+    for sql in [
+        "UPDATE message SET received_at_millis = 91 WHERE id = ?1",
+        "UPDATE message SET subject = 'renamed' WHERE id = ?1",
+    ] {
+        conn.execute(sql, [key(5)]).expect("update");
+    }
+    conn.execute("DELETE FROM message WHERE id = ?1", [key(1)])
+        .expect("delete");
+    let [kept, meant] = orders(&conn);
+    assert_eq!(kept.len(), ENTRIES as usize - 1);
+    assert_eq!(kept, meant);
+}
+
+#[test]
+fn a_rebuild_an_earlier_build_began_is_begun_again_under_this_declaration() {
+    let conn = Connection::open_in_memory().expect("open");
+    earlier_store(&conn);
+    rebuild_step(&conn).expect("step");
+    conn.execute_batch(
+        "DROP TABLE message_text_next;
+         CREATE VIRTUAL TABLE message_text_next USING fts5(
+             subject, sender, recipients, snippet, body, attachments, tokenize = 'sift'
+         );",
+    )
+    .expect("as the earlier build declared it");
+    rebuild(&conn).expect("rebuild");
+    assert_whole(&conn);
+    assert!(declared(&conn).expect("declared"));
+    assert_eq!(matches(&conn, "quokka"), i64::from(ENTRIES));
+    let [kept, meant] = orders(&conn);
+    assert_eq!(kept, meant);
+}
+
+#[test]
+fn each_match_is_credited_for_every_column_it_is_in_and_no_other() {
+    let conn = Connection::open_in_memory().expect("open");
+    stale_store(&conn);
+    rebuild(&conn).expect("rebuild");
+    let docid = |n: u32| -> i64 {
+        conn.query_row(
+            "SELECT docid FROM message_text_key WHERE message_id = ?1",
+            [key(n)],
+            |r| r.get(0),
+        )
+        .expect("docid")
+    };
+    write_body(&conn, &key(1), "number1 and the zebra crossing", "").expect("body");
+    write_body(&conn, &key(2), "crossing the zebra", "zebra.pdf").expect("body");
+    // Subject, sender, recipients, snippet, body, attachments, each its own bit.
+    let bits = [1, 2, 4, 8, 16, 32];
+    let credits = |expression: &str, bits| credited(&conn, expression, bits).expect(expression);
+
+    assert_eq!(
+        credits("{subject body} : \"number1\"", bits)[0],
+        (docid(1), 17)
+    );
+    assert_eq!(credits("{body} : \"number1\"", bits), [(docid(1), 16)]);
+    // A prefix this short is answered from its own list, which says the columns as well.
+    assert_eq!(credits("\"z\"*", bits), [(docid(1), 16), (docid(2), 48)]);
+    // A phrase is credited where the whole of it is.
+    assert_eq!(credits("\"zebra crossing\"", bits), [(docid(1), 16)]);
+    // Two terms join their credits, and both must match.
+    assert_eq!(
+        credits("(\"zebra\") AND (\"number2\")", bits),
+        [(docid(2), 49)]
+    );
+    // With one credit for every column, every match earns it wherever it is.
+    assert_eq!(
+        credits("\"zebra\"", [0; COLUMNS]),
+        [(docid(1), 0), (docid(2), 0)]
+    );
+    assert!(credits("\"absent\"", bits).is_empty());
+    assert_eq!(credits("\"quokka\"", bits).len(), ENTRIES as usize);
+    assert!(credited(&conn, "\"unclosed", bits).is_err());
+    // The function is nobody else's to call: without what `credited` lends it, it refuses.
+    assert!(
+        conn.query_row(
+            "SELECT sift_credit(message_text, 1) FROM message_text WHERE message_text MATCH 'zebra'",
+            [],
+            |r| r.get::<_, i64>(0),
+        )
+        .is_err()
+    );
+}
+
 #[test]
 fn a_body_already_written_is_not_written_again() {
     let conn = Connection::open_in_memory().expect("open");

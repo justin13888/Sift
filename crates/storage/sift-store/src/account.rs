@@ -158,6 +158,9 @@ impl Account {
             schema::create(&journal, JOURNAL_SCHEMA_V1, 1)?;
             schema::migrate(&store, &journal, 1)?;
             crate::text::stamp(&store)?;
+            // The chain declares the index as its first build did. An empty one is declared
+            // again in one step.
+            crate::text::rebuild_step(&store)?;
             return Ok(Self { store, journal, id });
         }
 

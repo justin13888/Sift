@@ -147,16 +147,41 @@ are read when it reaches them. The second index and how far it has reached are i
 rebuild resumes across a quit, and one begun for a reading that is no longer the running one is begun
 again. The live index answers every query until the swap, with the rebuilding caveat above.
 
-**Rejected (#350): prefix indexes of one and two characters.** Without them the engine answers a one- or
-two-character prefix by merging every term under it, and those keystrokes were the most expensive NFR-5's
-harness typed. Built at the full scale corpus and counted in sealed blocks read per keystroke, which does
-not depend on the disk, the prefix indexes about halved the pure one- and two-character keystrokes. They
-left the 95th percentile almost where it was, because the keystrokes just below them, operators combined
-with words across every account, cost nearly as much and gain nothing. They also grew the account files by
-about a fifth, which the envelope and index budget ([L-20](../limits.md)) would pay in envelopes kept. A
-reading on the reference environment that shows short prefixes breaching NFR-5 on their own reopens this;
-it is a store migration and the stepped rebuild above, since the declaration is fixed when the table is
-created.
+**Amended (#380): the index keeps prefix lists of one and two characters, and received order is kept
+with each message's index entry in it.** #350 rejected the prefix lists: counted in sealed blocks, they
+halved the one- and two-character keystrokes and left the 95th percentile almost where it was. It named
+what would reopen that, a reading on the reference environment in which short prefixes breach NFR-5 on
+their own, and [NFR-5 below](#nfr-5--latency) was that reading. The time was not in the blocks. It was in
+the engine merging every word a prefix could begin, once for each field D-79 credits, and then in naming
+every match so that the walk of D-55's order could recognise it. Four things were changed, and none of
+them moves a result:
+
+- **One reading of the index answers for every term and every field.** An entry says which fields the
+  term is in, so D-79's credit is read with the match and not asked for again. A message that lacks any
+  term of the query is passed over inside the index.
+- **A one- or two-character prefix has a list of its own.** Longer prefixes still merge, over far fewer
+  words.
+- **The walk knows a match as it passes it.** Received order is held a second time with each message's
+  index entry beside it, kept by the store in the transaction of whatever changed the message, so a match
+  is named only when the walk reaches it.
+- **Few messages named by an operator are asked for one at a time**, where the heaviest matches they
+  leave would not fill a page. Knowing that those are all there are otherwise means walking to the end of
+  the mailbox.
+
+What the index is declared with is fixed when it is created, so an account an earlier build wrote is
+declared again by the stepped rebuild above, which enters its received order in the same steps. Opening
+the account waits for none of it. Until the rebuild finishes, a search of that account reads the old way
+and returns the same results in the same order, more slowly, so it does not say the index is being
+rebuilt: that caveat is about matches that may be missing, and none is.
+
+**What it costs.** The account files grow by about a fifth, inside the envelope and index budget
+([L-20](../limits.md)), so an account at its budget keeps fewer envelopes. The index stops keeping each
+field's length, which only the engine's own scoring reads, and that pays back a little of it. Each write
+of a message keeps two more structures current. **Rejected:** remembering one keystroke's matches for the
+next, a cache with its own budget and its own way of being wrong when mail arrives between the two;
+searching the accounts side by side, which holds several processors at once for the same work, on every
+key; a larger page cache (L-42), because reading and decrypting pages
+was about a tenth of the time.
 
 **Why an operator with a word read twice the word (#353).** A keystroke combining `is:unread` or `in:` with
 text keeps only the matches the operator also names. Which of a match's weight tiers are looked up row by

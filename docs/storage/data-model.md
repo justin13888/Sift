@@ -182,6 +182,7 @@ Per-account, unless noted.
 | Thread | local identity, remote thread identifier, normalized subject, last activity, message count | scoped to the account — see [threading](../mail/threading.md), which owns the local identity under D-103 and the merge rule that needs it. Last activity and message count describe the messages still held, per [D-102](cache-and-blobs.md) |
 | Tag | tag identity and display name, and its membership | present only where the account declares tag support |
 | Full-text index | subject, body text, sender text, recipient text | see [search](search.md) |
+| Searched order | per message: received time, local identity, and its full-text index entry | D-55's order with the index's own number for each message, which a search walks ([D-81](search.md)). Derived from the two, and kept by the store in the transaction that changes either |
 | Mutation queue — in the account **journal** rather than the store, per D-74 | serialized intent, intent schema version, state, attempt count, creation time, per-message sequence, expiry, and the pending overlay the intent contributes | durable across process death *and upgrades* — see [mutations](../mail/mutations.md). The overlay lives here because it is retired with the intent that created it, never independently |
 | Blob reference | content hash, role | the account's claim on a shared blob; refcounts live elsewhere, see below |
 | Authentication result | per message: signing domain, sender-policy and alignment outcomes | feeds the [synthetic origin](../rendering/sender-origin.md) |

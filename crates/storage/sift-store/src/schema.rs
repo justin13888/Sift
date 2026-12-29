@@ -48,7 +48,8 @@ use rusqlite::{Connection, Result as SqlResult};
 /// Version 9 is [`JOURNAL_MIGRATION_V9`]: the `Issued` rows no earlier build settled, dropped.
 /// Version 10 is [`STORE_MIGRATION_V10`]: where each message says to unsubscribe.
 /// Version 11 is [`STORE_MIGRATION_V11`]: each folder's unread count, kept as mail changes.
-pub const CURRENT_VERSION: u32 = 11;
+/// Version 12 is [`STORE_MIGRATION_V12`]: received order with each message's index entry in it.
+pub const CURRENT_VERSION: u32 = 12;
 
 /// The oldest version this build can migrate forward from — D-62's migration floor.
 ///
@@ -704,6 +705,7 @@ const fn step(version: u32) -> (&'static str, &'static str) {
         9 => (JOURNAL_MIGRATION_V9, ""),
         10 => ("", STORE_MIGRATION_V10),
         11 => ("", STORE_MIGRATION_V11),
+        12 => ("", STORE_MIGRATION_V12),
         _ => ("", ""),
     }
 }
@@ -759,6 +761,10 @@ pub fn version_of(conn: &Connection) -> SqlResult<u32> {
     conn.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))
         .map(|v| u32::try_from(v).unwrap_or(0))
 }
+
+mod text_order;
+
+pub use text_order::STORE_MIGRATION_V12;
 
 #[cfg(test)]
 mod tests;

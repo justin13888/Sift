@@ -28,6 +28,13 @@
 //! the text the index itself stores — D-80's reason for storing it — with no resynchronization
 //! (NFR-18) and nothing derived dropped (D-32).
 //!
+//! **The same rebuild declares the index as the running build does (#380).** What the engine
+//! keeps beside the entries — here, the lists for short prefixes — is fixed when the table is
+//! created, so an index created another way is filled again under the running declaration. That
+//! one is [`owed`] a rebuild without being stale: it reads text as this build does, and answers
+//! every query as fully and more slowly. The steps also enter each message in
+//! `message_text_order`, which a search walks once the index is [`declared`] this way.
+//!
 //! # Why the rebuild is a second index filled in steps (#339)
 //!
 //! Whoever holds the connection holds it for as long as a statement runs, and the application
@@ -41,7 +48,8 @@
 //! another reading removes tokens it never had and leaves the ones it did. Instead a second
 //! index, `message_text_next`, is filled from the live one's stored text in rowid order, and
 //! swapped in for it in the step that copies the last entry. Until then the live index answers
-//! every query and the record stays behind, so search keeps saying the index is being rebuilt.
+//! every query and the record stays behind, so search keeps saying a stale index is being
+//! rebuilt.
 //!
 //! **The writes made meanwhile are carried into the second index**, so the swap loses none:
 //! triggers that exist only while a rebuild is under way copy an entry's insertion, envelope
@@ -58,6 +66,10 @@ pub use sift_index::ingest::TOKENIZER_VERSION;
 use sift_index::ingest::Token;
 use std::ffi::{c_char, c_int, c_void};
 use std::ops::Range;
+
+mod credited;
+
+pub use credited::{COLUMNS, credited};
 
 /// The name the full-text table is declared with.
 pub const TOKENIZER: &str = "sift";
@@ -101,6 +113,39 @@ pub fn stale(conn: &Connection) -> rusqlite::Result<bool> {
     Ok(built_with(conn)? != TOKENIZER_VERSION)
 }
 
+/// How the running build declares the full-text table beyond its columns and tokenizer.
+///
+/// `prefix`: a list of its own for each first character and first two, which a keystroke of one
+/// or two characters reads instead of merging every word under it (#380). `columnsize`: no
+/// table of field lengths, which only the engine's own scoring reads and D-79 does not use.
+const DECLARED: &str = "prefix = '1 2', columnsize = 0";
+
+/// Whether the full-text table is declared as the running build would declare it. One that is
+/// not answers every query as well, more slowly.
+///
+/// # Errors
+/// The store refused.
+pub fn declared(conn: &Connection) -> rusqlite::Result<bool> {
+    declares(conn, "message_text")
+}
+
+fn declares(conn: &Connection, table: &str) -> rusqlite::Result<bool> {
+    conn.query_row(
+        "SELECT instr(sql, ?2) > 0 FROM sqlite_schema WHERE type = 'table' AND name = ?1",
+        [table, DECLARED],
+        |r| r.get(0),
+    )
+}
+
+/// Whether the account's index owes a [`rebuild_step`]: built by another reading, or declared
+/// another way.
+///
+/// # Errors
+/// As [`built_with`].
+pub fn owed(conn: &Connection) -> rusqlite::Result<bool> {
+    Ok(stale(conn)? || !declared(conn)?)
+}
+
 /// Record that the index was built by the running reading — for an index this build created,
 /// whose every entry it wrote itself.
 ///
@@ -138,11 +183,6 @@ pub enum Rebuild {
 /// is written before the live entry and removed after it, and the envelope is read from the
 /// message row itself.
 const BEGIN: &str = r"
-CREATE VIRTUAL TABLE IF NOT EXISTS message_text_next USING fts5(
-    subject, sender, recipients, snippet, body, attachments,
-    tokenize = 'sift'
-);
-
 CREATE TABLE IF NOT EXISTS text_rebuild (
     id                  INTEGER PRIMARY KEY CHECK (id = 0),
     tokenizer_version   INTEGER NOT NULL,
@@ -206,7 +246,7 @@ pub fn rebuilding(conn: &Connection) -> rusqlite::Result<bool> {
 /// The store refused; the step changed nothing.
 pub fn rebuild_step(conn: &Connection) -> rusqlite::Result<Rebuild> {
     let tx = conn.unchecked_transaction()?;
-    if !stale(&tx)? {
+    if !owed(&tx)? {
         return Ok(Rebuild::Current);
     }
     if rebuilding(&tx)? {
@@ -215,12 +255,18 @@ pub fn rebuild_step(conn: &Connection) -> rusqlite::Result<Rebuild> {
             [],
             |r| r.get(0),
         )?;
-        if building != TOKENIZER_VERSION {
-            // Begun by a build that read text another way: its entries are that reading's.
+        if building != TOKENIZER_VERSION || !declares(&tx, "message_text_next")? {
+            // Begun by a build that read text another way, or declared the index another way.
             tx.execute_batch(END)?;
             tx.execute_batch("DROP TABLE IF EXISTS message_text_next;")?;
         }
     }
+    tx.execute_batch(&format!(
+        "CREATE VIRTUAL TABLE IF NOT EXISTS message_text_next USING fts5(
+             subject, sender, recipients, snippet, body, attachments,
+             tokenize = 'sift', {DECLARED}
+         );"
+    ))?;
     tx.execute_batch(BEGIN)?;
     tx.execute(
         "INSERT OR IGNORE INTO text_rebuild (id, tokenizer_version, reached) VALUES (0, ?1, 0)",
@@ -247,6 +293,17 @@ pub fn rebuild_step(conn: &Connection) -> rusqlite::Result<Rebuild> {
          FROM message_text WHERE rowid > ?1 AND rowid <= ?2",
         [reached, last.unwrap_or(i64::MAX)],
     )?;
+    if !declared(&tx)? {
+        // What the account held before the order did (#380). Once the index is declared as this
+        // build does, every entry is in it and the triggers keep it.
+        tx.execute(
+            "INSERT OR IGNORE INTO message_text_order (received_at_millis, message_id, docid)
+             SELECT m.received_at_millis, k.message_id, k.docid
+             FROM message_text_key k JOIN message m ON m.id = k.message_id
+             WHERE k.docid > ?1 AND k.docid <= ?2",
+            [reached, last.unwrap_or(i64::MAX)],
+        )?;
+    }
     let outcome = if let Some(last) = last {
         tx.execute("UPDATE text_rebuild SET reached = ?1 WHERE id = 0", [last])?;
         Rebuild::Stepped { copied }
@@ -365,7 +422,7 @@ pub(crate) fn register_reader(conn: &Connection, reader: &'static Reader) -> rus
         )
     };
     if rc == ffi::SQLITE_OK {
-        Ok(())
+        credited::register(api)
     } else {
         Err(refused(rc, "the tokenizer was refused"))
     }

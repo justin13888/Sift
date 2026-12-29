@@ -560,6 +560,7 @@ fn a_fresh_account_and_a_migrated_one_have_the_same_schema() {
     }
     let f = Account::open(&fresh.paths(), AccountId::from_u128(1)).expect("fresh");
     let m = Account::open(&migrated.paths(), AccountId::from_u128(1)).expect("migrated");
+    crate::text::rebuild(&m.store).expect("the rebuild a migrated index owes (#380)");
     assert_eq!(objects(&f.store), objects(&m.store));
     assert_eq!(objects(&f.journal), objects(&m.journal));
 }
