@@ -1,0 +1,67 @@
+# vibe-check configuration. Every key is documented by `vibe-check schema`.
+#
+# Side-by-side trial: this mirrors what .github/workflows/per-change.yml gates today and
+# nothing more. Checks the existing CI does not run are turned off rather than adopted here.
+version = 1
+
+# The two fuzz crates are their own single-member workspaces, built on a dated nightly by
+# `mise run fuzz`, which per-change.yml does not run.
+ignore-paths = [
+  "crates/rendering/sift-mime/fuzz",
+  "crates/rendering/sift-sanitize/fuzz",
+]
+
+[rust]
+# `mise run fmt-check`
+fmt = true
+# `mise run clippy`: `cargo clippy --workspace --all-targets -- -D warnings`, default features.
+# `--all-features` would turn on sift-gtk's `toolkit` (needs GTK dev libraries) and
+# sift-store's `fault-injection` (must never be compiled outside its own test task).
+clippy = true
+# `mise run test`: plain `cargo test --workspace`, default features.
+test = "cargo"
+features = "default"
+# per-change.yml does not build rustdoc.
+docs = false
+# `mise run deny`: `cargo deny check advisories licenses bans sources`.
+deny = true
+advisories = true
+# `mise run check-floor`: builds at Cargo.toml's `rust-version`.
+msrv = true
+semver = false
+powerset = false
+unused-deps = false
+
+[repo]
+# Enforced by the hk commit-msg and pre-push hooks (convco, .convco), not by CI.
+commits = "conventional"
+# None of these run in the existing CI.
+actions = []
+shell = []
+toml = "none"
+typos = false
+# Advisories are already gated by cargo-deny above.
+deps = "none"
+
+# The five architecture gates (`mise run arch|invariants|deps|header|trace`), one step each in
+# per-change.yml's `architecture` job. They write nothing, so the diff is always clean and the
+# command's exit status is what decides each check.
+[[repo.freshness]]
+name = "arch"
+command = ["cargo", "xtask", "arch"]
+
+[[repo.freshness]]
+name = "invariants"
+command = ["cargo", "xtask", "invariants"]
+
+[[repo.freshness]]
+name = "deps"
+command = ["cargo", "xtask", "deps"]
+
+[[repo.freshness]]
+name = "header"
+command = ["cargo", "xtask", "header"]
+
+[[repo.freshness]]
+name = "trace"
+command = ["cargo", "xtask", "trace"]
