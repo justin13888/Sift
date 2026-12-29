@@ -49,7 +49,17 @@ extension ApplicationShell {
         let running = made && gesture.running != 0
         if !made || (gesture.mutated != 0 && gesture.enqueued == 0 && !running) { NSSound.beep() }
         for window in windows { window.refreshChrome() }
-        guard made else { return }
+        guard made else {
+            // The one refusal that is not about the action: nothing is selected for it yet
+            // (D-158). It is absent from the menus meanwhile, but a sheet or the palette opened
+            // before Select All can still reach here. The selection is one for every window.
+            let selecting = windows.contains(where: \.isSelectingEveryHit)
+            if let why = SearchWords.refused(selecting: selecting, undoing: undoing) {
+                for window in windows { window.showNotice(why) }
+                announce(why, priority: .high)
+            }
+            return
+        }
         if running {
             sayALongGestureBegan()
             return

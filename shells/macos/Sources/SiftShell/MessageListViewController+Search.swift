@@ -69,7 +69,8 @@ extension MessageListViewController {
         return false
     }
 
-    private var isEveryHitPending: Bool {
+    /// Whether every hit is being gathered, so nothing is selected yet.
+    var isEveryHitPending: Bool {
         if case .everyHit = pending?.what { return true }
         return false
     }
@@ -140,7 +141,7 @@ extension MessageListViewController {
             return
         }
         // The layer will not deliver a server half that this overtook.
-        pendingServer = nil
+        giveUpServerHalf()
         updateEmptyState()
         onSearchReport?(
             SearchOutcome(
@@ -253,8 +254,15 @@ extension MessageListViewController {
     func cancelSearches() {
         guard let app, pendingServer != nil || pending != nil else { return }
         _ = sift_cancel_search(UnsafeMutablePointer(app))
-        pendingServer = nil
+        giveUpServerHalf()
         pending = nil
+    }
+
+    /// No server half is coming. The rows of the search it was for may stand after this, where
+    /// what overtook it fails, so what is said beside them stops saying that a server is asked.
+    private func giveUpServerHalf() {
+        pendingServer = nil
+        if let said = lastReport { lastReport = (said.0, said.1, said.2.givenUp) }
     }
 
     /// Back to the folder. Where a first search is still being made the folder is what is drawn,

@@ -55,23 +55,17 @@ final class MessageListViewController: NSViewController {
     var isSearching: Bool { searching }
     /// The one request of the layer's local search that is not answered yet: a search, its next
     /// page, or every hit.
-    var pending: PendingRequest?
+    var pending: PendingRequest? {
+        didSet {
+            var was = false
+            if case .everyHit = oldValue?.what { was = true }
+            if was != isEveryHitPending { onSelectingEveryHit?() }
+        }
+    }
 
     /// What one search came to, for the window to put into words.
     struct SearchOutcome {
-        /// Where the server half stands.
-        enum Server: Equatable {
-            /// No account's server could add anything to this query.
-            case notAsked
-            /// This many servers are being asked.
-            case asking(UInt32)
-            /// Every server asked answered.
-            case answered
-            /// This many servers were asked and did not answer; the rest did.
-            case failed(UInt32)
-            /// The request could not be made, or the store refused the merged answer.
-            case couldNotAsk
-        }
+        typealias Server = ServerHalf
         let query: String
         /// Results drawn — `base`, not `rows`: an open thread's members are not results.
         let count: Int
@@ -130,6 +124,8 @@ final class MessageListViewController: NSViewController {
     /// Told how many messages Select All over search results selected — what the next action
     /// applies to, for the window to say. `nil` where it could not be done.
     var onEveryHit: ((Int?) -> Void)?
+    /// Told when that begins to be gathered, and when it no longer is, however it ended.
+    var onSelectingEveryHit: (() -> Void)?
 
     /// The server half this list is waiting for, if any.
     var pendingServer: UInt64?
@@ -155,10 +151,8 @@ final class MessageListViewController: NSViewController {
         let drawn = searching && base.isEmpty ? lastSearch : nil
         emptyState.isHidden = drawn == nil
         guard let drawn else { return }
-        var asking = false
-        if case .asking = lastReport?.2 { asking = true }
         emptyState.stringValue = SearchWords.emptyList(
-            query: drawn.query, searching: isSearchPending, askingServer: asking)
+            query: drawn.query, searching: isSearchPending, server: lastReport?.2 ?? .notAsked)
     }
 
     // Row geometry. Two lines plus the breathing room a mail list needs to be scannable;

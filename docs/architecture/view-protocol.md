@@ -521,6 +521,11 @@ can arrive, go or change while a search is made.
 - **The servers' half is asked after the local one is answered**, and only if nothing newer was asked. A
   newer local search makes an older servers' answer stale when it is asked, not when it is answered.
 - **A next page is not asked for while something else holds the place**, because it would take it.
+- **A selection of every hit is shown and said while it is gathered.** Nothing is drawn as selected
+  meanwhile, which looks like a selection that was lost. A gesture refused for that reason is refused with
+  the reason.
+- **Results that stand after a newer search failed stop saying that a server is asked.** Asking for the
+  newer one gave that answer up.
 
 **Every hit is selected whole or not at all.** Between the asking and the answer nothing is selected, so a
 gesture made then finds nothing and is refused, and is never made over part of what was asked for. A long
