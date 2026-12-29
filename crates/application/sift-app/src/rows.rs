@@ -16,7 +16,9 @@ use sift_provider::capability::ArchiveSemantics;
 use crate::OpenAccount;
 use crate::pending::Pending;
 
+mod tag;
 mod walk;
+pub use tag::{same_tag, tag_value};
 pub use walk::{Listed, Place, Walk, newest_first, rows_of};
 pub(crate) use walk::{identity, literal, rows_through};
 
@@ -136,7 +138,8 @@ pub fn message_row(account: &OpenAccount, id: LocalId) -> Result<Option<MessageR
 /// messages it changes (FR-15, #476).
 ///
 /// `None` where there is no state to ask about — an intent that moves, destroys or reports — and
-/// where it is not known, because the store has no such message or could not be read.
+/// where it is not known: the store has no such message or could not be read, or the message
+/// carries a tag that may be the one named ([`same_tag`]).
 ///
 /// Not [`message_row`], which has no answer for a message the overlay hides: one just archived is
 /// still read or unread. `pending` is the caller's to keep, as [`rows_of`]'s is.
@@ -148,46 +151,35 @@ pub fn already_holds(
     intent: &sift_mutations::intent::Intent,
 ) -> Option<bool> {
     use sift_mutations::intent::Intent;
-    // Unread, flagged or tagged: whether the intent wants it, and whether anything pending says.
-    let (wanted, over, tag): (bool, Option<bool>, Option<&str>) = {
-        let pending = pending.overlay(account).for_message(message);
-        match intent {
-            Intent::MarkRead => (false, overlay_read_state(pending), None),
-            Intent::MarkUnread => (true, overlay_read_state(pending), None),
-            Intent::Flag => (true, overlay_flagged(pending), None),
-            Intent::Unflag => (false, overlay_flagged(pending), None),
-            Intent::AddTag { name } => (true, overlay_tagged(pending, name), Some(name)),
-            Intent::RemoveTag { name } => (false, overlay_tagged(pending, name), Some(name)),
-            Intent::Archive
-            | Intent::DeleteToTrash
-            | Intent::PermanentlyDelete
-            | Intent::MoveTo { .. }
-            | Intent::ReportJunk
-            | Intent::ReportNotJunk => return None,
-        }
+    // Unread, flagged or tagged, whichever the intent is about: whether it wants that.
+    let wanted = match intent {
+        Intent::MarkUnread | Intent::Flag | Intent::AddTag { .. } => true,
+        Intent::MarkRead | Intent::Unflag | Intent::RemoveTag { .. } => false,
+        Intent::Archive
+        | Intent::DeleteToTrash
+        | Intent::PermanentlyDelete
+        | Intent::MoveTo { .. }
+        | Intent::ReportJunk
+        | Intent::ReportNotJunk => return None,
     };
-    let stored = sift_foundation::normalize::for_display(tag.unwrap_or_default());
-    let (flags, tagged): (i64, bool) = account
+    let flags: i64 = account
         .store
         .store
-        .prepare_cached(
-            "SELECT m.flags, EXISTS (SELECT 1 FROM message_tag mt JOIN tag t ON t.id = mt.tag_id
-                                     WHERE mt.message_id = m.id AND t.name = ?2)
-             FROM message m WHERE m.id = ?1",
-        )
-        .and_then(|mut stmt| {
-            stmt.query_row(
-                rusqlite::params![message.to_bytes().to_vec(), stored.as_str()],
-                |r| Ok((r.get(0)?, r.get(1)?)),
-            )
-        })
+        .prepare_cached("SELECT flags FROM message WHERE id = ?1")
+        .and_then(|mut stmt| stmt.query_row([message.to_bytes().to_vec()], |r| r.get(0)))
         .ok()?;
-    let base = match intent {
-        Intent::MarkRead | Intent::MarkUnread => !sift_store::flags::is_read(flags),
-        Intent::Flag | Intent::Unflag => sift_store::flags::is_flagged(flags),
-        _ => tagged,
+    let pending = pending.overlay(account).for_message(message);
+    let holds = match intent {
+        Intent::AddTag { name } | Intent::RemoveTag { name } => {
+            let stored = tag::stored(account, message, name);
+            tag::after_pending(account, pending, name, stored)?
+        }
+        Intent::Flag | Intent::Unflag => {
+            overlay_flagged(pending).unwrap_or(sift_store::flags::is_flagged(flags))
+        }
+        _ => overlay_read_state(pending).unwrap_or(!sift_store::flags::is_read(flags)),
     };
-    Some(over.unwrap_or(base) == wanted)
+    Some(holds == wanted)
 }
 
 /// One thread's messages, oldest first, through the overlay — D-54's native rows (#199).
@@ -529,16 +521,6 @@ fn overlay_flagged(pending: &[sift_mutations::intent::Intent]) -> Option<bool> {
     pending.iter().rev().find_map(|i| match i {
         Intent::Flag => Some(true),
         Intent::Unflag => Some(false),
-        _ => None,
-    })
-}
-
-/// Whether a pending intent has the message carry `tag`, where one says.
-fn overlay_tagged(pending: &[sift_mutations::intent::Intent], tag: &str) -> Option<bool> {
-    use sift_mutations::intent::Intent;
-    pending.iter().rev().find_map(|i| match i {
-        Intent::AddTag { name } if name == tag => Some(true),
-        Intent::RemoveTag { name } if name == tag => Some(false),
         _ => None,
     })
 }

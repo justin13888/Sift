@@ -265,8 +265,13 @@ any other, and one that expired or was quarantined does not.
 - **The undo is held to the same rule.** A message that already reads as it did before the gesture has
   nothing to reverse, and an undo of nothing but those is done, not refused.
 - **A gesture that changes nothing is not a failure**, and the undo of the gesture before it stays.
+- **Whether a message carries a tag is asked by the account's own rule.** A server may return a tag in
+  another case than it was given, so two names are one tag where the account's
+  [tag identity](provider-model.md#capabilities-an-adapter-declares) says so.
 - **Where the state is not known, the gesture does as it was asked and the undo reverses it.** That is a
-  message the store does not hold or cannot read.
+  message the store does not hold or cannot read, or one carrying a tag that differs only in case from the
+  one named, on an account that has not yet declared its tag identity. The undo then takes the tag from
+  that message although it was there before, which lasts until the account's first sync after an upgrade.
 - **Moves and junk reports are always enqueued.** A report has an effect at the provider of its own, and
   archive, delete to trash and move are reversed by the origin below rather than by a state.
 

@@ -9,8 +9,9 @@ use sift_app::pending::Pending;
 use sift_foundation::identity::LocalId;
 use sift_mutations::intent::Intent;
 
-use super::Carried;
+use super::{Carried, Gesture};
 use crate::Session;
+use crate::gesture::Stepped;
 
 const ARCHIVE: &str = "message.archive";
 
@@ -269,20 +270,61 @@ fn arrives(session: &mut Session, account: &str, message: LocalId, action: &str,
             rusqlite::params![flags, id],
         )
         .expect("flags");
-    if (action == "message.add-tag" && holding) || (action == "message.remove-tag" && !holding) {
-        let name = sift_foundation::normalize::for_display("work");
-        store
-            .execute(
-                "INSERT OR IGNORE INTO tag (name) VALUES (?1)",
-                [name.as_str()],
-            )
-            .expect("tag");
-        store
-            .execute(
-                "INSERT INTO message_tag (message_id, tag_id) SELECT ?1, id FROM tag",
-                rusqlite::params![id],
-            )
-            .expect("tagged");
+    let tagged = match action {
+        "message.add-tag" => holding,
+        "message.remove-tag" => !holding,
+        _ => false,
+    };
+    synced_tag(session, account, message, tagged.then_some("work"));
+}
+
+/// Have the store say `message` carries `tag` and no other, as a sync would.
+fn synced_tag(session: &mut Session, account: &str, message: LocalId, tag: Option<&str>) {
+    let store = &session
+        .app_mut()
+        .account(account)
+        .expect("open")
+        .store
+        .store;
+    let id = message.to_bytes().to_vec();
+    store
+        .execute("DELETE FROM message_tag WHERE message_id = ?1", [&id])
+        .expect("untagged");
+    let Some(tag) = tag else { return };
+    let name = sift_foundation::normalize::for_display(tag);
+    store
+        .execute(
+            "INSERT OR IGNORE INTO tag (name) VALUES (?1)",
+            [name.as_str()],
+        )
+        .expect("tag");
+    store
+        .execute(
+            "INSERT INTO message_tag (message_id, tag_id) SELECT ?1, id FROM tag WHERE name = ?2",
+            rusqlite::params![id, name.as_str()],
+        )
+        .expect("tagged");
+}
+
+/// Carry a tag gesture out over the selection, or the undo of the last where `action` is `None`:
+/// in one call, or in steps.
+fn made(session: &mut Session, action: Option<&str>, tag: &str, stepped: bool) -> Gesture {
+    if !stepped {
+        return match action {
+            Some(action) => session.invoke(action, Some(tag), false, 1_000),
+            None => session.undo_last(2_000),
+        }
+        .expect("made");
+    }
+    match action {
+        Some(action) => session.begin_invoke(action, Some(tag), false),
+        None => session.begin_undo(),
+    }
+    .expect("begun");
+    loop {
+        if let Stepped::Ended(ended) = session.step_gesture(1, 1_000) {
+            return ended.outcome.expect("made");
+        }
     }
 }
 
@@ -339,6 +381,71 @@ fn an_undo_reverses_only_the_messages_the_gesture_changed() {
         assert_eq!(held(&mut session, "beta"), [(selected[3], reversal)]);
         assert!(session.undoable().is_none(), "{action}");
     }
+}
+
+#[test]
+fn a_tag_the_server_returns_in_another_case_is_undone_and_only_where_it_was_changed() {
+    // #476. A server whose tags are case-insensitive keeps `Work` as `work`. Compared by
+    // spelling, a synced change looked as if it had never happened and its undo sent nothing, and
+    // a message that had the tag all along was changed and lost it to the undo.
+    for (server, typed) in [("work", "Work"), ("Work", "work")] {
+        for (action, adds, reversal) in [
+            ("message.add-tag", true, "remove-tag"),
+            ("message.remove-tag", false, "add-tag"),
+        ] {
+            for stepped in [false, true] {
+                let what = format!("{action} {typed}, stepped: {stepped}");
+                let (mut session, selected) = two_accounts(2);
+                // The first of each account is already as asked.
+                for (at, message) in selected.iter().enumerate() {
+                    let carries = (at < 2) == adds;
+                    let account = ["alpha", "beta"][at % 2];
+                    synced_tag(&mut session, account, *message, carries.then_some(server));
+                }
+
+                let gesture = made(&mut session, Some(action), typed, stepped);
+                assert_eq!(gesture.enqueued, selected[2..], "{what}");
+                assert_eq!(gesture.unchanged, selected[..2], "{what}");
+
+                // The provider applies it, and a sync brings back what the provider has.
+                for (account, message) in [("alpha", selected[2]), ("beta", selected[3])] {
+                    apply_all(&mut session, account);
+                    synced_tag(&mut session, account, message, adds.then_some(server));
+                    let queue = &mut session.app_mut().account(account).expect("open").queue;
+                    assert_eq!(queue.retire_confirmed(), 1);
+                }
+
+                let undone = made(&mut session, None, typed, stepped);
+                assert_eq!(undone.enqueued, selected[2..], "{what}");
+                assert_eq!(held(&mut session, "alpha"), [(selected[2], reversal)]);
+                assert_eq!(held(&mut session, "beta"), [(selected[3], reversal)]);
+                assert!(session.undoable().is_none(), "{what}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_tag_in_another_case_is_changed_and_undone_until_the_account_has_said() {
+    // #476. Until a set stored before the row is replaced, a difference in case is not known to
+    // be one tag or two. Each message is asked of its own account: `beta` has said.
+    use sift_provider::capability::TagIdentity;
+    let (mut session, selected) = two_accounts(1);
+    let alpha = session.app_mut().account("alpha").expect("open");
+    alpha.capabilities.tag_identity = TagIdentity::Undeclared;
+    for (account, message) in [("alpha", selected[0]), ("beta", selected[1])] {
+        synced_tag(&mut session, account, message, Some("work"));
+    }
+    let gesture = made(&mut session, Some("message.add-tag"), "Work", false);
+    assert_eq!(gesture.enqueued, [selected[0]]);
+    assert_eq!(gesture.unchanged, [selected[1]]);
+    apply_all(&mut session, "alpha");
+    let queue = &mut session.app_mut().account("alpha").expect("open").queue;
+    queue.retire_confirmed();
+    assert_eq!(
+        made(&mut session, None, "Work", false).enqueued,
+        [selected[0]]
+    );
 }
 
 #[test]
