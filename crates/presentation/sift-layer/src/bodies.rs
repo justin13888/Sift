@@ -123,6 +123,20 @@ impl Layer {
         self.request_body(reader, message, Kind::Attachments, reply)
     }
 
+    /// Fetch the bodies of `messages`, the likeliest first, before anybody opens one — D-73.
+    /// They replace the ones asked for before, and none empties the set. Nothing is answered.
+    ///
+    /// # Errors
+    /// The session is poisoned.
+    pub fn fetch_ahead(&self, messages: &[LocalId]) -> Result<(), Failed> {
+        let waiting = self.locked()?.app_mut().fetch_ahead(messages);
+        if waiting {
+            // Refused only once the layer is shutting down, when there is nothing to fetch for.
+            let _ = self.dispatch(Job::Ahead);
+        }
+        Ok(())
+    }
+
     /// Write the part a plan named to the path it showed — NFR-53. A plan is spent by the
     /// request.
     ///
@@ -326,12 +340,31 @@ fn answer_reader(layer: &Layer, reply: Ready) {
 /// to the shell's loop as it is made, by the hold itself.
 pub(crate) fn serve_bodies(layer: &Layer) {
     sift_app::App::serve_bodies_held(&mut Held::new(layer), None);
+    go_on_ahead(layer);
 }
 
 /// Render every document waiting for it, on the render lane — #492. Each answer is hopped to the
 /// shell's loop as it is made.
 pub(crate) fn render_bodies(layer: &Layer) {
     sift_app::App::serve_renders_held(&mut Held::new(layer));
+    go_on_ahead(layer);
+}
+
+/// Fetch the messages either side of the one being read, on the worker — D-73, #492. It stops
+/// for a reader's request, and whatever serves that one asks for the rest.
+pub(crate) fn fetch_ahead_now(layer: &Layer) {
+    sift_app::App::fetch_ahead_held(&mut Held::new(layer));
+}
+
+/// After a reader's request was served: go on with what was to be fetched ahead.
+fn go_on_ahead(layer: &Layer) {
+    let waiting = layer
+        .session
+        .lock()
+        .is_ok_and(|session| session.app().ahead_waiting());
+    if waiting {
+        let _ = layer.dispatch(Job::Ahead);
+    }
 }
 
 /// After a job that lent adapters: anything still waiting for one of them is served now.

@@ -3510,6 +3510,22 @@ SiftStatus sift_select(SiftApp *app, const SiftId *ids, size_t count);
 SiftStatus sift_select_hits(SiftApp *app, const SiftId *ids, size_t count);
 
 /**
+ * Fetch the bodies of the messages either side of the one being read, before anybody opens one
+ * — D-73 (#492).
+ *
+ * Given in the order a person is likeliest to move to them, the row below first; no more than
+ * L-62 are taken. **Each call replaces the last**, and a count of zero empties the set: a shell
+ * calls this whenever the message it is showing, or the row beside it, changes.
+ *
+ * It returns at once and nothing is answered. A reader's request comes first, the rules of
+ * D-73's other prefetch hold, and no message is opened or marked read by it.
+ *
+ * # Safety
+ * As [`sift_select`].
+ */
+SiftStatus sift_fetch_ahead(SiftApp *app, const SiftId *ids, size_t count);
+
+/**
  * What a reader reports about the message in front of it — D-52's mark-read dwell (#261).
  *
  * `state` is one of the `SIFT_ATTENTION_` constants. The dwell starts only once the body view

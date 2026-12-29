@@ -1,6 +1,6 @@
 //! Every numeric bound Sift enforces at runtime, in one place.
 //!
-//! Owns L-1 through L-61. See `docs/limits.md`.
+//! Owns L-1 through L-62. See `docs/limits.md`.
 //!
 //! # Why this is a register rather than a scattered set of constants
 //!
@@ -497,6 +497,13 @@ pub const L38_PREFETCH_BODIES_PER_SYNC: u64 = 25;
 /// morning's or a weekend's mail is ready to read before the trip, and a backlog left unread
 /// for longer is fetched when somebody opens it. A hypothesis, like every number here.
 pub const L39_PREFETCH_RECENCY: Duration = Duration::from_secs(7 * 24 * 60 * 60);
+
+/// L-62 · Messages beside the one being read whose bodies are fetched before anybody opens
+/// them — D-73, #492.
+///
+/// The one after it and the one before it, whichever way a person moves next. They replace the
+/// last message's, so this is also the most that ever waits.
+pub const L62_FETCHED_AHEAD: u64 = 2;
 
 /// L-40 · Longest a provider's change stream is held waiting for a change before it ends.
 ///

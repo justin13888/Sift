@@ -446,6 +446,11 @@ impl App {
         !self.bodies.pending.is_empty() || self.renders_pending()
     }
 
+    /// Whether anything a reader asked for is waiting, or out with a provider or a render.
+    pub(crate) fn bodies_under_way(&self) -> bool {
+        self.bodies_pending() || !self.bodies.out.is_empty()
+    }
+
     /// Whether any answer is waiting for a hop.
     #[must_use]
     pub fn bodies_answered(&self) -> bool {

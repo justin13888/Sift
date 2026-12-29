@@ -221,6 +221,8 @@ final class MainWindowController: NSObject, NSWindowDelegate {
             guard let self else { return }
             // A row the list selected on its own is shown and never marked read (D-52).
             self.reader.show(row, app: self.app, chosen: !self.list.selectingOnItsOwn)
+            // After the reader has asked for its own, which comes first.
+            self.list.fetchAhead(around: row)
             // Moving on is when the message left behind has had its dwell (#285).
             self.sidebar.countsMayHaveChanged(app: self.app)
             // The reader's keyboard target is the body, or nothing with no message open.
@@ -231,6 +233,7 @@ final class MainWindowController: NSObject, NSWindowDelegate {
         list.onEveryHit = { [weak self] count in
             guard let self else { return }
             self.reader.show(nil, app: self.app, chosen: false)
+            self.list.fetchAhead(around: nil)
             self.wireKeyViewLoop()
             let said = count.map(everyHitSentence) ?? SearchWords.everyHitFailed
             announce(said, from: self.list.focusTarget)

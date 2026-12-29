@@ -464,6 +464,12 @@ pub const ALL: &[Limit] = &[
         consequence: Deadline,
     },
     Limit {
+        id: "L-62",
+        magnitude: Count(L62_FETCHED_AHEAD),
+        bounds: "messages beside the one being read whose bodies are fetched ahead",
+        consequence: Capacity,
+    },
+    Limit {
         id: "L-40",
         magnitude: Time(L40_STREAM_HOLD),
         bounds: "longest a change stream is held waiting for a change",

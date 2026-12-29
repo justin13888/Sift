@@ -51,6 +51,9 @@ pub(crate) enum Job {
     /// Documents waiting to be rendered (#492). **Carries nothing**, for the reason
     /// [`Job::Bodies`] does.
     Render,
+    /// The messages either side of the one being read are to be fetched (D-73, #492). **Carries
+    /// nothing**: the application holds the set, which each choice replaces.
+    Ahead,
     /// FR-34's runtime panel asked for one account's queue to be sent now (#262). The tickets
     /// waiting for it are in [`Flushes`]; two asks for one account coalesce into one job, and
     /// one asked after its flush began is served by another.

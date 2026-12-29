@@ -175,6 +175,76 @@ fn the_newest_of_several_requests_is_the_only_document_left() {
     assert_eq!(unsafe { sift_shutdown(app) }, SiftStatus::Ok);
 }
 
+/// D-73, L-62 — the message beside the one being read is fetched with nobody waiting for it and
+/// nothing of an open done, after what a person asked for, and the open that follows asks its
+/// provider for nothing.
+#[test]
+fn a_neighbour_is_fetched_after_the_open_and_is_here_when_it_is_opened() {
+    let app = start(run_inline, ignored_root());
+    let ends = synced_ends(app);
+    let (chosen, beside) = (
+        SiftId::from_u128(ends.newest),
+        SiftId::from_u128(ends.oldest),
+    );
+    let layer = unsafe { layer(app) }.expect("a live layer");
+    let (entering, release) = Gated::install(layer, "mail", &["fetch_part"]);
+    let state = move || {
+        let mut session = layer.session.lock().expect("session");
+        let app = session.app_mut();
+        app.set_network_tier(sift_net::tier::Tier::Unrestricted);
+        let read: i64 = app
+            .account("mail")
+            .expect("open")
+            .store
+            .store
+            .query_row("SELECT coalesce(sum(flags), 0) FROM message", [], |r| {
+                r.get(0)
+            })
+            .expect("flags");
+        (
+            app.body_cache_report().entries,
+            app.resources.live_documents(),
+            read,
+        )
+    };
+    let (_, _, read) = state();
+
+    let heard: &'static Heard = Box::leak(Box::default());
+    let ticket = ask_document(app, chosen, 0, 0, heard);
+    entered(&entering, "fetch_part");
+    let handle = app as usize;
+    assert!(
+        returns_promptly(move || {
+            let app = handle as *mut SiftApp;
+            assert_eq!(
+                unsafe { sift_fetch_ahead(app, &raw const beside, 1) },
+                SiftStatus::Ok
+            );
+        }),
+        "naming a neighbour waited for the open's round trip"
+    );
+    release.send(()).expect("the open is waiting");
+    // Only once the open has what it asked for does the other one begin.
+    entered(&entering, "fetch_part");
+    assert_eq!(state().0, 1, "the neighbour went ahead of the open");
+    drop(release);
+    assert_eq!(heard.answer(app, ticket).status, SiftStatus::Ok);
+    settle(app);
+    assert_eq!(
+        state(),
+        (2, 1, read),
+        "a neighbour nobody opened is a document, or read, or was not kept"
+    );
+
+    let ticket = ask_document(app, beside, 0, 0, heard);
+    assert_eq!(heard.answer(app, ticket).status, SiftStatus::Ok);
+    assert!(
+        entering.try_recv().is_err(),
+        "the open asked its provider again"
+    );
+    assert_eq!(unsafe { sift_shutdown(app) }, SiftStatus::Ok);
+}
+
 /// A newsletter of about `bytes`: a sheet of its own, and every cell styled in place again.
 fn newsletter(bytes: usize) -> String {
     let rules: String = (0..60)

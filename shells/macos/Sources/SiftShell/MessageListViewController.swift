@@ -574,6 +574,22 @@ extension MessageListViewController {
             _ = sift_select(UnsafeMutablePointer(app), ids, ids.count)
         }
     }
+
+    /// Have the bodies either side of `row` fetched while it is read (D-73, #492): the row below
+    /// first, since that is the way a list is read. With no row, or several selected, none is,
+    /// and what was asked for before is given up.
+    func fetchAhead(around row: MessageRow?) {
+        guard let app else { return }
+        var ids: [SiftId] = []
+        if let row, table.selectedRowIndexes.count == 1 {
+            let index = table.selectedRow
+            // A message drawn a second time, beneath its open thread, is no neighbour of itself.
+            ids = [index + 1, index - 1].compactMap { rows.indices.contains($0) ? rows[$0] : nil }
+                .filter { $0 != row }
+                .map(\.id)
+        }
+        _ = sift_fetch_ahead(UnsafeMutablePointer(app), ids, ids.count)
+    }
 }
 
 extension SiftObservation {

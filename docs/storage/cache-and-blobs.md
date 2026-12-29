@@ -30,8 +30,8 @@ while a deadline is about elapsed time.
 ## The body cache
 
 **What an open fetches is kept, and nothing else** — save D-73's prefetch, which on an unmetered network
-fetches what an open *would* fetch for a few of the newest unread inbox messages and keeps it the same
-way, as a body nobody has opened yet. A body is cached because somebody read it (D-73): the
+fetches what an open *would* fetch for a few of the newest unread inbox messages, and for the two beside
+the one being read, and keeps it the same way, as a body nobody has opened yet. A body is cached because somebody read it (D-73): the
 entry holds the provider's description of the message's parts and the bytes of the parts the open
 actually asked for — the chosen body, and the wrapper part a sealed message needs told apart — with the few
 fields of an invitation's event that [FR-45](../rendering/pipeline.md) shows. Never an attachment, which is
@@ -495,6 +495,21 @@ together: each sync took the next L-38 uncached unread bodies, so a large unread
 continuously, a poll at a time, until the cache's mark or the governor stopped it. L-39's recency window is
 that bound. Once the unread mail inside it is cached a run finds nothing and does not begin, and an older
 unread message is fetched the way every uncached body is, when somebody opens it.
+
+**Amended (#492) — the messages either side of the one being read.** A sync's prefetch is unread mail of
+the last week, so a person moving through older mail, or mail read elsewhere, waited for the provider at
+every step. A reader now names the messages beside the one it shows, at most [L-62](../limits.md) of them,
+and their bodies are fetched on the same terms: exactly what an open would fetch, behind the same three
+gates asked before each one, and kept as a body nobody has opened. Nothing is opened for it: no document,
+no remote image and no attachment, and **nothing is marked read, here or on a server**.
+
+Each choice replaces the set and choosing nothing empties it, so running down a list leaves nothing
+behind it to fetch. **What a person asked for comes first**: nothing is fetched ahead while a reader's
+request waits, and an open of the message being fetched is drawn from that fetch. An account that a sync
+or an open has, or that is not connected yet, is passed over rather than waited for; one that asked Sift
+to slow down is asked for nothing ahead until the delay it named has passed; any other failure of the
+provider gives up the set. No diagnostic line is written, since there would be one for every message
+chosen.
 
 **This does not reintroduce a floor.** L-38 bounds a sync's prefetch rather than promising a corpus; a
 cache at its mark, a metered network or a pressured machine prefetches nothing, and the state a person sees
