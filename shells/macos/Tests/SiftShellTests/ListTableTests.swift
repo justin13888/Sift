@@ -132,6 +132,26 @@ final class ListTableTests: XCTestCase, NSTableViewDataSource, NSTableViewDelega
         XCTAssertEqual(held, ["a"])
     }
 
+    func testARedrawAfterTheWindowClosedReportsNothing() {
+        pick("b")
+        held = []
+        table.isClosed = true
+        redraw(as: ["a", "b"])
+        XCTAssertEqual(drawn, ["b"])
+        XCTAssertEqual(told, 0)
+        XCTAssertFalse(ListTable().isClosed, "a window opened again reports")
+    }
+
+    func testOnlyAnotherMailboxThatIsEmptyClearsTheReader() {
+        func clears(_ drawn: String?, _ now: String, isEmpty: Bool) -> Bool {
+            ListTable.clearsReader(drawn: drawn, now: now, isEmpty: isEmpty)
+        }
+        XCTAssertTrue(clears("inbox", "empty", isEmpty: true), "archived, then an empty folder")
+        XCTAssertTrue(clears(nil, "empty", isEmpty: true), "a search left for an empty folder")
+        XCTAssertFalse(clears("inbox", "inbox", isEmpty: true), "the same mailbox emptied")
+        XCTAssertFalse(clears("inbox", "work", isEmpty: false), "another mailbox with rows")
+    }
+
     func testTheListIsAskedBeforeTheTableSelectsEveryRow() {
         table.onSelectAll = { true }
         table.selectAll(nil)

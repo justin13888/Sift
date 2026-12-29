@@ -719,6 +719,7 @@ final class MainWindowController: NSObject, NSWindowDelegate {
         // Nor a search's answer: one drawn after this would report its rows as the selection of
         // a window that is gone (#486).
         list.cancelSearches()
+        list.table.isClosed = true  // Nor a redraw still queued, such as an open thread's.
         // FR-25: the window is gone and the process is not. The layer is told, so the actions
         // that need a window stop being offered — including through the tray, which is the
         // surface that is still there — and nothing is selected.

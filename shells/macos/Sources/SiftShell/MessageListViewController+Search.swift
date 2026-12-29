@@ -183,6 +183,7 @@ extension MessageListViewController {
         // fight the results for the same table. Cancelling is synchronous: when it returns, no
         // further delivery for it can arrive on any thread.
         cancel()
+        drawn = nil
         searching = true
         unanswered = nil
         lastSearch = scope

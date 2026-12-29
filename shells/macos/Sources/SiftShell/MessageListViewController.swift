@@ -267,6 +267,7 @@ final class MessageListViewController: NSViewController {
         // that cannot be read at all, a list that kept them would look as if the sidebar click
         // had done nothing.
         awaitingFirst = true
+        asked = Mailbox(account: account.words, folder: folder, tag: tag)
         let registered = observation
         DispatchQueue.main.asyncAfter(deadline: .now() + StaleRows.stand) { [weak self] in
             guard let self,
@@ -279,6 +280,13 @@ final class MessageListViewController: NSViewController {
     /// Whether the current observation has yet to deliver. Its first delivery is a whole
     /// mailbox replacing another, not an update to the one on screen.
     private var awaitingFirst = false
+
+    struct Mailbox: Equatable {
+        let account: SIMD2<UInt64>, folder: Int64, tag: String?
+    }
+    /// The mailbox last asked for, and the one drawn: `nil` before any, and for search results.
+    private var asked: Mailbox?
+    var drawn: Mailbox?
 
     /// D-48's synchronous cancellation: when this returns, nothing further arrives, ever.
     func cancel() {
@@ -320,8 +328,12 @@ final class MessageListViewController: NSViewController {
             // no row to select instead it sends no notice, and the reader is told here.
             if replacing, let caret = previous.caret, !rows.contains(where: { $0 == caret }) {
                 table.deselectAll(nil)
-                if rows.isEmpty { onSelect?(nil) } else { selectOnItsOwn(0) }
+                if !rows.isEmpty { selectOnItsOwn(0) }
             }
+            if ListTable.clearsReader(drawn: drawn, now: asked, isEmpty: rows.isEmpty) {
+                onSelect?(nil)
+            }
+            drawn = asked
             // The newest message, on first fill. A reader that opens on "nothing selected" makes
             // a person click before the product does anything, and the top of the list is what
             // they were going to click. Selected on the list's own account, so the reader shows it

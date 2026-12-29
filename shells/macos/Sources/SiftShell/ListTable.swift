@@ -51,7 +51,16 @@ final class ListTable: NSTableView {
 
     /// Tell the core what is drawn as selected, once where a redraw changes it several times.
     func reportSelection() {
-        guard !isRedrawing, !standsForMore() else { return }
+        guard !isClosed, !isRedrawing, !standsForMore() else { return }
         onSelected?()
+    }
+
+    /// The window is gone, so a redraw still queued reports nothing. One opened again has its own.
+    var isClosed = false
+
+    /// Whether the reader is cleared: only where the mailbox `now` listed is empty and is not the
+    /// one `drawn` before, `nil` for a search. Archive leaves nothing selected, so that is not asked.
+    static func clearsReader<M: Equatable>(drawn: M?, now: M?, isEmpty: Bool) -> Bool {
+        isEmpty && drawn != now
     }
 }

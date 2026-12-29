@@ -253,7 +253,7 @@ shell therefore says what is selected after every redraw, not only when the user
 toolkit may drop the drawn selection without saying so. The one selection larger than what is drawn is
 every hit of a search, of which the list draws only a part. **With no window, nothing is selected.** The
 reader is not part of this: a message being read stays in it when its row leaves the list, but a gesture on
-the selection no longer reaches it.
+the selection no longer reaches it. It is cleared where another mailbox replaces the list and is empty.
 
 **The query selection is a different kind, and the ABI has to know it.**
 [FR-17](../mail/mutations.md) requires bulk operations over *"selections and search results"*, and a
