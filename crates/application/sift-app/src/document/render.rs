@@ -72,6 +72,15 @@ pub(crate) fn from_cache(cached: crate::body_cache::Body) -> Option<Fetched> {
 }
 
 impl App {
+    /// `id` is being opened: FR-8's *once* is over for any other message, **as soon as this one
+    /// is asked for** rather than when it is drawn (#492). Going back before it was drawn would
+    /// otherwise load the first message's images again with nobody asked.
+    pub(crate) fn leave_allowed_once(&mut self, id: LocalId) {
+        if self.allowed_once_message != Some(id) {
+            self.allowed_once_message = None;
+        }
+    }
+
     /// Render what a fetch — or the body cache — brought back, both halves at once: for the
     /// synchronous open, whose caller has nothing to let go of between them.
     ///
@@ -192,10 +201,9 @@ impl App {
         // message, so it is applied here, to whatever token this render just minted.
         // Opening a different message ends the previous allowance: show-once applies to the
         // message in front of the user, so navigating away is what "once" is bounded by.
+        self.leave_allowed_once(id);
         if self.allowed_once_message == Some(id) {
             self.resources.allow_once(rendered.token.as_str());
-        } else {
-            self.allowed_once_message = None;
         }
 
         // **What was withheld is asked of the broker**, after the allowance above is applied,

@@ -175,6 +175,76 @@ fn the_newest_of_several_requests_is_the_only_document_left() {
     assert_eq!(unsafe { sift_shutdown(app) }, SiftStatus::Ok);
 }
 
+/// D-122 — a reader who moves on from a message whose body has just come waits for no write of
+/// that body: the call withdraws the document, on the loop, and the render lane keeps the body.
+/// A write made on the loop fails the call that made it.
+#[test]
+fn choosing_another_message_writes_no_body_on_the_loop() {
+    let app = start(run_inline, ignored_root());
+    let ends = synced_ends(app);
+    let (cached, fetched) = (
+        SiftId::from_u128(ends.newest),
+        SiftId::from_u128(ends.oldest),
+    );
+    let token = text(open(app, cached).token);
+    assert_eq!(
+        unsafe { sift_close_document(app, token.as_ptr(), token.len()) },
+        SiftStatus::Ok
+    );
+    let layer = unsafe { layer(app) }.expect("a live layer");
+    let kept = move || {
+        let session = layer.session.lock().expect("session");
+        session.app().body_cache_report().entries
+    };
+    let (identity, adapter) = {
+        let mut session = layer.session.lock().expect("session");
+        let open = session.app_mut().account("mail").expect("open");
+        open.lent = true;
+        (open.id, open.adapter.take().expect("an adapter"))
+    };
+
+    // The render lane is with another reader's message when the body comes.
+    let reader: &'static Heard = Box::leak(Box::default());
+    let another: &'static Heard = Box::leak(Box::default());
+    let older = ask_document(app, fetched, 0, 0, reader);
+    settle(app);
+    let (begun, onward) = stopped_renders(app);
+    let others = ask_document(app, cached, 0, 0, another);
+    begun
+        .recv_timeout(Duration::from_secs(10))
+        .expect("the render never began");
+    let adapter = as_a_job(move || {
+        let lent = Some((identity, adapter.as_ref()));
+        assert_eq!(sift_app::App::serve_bodies_held(&mut layer.held(), lent), 1);
+        adapter
+    });
+
+    let newer = ask_document(app, cached, 0, 0, reader);
+    assert_eq!(kept(), 1, "written by the call");
+    drop(onward);
+    settle(app);
+    assert_eq!(kept(), 2, "the body was thrown away");
+    assert_eq!(
+        heard_status(reader, older),
+        SiftStatus::Failed,
+        "the message left was drawn"
+    );
+    assert_eq!(heard_status(reader, newer), SiftStatus::Ok);
+    assert_eq!(heard_status(another, others), SiftStatus::Ok);
+
+    {
+        let mut session = layer.session.lock().expect("session");
+        let open = session.app_mut().account("mail").expect("open");
+        open.adapter = Some(adapter);
+        open.lent = false;
+    }
+    assert_eq!(unsafe { sift_shutdown(app) }, SiftStatus::Ok);
+}
+
+fn heard_status(heard: &'static Heard, ticket: u64) -> SiftStatus {
+    heard.take(ticket).expect("answered").status
+}
+
 /// D-73, L-62 — the message beside the one being read is fetched with nobody waiting for it and
 /// nothing of an open done, after what a person asked for, and the open that follows asks its
 /// provider for nothing.

@@ -183,6 +183,9 @@ pub struct Bodies {
     pending: VecDeque<Request>,
     /// Documents waiting to be rendered — bounded by the readers, as `pending` is.
     renders: VecDeque<render::Waiting>,
+    /// Bodies a provider sent for documents withdrawn on the shell's loop, for whoever renders to
+    /// write to the cache. At most the documents that waited for a render, and written first.
+    unshown: VecDeque<render::Unshown>,
     /// Documents a provider is being asked for or a render is being made of, by ticket: what
     /// stops the render, and what says its answer is still to be made.
     out: BTreeMap<u64, (Request, render::Wanted)>,
@@ -283,7 +286,10 @@ impl App {
     /// and nothing is rendered (#492).
     pub fn request_body(&mut self, request: Request) -> bool {
         let answered = match request.kind {
-            Kind::Document { .. } => None,
+            Kind::Document { .. } => {
+                self.leave_allowed_once(request.message);
+                None
+            }
             Kind::Attachments => self
                 .opened_structure(request.message)
                 .map(|parts| Ok(Answer::Attachments(crate::attachment::listed(parts)))),

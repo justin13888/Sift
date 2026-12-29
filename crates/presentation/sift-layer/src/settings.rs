@@ -13,6 +13,7 @@ use sift_subsystem::Subsystem;
 use crate::jobs::ask_filter_build;
 use crate::layer::Layer;
 use crate::post::{Task, ensure_timer, post};
+use crate::work::Job;
 use crate::{Failed, count};
 
 /// FR-35's override of the network tier, for the network in use.
@@ -224,7 +225,7 @@ impl Layer {
     /// # Errors
     /// The session is poisoned.
     pub fn memory_pressure(&self, pressure: Pressure) -> Result<PressureTier, Failed> {
-        let (transition, tier, engine, answered) = {
+        let (transition, tier, engine, answered, renders) = {
             let mut session = self.locked()?;
             let app = session.app_mut();
             let transition = app.memory_pressure(pressure);
@@ -236,10 +237,21 @@ impl Layer {
             // path that has to give it a clock.
             app.arm_periodic();
             let engine = app.start_filter_build();
-            (transition, app.tier(), engine, app.bodies_answered())
+            (
+                transition,
+                app.tier(),
+                engine,
+                app.bodies_answered(),
+                app.renders_pending(),
+            )
         };
         if engine {
             ask_filter_build(self);
+        }
+        // A document given up with its body already here leaves the body to be written, which is
+        // the render lane's and not this loop's (#492).
+        if renders {
+            let _ = self.dispatch(Job::Render);
         }
         ensure_timer(self);
 

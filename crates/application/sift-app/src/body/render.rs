@@ -19,14 +19,17 @@
 //! takes it out of the last of them, so there is exactly one: a request withdrawn while it is
 //! out is answered there and then, its flag stops the render at the next stage, and what comes
 //! back finds its ticket gone. **A render nobody wants registers no document**: there is no
-//! token to revoke, and neither the open message nor FR-8's *once* moves. A body a provider
-//! sent for it is kept all the same, as one fetched ahead is.
+//! token to revoke, and the open message does not move. FR-8's *once* ended as it was asked for,
+//! not as it is drawn ([`App::leave_allowed_once`]). A body a provider sent for it is kept all
+//! the same, as one fetched ahead is, and written by whoever renders rather than by the call
+//! that withdrew it.
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use sift_foundation::identity::{AccountId, LocalId};
+use sift_foundation::shell_loop::assert_off;
 
 use super::{Answer, Bodies, Failure, Kind, Request, UNASKED};
 use crate::document::{Fetched, Prepared, from_cache, prepare};
@@ -46,6 +49,16 @@ enum Source {
     Fetched(AccountId, Box<Fetched>),
 }
 
+/// A body a provider sent for a document that was withdrawn before its render began.
+///
+/// **Set down here rather than written where it was withdrawn**: that is the shell's loop,
+/// choosing another message, and the write is as long as the body the sender chose.
+pub(super) struct Unshown {
+    account: AccountId,
+    message: LocalId,
+    body: Box<Fetched>,
+}
+
 /// Whether somebody still wants a document that is out.
 pub(super) type Wanted = Arc<AtomicBool>;
 
@@ -57,6 +70,8 @@ enum Taken {
     Missed,
     /// It could not be rendered at all, and has been answered.
     Settled,
+    /// It was a body nobody waits for, and has been written.
+    Kept,
 }
 
 /// A body before the free step.
@@ -115,14 +130,16 @@ impl App {
         }
     }
 
-    /// Whether a document is waiting to be rendered.
+    /// Whether whoever renders has something to do: a document to render, or the body of one
+    /// nobody wants any more to write.
     #[must_use]
     pub fn renders_pending(&self) -> bool {
-        !self.bodies.renders.is_empty()
+        !self.bodies.renders.is_empty() || !self.bodies.unshown.is_empty()
     }
 
     /// Take `ticket` from whoever has it to render, or is fetching or rendering it now.
-    /// `None` where nobody does.
+    /// `None` where nobody does. **Nothing is written here**: a body it already had is left for
+    /// whoever renders ([`Unshown`]).
     pub(super) fn withdraw_document(&mut self, ticket: u64) -> Option<Request> {
         if let Some((request, wanted)) = self.bodies.out.remove(&ticket) {
             wanted.store(false, Ordering::Relaxed);
@@ -135,7 +152,11 @@ impl App {
             .position(|w| w.request.ticket == ticket)?;
         let Waiting { request, source } = self.bodies.renders.remove(at)?;
         if let Source::Fetched(account, body) = source {
-            self.keep_unshown(account, request.message, *body);
+            self.bodies.unshown.push_back(Unshown {
+                account,
+                message: request.message,
+                body,
+            });
         }
         Some(request)
     }
@@ -168,6 +189,7 @@ impl App {
                     lock.answered();
                     continue;
                 }
+                Taken::Kept => continue,
             };
             lock.let_go();
             // A panic is this message's and not the queue's: it is answered, and the next is
@@ -183,6 +205,16 @@ impl App {
     }
 
     fn take_render(&mut self) -> Option<Taken> {
+        // First, so that a document asked for again since finds its body in the cache.
+        if let Some(Unshown {
+            account,
+            message,
+            body,
+        }) = self.bodies.unshown.pop_front()
+        {
+            self.keep_unshown(account, message, *body);
+            return Some(Taken::Kept);
+        }
         let Waiting { request, source } = self.bodies.renders.pop_front()?;
         let owner = self
             .owner_of_stored(request.message)
@@ -289,6 +321,7 @@ impl App {
     /// is kept: unopened, and indexed when it is opened. Nothing is kept where the message or
     /// its account has gone.
     fn keep_unshown(&mut self, account: AccountId, message: LocalId, fetched: Fetched) {
+        assert_off("writing a body nobody waits for");
         let Fetched {
             body,
             headers,
@@ -356,6 +389,15 @@ impl App {
 
 fn gone() -> Failure {
     Failure::Failed("no account holds this message".to_owned())
+}
+
+impl core::fmt::Debug for Unshown {
+    /// Names the message, and nothing of its body.
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("Unshown")
+            .field("message", &self.message)
+            .finish_non_exhaustive()
+    }
 }
 
 impl core::fmt::Debug for Waiting {

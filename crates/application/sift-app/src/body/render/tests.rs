@@ -64,7 +64,7 @@ fn is_document(answered: &Answered) -> bool {
 }
 
 /// D-158's *latest wins*, for a document: the older request is answered once, as failed; its
-/// render registers no token; and neither the open message nor FR-8's *once* moved for it.
+/// render registers no token; and the open message did not move for it.
 #[test]
 fn a_render_superseded_while_it_is_made_leaves_nothing_behind() {
     let mut app = App::new();
@@ -72,7 +72,6 @@ fn a_render_superseded_while_it_is_made_leaves_nothing_behind() {
     cache(&mut app, older);
     cache(&mut app, newer);
     app.open_message = Some(newer);
-    app.allow_remote_content_once(newer);
 
     assert!(app.request_body(document(1, older)));
     let answered = serve_with(&mut app, |app| {
@@ -89,8 +88,74 @@ fn a_render_superseded_while_it_is_made_leaves_nothing_behind() {
         "a dropped render's token"
     );
     assert_eq!(app.open_message, Some(newer));
-    assert_eq!(app.allowed_once_message, Some(newer));
     assert!(app.bodies.out.is_empty() && !app.bodies_pending());
+}
+
+/// FR-8 — *once* ends as another message is asked for, whether or not it is ever drawn: going
+/// back before it was loads the first one's images only when asked again.
+#[test]
+fn once_ends_as_soon_as_another_message_is_asked_for() {
+    let mut app = App::new();
+    let (first, other) = messages(&mut app);
+    cache(&mut app, first);
+    app.allow_remote_content_once(first);
+
+    // The same message again, as a change of appearance asks for it, keeps it.
+    assert!(app.request_body(document(1, first)));
+    assert_eq!(app.allowed_once_message, Some(first));
+
+    assert!(app.request_body(document(2, other)));
+    assert!(app.withdraw_body(2));
+    assert!(app.request_body(document(3, first)));
+    App::serve_renders_held(&mut app);
+    let answered = app.take_answered();
+    assert!(answered.iter().any(|a| a.ticket == 3 && is_document(a)));
+    assert_eq!(app.allowed_once_message, None, "it outlived the choice");
+}
+
+/// A hold whose renders are somebody else's, as the first worker's is.
+struct NotHere<'a>(&'a mut App);
+
+impl Locked for NotHere<'_> {
+    fn with<R>(&mut self, step: impl FnOnce(&mut App) -> R) -> Option<R> {
+        Some(step(self.0))
+    }
+
+    fn renders_elsewhere(&mut self) -> bool {
+        true
+    }
+}
+
+/// D-122 — choosing another message, or a shed, writes nothing on the shell's loop of a body
+/// that had come for the document it gives up: whoever renders writes it.
+#[test]
+fn a_body_that_waited_for_its_render_is_written_by_whoever_renders() {
+    use sift_foundation::shell_loop;
+    let give_up: [fn(&mut App); 2] = [
+        |app| assert!(app.withdraw_body(1)),
+        |app| {
+            app.memory_pressure(sift_governor::Pressure::Critical);
+        },
+    ];
+    for give_up in give_up {
+        let mut app = App::new();
+        let (message, _) = messages(&mut app);
+        assert!(app.ask_drawing(document(1, message)));
+        assert_eq!(App::serve_bodies_held(&mut NotHere(&mut app), None), 1);
+        assert!(app.renders_pending() && !app.bodies_answered());
+
+        shell_loop::enter();
+        give_up(&mut app);
+        shell_loop::leave();
+        assert_eq!(app.take_answered().len(), 1, "answered once");
+        assert_eq!(app.body_cache_report().entries, 0, "written on the loop");
+        assert!(app.renders_pending(), "nobody is to write it");
+
+        App::serve_renders_held(&mut app);
+        assert!(!app.bodies_answered() && !app.renders_pending());
+        let id = app.account("mail").expect("open").id;
+        assert!(app.prefetch_cached(id, message), "it was thrown away");
+    }
 }
 
 /// A body a provider sent for a message nobody is waiting for any more is kept, as one fetched

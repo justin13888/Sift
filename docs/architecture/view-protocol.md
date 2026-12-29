@@ -124,10 +124,12 @@ it keeps alive until the answer, and release it there.
 is withdrawn and answered as failed; one already being served is answered as failed when it arrives.
 **Amended (#492): a superseded body is answered as failed at once**, even while it is being fetched or
 rendered, and no document is registered for it, so moving through messages leaves nothing behind but the
-newest. One rendered and not yet handed over is revoked, so no token outlives a reader that never saw
-it. A shell compares the ticket it is answered with against the one it is waiting for and
-discards the rest — the selection moved on while the answer was fetched — closing any document a
-discarded answer still carried.
+newest. A body that had already come for it is kept, and written to the cache by whatever renders rather
+than by the call that superseded it, which writes nothing. FR-8's *load once* ends for the message left as
+the next one is asked for, not as it is drawn. One rendered and not yet handed over is revoked, so no
+token outlives a reader that never saw it. A shell compares the ticket it is answered with against the
+one it is waiting for and discards the rest — the selection moved on while the answer was fetched —
+closing any document a discarded answer still carried.
 
 **What a reader shows meanwhile (#492).** The message on screen stays there until the chosen one can be
 drawn whole, its envelope and its body together, so a body that is already on this machine replaces it
