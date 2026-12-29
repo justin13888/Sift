@@ -35,6 +35,7 @@ fn capabilities() -> Capabilities {
         location_cardinality: LocationCardinality::OneOrMore,
         tag_support: TagSupport::ReadWrite,
         tag_hierarchy: sift_provider::capability::TagHierarchy::Flat,
+        tag_identity: sift_provider::capability::TagIdentity::Exact,
         archive: ArchiveSemantics::RemoveFromInbox,
         trash: TrashSemantics::MoveToTrash,
         permanent_delete: false,

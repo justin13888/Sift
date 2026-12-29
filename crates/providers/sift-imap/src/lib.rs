@@ -32,7 +32,8 @@ pub mod sign_in;
 use sift_provider::capability::{
     ArchiveSemantics, AttachmentPresence, AuthenticationVerdict, Capabilities, DeltaMechanism,
     IdStability, JunkReporting, LocationCardinality, Magnitude, MagnitudeSource, Probed,
-    PushMechanism, SnippetSource, TagHierarchy, TagSupport, ThreadOperations, TrashSemantics,
+    PushMechanism, SnippetSource, TagHierarchy, TagIdentity, TagSupport, ThreadOperations,
+    TrashSemantics,
 };
 
 /// How many messages one fetch names, and how many intents one mutation batch carries — Q-9's
@@ -82,6 +83,8 @@ pub fn capabilities_from(advertised: &Advertised) -> Capabilities {
         },
         // Keywords are atoms: nothing in the protocol nests one beneath another.
         tag_hierarchy: TagHierarchy::Flat,
+        // Keywords are case-insensitive, and a server may return one in another case (#476).
+        tag_identity: TagIdentity::CaseInsensitive,
         archive: ArchiveSemantics::MoveToSpecialUse,
         trash: TrashSemantics::MoveToTrash,
         permanent_delete: true,

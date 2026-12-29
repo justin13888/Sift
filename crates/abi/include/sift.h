@@ -546,10 +546,10 @@ typedef struct {
   /**
    * D-38's correction (#334): the provider refused one of Sift's own writes to this
    * message, and the refusal put the row back where the server has it. Non-zero until the
-   * reader has rendered the message (`SIFT_ATTENTION_RENDERED`) or a gesture acts on it
-   * again. A flag rather than words:
-   * the shell marks the row in its own terms, by a means reduced motion does not suppress
-   * (D-56).
+   * reader has rendered the message (`SIFT_ATTENTION_RENDERED`) or a gesture changes it
+   * again; one that finds it already as asked leaves the mark (#476). A flag rather than
+   * words: the shell marks the row in its own terms, by a means reduced motion does not
+   * suppress (D-56).
    */
   uint8_t corrected;
   uint32_t thread_count;
@@ -580,12 +580,13 @@ typedef struct {
 typedef uint32_t SiftGestureStage;
 #define SiftGestureStage_RUNNING 0
 /**
- * It changed something, and `skipped` is what it left.
+ * It did what was asked of it, and `skipped` is what it left. `enqueued` is zero where every
+ * message was already so, which is not a failure.
  */
 #define SiftGestureStage_FINISHED 1
 /**
- * It changed nothing: it was not available over the whole selection, or nothing of it could
- * be recorded. The gesture before it can still be undone.
+ * It changed nothing it was to change: it was not available over the whole selection, or
+ * nothing of it could be recorded. The gesture before it can still be undone.
  */
 #define SiftGestureStage_REFUSED 2
 
@@ -611,7 +612,8 @@ typedef struct {
    */
   uint32_t enqueued;
   /**
-   * How many were left as they were. Zero until it ends.
+   * How many were to be changed and were left as they were. Zero until it ends. The rest of
+   * `total` was already as asked (FR-15).
    */
   uint32_t skipped;
 } SiftGestureProgress;
@@ -904,12 +906,17 @@ typedef struct {
    * "0 enqueued" would read as one.
    */
   uint8_t mutated;
+  /**
+   * How many messages' changes were recorded. **Zero with nothing skipped is not a failure**:
+   * every message was already as asked (FR-15), and the gesture before can still be undone.
+   */
   uint32_t enqueued;
   /**
-   * Messages left as they were: their account is gone or has no such folder, or its journal
-   * refused its share of the gesture, which it takes whole or not at all (#469). The rest of
-   * a bulk gesture is still the user's, so these are skipped rather than fatal, and a shell
-   * says how many. An undo takes back exactly what was enqueued.
+   * Messages that were to be changed and were left as they were: their account is gone or has
+   * no such folder, or its journal refused its share of the gesture, which it takes whole or
+   * not at all (#469). The rest of a bulk gesture is still the user's, so these are skipped
+   * rather than fatal, and a shell says how many. An undo takes back exactly what was
+   * enqueued.
    */
   uint32_t skipped;
   /**
@@ -923,7 +930,7 @@ typedef struct {
    */
   uint8_t running;
   /**
-   * How many messages it is over.
+   * How many messages it is over. What is neither enqueued nor skipped was already as asked.
    */
   uint32_t total;
 } SiftGesture;

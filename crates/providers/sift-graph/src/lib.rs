@@ -57,6 +57,9 @@ pub fn capabilities() -> Capabilities {
         location_cardinality: LocationCardinality::ExactlyOne,
         tag_support: TagSupport::ReadWrite,
         tag_hierarchy: sift_provider::capability::TagHierarchy::Flat,
+        // A write replaces the message's whole list of categories, and the list it was read as
+        // is matched by spelling: `Work` is neither found nor removed where `work` is held.
+        tag_identity: sift_provider::capability::TagIdentity::Exact,
         archive: ArchiveSemantics::MoveToSpecialUse,
         trash: TrashSemantics::MoveToTrash,
         permanent_delete: true,

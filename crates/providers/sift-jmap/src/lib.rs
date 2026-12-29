@@ -57,6 +57,9 @@ pub fn capabilities() -> Capabilities {
         location_cardinality: LocationCardinality::OneOrMore,
         tag_support: TagSupport::ReadWrite,
         tag_hierarchy: sift_provider::capability::TagHierarchy::Flat,
+        // RFC 8621 §4.1.1: keywords are case-insensitive, and a server returns them in
+        // lowercase whatever case they were set in (#476).
+        tag_identity: sift_provider::capability::TagIdentity::CaseInsensitive,
         archive: ArchiveSemantics::RemoveFromInbox,
         trash: TrashSemantics::MoveToTrash,
         permanent_delete: true,
@@ -104,6 +107,8 @@ mod tests {
         assert_eq!(c.archive, ArchiveSemantics::RemoveFromInbox);
         assert_eq!(c.delta, DeltaMechanism::ChangesQuery);
         assert_eq!(c.id_stability, IdStability::StableGlobally);
+        // #476: a server returns `work` for the keyword set as `Work`.
+        assert_eq!(c.tag_identity.same("Work", "work"), Some(true));
     }
 
     #[test]

@@ -12,6 +12,7 @@ Consumer and organizational accounts share one code path.
 | Location cardinality | exactly one — folders |
 | Tag support | read-write — categories |
 | Tag hierarchy | flat — categories do not nest |
+| Tag identity | exact — a category is added to and removed from a message's list by its exact name |
 | Archive semantics | move to the archive well-known folder |
 | Trash semantics | move to deleted items |
 | Permanent delete | supported |

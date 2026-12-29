@@ -9,7 +9,10 @@
 //! is not offered for removal again while the removal is still on its way, and one they just
 //! added is.
 
+use std::collections::BTreeSet;
+
 use sift_app::OpenAccount;
+use sift_app::rows::{same_tag, tag_value};
 use sift_foundation::identity::LocalId;
 use sift_mutations::intent::Intent;
 use sift_provider::capability::TagHierarchy;
@@ -73,20 +76,26 @@ impl Session {
             )
             .map_err(|e| e.to_string())?;
         let mut names = stmt
-            .query_map([], |r| r.get::<_, String>(0).map(|n| value_of(&n)))
+            .query_map([], |r| {
+                r.get::<_, String>(0).map(|n| tag_value(&n).to_owned())
+            })
             .map_err(|e| e.to_string())?
             .collect::<Result<Vec<_>, _>>()
             .map_err(|e| e.to_string())?;
-        names.extend(
-            open.queue
-                .entries()
-                .iter()
-                .filter(|e| e.state.contributes_overlay())
-                .filter_map(|e| match &e.intent {
-                    Intent::AddTag { name } => Some(name.clone()),
-                    _ => None,
-                }),
-        );
+        // Each name once, because one gesture queues the same one for every message it changes.
+        let adding: BTreeSet<&str> = open
+            .queue
+            .entries()
+            .iter()
+            .filter(|e| e.state.contributes_overlay())
+            .filter_map(|e| match &e.intent {
+                Intent::AddTag { name } => Some(name.as_str()),
+                _ => None,
+            })
+            .collect();
+        for name in adding {
+            add(open, &mut names, name);
+        }
         Ok(ordered(names))
     }
 
@@ -195,19 +204,33 @@ fn carried(account: &OpenAccount, message: LocalId) -> Result<Vec<String>, Strin
         .map_err(|e| e.to_string())?;
     let mut names = stmt
         .query_map([message.to_bytes().to_vec()], |r| {
-            r.get::<_, String>(0).map(|n| value_of(&n))
+            r.get::<_, String>(0).map(|n| tag_value(&n).to_owned())
         })
         .map_err(|e| e.to_string())?
         .collect::<Result<Vec<_>, _>>()
         .map_err(|e| e.to_string())?;
     for intent in account.queue.overlay().for_message(message) {
         match intent {
-            Intent::AddTag { name } if !names.contains(name) => names.push(name.clone()),
-            Intent::RemoveTag { name } => names.retain(|n| n != name),
+            Intent::AddTag { name } => add(account, &mut names, name),
+            Intent::RemoveTag { name } => names.retain(|n| !is_one_tag(account, n, name)),
             _ => {}
         }
     }
     Ok(names)
+}
+
+/// Whether `a` and `b` are known to name one tag on `account`. Where it is not known they are
+/// offered as two, because the person can tell which they mean.
+fn is_one_tag(account: &OpenAccount, a: &str, b: &str) -> bool {
+    same_tag(account, a, b) == Some(true)
+}
+
+/// Offer `name` too, unless a name already offered is the same tag. The one from the store
+/// stands, being the provider's.
+fn add(account: &OpenAccount, names: &mut Vec<String>, name: &str) {
+    if !names.iter().any(|n| is_one_tag(account, n, name)) {
+        names.push(name.to_owned());
+    }
 }
 
 /// One tag a shell offers: what it shows, and what it hands back.
@@ -233,18 +256,6 @@ impl Tag {
                 .collect(),
         )
     }
-}
-
-/// The value a stored name stands for. The store keeps each tag's name in [`for_display`]'s
-/// form, isolated, and a gesture names the tag without the isolation.
-///
-/// [`for_display`]: sift_foundation::normalize::for_display
-fn value_of(stored: &str) -> String {
-    stored
-        .strip_prefix('\u{2068}')
-        .and_then(|s| s.strip_suffix('\u{2069}'))
-        .unwrap_or(stored)
-        .to_owned()
 }
 
 /// Case-insensitive by value, then by the exact value so two spellings keep a stable order,
@@ -350,6 +361,39 @@ mod tests {
             values(s.account_tags("a")),
             ["Invoices", "receipts", "Travel", "travel"]
         );
+    }
+
+    #[test]
+    fn a_pending_tag_in_another_case_is_the_tag_already_there_where_the_account_says_so() {
+        // #476: offered as two, one of them would be a tag the server does not have.
+        use sift_provider::capability::TagIdentity;
+        for (identity, offered) in [
+            (TagIdentity::CaseInsensitive, &["receipts", "Travel"][..]),
+            (TagIdentity::Exact, &["Receipts", "receipts", "Travel"]),
+        ] {
+            let (mut s, first, _) = tagged();
+            s.app_mut().selection = vec![first];
+            let account = s.app_mut().account("a").expect("open");
+            account.capabilities.tag_identity = identity;
+            let name = "Receipts".to_owned();
+            account
+                .queue
+                .enqueue(1, first, super::Intent::AddTag { name }, 1);
+            assert_eq!(values(s.selection_tags()), offered);
+            let of_account = values(s.account_tags("a"));
+            assert_eq!(
+                of_account.contains(&"Receipts".to_owned()),
+                offered.len() == 3
+            );
+
+            let name = "RECEIPTS".to_owned();
+            let account = s.app_mut().account("a").expect("open");
+            account
+                .queue
+                .enqueue(2, first, super::Intent::RemoveTag { name }, 2);
+            let left = values(s.selection_tags());
+            assert_eq!(left.len(), if offered.len() == 3 { 3 } else { 1 });
+        }
     }
 
     /// Give `message` each of `names`, as ingest would.

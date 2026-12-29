@@ -31,11 +31,19 @@ pub(super) fn undo(session: &mut Session) -> Output {
             .iter()
             .map(|m| format!("{m}: {} enqueued", gesture.intent.unwrap_or_default())),
     );
+    out.extend(already_so(&gesture));
     out.extend(gesture.skipped.iter().map(|(m, why)| format!("{m}: {why}")));
     // Never a queue retraction. The original may already have reached the server, and a
     // design that tries to cancel in flight has two outcomes to reason about.
     out.push("-- reversed by compensation, not by retraction".to_owned());
     Ok(out)
+}
+
+/// The messages a gesture had nothing to change about (FR-15). A shell says nothing of them.
+fn already_so(gesture: &sift_session::gesture::Gesture) -> impl Iterator<Item = String> + '_ {
+    let intent = gesture.intent.unwrap_or_default();
+    let unchanged = gesture.unchanged.iter();
+    unchanged.map(move |m| format!("{m}: {intent} changes nothing, already so"))
 }
 
 /// FR-37's tags to choose from (#312): the selection's with no argument, which is what
@@ -87,6 +95,7 @@ pub(super) fn invoke(session: &mut Session, args: &[&str]) -> Output {
         .iter()
         .map(|m| format!("{m}: {} enqueued", gesture.intent.unwrap_or_default()))
         .collect();
+    out.extend(already_so(&gesture));
     out.extend(gesture.skipped.iter().map(|(m, why)| format!("{m}: {why}")));
     out.push(format!(
         "-- optimistic: {}",

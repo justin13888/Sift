@@ -443,6 +443,7 @@ mod tests {
             location_cardinality: LocationCardinality::OneOrMore,
             tag_support: TagSupport::ReadWrite,
             tag_hierarchy: crate::capability::TagHierarchy::Flat,
+            tag_identity: crate::capability::TagIdentity::Exact,
             archive: ArchiveSemantics::RemoveFromInbox,
             trash: TrashSemantics::MoveToTrash,
             permanent_delete: false,

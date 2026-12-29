@@ -16,9 +16,19 @@
 //!
 //! Everything that can fail without having changed anything is therefore done before the first
 //! commit, and nothing after it returns early.
+//!
+//! # What was already so is neither
+//!
+//! A message that already reads as the gesture asks is **unchanged**: nothing is enqueued for it
+//! and nothing recorded, so an undo leaves it as it was (FR-15, #476). Leaving it out of the
+//! record alone would not do. A mark-read that changed nothing would still be queued, and the
+//! mark-unread after it would cancel it, which is right only where the first changed something:
+//! the message would stay read. An undo is held to the same rule.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
+use sift_app::OpenAccount;
+use sift_app::pending::Pending;
 use sift_foundation::identity::LocalId;
 use sift_mutations::intent::Intent;
 use sift_presentation::action::{self, Action};
@@ -45,7 +55,14 @@ pub(super) struct Carried {
     shares: BTreeMap<String, Vec<Item>>,
     /// Whether each account asked has the folder a move is to.
     has_destination: HashMap<String, bool>,
+    /// What is pending on each account asked. One for each and not one between them, because a
+    /// selection can take turns between accounts and each turn would make it again.
+    pending: HashMap<String, Pending>,
+    /// Every account the gesture is over, those it changes nothing of included.
+    owners: BTreeSet<String>,
     committed: Vec<Item>,
+    /// What was already as asked.
+    unchanged: Vec<Item>,
     skipped: Vec<(usize, LocalId, String)>,
     /// The places of those skipped because their account's journal refused its share, which are
     /// the ones asking again could still enqueue.
@@ -66,8 +83,25 @@ impl Carried {
         self.skipped.push((at, message, why));
     }
 
-    fn take(&mut self, owner: String, item: Item) {
-        self.shares.entry(owner).or_default().push(item);
+    /// Put `item` in its account's share, or among what was already so.
+    fn take(&mut self, account: &OpenAccount, owner: String, item: Item) {
+        if !self.owners.contains(&owner) {
+            self.owners.insert(owner.clone());
+        }
+        // Where it is not known, the gesture does as it was asked.
+        if self.already_so(account, &owner, &item) == Some(true) {
+            self.unchanged.push(item);
+        } else {
+            self.shares.entry(owner).or_default().push(item);
+        }
+    }
+
+    fn already_so(&mut self, account: &OpenAccount, owner: &str, item: &Item) -> Option<bool> {
+        if !self.pending.contains_key(owner) {
+            self.pending.insert(owner.to_owned(), Pending::default());
+        }
+        let pending = self.pending.get_mut(owner)?;
+        sift_app::rows::already_holds(account, pending, item.message, &item.intent)
     }
 
     pub(super) fn has_share(&self, owner: &str) -> bool {
@@ -75,17 +109,18 @@ impl Carried {
     }
 
     pub(super) fn owners(&self) -> impl Iterator<Item = &str> {
-        self.shares.keys().map(String::as_str)
+        self.owners.iter().map(String::as_str)
     }
 
     /// How many messages nothing more will be done about.
     pub(super) fn settled(&self) -> usize {
-        self.committed.len() + self.skipped.len()
+        self.committed.len() + self.unchanged.len() + self.skipped.len()
     }
 
     /// Everything has been read, and [`next_step`](Self::next_step) may be asked. Each share is
     /// turned round, so that a step comes off its end and moves none of the rest.
     pub(super) fn ready(&mut self) {
+        self.pending = HashMap::new();
         for share in self.shares.values_mut() {
             share.reverse();
         }
@@ -135,6 +170,7 @@ impl Carried {
     /// by account until here.
     fn in_order(&mut self) {
         self.committed.sort_unstable_by_key(|item| item.at);
+        self.unchanged.sort_unstable_by_key(|item| item.at);
         self.skipped.sort_unstable_by_key(|(at, _, _)| *at);
     }
 
@@ -145,6 +181,7 @@ impl Carried {
             intent: Some(intent),
             undo_group: self.undo_group,
             enqueued: self.committed.iter().map(|item| item.message).collect(),
+            unchanged: self.unchanged.iter().map(|item| item.message).collect(),
             skipped: self
                 .skipped
                 .into_iter()
@@ -162,7 +199,8 @@ impl Session {
     /// a move, a name for a tag. `confirmed` answers FR-14's single exception, and is ignored
     /// by every action that does not require it.
     ///
-    /// A message selected twice is acted on once.
+    /// A message selected twice is acted on once, and one that already reads as asked not at all
+    /// ([`Gesture::unchanged`]).
     ///
     /// # Errors
     /// The identifier is not in the register, the action is unavailable, a required parameter
@@ -192,6 +230,7 @@ impl Session {
                 intent: None,
                 undo_group: 0,
                 enqueued: Vec::new(),
+                unchanged: Vec::new(),
                 skipped: Vec::new(),
                 optimistic: false,
             });
@@ -249,14 +288,19 @@ impl Session {
         // back, and "back" is a fact that only exists before the gesture: once the overlay
         // hides the row and the provider applies the change, nothing says where it came
         // from. Read here, or the most common destructive action in the product has no
-        // undo at all — which is exactly what the first run of this showed.
+        // undo at all — which is exactly what the first run of this showed. Nothing else asks
+        // where it was.
+        let moves = matches!(
+            intent,
+            Intent::Archive | Intent::DeleteToTrash | Intent::MoveTo { .. }
+        );
         let item = Item {
             at,
             message,
             intent: intent.clone(),
-            origin: origin(account, message),
+            origin: moves.then(|| origin(account, message)).flatten(),
         };
-        carried.take(owner, item);
+        carried.take(account, owner, item);
         Ok(())
     }
 
@@ -314,7 +358,7 @@ impl Session {
         carried.in_order();
         // The record is kept only where there is something to take back. A gesture that
         // enqueued nothing has nothing to compensate, and offering undo for it would be a
-        // control that does nothing.
+        // control that does nothing. The one before it can still be undone.
         if !carried.committed.is_empty() {
             self.undoable = Some(Undoable {
                 undo_group: carried.undo_group,
@@ -361,7 +405,8 @@ impl Session {
     ///
     /// **An undo is refused in part as a gesture is.** What was compensated leaves the record,
     /// and what an account's journal refused stays in it, so asking again takes back the rest
-    /// and nothing twice.
+    /// and nothing twice. What already reads as it did before the gesture leaves the record too:
+    /// there is nothing to reverse about it, and where that is all of it the undo is done.
     ///
     /// # Errors
     /// There is nothing to undo, the intent has no compensation, or no account's journal took
@@ -381,7 +426,7 @@ impl Session {
     }
 
     /// The compensation of the last gesture's change at `at`, writing nothing.
-    pub(super) fn look_up_undone(&self, carried: &mut Carried, at: usize) {
+    pub(super) fn look_up_undone(&mut self, carried: &mut Carried, at: usize) {
         let Some((message, original, restore_to)) = self.undone.get(at) else {
             return;
         };
@@ -395,7 +440,10 @@ impl Session {
             carried.skip(at, message, why);
             return;
         };
-        let Some(owner) = self.owner(message) else {
+        let owner = self.owner(message);
+        let Some((owner, account)) =
+            owner.and_then(|owner| Some((owner.clone(), self.app_mut().account(&owner).ok()?)))
+        else {
             carried.skip(at, message, "no account holds this message".to_owned());
             return;
         };
@@ -407,17 +455,23 @@ impl Session {
             intent,
             origin: None,
         };
-        carried.take(owner, item);
+        carried.take(account, owner, item);
     }
 
     /// Take what an undo reversed out of the record, and leave what it could still reverse.
     pub(super) fn record_undone(&mut self, mut carried: Carried) -> Result<Gesture, String> {
         let record = self.undoable.clone().ok_or("there is nothing to undo")?;
         carried.in_order();
-        let Some(name) = carried.committed.first().map(|item| item.intent.name()) else {
-            // The record stands, so the user can be told why rather than told nothing — and so
-            // that a compensation nothing took does not also destroy the only affordance for
-            // asking for it again.
+        // Where nothing was left out, there was nothing more to reverse, and that is an undo done
+        // rather than one that failed.
+        let reversed = carried.committed.first().or_else(|| {
+            let whole = carried.skipped.is_empty();
+            carried.unchanged.first().filter(|_| whole)
+        });
+        let Some(name) = reversed.map(|item| item.intent.name()) else {
+            // The record stands, whole, so the user can be told why rather than told nothing —
+            // and so that a compensation nothing took does not also destroy the only affordance
+            // for asking for it again.
             return Err(format!(
                 "`{}` could not be undone: {}",
                 record.intent,

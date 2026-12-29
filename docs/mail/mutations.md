@@ -255,6 +255,26 @@ visible and correctable by the user, while marking read wrongly hides mail they 
 **Every intent except permanent delete has a compensating intent, and MUST be reversible through it.**
 Reversal is executed as that compensation, never as a queue retraction.
 
+**An undo reverses the messages its gesture changed, and no others.** Marking a selection read, flagging
+it, or adding or removing a tag, and the opposite of each, changes only the messages not already so. The
+rest are left out of the gesture: nothing is enqueued for them, and the undo leaves them as they were
+before it. Whether a message is already so is what the user sees, the stored state with the pending
+overlay over it (D-51), so a change still on its way counts, on a message the list no longer shows as on
+any other, and one that expired or was quarantined does not.
+
+- **The undo is held to the same rule.** A message that already reads as it did before the gesture has
+  nothing to reverse, and an undo of nothing but those is done, not refused.
+- **A gesture that changes nothing is not a failure**, and the undo of the gesture before it stays.
+- **Whether a message carries a tag is asked by the account's own rule.** A server may return a tag in
+  another case than it was given, so two names are one tag where the account's
+  [tag identity](provider-model.md#capabilities-an-adapter-declares) says so.
+- **Where the state is not known, the gesture does as it was asked and the undo reverses it.** That is a
+  message the store does not hold or cannot read, or one carrying a tag that differs only in case from the
+  one named, on an account that has not yet declared its tag identity. The undo then takes the tag from
+  that message although it was there before, which lasts until the account's first sync after an upgrade.
+- **Moves and junk reports are always enqueued.** A report has an effect at the provider of its own, and
+  archive, delete to trash and move are reversed by the origin below rather than by a state.
+
 **An intent that removes a message from the view the user is looking at MUST additionally offer a
 timed undo window** — L-22 in [limits](../limits.md). Today that is archive, delete to trash, move,
 and report junk. These are the actions where the user loses sight of what they did and has nothing
@@ -345,6 +365,22 @@ been recorded, so a long gesture's first messages may reach the server before it
 and an undo compensates them as it would any other. Holding the flush until the end would be the
 withholding this decision rejects, for the gestures that take longest. There is no control that stops a
 gesture part way: the undo, moments later, is the one answer to a gesture made by mistake.
+
+**Amended (#476): a gesture enqueues, and the undo record holds, only the messages the gesture changes.**
+What that means for a person is [FR-15](#fr-15--undo)'s. **Rejected: enqueuing every message and leaving
+the unchanged out of the record alone.** The coalescing rule above drops a pair that cancels out, which
+has the same effect at the server only where the first of the two changed something. Marking a read message
+read and then unread, before a flush, left nothing to send and the message read. An intent that changes
+nothing must therefore never be enqueued, and that also saves its journal row and its request.
+**Rejected: failing the gesture, or saying it was refused**, where nothing needed changing: what was asked
+for is so. A gesture made in the call then says nothing; one carried out in steps said that it began, so it
+says that nothing needed changing.
+
+What it costs: where the server differs from what is shown, a gesture asking for what is shown sends
+nothing to settle it, and the next delta shows the difference. A repeated gesture no longer starts the
+first one's L-17 again. If the provider later refuses the first, the second is not behind it as a second
+try, and D-38 shows the correction. The state is read once, before the gesture is recorded, so a delta that
+lands between the steps of a long one can leave a message in or out that would now be the other.
 
 **What it costs:** an undo that misses the flush interval costs two provider round trips and doubles that
 action's contribution to [FR-36](../runtime/network-conditions.md)'s accounting. That is a real cost on a

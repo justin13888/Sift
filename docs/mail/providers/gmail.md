@@ -12,6 +12,7 @@ Capability notes for the Gmail adapter. The abstraction it implements is in
 | Location cardinality | one or more — system labels are locations except where another axis claims them, see [D-12](../provider-model.md) |
 | Tag support | read-write — user labels |
 | Tag hierarchy | nested by `/` — a user label named `Parent/Child` sits beneath `Parent` |
+| Tag identity | exact — a label is found by the name the provider lists it under, and by no other spelling |
 | Archive semantics | remove from inbox |
 | Trash semantics | move to trash |
 | Permanent delete | **not supported** — see the scope section below |

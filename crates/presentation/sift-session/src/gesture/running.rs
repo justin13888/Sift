@@ -37,7 +37,7 @@ pub struct Progress {
     /// What it does, or what it is taking back.
     pub intent: &'static str,
     pub undoing: bool,
-    /// Messages changed, or found to be ones it will not change.
+    /// Messages changed, already so, or found to be ones it will not change.
     pub done: usize,
     pub total: usize,
 }
@@ -198,7 +198,11 @@ impl Session {
         } else {
             Ok(self.write_some(&mut running, messages, now))
         };
-        let progress = running.progress();
+        let mut progress = running.progress();
+        if more.is_err() {
+            // Refused by the first pass, whose findings then count for nothing.
+            progress.done = 0;
+        }
         let outcome = match more {
             Ok(true) => {
                 self.running = Some(running);
@@ -256,7 +260,7 @@ impl Session {
     }
 
     /// Whether the action is available over what was read — over the accounts that have any of
-    /// it, and by the same rule that decides whether a shell draws the action.
+    /// it, changed or not, and by the same rule that decides whether a shell draws the action.
     fn permit(&self, running: &mut Running) -> Result<(), String> {
         let Purpose::Invoke {
             action,

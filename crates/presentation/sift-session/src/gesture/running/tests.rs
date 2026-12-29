@@ -263,6 +263,70 @@ fn a_gesture_not_available_over_all_of_it_is_refused_before_anything_is_written(
 }
 
 #[test]
+fn an_account_a_gesture_changes_nothing_of_still_decides_whether_it_can_be_made() {
+    // D-99 is over everything selected (#476). `plain` has no tags, so its message already lacks
+    // the one being removed and no share of the gesture is its.
+    let (mut session, _) = two_accounts(1);
+    session
+        .invoke("message.add-tag", Some("work"), false, 1_000)
+        .expect("tagged");
+    session
+        .app_mut()
+        .add_account("plain", "minimal")
+        .expect("add");
+    let plain = session.app_mut().account("plain").expect("open");
+    let message = plain.ids.next();
+    sift_app::insert_message(plain, message, "a message", 1).expect("insert");
+    session.app_mut().selection.push(message);
+
+    session
+        .begin_invoke("message.remove-tag", Some("work"), false)
+        .expect("begun");
+    let ended = read_all(&mut session).expect("refused by the first pass");
+    assert!(ended.outcome.is_err());
+    assert_eq!(session.undoable().expect("the tag's").intent, "add-tag");
+}
+
+#[test]
+fn a_long_gesture_passes_over_what_is_already_so_and_still_gets_to_the_end() {
+    let (mut session, selected) = two_accounts(6);
+    session.app_mut().selection.truncate(4);
+    session
+        .invoke("message.mark-read", None, false, 1_000)
+        .expect("read");
+    session.app_mut().selection.clone_from(&selected);
+
+    session
+        .begin_invoke("message.mark-read", None, false)
+        .expect("begun");
+    let (ended, _) = finish(&mut session, 3, 2_000);
+    assert_eq!((ended.progress.done, ended.progress.total), (12, 12));
+    let gesture = ended.outcome.expect("made");
+    assert_eq!(gesture.unchanged, selected[..4]);
+    assert_eq!(gesture.enqueued, selected[4..]);
+    assert_eq!(session.undoable().expect("one").messages, 8);
+
+    // Again, over nothing but what is so: it ends, and the undo is still the last one's.
+    session
+        .begin_invoke("message.mark-read", None, false)
+        .expect("begun");
+    let (ended, _) = finish(&mut session, 3, 9_000);
+    assert_eq!((ended.progress.done, ended.progress.total), (12, 12));
+    let gesture = ended.outcome.expect("no failure");
+    assert!(gesture.enqueued.is_empty() && gesture.skipped.is_empty());
+    assert_eq!(session.undoable().expect("the last one's").messages, 8);
+
+    session.begin_undo().expect("begun");
+    let (ended, _) = finish(&mut session, 3, 10_000);
+    assert_eq!(ended.outcome.expect("undone").enqueued, selected[4..]);
+    assert_eq!(
+        (queued(&mut session, "alpha"), queued(&mut session, "beta")),
+        (2, 2),
+        "the first gesture's, which it did not take back"
+    );
+}
+
+#[test]
 fn a_long_unflag_is_refused_where_nothing_is_flagged() {
     // #314, by the pass that reads the rows anyway.
     let (mut session, selected) = two_accounts(3);

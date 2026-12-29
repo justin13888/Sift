@@ -38,6 +38,18 @@ final class GestureWordsTests: XCTestCase {
             GestureWords.ended(enqueued: 300, undoing: true), "Undid the change to 300 messages.")
     }
 
+    /// #476: every message was already as asked. That is no failure, and a long gesture that said
+    /// it began still says it ended.
+    func testAGestureThatHadNothingToChangeIsNotAFailure() {
+        XCTAssertFalse(GestureWords.failed(enqueued: 0, skipped: 0))
+        XCTAssertFalse(GestureWords.failed(enqueued: 1, skipped: 2))
+        XCTAssertTrue(GestureWords.failed(enqueued: 0, skipped: 2))
+        for undoing in [false, true] {
+            XCTAssertEqual(
+                GestureWords.ended(enqueued: 0, undoing: undoing), "No messages needed changing.")
+        }
+    }
+
     private func undoable(
         _ intent: String = "archive", messages: UInt32 = 300, timed: Bool = true,
         remaining: UInt64 = 9001, junk: JunkReporting = .none

@@ -91,12 +91,12 @@ func hostCallbacks() -> SiftHostCallbacks {
             // D-156 — the eleventh (#469). A gesture over a long selection got further, or ended.
             // How far is read back by the bar that draws it; how it ended is only said here.
             let stage = GestureStage(crossing: progress.stage)
-            let (undoing, enqueued, skipped) = (
-                progress.undoing != 0, progress.enqueued, progress.skipped
+            let (undoing, enqueued, skipped, total) = (
+                progress.undoing != 0, progress.enqueued, progress.skipped, progress.total
             )
             DispatchQueue.main.async {
                 ApplicationShell.shared.gestureProgressed(
-                    stage, undoing: undoing, enqueued: enqueued, skipped: skipped)
+                    stage, undoing: undoing, enqueued: enqueued, skipped: skipped, total: total)
             }
         }
     )

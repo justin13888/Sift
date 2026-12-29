@@ -45,9 +45,12 @@ extension ApplicationShell {
     /// where something is known to have happened.
     private func settle(_ gesture: SiftGesture, made: Bool, undoing: Bool) {
         // Nothing to do it to, nothing to reverse, or nothing about it that could be. Every
-        // message skipped is the same answer.
+        // message to be changed being skipped is the same answer; every one being so already is
+        // not, and says nothing.
         let running = made && gesture.running != 0
-        if !made || (gesture.mutated != 0 && gesture.enqueued == 0 && !running) { NSSound.beep() }
+        if !made || GestureWords.failed(enqueued: gesture.enqueued, skipped: gesture.skipped) {
+            NSSound.beep()
+        }
         for window in windows { window.refreshChrome() }
         guard made else {
             // The one refusal that is not about the action: nothing is selected for it yet
@@ -64,7 +67,7 @@ extension ApplicationShell {
             sayALongGestureBegan()
             return
         }
-        sayWhatWasLeft(skipped: gesture.skipped, enqueued: gesture.enqueued, undoing: undoing)
+        sayWhatWasLeft(skipped: gesture.skipped, of: gesture.total, undoing: undoing)
     }
 
     /// Said once, as it begins. Each report after it is drawn and not spoken, because hundreds
@@ -82,22 +85,23 @@ extension ApplicationShell {
 
     /// D-156 — a gesture carried out in steps got further, or ended.
     func gestureProgressed(
-        _ stage: GestureStage, undoing: Bool, enqueued: UInt32, skipped: UInt32
+        _ stage: GestureStage, undoing: Bool, enqueued: UInt32, skipped: UInt32, total: UInt32
     ) {
         switch stage {
         case .running:
             for window in windows { window.refreshGesture() }
         case .finished:
             for window in windows { window.refreshChrome() }
-            if !offersTimedUndo {
-                // The undo bar speaks for itself where it appears. Nothing else would say this.
+            if enqueued == 0 || !offersTimedUndo {
+                // The undo bar speaks for itself where it appears. Nothing else would say this,
+                // and where nothing was changed the undo on offer is an older gesture's.
                 announce(GestureWords.ended(enqueued: enqueued, undoing: undoing))
             }
-            sayWhatWasLeft(skipped: skipped, enqueued: enqueued, undoing: undoing)
+            sayWhatWasLeft(skipped: skipped, of: total, undoing: undoing)
         case .refused:
             NSSound.beep()
             for window in windows { window.refreshChrome() }
-            sayWhatWasLeft(skipped: skipped, enqueued: 0, undoing: undoing)
+            sayWhatWasLeft(skipped: skipped, of: total, undoing: undoing)
         }
     }
 
@@ -109,9 +113,8 @@ extension ApplicationShell {
 
     /// Say that part of a selection was left as it was, where any was (#469): in every window,
     /// for whoever is looking, and once aloud.
-    func sayWhatWasLeft(skipped: UInt32, enqueued: UInt32, undoing: Bool) {
-        let sentence = GestureWords.partly(
-            skipped: skipped, of: enqueued + skipped, undoing: undoing)
+    func sayWhatWasLeft(skipped: UInt32, of total: UInt32, undoing: Bool) {
+        let sentence = GestureWords.partly(skipped: skipped, of: total, undoing: undoing)
         guard !sentence.isEmpty else { return }
         for window in windows { window.showNotice(sentence) }
         announce(sentence, priority: .high)

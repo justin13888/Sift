@@ -15,6 +15,7 @@ rather than being derived from an awkward case and generalized upward.
 | Location cardinality | one or more — natively many-to-many mailbox membership |
 | Tag support | read-write — keywords |
 | Tag hierarchy | flat — a keyword is an atom |
+| Tag identity | case-insensitive — a server returns a keyword in lowercase, whatever case it was set in |
 | Archive semantics | remove inbox from mailbox membership; **none**, refined from the mailbox list, on an account with no mailbox in the archive role — see Mutations |
 | Trash semantics | set mailbox membership to trash |
 | Permanent delete | supported |

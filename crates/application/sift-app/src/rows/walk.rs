@@ -318,7 +318,6 @@ pub(crate) fn rows_through(
     listed: &Listed,
     ids: &[LocalId],
 ) -> Result<Vec<MessageRow>, String> {
-    use sift_mutations::intent::Intent;
     assert_off("a message list's store read");
     if ids.is_empty() {
         return Ok(Vec::new());
@@ -337,17 +336,10 @@ pub(crate) fn rows_through(
         listed.view(),
     )?;
     if let Listed::Tag(tag) = listed {
+        // The predicate has each of them carry it. One that may no longer is still listed.
         rows.retain(|row| {
-            let last = overlay
-                .for_message(row.id)
-                .iter()
-                .rev()
-                .find_map(|i| match i {
-                    Intent::AddTag { name } if name == tag => Some(true),
-                    Intent::RemoveTag { name } if name == tag => Some(false),
-                    _ => None,
-                });
-            last != Some(false)
+            let pending = overlay.for_message(row.id);
+            super::tag::after_pending(account, pending, tag, Some(true)) != Some(false)
         });
     }
     Ok(rows)

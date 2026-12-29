@@ -117,10 +117,10 @@ pub struct SiftMessageRow<'a> {
     pub duplicate_across_accounts: u8,
     /// D-38's correction (#334): the provider refused one of Sift's own writes to this
     /// message, and the refusal put the row back where the server has it. Non-zero until the
-    /// reader has rendered the message (`SIFT_ATTENTION_RENDERED`) or a gesture acts on it
-    /// again. A flag rather than words:
-    /// the shell marks the row in its own terms, by a means reduced motion does not suppress
-    /// (D-56).
+    /// reader has rendered the message (`SIFT_ATTENTION_RENDERED`) or a gesture changes it
+    /// again; one that finds it already as asked leaves the mark (#476). A flag rather than
+    /// words: the shell marks the row in its own terms, by a means reduced motion does not
+    /// suppress (D-56).
     pub corrected: u8,
     pub thread_count: u32,
 }
@@ -250,11 +250,14 @@ pub struct SiftGesture {
     /// Zero for a navigation or a surface. **Not a failure** — reporting a navigation as
     /// "0 enqueued" would read as one.
     pub mutated: u8,
+    /// How many messages' changes were recorded. **Zero with nothing skipped is not a failure**:
+    /// every message was already as asked (FR-15), and the gesture before can still be undone.
     pub enqueued: u32,
-    /// Messages left as they were: their account is gone or has no such folder, or its journal
-    /// refused its share of the gesture, which it takes whole or not at all (#469). The rest of
-    /// a bulk gesture is still the user's, so these are skipped rather than fatal, and a shell
-    /// says how many. An undo takes back exactly what was enqueued.
+    /// Messages that were to be changed and were left as they were: their account is gone or has
+    /// no such folder, or its journal refused its share of the gesture, which it takes whole or
+    /// not at all (#469). The rest of a bulk gesture is still the user's, so these are skipped
+    /// rather than fatal, and a shell says how many. An undo takes back exactly what was
+    /// enqueued.
     pub skipped: u32,
     /// Whether the overlay hides it before any round trip — NFR-7's 16 ms.
     pub optimistic: u8,
@@ -262,7 +265,7 @@ pub struct SiftGesture {
     /// failure and not a result**: `enqueued` and `skipped` are zero, and
     /// `SiftHostCallbacks::gesture_progressed` says how far it gets and how it ends.
     pub running: u8,
-    /// How many messages it is over.
+    /// How many messages it is over. What is neither enqueued nor skipped was already as asked.
     pub total: u32,
 }
 

@@ -44,6 +44,148 @@ fn a_folder_lists_only_what_the_store_records_in_it() {
 }
 
 #[test]
+fn what_a_message_already_holds_is_read_through_what_is_pending() {
+    use sift_mutations::intent::Intent;
+    let mut app = App::new();
+    app.add_account("mail", "rich").expect("add");
+    let account = app.account("mail").expect("open");
+    let id = LocalId::from_u128(1);
+    crate::insert_message(account, id, "a message", 100).expect("insert");
+    let mut pending = Pending::default();
+    let tag = |name: &str| Intent::AddTag {
+        name: name.to_owned(),
+    };
+    let untag = |name: &str| Intent::RemoveTag {
+        name: name.to_owned(),
+    };
+    let mut holds =
+        |account: &OpenAccount, intent: &Intent| already_holds(account, &mut pending, id, intent);
+
+    // The store's word, where nothing is pending: unread, unflagged and untagged.
+    assert_eq!(holds(account, &Intent::MarkRead), Some(false));
+    assert_eq!(holds(account, &Intent::MarkUnread), Some(true));
+    assert_eq!(holds(account, &Intent::Flag), Some(false));
+    assert_eq!(holds(account, &Intent::Unflag), Some(true));
+    assert_eq!(holds(account, &tag("work")), Some(false));
+    assert_eq!(holds(account, &untag("work")), Some(true));
+
+    // What is pending over it, by the last that says, and one tag says nothing of another.
+    for (n, intent) in (1..).zip([Intent::Flag, tag("work"), untag("home"), Intent::Archive]) {
+        account.queue.enqueue(n, id, intent, 0);
+    }
+    assert_eq!(holds(account, &Intent::Flag), Some(true));
+    assert_eq!(holds(account, &Intent::MarkRead), Some(false));
+    assert_eq!(holds(account, &tag("work")), Some(true));
+    assert_eq!(holds(account, &untag("work")), Some(false));
+    assert_eq!(holds(account, &untag("home")), Some(true));
+
+    // One that has expired has stopped being so (L-17), and asking again asks again.
+    assert_eq!(account.queue.expire(u64::MAX).len(), 4);
+    assert_eq!(holds(account, &Intent::Flag), Some(false));
+
+    // Not a state, and not a message.
+    assert_eq!(holds(account, &Intent::Archive), None);
+    assert_eq!(holds(account, &Intent::ReportJunk), None);
+    let nobody = LocalId::from_u128(2);
+    assert_eq!(
+        already_holds(account, &mut Pending::default(), nobody, &Intent::Flag),
+        None
+    );
+}
+
+#[test]
+fn a_tag_in_another_case_is_held_only_as_the_account_says() {
+    // #476. A server whose tags are case-insensitive may return `work` for what was typed as
+    // `Work`, and either may be in the store or pending.
+    use sift_mutations::intent::Intent;
+    use sift_provider::capability::TagIdentity::{CaseInsensitive, Exact, Undeclared};
+    let tag = |name: &str| Intent::AddTag { name: name.into() };
+    let untag = |name: &str| Intent::RemoveTag { name: name.into() };
+    let id = LocalId::from_u128(1);
+    for (stored, typed) in [("work", "Work"), ("Work", "work")] {
+        let mut app = App::new();
+        app.add_account("mail", "rich").expect("add");
+        let account = app.account("mail").expect("open");
+        crate::insert_message(account, id, "a message", 100).expect("insert");
+        synced_tag(account, id, stored);
+        let held = |account: &OpenAccount, intent: &Intent| {
+            already_holds(account, &mut Pending::default(), id, intent)
+        };
+        let listed = |account: &OpenAccount| tag_rows(account, stored, 50).expect("rows").len();
+
+        for (identity, add, remove) in [
+            (CaseInsensitive, Some(true), Some(false)),
+            (Exact, Some(false), Some(true)),
+            (Undeclared, None, None),
+        ] {
+            account.capabilities.tag_identity = identity;
+            assert_eq!(held(account, &tag(typed)), add, "{identity:?}, {typed}");
+            assert_eq!(
+                held(account, &untag(typed)),
+                remove,
+                "{identity:?}, {typed}"
+            );
+            assert_eq!(held(account, &tag(stored)), Some(true));
+            assert_eq!(held(account, &tag("works")), Some(false));
+        }
+
+        // The same of what is pending, which the list of the tag reads by the same rule.
+        account.queue.enqueue(1, id, untag(typed), 0);
+        for (identity, add, rows) in [
+            (CaseInsensitive, Some(false), 0),
+            (Exact, Some(true), 1),
+            (Undeclared, None, 1),
+        ] {
+            account.capabilities.tag_identity = identity;
+            assert_eq!(held(account, &tag(stored)), add, "{identity:?}, {typed}");
+            assert_eq!(listed(account), rows, "{identity:?}, {typed}");
+        }
+
+        // One that may be another tag leaves what is so whichever it is.
+        account.queue.enqueue(2, id, tag(stored), 0);
+        account.queue.enqueue(3, id, tag(typed), 0);
+        account.capabilities.tag_identity = Undeclared;
+        assert_eq!(held(account, &tag(stored)), Some(true));
+    }
+}
+
+#[test]
+fn a_tag_typed_in_another_normalization_form_is_the_one_stored() {
+    use sift_mutations::intent::Intent;
+    let mut app = App::new();
+    app.add_account("mail", "rich").expect("add");
+    let account = app.account("mail").expect("open");
+    let (composed, decomposed) = ("caf\u{e9}", "cafe\u{301}");
+    let add = |name: &str| Intent::AddTag { name: name.into() };
+    let (pending, synced) = (LocalId::from_u128(1), LocalId::from_u128(2));
+    for id in [pending, synced] {
+        crate::insert_message(account, id, "a message", 100).expect("insert");
+    }
+    account.queue.enqueue(1, pending, add(decomposed), 0);
+    synced_tag(account, synced, decomposed);
+    for id in [pending, synced] {
+        let holds = already_holds(account, &mut Pending::default(), id, &add(composed));
+        assert_eq!(holds, Some(true));
+    }
+}
+
+/// Have the store say `message` carries `name`, as a sync would.
+fn synced_tag(account: &OpenAccount, message: LocalId, name: &str) {
+    let store = &account.store.store;
+    let name = sift_foundation::normalize::for_display(name);
+    store
+        .execute("INSERT INTO tag (name) VALUES (?1)", [name.as_str()])
+        .expect("tag");
+    store
+        .execute(
+            "INSERT INTO message_tag (message_id, tag_id)
+             SELECT ?1, id FROM tag WHERE name = ?2",
+            rusqlite::params![message.to_bytes().to_vec(), name.as_str()],
+        )
+        .expect("tagged");
+}
+
+#[test]
 fn a_junk_report_being_undone_shows_the_row_again_in_the_list() {
     use sift_mutations::intent::Intent;
     let mut app = App::new();

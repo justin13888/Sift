@@ -25,8 +25,8 @@
 use crate::capability::{
     ArchiveSemantics, AttachmentPresence, AuthenticationVerdict, Capabilities, DeltaMechanism,
     IdStability, JunkReporting, LocationCardinality, Magnitude, MagnitudeSource, PushMechanism,
-    ServerSearch, SnippetSource, TagHierarchy, TagSupport, ThreadOperations, TrashSemantics,
-    Unrecognised,
+    ServerSearch, SnippetSource, TagHierarchy, TagIdentity, TagSupport, ThreadOperations,
+    TrashSemantics, Unrecognised,
 };
 
 /// The first line of a stored set, and its version.
@@ -67,6 +67,14 @@ impl Spelled for TagSupport {
         (Self::None, "none"),
         (Self::ReadOnly, "read-only"),
         (Self::ReadWrite, "read-write"),
+    ];
+}
+
+impl Spelled for TagIdentity {
+    const SPELLINGS: &'static [(Self, &'static str)] = &[
+        (Self::Exact, "exact"),
+        (Self::CaseInsensitive, "case-insensitive"),
+        (Self::Undeclared, "undeclared"),
     ];
 }
 
@@ -251,6 +259,7 @@ impl Capabilities {
             location_cardinality: LocationCardinality::ExactlyOne,
             tag_support: TagSupport::None,
             tag_hierarchy: TagHierarchy::Flat,
+            tag_identity: TagIdentity::Undeclared,
             archive: ArchiveSemantics::MoveToSpecialUse,
             trash: TrashSemantics::MoveToTrash,
             permanent_delete: false,
@@ -289,6 +298,7 @@ impl Capabilities {
              location_cardinality={}\n\
              tag_support={}\n\
              tag_hierarchy={}\n\
+             tag_identity={}\n\
              archive={}\n\
              trash={}\n\
              permanent_delete={}\n\
@@ -307,6 +317,7 @@ impl Capabilities {
             self.location_cardinality.spelling(),
             self.tag_support.spelling(),
             hierarchy(self.tag_hierarchy),
+            self.tag_identity.spelling(),
             self.archive.spelling(),
             self.trash.spelling(),
             self.permanent_delete,
@@ -353,6 +364,7 @@ impl Capabilities {
                 "tag_hierarchy" => parse_hierarchy(value)
                     .map(|h| caps.tag_hierarchy = h)
                     .is_some(),
+                "tag_identity" => set(&mut caps.tag_identity, value),
                 "archive" => set(&mut caps.archive, value),
                 "trash" => set(&mut caps.trash, value),
                 "permanent_delete" => value.parse().map(|v| caps.permanent_delete = v).is_ok(),
@@ -417,6 +429,7 @@ mod tests {
             location_cardinality: LocationCardinality::OneOrMore,
             tag_support: TagSupport::ReadWrite,
             tag_hierarchy: TagHierarchy::Separated('/'),
+            tag_identity: TagIdentity::CaseInsensitive,
             archive: ArchiveSemantics::RemoveFromInbox,
             trash: TrashSemantics::FlagAndExpunge,
             permanent_delete: true,
@@ -469,6 +482,7 @@ mod tests {
         }
         distinct::<LocationCardinality>();
         distinct::<TagSupport>();
+        distinct::<TagIdentity>();
         distinct::<ArchiveSemantics>();
         distinct::<TrashSemantics>();
         distinct::<ThreadOperations>();
