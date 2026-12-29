@@ -48,8 +48,9 @@ pub struct MessageRow {
     pub pending: Vec<&'static str>,
     /// D-38's correction (#334): a provider refused one of Sift's own writes to this message,
     /// and settling the refusal put the row back where the server has it. Held until the
-    /// reader has rendered the message or a gesture acts on it again, so a shell can mark the row by a means reduced motion
-    /// does not suppress. A fact, not a string: the shell words the mark (D-56).
+    /// reader has rendered the message or a gesture changes it again, so a shell can mark the row
+    /// by a means reduced motion does not suppress. A fact, not a string: the shell words the
+    /// mark (D-56).
     pub corrected: bool,
 }
 
@@ -128,6 +129,65 @@ pub fn message_row(account: &OpenAccount, id: LocalId) -> Result<Option<MessageR
         [id.to_bytes().to_vec()],
     )?
     .pop())
+}
+
+/// Whether `message` is already in the state `intent` asks for, as a row shows it: the stored
+/// state with what is pending over it (D-51). What keeps a gesture, and its undo, to the
+/// messages it changes (FR-15, #476).
+///
+/// `None` where there is no state to ask about — an intent that moves, destroys or reports — and
+/// where it is not known, because the store has no such message or could not be read.
+///
+/// Not [`message_row`], which has no answer for a message the overlay hides: one just archived is
+/// still read or unread. `pending` is the caller's to keep, as [`rows_of`]'s is.
+#[must_use]
+pub fn already_holds(
+    account: &OpenAccount,
+    pending: &mut Pending,
+    message: LocalId,
+    intent: &sift_mutations::intent::Intent,
+) -> Option<bool> {
+    use sift_mutations::intent::Intent;
+    // Unread, flagged or tagged: whether the intent wants it, and whether anything pending says.
+    let (wanted, over, tag): (bool, Option<bool>, Option<&str>) = {
+        let pending = pending.overlay(account).for_message(message);
+        match intent {
+            Intent::MarkRead => (false, overlay_read_state(pending), None),
+            Intent::MarkUnread => (true, overlay_read_state(pending), None),
+            Intent::Flag => (true, overlay_flagged(pending), None),
+            Intent::Unflag => (false, overlay_flagged(pending), None),
+            Intent::AddTag { name } => (true, overlay_tagged(pending, name), Some(name)),
+            Intent::RemoveTag { name } => (false, overlay_tagged(pending, name), Some(name)),
+            Intent::Archive
+            | Intent::DeleteToTrash
+            | Intent::PermanentlyDelete
+            | Intent::MoveTo { .. }
+            | Intent::ReportJunk
+            | Intent::ReportNotJunk => return None,
+        }
+    };
+    let stored = sift_foundation::normalize::for_display(tag.unwrap_or_default());
+    let (flags, tagged): (i64, bool) = account
+        .store
+        .store
+        .prepare_cached(
+            "SELECT m.flags, EXISTS (SELECT 1 FROM message_tag mt JOIN tag t ON t.id = mt.tag_id
+                                     WHERE mt.message_id = m.id AND t.name = ?2)
+             FROM message m WHERE m.id = ?1",
+        )
+        .and_then(|mut stmt| {
+            stmt.query_row(
+                rusqlite::params![message.to_bytes().to_vec(), stored.as_str()],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+        })
+        .ok()?;
+    let base = match intent {
+        Intent::MarkRead | Intent::MarkUnread => !sift_store::flags::is_read(flags),
+        Intent::Flag | Intent::Unflag => sift_store::flags::is_flagged(flags),
+        _ => tagged,
+    };
+    Some(over.unwrap_or(base) == wanted)
 }
 
 /// One thread's messages, oldest first, through the overlay — D-54's native rows (#199).
@@ -469,6 +529,16 @@ fn overlay_flagged(pending: &[sift_mutations::intent::Intent]) -> Option<bool> {
     pending.iter().rev().find_map(|i| match i {
         Intent::Flag => Some(true),
         Intent::Unflag => Some(false),
+        _ => None,
+    })
+}
+
+/// Whether a pending intent has the message carry `tag`, where one says.
+fn overlay_tagged(pending: &[sift_mutations::intent::Intent], tag: &str) -> Option<bool> {
+    use sift_mutations::intent::Intent;
+    pending.iter().rev().find_map(|i| match i {
+        Intent::AddTag { name } if name == tag => Some(true),
+        Intent::RemoveTag { name } if name == tag => Some(false),
         _ => None,
     })
 }

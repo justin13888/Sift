@@ -44,6 +44,56 @@ fn a_folder_lists_only_what_the_store_records_in_it() {
 }
 
 #[test]
+fn what_a_message_already_holds_is_read_through_what_is_pending() {
+    use sift_mutations::intent::Intent;
+    let mut app = App::new();
+    app.add_account("mail", "rich").expect("add");
+    let account = app.account("mail").expect("open");
+    let id = LocalId::from_u128(1);
+    crate::insert_message(account, id, "a message", 100).expect("insert");
+    let mut pending = Pending::default();
+    let tag = |name: &str| Intent::AddTag {
+        name: name.to_owned(),
+    };
+    let untag = |name: &str| Intent::RemoveTag {
+        name: name.to_owned(),
+    };
+    let mut holds =
+        |account: &OpenAccount, intent: &Intent| already_holds(account, &mut pending, id, intent);
+
+    // The store's word, where nothing is pending: unread, unflagged and untagged.
+    assert_eq!(holds(account, &Intent::MarkRead), Some(false));
+    assert_eq!(holds(account, &Intent::MarkUnread), Some(true));
+    assert_eq!(holds(account, &Intent::Flag), Some(false));
+    assert_eq!(holds(account, &Intent::Unflag), Some(true));
+    assert_eq!(holds(account, &tag("work")), Some(false));
+    assert_eq!(holds(account, &untag("work")), Some(true));
+
+    // What is pending over it, by the last that says, and one tag says nothing of another.
+    for (n, intent) in (1..).zip([Intent::Flag, tag("work"), untag("home"), Intent::Archive]) {
+        account.queue.enqueue(n, id, intent, 0);
+    }
+    assert_eq!(holds(account, &Intent::Flag), Some(true));
+    assert_eq!(holds(account, &Intent::MarkRead), Some(false));
+    assert_eq!(holds(account, &tag("work")), Some(true));
+    assert_eq!(holds(account, &untag("work")), Some(false));
+    assert_eq!(holds(account, &untag("home")), Some(true));
+
+    // One that has expired has stopped being so (L-17), and asking again asks again.
+    assert_eq!(account.queue.expire(u64::MAX).len(), 4);
+    assert_eq!(holds(account, &Intent::Flag), Some(false));
+
+    // Not a state, and not a message.
+    assert_eq!(holds(account, &Intent::Archive), None);
+    assert_eq!(holds(account, &Intent::ReportJunk), None);
+    let nobody = LocalId::from_u128(2);
+    assert_eq!(
+        already_holds(account, &mut Pending::default(), nobody, &Intent::Flag),
+        None
+    );
+}
+
+#[test]
 fn a_junk_report_being_undone_shows_the_row_again_in_the_list() {
     use sift_mutations::intent::Intent;
     let mut app = App::new();

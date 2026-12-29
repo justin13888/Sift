@@ -447,7 +447,9 @@ and offers the undo from. Two turns of the loop would be spent to say what is al
 
 - **Running is an answer, and it is not a result.** The call reports nothing recorded yet. What the gesture
   did is what the callback says when it ends: finished, with how many messages were changed and how many
-  were left, or refused, with nothing changed.
+  were left, or refused, with nothing changed. **Finished with none changed and none left is not a
+  failure**: every message was already as asked ([FR-15](../mail/mutations.md#fr-15--undo)). What is in
+  neither count was already so, for a gesture made in the call as well.
 - **While it runs, everything that changes mail is unavailable**, undo included, and D-98 makes an
   unavailable action absent. Reading, searching and selecting are as they were. The selection was copied
   when the gesture began, so changing it changes nothing under way.

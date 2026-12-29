@@ -24,14 +24,14 @@ pub struct Done {
     pub mutated: bool,
     /// How many messages' changes were durably queued.
     pub enqueued: u32,
-    /// How many were not.
+    /// How many were to be changed and were not.
     pub skipped: u32,
     /// Whether the overlay hides them before any round trip.
     pub optimistic: bool,
     /// Whether it was only begun: it is over more than L-60 messages, and what it does is said
     /// by [`Host::gesture_progressed`](crate::Host) (D-156). Nothing is counted here yet.
     pub running: bool,
-    /// How many messages it is over.
+    /// How many messages it is over. What is in neither count was already as asked (FR-15).
     pub total: u32,
 }
 
@@ -43,7 +43,7 @@ impl Done {
             skipped: count(gesture.skipped.len()),
             optimistic: gesture.optimistic,
             running: false,
-            total: count(gesture.enqueued.len() + gesture.skipped.len()),
+            total: count(gesture.enqueued.len() + gesture.unchanged.len() + gesture.skipped.len()),
         }
     }
 }

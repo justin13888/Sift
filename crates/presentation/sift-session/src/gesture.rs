@@ -101,9 +101,12 @@ pub struct Gesture {
     pub undo_group: u128,
     /// What was durably enqueued, in selection order.
     pub enqueued: Vec<LocalId>,
-    /// What was not, and why, in the same order. A message whose account is gone, or whose
-    /// account's journal refused its share (#469), is skipped rather than fatal: the rest of a
-    /// bulk gesture is still the user's.
+    /// What was already as the gesture asked, in the same order. Nothing was enqueued for it and
+    /// an undo leaves it alone (FR-15, #476).
+    pub unchanged: Vec<LocalId>,
+    /// What was left alone although it was to be changed, and why, in the same order. A message
+    /// whose account is gone, or whose account's journal refused its share (#469), is skipped
+    /// rather than fatal: the rest of a bulk gesture is still the user's.
     pub skipped: Vec<(LocalId, String)>,
     /// Whether the overlay hides it before any round trip.
     pub optimistic: bool,

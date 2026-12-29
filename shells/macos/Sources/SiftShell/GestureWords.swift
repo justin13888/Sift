@@ -27,8 +27,17 @@ enum GestureWords {
         return "\(doing) \(counted(done)) of \(counted(total))"
     }
 
-    /// That a long gesture is done, where no undo appears to say so.
+    /// Whether a gesture that was made did none of what it was to do. One that enqueued nothing
+    /// and skipped nothing did not fail: every message was already so (#476), or it changes no
+    /// mail.
+    static func failed(enqueued: UInt32, skipped: UInt32) -> Bool {
+        enqueued == 0 && skipped > 0
+    }
+
+    /// That a long gesture is done, where no undo appears to say so. It said that it began, so
+    /// one that found every message already so says that it ended too.
     static func ended(enqueued: UInt32, undoing: Bool) -> String {
+        guard enqueued > 0 else { return "No messages needed changing." }
         let what = enqueued == 1 ? "1 message" : "\(counted(enqueued)) messages"
         return undoing ? "Undid the change to \(what)." : "Changed \(what)."
     }

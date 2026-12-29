@@ -4,6 +4,9 @@
 use std::sync::Arc;
 use std::time::Instant;
 
+use sift_foundation::identity::LocalId;
+use sift_session::gesture::Gesture;
+
 use super::*;
 use crate::reads::tests::{BOUND, Gate, Loop, observed, started};
 
@@ -141,6 +144,73 @@ fn a_gesture_that_cannot_be_made_over_all_of_it_ends_refused() {
     assert_eq!(queued(&layer), 0);
     assert!(layer.gesture_progress().is_err());
     layer.shut_down();
+}
+
+#[test]
+fn a_gesture_over_what_is_already_so_ends_finished_with_nothing_left_out() {
+    // #476: nothing recorded is a refusal only where something was to be.
+    let (layer, shell) = selected(u64::from(step_messages()) + 1);
+    let total = step_messages() + 1;
+    let mut ends = Vec::new();
+    for _ in 0..2 {
+        layer.invoke("message.flag", None, false).expect("begun");
+        shell.settle(&layer);
+        let ended = heard(&shell).pop().expect("told");
+        assert_eq!((ended.done, ended.total), (total, total));
+        ends.push((ended.stage, ended.enqueued, ended.skipped));
+    }
+    assert_eq!(
+        ends,
+        [
+            (GestureStage::Finished, total, 0),
+            (GestureStage::Finished, 0, 0)
+        ]
+    );
+    assert_eq!(layer.undoable().expect("the first's").messages, total);
+    layer.shut_down();
+}
+
+#[test]
+fn a_gesture_made_in_the_call_counts_what_was_already_so_in_its_total() {
+    let (layer, shell) = selected(3);
+    for enqueued in [3, 0] {
+        let done = layer.invoke("message.flag", None, false).expect("made");
+        assert_eq!((done.enqueued, done.skipped, done.total), (enqueued, 0, 3));
+        assert!(done.mutated && !done.running);
+    }
+    shell.settle(&layer);
+    layer.shut_down();
+}
+
+#[test]
+fn a_gesture_that_did_nothing_and_left_something_out_says_how_much() {
+    let ended = |unchanged: usize, skipped: usize| {
+        let of = |n: usize| (0..n).map(|n| LocalId::from_u128(n as u128));
+        GestureProgress::ended(&Ended {
+            progress: Progress {
+                intent: "flag",
+                undoing: false,
+                done: 5,
+                total: 5,
+            },
+            outcome: Ok(Gesture {
+                action: "message.flag",
+                mutates: true,
+                intent: Some("flag"),
+                undo_group: 1,
+                enqueued: Vec::new(),
+                unchanged: of(unchanged).collect(),
+                skipped: of(skipped).map(|m| (m, String::new())).collect(),
+                optimistic: true,
+            }),
+        })
+    };
+    let refused = ended(3, 2);
+    assert_eq!(
+        (refused.stage, refused.skipped, refused.total),
+        (GestureStage::Refused, 2, 5)
+    );
+    assert_eq!(ended(5, 0).stage, GestureStage::Finished);
 }
 
 #[test]

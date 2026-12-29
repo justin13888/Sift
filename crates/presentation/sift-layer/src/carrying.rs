@@ -33,10 +33,10 @@ const ROWS_EVERY: Duration = Duration::from_millis(250);
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GestureStage {
     Running,
-    /// It changed something. What it left is `skipped`.
+    /// It changed something, or everything was already as asked. What it left is `skipped`.
     Finished,
-    /// It changed nothing: it was not available over all of the selection, or no account could
-    /// record any of it.
+    /// It changed nothing it was to change: it was not available over all of the selection, or
+    /// no account could record any of it.
     Refused,
 }
 
@@ -52,7 +52,8 @@ pub struct GestureProgress {
     pub total: u32,
     /// How many messages' changes were durably queued. Zero until it ends.
     pub enqueued: u32,
-    /// How many were not. Zero until it ends.
+    /// How many were to be changed and were not. Zero until it ends. What is in neither count was
+    /// already as asked (FR-15).
     pub skipped: u32,
 }
 
@@ -72,13 +73,18 @@ impl GestureProgress {
     fn ended(ended: &Ended) -> Self {
         let progress = Self::running(ended.progress);
         match &ended.outcome {
-            Ok(gesture) if !gesture.enqueued.is_empty() => Self {
-                stage: GestureStage::Finished,
+            Ok(gesture) => Self {
+                // One that left nothing out did what was asked, even where that was nothing.
+                stage: if gesture.enqueued.is_empty() && !gesture.skipped.is_empty() {
+                    GestureStage::Refused
+                } else {
+                    GestureStage::Finished
+                },
                 enqueued: count(gesture.enqueued.len()),
                 skipped: count(gesture.skipped.len()),
                 ..progress
             },
-            Ok(_) | Err(_) => Self {
+            Err(_) => Self {
                 stage: GestureStage::Refused,
                 skipped: progress.total,
                 ..progress

@@ -54,9 +54,9 @@ fn a_triage_gesture_reaches_the_observation_as_a_delete_before_any_round_trip() 
 
 #[test]
 fn a_change_that_keeps_a_rows_identity_is_an_update_and_not_a_delete_and_an_insert() {
-    // The distinction D-18 exists to preserve. Marking read changes what the row draws and
+    // The distinction D-18 exists to preserve. Marking unread changes what the row draws and
     // not which row it is — so the cell is updated in place, selection survives, and the
-    // list does not animate a row leaving and another arriving.
+    // list does not animate a row leaving and another arriving. The second row arrives read.
     let mut cmds = live();
     cmds.extend([
         "folders mail",
@@ -64,11 +64,11 @@ fn a_change_that_keeps_a_rows_identity_is_an_update_and_not_a_delete_and_an_inse
         "observe mail",
         "poll",
         "select #2",
-        "do message.mark-read",
+        "do message.mark-unread",
         "poll",
     ]);
     let out = session(&cmds);
-    let after = out.rsplit("mark-read enqueued").next().unwrap_or("");
+    let after = out.rsplit("mark-unread enqueued").next().unwrap_or("");
     assert!(after.contains("Update { at: 1 }"), "{out}");
     assert!(
         !after.contains("Delete") && !after.contains("Insert"),

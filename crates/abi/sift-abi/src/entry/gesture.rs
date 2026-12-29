@@ -12,10 +12,11 @@ pub struct SiftGestureStage(pub u32);
 
 impl SiftGestureStage {
     pub const RUNNING: Self = Self(0);
-    /// It changed something, and `skipped` is what it left.
+    /// It did what was asked of it, and `skipped` is what it left. `enqueued` is zero where every
+    /// message was already so, which is not a failure.
     pub const FINISHED: Self = Self(1);
-    /// It changed nothing: it was not available over the whole selection, or nothing of it could
-    /// be recorded. The gesture before it can still be undone.
+    /// It changed nothing it was to change: it was not available over the whole selection, or
+    /// nothing of it could be recorded. The gesture before it can still be undone.
     pub const REFUSED: Self = Self(2);
 
     const fn of(stage: GestureStage) -> Self {
@@ -42,7 +43,8 @@ pub struct SiftGestureProgress<'a> {
     pub total: u32,
     /// How many messages' changes were recorded. Zero until it ends.
     pub enqueued: u32,
-    /// How many were left as they were. Zero until it ends.
+    /// How many were to be changed and were left as they were. Zero until it ends. The rest of
+    /// `total` was already as asked (FR-15).
     pub skipped: u32,
 }
 
