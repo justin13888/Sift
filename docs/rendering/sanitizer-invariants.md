@@ -292,6 +292,18 @@ the message was rejected because a message without one of its stylesheets is sti
 **Any future allowlist entry whose content model is raw text or escapable raw text is held to the same
 rule**, and there is one other in the language.
 
+### The page's colours, classified
+
+[D-157](dark-mode.md#d-157--the-page-is-the-senders-as-an-ordinary-browser-would-show-it) admits a `body` that has a
+colour, with its `bgcolor`, `text` and `link` and a `style` of nothing but a text and a background colour, and the
+`bgcolor` of a table's rows. **None is a fetching position**: HTML reads any text in one as a colour and never as an
+address. The `background` attribute beside them is one, and stays refused on every element.
+
+**The `background` shorthand stays a fetching property** and is never written. Its colour is, under the longhand's name,
+once the whole value has been read as an engine reads it and that colour has been held to what every value is held
+to. So no part of a value that names an image reaches the output, however it is spelled, and a value Sift does not
+recognise gives nothing. The vectors are in the corpus beside the others.
+
 ## I8 is the one that will bite
 
 Mutation-based cross-site scripting lives entirely in the serialize-then-reparse round trip: elements whose
@@ -323,6 +335,9 @@ difference the reader cannot see.
 sanitize share of NFR-41's budget roughly doubles; a document that never settles costs the full number of
 passes before it is refused. The pass count is a hypothesis in the same sense as every number here: one
 re-pass has sufficed for every finding, and the margin above it is for constructions nobody has found.
+A document that loses one of its colours, or does not settle with its page's colours kept, is begun again without
+them ([D-157](dark-mode.md#d-157--the-page-is-the-senders-as-an-ordinary-browser-would-show-it)), and the count with
+it. That is one pass more for the first, and up to twice the count for the second.
 Specific shapes the fuzzing finds are still fixed in the policy where the fix is local (an anchor inside a
 kept anchor is unwrapped), because a document that settles in one pass costs less than one that needs two.
 
@@ -379,8 +394,9 @@ table or list structure, direction or language to sanitization — NFR-50's surv
 here rather than in manual spot checks. That includes direction and language declared only on the document
 root or the body: the tree builder's scaffolding is unwrapped, but the direction and language in effect at
 the body — the body's own declaration where it makes one, the root's otherwise — are carried onto a
-container the sanitizer places around the body's content, and no other attribute of the scaffolding
-survives with them.
+container the sanitizer places around the body's content. The page's colours are the one other thing the
+scaffolding says that survives, on a `body` that is kept for them and that this container is then inside
+([D-157](dark-mode.md#d-157--the-page-is-the-senders-as-an-ordinary-browser-would-show-it)).
 
 Methods 2 and 3 share code with the [per-message debug view](../runtime/observability.md). Build it once,
 use it twice.

@@ -116,6 +116,8 @@ final class BodyView: NSView {
     /// The navigation that loads the current document, and the token it is for — `nil` for
     /// `clear()`'s, which renders no message. Only this navigation's finish is reported.
     private var loading: (navigation: WKNavigation, token: String?)?
+    /// Whether the document last loaded is a message, rather than `clear()`'s empty one.
+    private var showsMessage = false
 
     override convenience init(frame: NSRect) {
         self.init(frame: frame, instrument: nil)
@@ -167,7 +169,7 @@ final class BodyView: NSView {
         // Magnification scales the rendered page without laying it out again, so it leaves
         // the viewport — and with it every media query — where Q-15 pinned it.
         web.allowsMagnification = true
-        web.setValue(false, forKey: "drawsBackground")
+        BodyPage.setPaper(false, beneath: web)
 
         column.addSubview(web)
         scroller.documentView = column
@@ -191,7 +193,7 @@ final class BodyView: NSView {
             self.isolated = true
             if let html = self.pending {
                 self.pending = nil
-                self.load(BodyView.document(for: html), token: self.token)
+                self.load(BodyPage.document(for: html, scheme: BodyView.internalScheme), token: self.token)
             }
         }
     }
@@ -259,12 +261,13 @@ final class BodyView: NSView {
             pending = html
             return
         }
-        load(BodyView.document(for: html), token: token)
+        load(BodyPage.document(for: html, scheme: BodyView.internalScheme), token: token)
     }
 
     /// Load an assembled document at an address minted for this load alone, for the document
     /// `token` names.
-    private func load(_ document: String, token: String?) {
+    private func load(_ document: String, token: String?, isMessage: Bool = true) {
+        showsMessage = isMessage
         // Unguessable, so a document cannot name the address its successor will be admitted
         // at; single-use, so it cannot re-enter its own.
         let address = URL(string: "\(BodyView.internalScheme)://document/\(UUID().uuidString)")!
@@ -274,38 +277,6 @@ final class BodyView: NSView {
         // Whatever was loading before is superseded: its finish, if it comes, is not reported.
         loading = web.loadHTMLString(document, baseURL: address)
             .map { (navigation: $0, token: token) }
-    }
-
-    /// The document a body is shown in: the CSP backstop, then a base stylesheet, then `html`.
-    ///
-    /// `default-src 'none'` with the internal scheme permitted for images and fonts, and
-    /// inline styles allowed because the sanitizer's output *is* inline style. The policy is
-    /// the first thing in the head, so nothing the body carries is parsed before it applies —
-    /// and a second policy the body declares can only narrow it, never widen it.
-    ///
-    /// The base page is light, never the window's: FR-31 shows a body with no background of
-    /// its own on a light page, and a sender's dark text on a dark window is the defect that
-    /// rule removes. The core's render stage states the page it chose at the top of `html`,
-    /// which comes later and so wins — dark only where the transform ran and stayed legible.
-    static func document(for html: String) -> String {
-        """
-            <!doctype html><html><head><meta charset="utf-8">
-            <meta http-equiv="Content-Security-Policy" content="\
-            default-src 'none'; \
-            img-src \(BodyView.internalScheme):; \
-            font-src \(BodyView.internalScheme):; \
-            style-src 'unsafe-inline'; \
-            form-action 'none'; \
-            base-uri 'none'">
-            <style>
-              :root{color-scheme:light}
-              html,body{margin:0;padding:16px;font:-apple-system-body;\
-              color:#000000;background-color:#ffffff;\
-              word-break:break-word;overflow-wrap:anywhere}
-              img{max-width:100%;height:auto}
-              table{max-width:100%}
-            </style></head><body>\(html)</body></html>
-            """
     }
 
     /// The web view's own data store — NFR-25's per-view store, for the probe to inspect.
@@ -358,7 +329,7 @@ final class BodyView: NSView {
         closeCurrent()
         pending = nil
         loading = nil
-        if isolated { load("", token: nil) }
+        if isolated { load("", token: nil, isMessage: false) }
     }
 
     deinit { closeCurrent() }
@@ -395,6 +366,14 @@ extension BodyView: WKNavigationDelegate, WKUIDelegate {
         if navigationAction.navigationType == .linkActivated, let url {
             onLink?(url)
         }
+    }
+
+    /// D-157: a message has the engine's opaque page beneath it, and an empty view has the
+    /// window. Changed as the document it is for replaces the one on screen, so neither is seen
+    /// on the other's.
+    func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
+        guard loading?.navigation === navigation else { return }
+        BodyPage.setPaper(showsMessage, beneath: webView)
     }
 
     /// D-52's "rendered" (#261): the whole document — its subresources through the broker

@@ -40,7 +40,7 @@ mod dom;
 pub mod sanitize;
 mod serialize;
 
-pub use demote::demote;
+pub use demote::{PAGE, demote};
 pub use sanitize::{SanitizeError, Sanitized, sanitize};
 
 /// Whether a document's own stylesheets declare a dark mode — FR-32's input.

@@ -106,6 +106,24 @@ fn a_link_and_a_mark_have_the_engines_colours_unless_something_gives_them_others
 }
 
 #[test]
+fn the_page_says_what_colour_a_link_is_where_nothing_else_does() {
+    let of = |link: &str, css: &str| {
+        let nodes = [
+            attributed("body", &[("link", link)], None),
+            attributed("a", &[("href", "/")], Some(0)),
+            attributed("a", &[("name", "x")], Some(0)),
+        ];
+        let c = resolve_css(css, &nodes, &[]);
+        assert!(c[0].is_empty() && (c[2].is_empty() || !css.is_empty()));
+        (c[1].get("color").map(str::to_owned), c[1].is_plain_link())
+    };
+    assert_eq!(of("red", ""), (Some("#ff0000".into()), false));
+    assert_eq!(of("red", "a{color:green}"), (Some("green".into()), false));
+    // One that is no colour leaves the engine's.
+    assert_eq!(of("", ""), (Some("#0000ee".into()), true));
+}
+
+#[test]
 fn the_colour_of_an_attribute_costs_its_length() {
     let steps = |length: usize| {
         let mut budget = Budget::default();

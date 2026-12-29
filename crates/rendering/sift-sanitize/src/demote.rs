@@ -15,15 +15,19 @@ use html5ever::tendril::TendrilSink;
 use html5ever::{ns, parse_document};
 use std::collections::HashSet;
 
+/// What stands for the page in [`demote`]'s list. It has no handle, and this is not the form of one.
+pub const PAGE: &str = "body";
+
 /// `html`, which [`crate::sanitize()`] wrote, with no `!important` on the inline declarations
-/// that `overridden` names: each an element's handle and a property.
+/// that `overridden` names: each an element's handle, or [`PAGE`], and a property.
 ///
 /// Nothing else changes. The output is one the sanitizer would write itself, so it holds to the
 /// same invariants. It costs a parse, which the caller saves where `overridden` is empty.
 #[must_use]
 pub fn demote(html: &str, overridden: &HashSet<(&str, &str)>) -> String {
     let dom = parse_document(Dom::default(), ParseOpts::default()).one(html);
-    // The sanitizer writes no `html`, `head` or `body`, and the parser has just made them.
+    // The sanitizer writes no `html` or `head`, and no `body` with nothing on it, so the parser has
+    // just made them.
     let root = Node::new(NodeData::Document);
     take_contents(&dom.document, &mut root.children.borrow_mut());
 
@@ -39,8 +43,14 @@ pub fn demote(html: &str, overridden: &HashSet<(&str, &str)>) -> String {
 /// Move everything in `node` that is not the parser's own scaffolding to `out`.
 fn take_contents(node: &Handle, out: &mut Vec<Handle>) {
     for child in core::mem::take(&mut *node.children.borrow_mut()) {
-        let is_scaffolding = matches!(&child.data, NodeData::Element { name, .. }
-            if name.ns == ns!(html) && matches!(&*name.local, "html" | "head" | "body"));
+        let is_scaffolding = matches!(&child.data, NodeData::Element { name, attrs, .. }
+        if name.ns == ns!(html)
+            && match &*name.local {
+                "html" | "head" => true,
+                // One with the page's colours is the sender's (D-157).
+                "body" => attrs.borrow().is_empty(),
+                _ => false,
+            });
         if is_scaffolding {
             take_contents(&child, out);
         } else {
@@ -50,13 +60,15 @@ fn take_contents(node: &Handle, out: &mut Vec<Handle>) {
 }
 
 fn demote_element(node: &Handle, overridden: &HashSet<(&str, &str)>) {
-    let NodeData::Element { attrs, .. } = &node.data else {
+    let NodeData::Element { name, attrs, .. } = &node.data else {
         return;
     };
     let mut attrs = attrs.borrow_mut();
     let handle = attrs.iter().find(|a| &*a.name.local == ELEMENT_HANDLE);
-    let Some(handle) = handle.map(|a| a.value.clone()) else {
-        return;
+    let handle = match handle.map(|a| a.value.clone()) {
+        Some(handle) => handle,
+        None if &*name.local == PAGE => PAGE.into(),
+        None => return,
     };
     if let Some(style) = attrs.iter_mut().find(|a| &*a.name.local == "style") {
         let demoted = demote_style(&style.value, |property| {
@@ -207,6 +219,7 @@ mod tests {
     fn demote_all(html: &str) -> String {
         let document = crate::document::read(html);
         let handles = document.elements.iter().filter_map(|e| e.attribute("id"));
+        let handles = handles.chain([PAGE]);
         let all = handles.flat_map(|h| [(h, "color"), (h, "background-color")]);
         demote(html, &all.collect())
     }
@@ -227,6 +240,8 @@ mod tests {
         let loud = "color:#222!important;background-color:#fff ! important;margin:0!important";
         sources.extend([
             format!("<body dir=rtl><p style='{loud}'>x</p>"),
+            format!("<style>p{{color:red}}</style>\n<body text=red style='{loud}'>\n x <p>y</p>"),
+            format!("<html style='{loud}'><body dir=rtl bgcolor=red><p>x</p>"),
             format!("<style>p{{color:red!important}}</style> <style>a{{color:red}}</style>\n<p style='{loud}'>x"),
             format!("<pre style='{loud}'>\n\n\nx</pre>"),
             format!("<a style='{loud}'><table><a style='{loud}'>x"),
@@ -252,7 +267,22 @@ mod tests {
             );
             changed += usize::from(demoted != sanitized.html);
         }
-        assert!(changed >= 6, "{changed}");
+        assert!(changed >= 8, "{changed}");
+    }
+
+    #[test]
+    fn the_page_keeps_its_colours_and_loses_their_marks() {
+        let style = "background-color:#fff!important;color:#222!important";
+        let source = format!("<body link=red style='{style}'><p style='color:red!important'>x");
+        let html = sanitize(&source).expect("small").html;
+        assert_eq!(
+            demote(
+                &html,
+                &HashSet::from([(PAGE, "background-color"), (PAGE, "color")])
+            ),
+            "<body link=\"red\" style=\"background-color:#fff;color:#222\">\
+             <p style=\"color:red!important\" id=\"sift-0\">x</p></body>"
+        );
     }
 
     #[test]

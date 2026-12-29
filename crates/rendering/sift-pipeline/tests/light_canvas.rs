@@ -14,6 +14,8 @@ use sift_css::colour::{Rgb, contrast_ratio, contrast_threshold, parse};
 use sift_pipeline::{Canvas, Context, Rendered, Selected, TransformOutcome, render};
 use std::path::{Path, PathBuf};
 
+#[path = "light_canvas/page.rs"]
+mod page;
 mod shown;
 #[path = "light_canvas/translucent.rs"]
 mod translucent;
@@ -98,6 +100,12 @@ fn foreground_overrides(out: &Rendered) -> Vec<String> {
         .collect()
 }
 
+/// Hold that the page is a light one: the sender's, or white where a colour of theirs is lost.
+fn assert_light(out: &Rendered) {
+    let is_light = matches!(out.canvas, Canvas::Light | Canvas::White);
+    assert!(is_light, "{:?}: {}", out.canvas, out.html);
+}
+
 #[test]
 fn every_corpus_message_is_on_a_light_page_when_dark_was_not_asked_for() {
     // The default. A sender's `#333` on a dark window is the defect; on the page the sender
@@ -110,17 +118,16 @@ fn every_corpus_message_is_on_a_light_page_when_dark_was_not_asked_for() {
             .as_deref()
             .is_some_and(|h| h.contains("prefers-color-scheme"));
         let out = rendered(&selected, false, false);
-        let expected = if declared {
-            Canvas::System
+        if declared {
+            assert_eq!(out.canvas, Canvas::System, "{file}");
         } else {
             light += 1;
-            Canvas::Light
-        };
+            assert_light(&out);
+        }
         assert!(
-            out.html.starts_with(&expected.stylesheet()),
+            out.html.starts_with(&out.canvas.stylesheet()),
             "{file}: the canvas is not the first thing in the document"
         );
-        assert_eq!(out.canvas, expected, "{file}");
     }
     assert!(light > 0, "no corpus message reached the light page");
 }
@@ -147,10 +154,7 @@ fn the_canvas_comes_before_the_senders_own_styles_so_a_declared_page_wins() {
         false,
         false,
     );
-    let canvas = out
-        .html
-        .find("background-color:#ffffff")
-        .expect("the canvas");
+    let canvas = out.html.find("html{color:#000000}").expect("the canvas");
     let sender = out
         .html
         .find("background-color:#202020")
@@ -291,13 +295,14 @@ fn a_fallback_an_engine_drops_does_not_hide_the_colour_it_shows() {
         let ink = format!("color:#222222;color:{invalid}");
         readable(&format!("<style>p{{{ink}}}</style><p>x</p>"), "color");
         readable(&format!("<p style=\"{ink}\">x</p>"), "color");
-        // The sanitizer lets no `background` shorthand through, so there is only the longhand.
-        let ground = format!("background-color:#ffffff;background-color:{invalid}");
-        for body in [
-            format!("<style>p{{{ground}}}</style><p>x</p>"),
-            format!("<p style=\"{ground}\">x</p>"),
-        ] {
-            readable(&body, "background-color");
+        for property in ["background-color", "background"] {
+            let ground = format!("background-color:#ffffff;{property}:{invalid}");
+            for body in [
+                format!("<style>p{{{ground}}}</style><p>x</p>"),
+                format!("<p style=\"{ground}\">x</p>"),
+            ] {
+                readable(&body, "background-color");
+            }
         }
     }
 }
@@ -417,7 +422,7 @@ fn a_colour_sift_cannot_name_withholds_the_dark_page() {
                         "{body}: {:?}",
                         out.transform
                     );
-                    assert_eq!(out.canvas, Canvas::Light, "{body}");
+                    assert_light(&out);
                 }
             }
         }

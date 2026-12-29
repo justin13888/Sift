@@ -36,16 +36,17 @@
 
 mod bind;
 mod canvas;
+mod dark;
 
 pub use canvas::Canvas;
 
-use canvas::Applied;
+use dark::{Message, Shown, dark_transform};
 use sift_block::engine::{Authority, Decision};
 use sift_block::origin::Origin;
 use sift_broker::broker::{Broker, Position};
 use sift_broker::token::Token;
-use sift_sanitize::document::Document;
 use sift_sanitize::sanitize::{FetchingPosition, Removal, SanitizeError};
+use std::cell::OnceCell;
 
 /// What stage 2 chose — the seam between "what the provider gave us" and "what gets
 /// rendered".
@@ -152,6 +153,12 @@ pub enum TransformOutcome {
     },
 }
 
+impl From<sift_css::cascade::CssError> for TransformOutcome {
+    fn from(_: sift_css::cascade::CssError) -> Self {
+        Self::CssRefused
+    }
+}
+
 /// What the pipeline is run against.
 #[derive(Debug)]
 pub struct Context<'a> {
@@ -250,9 +257,22 @@ pub fn render(selected: &Selected, context: &mut Context<'_>) -> Result<Rendered
     // ---- 6. Transform. Last, so it cannot reintroduce what earlier stages removed, and
     // over the *sanitized* document rather than the sender's — the cascade resolves against
     // what will actually be rendered.
-    let document = sift_sanitize::document::read(&sanitized.html);
-    let (transform, applied, canvas) =
-        dark_transform(&document, context.dark, context.increased_contrast);
+    let message = Message::new(sanitized);
+    let plainer = OnceCell::new();
+    let shown = dark_transform(
+        &source,
+        &message,
+        &plainer,
+        context.dark,
+        context.increased_contrast,
+    );
+    // The same addresses in the same order, so the document that was opened serves either.
+    let bound = if core::ptr::eq(shown.message, &raw const message) {
+        bound
+    } else {
+        let sanitized = &shown.message.sanitized;
+        bind::bind(&sanitized.html, &token, sanitized.positions.len())
+    };
     stages.push("transform");
 
     // ---- 7. Render. The canvas goes first, so a sender's own page background comes later
@@ -260,9 +280,19 @@ pub fn render(selected: &Selected, context: &mut Context<'_>) -> Result<Rendered
     // than written into the elements: an author-origin declaration Sift added would be
     // indistinguishable from one the sender wrote, and FR-33 could not then show what the
     // transform did.
+    let Shown {
+        outcome: transform,
+        applied,
+        canvas,
+        ..
+    } = shown;
     let html = applied.into_page(bound, &canvas);
     stages.push("render");
 
+    let Message {
+        sanitized,
+        document,
+    } = plainer.into_inner().unwrap_or(message);
     Ok(Rendered {
         html,
         token,
@@ -287,143 +317,6 @@ fn decide(authority: Option<&Authority>, url: &str, source_domain: &str) -> Deci
     match authority {
         Some(engine) => engine.decide(url, source_domain, "image"),
         None => Decision::AbsentAuthority,
-    }
-}
-
-/// D-27's steps 2 through 5, over the document that will be rendered, and the canvas they
-/// leave it on.
-///
-/// The seven steps are the decision's, and the ones that live here are the composition:
-/// **honour the sender first and stop** (step 2), build the colour graph from a resolved
-/// cascade rather than from the declarations an element wrote (step 3, and the reason a
-/// cascade was needed at all — `color` is inherited), transform in a perceptual space
-/// (step 4) and repair contrast (step 5, "the step separating usable from
-/// technically-inverted") — against the ground each foreground actually sits on, the canvas
-/// included, which is the contrast rule [`canvas`] owns.
-fn dark_transform(
-    document: &Document,
-    enabled: bool,
-    increased_contrast: bool,
-) -> (TransformOutcome, Applied<'_>, Canvas) {
-    if !enabled {
-        // The system's page for a sender who declared their own dark mode whether or not the
-        // reader asked for dark: the view evaluates their scheme query against the system
-        // either way, and their dark rules expect a dark page under them.
-        let canvas = if sift_sanitize::transform_input_declares_dark_mode_in(&document.stylesheet) {
-            Canvas::System
-        } else {
-            Canvas::Light
-        };
-        return (TransformOutcome::NotRequested, Applied::default(), canvas);
-    }
-    // Q-15's assumption: the body view is pinned to a fixed layout width, so the resolved
-    // cascade does not depend on a viewport the transform cannot see. It is also D-50's
-    // stated retreat if the non-script height mechanism fails, so one mechanism serves both.
-    let viewport = sift_css::cascade::Viewport::default();
-    // FR-32 is read off the **sanitized** stylesheet rather than the sender's. Honouring a
-    // declaration that did not survive would leave the message untransformed for a reason
-    // nothing in it explains.
-    if sift_sanitize::transform_input_declares_dark_mode_in(&document.stylesheet) {
-        return (
-            TransformOutcome::SenderDeclaredTheirOwn,
-            Applied::default(),
-            Canvas::System,
-        );
-    }
-    darken(document, viewport, increased_contrast).unwrap_or_else(|_| {
-        (
-            TransformOutcome::CssRefused,
-            Applied::default(),
-            Canvas::Light,
-        )
-    })
-}
-
-/// Resolve the cascade and transform what it resolves to, all inside one budget: L-9 and L-58
-/// are over the message, not over any one step.
-fn darken(
-    document: &Document,
-    viewport: sift_css::cascade::Viewport,
-    increased_contrast: bool,
-) -> Result<(TransformOutcome, Applied<'_>, Canvas), sift_css::cascade::CssError> {
-    use sift_css::cascade::{CssError, Stylesheet, resolve};
-    use sift_css::transform::{Skipped, run};
-
-    let mut budget = sift_css::work::Budget::default();
-    let sheet = Stylesheet::parse(&document.stylesheet, viewport, &mut budget)?;
-    let elements: Vec<CascadeElement<'_>> = document.elements.iter().map(CascadeElement).collect();
-    let inline: Vec<Option<&str>> = document
-        .elements
-        .iter()
-        .map(|e| e.inline_style.as_deref())
-        .collect();
-    let computed = resolve(&sheet, &inline, &elements, &mut budget)?;
-
-    let css = &document.stylesheet;
-    let transformed = match run(css, true, increased_contrast, &computed, &mut budget) {
-        Ok(transformed) => transformed,
-        Err(Skipped::TooMuchWork) => return Err(CssError::TooMuchWork),
-        Err(Skipped::SenderDeclaredDarkMode) => {
-            return Ok((
-                TransformOutcome::SenderDeclaredTheirOwn,
-                Applied::default(),
-                Canvas::System,
-            ));
-        }
-        Err(Skipped::NotEnabled) => {
-            return Ok((
-                TransformOutcome::NotRequested,
-                Applied::default(),
-                Canvas::Light,
-            ));
-        }
-    };
-    let adapted = canvas::adapt(
-        &document.elements,
-        &computed,
-        transformed.overrides,
-        sift_css::colour::contrast_threshold(increased_contrast),
-        &mut budget,
-    )?;
-    // A colour of the sender's on a part of an element that no rule of Sift's can name would be
-    // shown as it is, and cannot be checked.
-    let unrepaired = adapted.unrepaired + usize::from(sheet.colours_an_unnamed_part());
-    if unrepaired > 0 {
-        return Ok((
-            TransformOutcome::Withheld { unrepaired },
-            Applied::default(),
-            Canvas::Light,
-        ));
-    }
-    Ok((
-        TransformOutcome::Ran {
-            overrides: adapted.overrides.len(),
-        },
-        Applied::new(&adapted.overrides, &document.elements, &sheet),
-        adapted.canvas,
-    ))
-}
-
-/// The cascade's element view over a read-back document.
-struct CascadeElement<'a>(&'a sift_sanitize::document::Element);
-
-impl sift_css::selector::Element for CascadeElement<'_> {
-    fn tag(&self) -> &str {
-        &self.0.tag
-    }
-    /// None. The one there is the sanitizer's handle, and no rule that names one is left. Every
-    /// element has its own, so to file them would only blur what the elements above are known by.
-    fn id(&self) -> Option<&str> {
-        None
-    }
-    fn classes(&self) -> &[String] {
-        &self.0.classes
-    }
-    fn attribute(&self, name: &str) -> Option<&str> {
-        self.0.attribute(name)
-    }
-    fn parent(&self) -> Option<usize> {
-        self.0.parent
     }
 }
 

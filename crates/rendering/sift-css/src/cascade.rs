@@ -45,7 +45,7 @@ mod media;
 mod sheet;
 mod value;
 
-pub use hint::COLOUR_ATTRIBUTES;
+pub use hint::{COLOUR_ATTRIBUTES, LINK_ATTRIBUTE};
 pub use sheet::Stylesheet;
 pub use value::Value;
 
@@ -328,7 +328,7 @@ pub fn resolve<E: Element, S: AsRef<str>>(
     // The names of each element and of those above it, in step with `computed`. Read once for
     // each element, however many are below it.
     let mut within: Vec<Names> = Vec::with_capacity(elements.len());
-    let defaults = Defaults::new();
+    let mut defaults = Defaults::new();
 
     for (index, element) in elements.iter().enumerate() {
         budget.took(Work::Element, 1);

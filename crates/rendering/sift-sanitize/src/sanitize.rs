@@ -1,19 +1,24 @@
 //! The policy pass.
 
 use crate::allowlist;
-use crate::dom::{Handle, Node, NodeData};
+use crate::dom::{Handle, NodeData};
 use crate::serialize::serialize;
 use html5ever::tendril::StrTendril;
 use sift_foundation::limits::{L6_DOM_DEPTH, L8_ATTRS_PER_ELEMENT, L35_SANITIZE_PASSES};
 use std::cell::RefCell;
 use std::rc::Rc;
 
+mod background;
+mod colours;
 mod handle;
+mod page;
 mod style;
 mod tags;
 
 use handle::stamp;
 pub use handle::{ELEMENT_HANDLE, HANDLE_PREFIX, is_handle};
+use page::Evidence;
+pub use page::Page;
 use style::{filter_style, filter_style_element};
 
 /// Why a document was refused.
@@ -97,6 +102,9 @@ pub struct Sanitized {
     /// What was removed, and under which rule. FR-33 item 4 requires "a rule identifier next
     /// to every removal".
     pub removals: Vec<Removal>,
+    /// Whether the colours in `html` are all the sender gave, which is what the page may be made
+    /// from (D-157).
+    pub page: Page,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -139,13 +147,73 @@ fn internal_address(index: usize) -> String {
 /// On any bound in the limits register, or when the output will not settle, so the message
 /// degrades to the raw view.
 pub fn sanitize(html: &str) -> Result<Sanitized, SanitizeError> {
-    let mut out = pass(html)?;
-    for _ in 1..STABILITY_PASSES {
-        let again = pass(&out.html)?;
-        if again.html == out.html {
-            return Ok(out);
+    match settled(html, Mode::Whole) {
+        Ok(Settled::Yes(out)) => Ok(out),
+        // D-157: without all of the sender's colours, none of the grounds that need them. This is
+        // no less strict, and begins again from what the sender wrote.
+        Ok(Settled::ColourLost { on_image }) => partial(html, on_image),
+        Err(SanitizeError::Unstable) => partial(html, false),
+        Err(error) => Err(error),
+    }
+}
+
+/// [`sanitize`], without the page's own colours, a `background`'s or a table row's, as if the
+/// document had lost one of the others. For a dark page these would make harder to read (D-157).
+///
+/// # Errors
+/// As [`sanitize`]'s.
+pub fn sanitize_without_page(html: &str) -> Result<Sanitized, SanitizeError> {
+    partial(html, false)
+}
+
+fn partial(html: &str, on_image: bool) -> Result<Sanitized, SanitizeError> {
+    let mode = if on_image {
+        Mode::PartialWithoutPageInk
+    } else {
+        Mode::Partial
+    };
+    match settled(html, mode)? {
+        Settled::Yes(out) => Ok(out),
+        Settled::ColourLost { .. } => Err(SanitizeError::Unstable),
+    }
+}
+
+/// Which of the sender's colours a pass keeps (D-157).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Mode {
+    /// Every one there is a safe way to write.
+    Whole,
+    /// Not the page's own from `html` and `body`, nor those of a `background` or of a table's
+    /// rows, because some other colour of the message is lost.
+    Partial,
+    /// Nor the text colours that stylesheets give the page, which were chosen for an image.
+    PartialWithoutPageInk,
+}
+
+/// Where the passes of one mode ended.
+enum Settled {
+    Yes(Sanitized),
+    /// A colour was lost, which only [`Mode::Whole`] minds. `on_image` is whether the page's text
+    /// colours were chosen for an image it does not get.
+    ColourLost {
+        on_image: bool,
+    },
+}
+
+/// Pass over `html`, and then over the output until it stops changing.
+fn settled(html: &str, mode: Mode) -> Result<Settled, SanitizeError> {
+    let mut before: Option<Sanitized> = None;
+    for _ in 0..STABILITY_PASSES {
+        let source = before.as_ref().map_or(html, |out| out.html.as_str());
+        let (out, on_image) = pass(source, mode)?;
+        if mode == Mode::Whole && out.page == Page::Partial {
+            return Ok(Settled::ColourLost { on_image });
         }
-        out = settle(again, out);
+        before = Some(match before {
+            Some(before) if before.html == out.html => return Ok(Settled::Yes(before)),
+            Some(before) => settle(out, before),
+            None => out,
+        });
     }
     Err(SanitizeError::Unstable)
 }
@@ -166,11 +234,13 @@ fn settle(mut later: Sanitized, earlier: Sanitized) -> Sanitized {
     let mut removals = earlier.removals;
     removals.append(&mut later.removals);
     later.removals = removals;
+    later.page = earlier.page;
     later
 }
 
-/// One policy pass: parse, walk, serialize.
-fn pass(html: &str) -> Result<Sanitized, SanitizeError> {
+/// One policy pass: parse, walk, serialize. Also whether the page's text colours were chosen for
+/// an image that it does not get.
+fn pass(html: &str, mode: Mode) -> Result<(Sanitized, bool), SanitizeError> {
     // I10: the tree builder consumes bytes under the HTML encoding rules and yields UTF-8
     // regardless of what the document declared, including where declarations contradict.
     // I7: a tag over L-8 is refused before it is tokenized, not once it is in the tree, and a
@@ -182,6 +252,8 @@ fn pass(html: &str) -> Result<Sanitized, SanitizeError> {
         links: Vec::new(),
         removals: Vec::new(),
         elements: 0,
+        mode,
+        evidence: Evidence::default(),
     });
 
     walk(&dom.document, 0, false, &state)?;
@@ -189,13 +261,19 @@ fn pass(html: &str) -> Result<Sanitized, SanitizeError> {
     restore_leading_newlines(&dom.document);
 
     let state = state.into_inner();
-    Ok(Sanitized {
+    let (page, on_image) = match mode {
+        Mode::Whole => state.evidence.verdict(),
+        Mode::Partial | Mode::PartialWithoutPageInk => (Page::Partial, false),
+    };
+    let out = Sanitized {
         // I10: valid UTF-8 out, for any input bytes and any declared charset.
         html: serialize(&dom.document),
         positions: state.positions,
         links: state.links,
         removals: state.removals,
-    })
+        page,
+    };
+    Ok((out, on_image))
 }
 
 struct State {
@@ -204,6 +282,9 @@ struct State {
     removals: Vec<Removal>,
     /// How many elements have been kept, which is the next one's handle.
     elements: usize,
+    mode: Mode,
+    /// What became of the sender's colours. Only [`Mode::Whole`] asks.
+    evidence: Evidence,
 }
 
 /// `in_anchor` is whether a kept `a` encloses `node` — the one piece of ancestry the policy
@@ -410,22 +491,38 @@ fn classify(node: &Handle, in_anchor: bool, state: &RefCell<State>) -> Verdict {
             // declares its direction or language only on the root — `<html dir="rtl"
             // lang="he">`, `<body dir="auto">` — is otherwise read in the wrong order and
             // shaped with whatever font the platform picks for an untagged run. So the body
-            // is replaced by a `div` carrying the `dir` and `lang` in effect at the body, and
-            // no other scaffolding attribute.
-            if tag == "body"
-                && let Some(wrapper) = root_direction_and_language(node, attrs)
-            {
+            // is replaced by a `div` carrying the `dir` and `lang` in effect at the body.
+            //
+            // D-157: and except for the page's own colours, for which the body itself stays, with
+            // nothing else on it. The `div` is then inside it.
+            if matches!(tag.as_str(), "html" | "head" | "body") {
+                page::note_element(&tag, &attrs.borrow(), state);
+                if tag != "body" {
+                    return Verdict::Unwrap;
+                }
+                let colours = page::colours(node, attrs, state);
+                let wrapper = page::direction_and_language(node, attrs);
+                if !colours.is_empty() {
+                    *attrs.borrow_mut() = colours;
+                    if let Some(wrapper) = wrapper {
+                        page::put_inside(node, &wrapper);
+                    }
+                    return Verdict::Keep;
+                }
+                let Some(wrapper) = wrapper else {
+                    return Verdict::Unwrap;
+                };
                 if let NodeData::Element { attrs, .. } = &wrapper.data {
                     filter_attributes("div", attrs, state);
                     stamp("div", attrs, state);
                 }
                 return Verdict::Replace(wrapper);
             }
-            if matches!(tag.as_str(), "html" | "head" | "body") {
-                return Verdict::Unwrap;
-            }
 
             if let Some(rule) = forbidden_outright(&tag) {
+                if tag == "meta" {
+                    page::note_meta(&attrs.borrow(), state);
+                }
                 state.borrow_mut().removals.push(Removal {
                     rule,
                     what: format!("<{tag}>"),
@@ -433,7 +530,9 @@ fn classify(node: &Handle, in_anchor: bool, state: &RefCell<State>) -> Verdict {
                 return Verdict::Drop;
             }
 
+            page::note_element(&tag, &attrs.borrow(), state);
             if !allowlist::element_allowed(&tag) {
+                page::note_unwrapped(&attrs.borrow(), state);
                 state.borrow_mut().removals.push(Removal {
                     rule: "not on the element allowlist",
                     what: format!("<{tag}>"),
@@ -451,6 +550,7 @@ fn classify(node: &Handle, in_anchor: bool, state: &RefCell<State>) -> Verdict {
             // unwrapped: its text stays, and a click on it follows the enclosing link, which
             // is what the reader already saw it inside.
             if tag == "a" && in_anchor {
+                page::note_unwrapped(&attrs.borrow(), state);
                 state.borrow_mut().removals.push(Removal {
                     rule: "I8 no anchor inside an anchor",
                     what: "<a>".to_owned(),
@@ -466,74 +566,6 @@ fn classify(node: &Handle, in_anchor: bool, state: &RefCell<State>) -> Verdict {
             Verdict::Keep
         }
     }
-}
-
-/// The `div` that stands in for `body` when the root declares a direction or a language.
-///
-/// The value in effect at the body is the body's own where it declares one — even an empty
-/// one, which the HTML specification reads as "unknown language" or "no direction" and which
-/// overrides the root's — and the `html` element's otherwise. Only `dir` and `lang` are
-/// read: every other attribute on the scaffolding is still discarded.
-///
-/// `None` where neither element declares either, so a message with nothing to carry is
-/// serialized exactly as it was before this existed. I6 holds either way: a second pass sees
-/// the `div` as sender content under a bare body, keeps it and its two attributes under the
-/// global allowlist, and stamps it with the same handle because it is still the first
-/// element in document order.
-fn root_direction_and_language(
-    body: &Handle,
-    body_attrs: &RefCell<Vec<html5ever::Attribute>>,
-) -> Option<Handle> {
-    let parent = {
-        let weak = body.parent.take();
-        let strong = weak.as_ref().and_then(std::rc::Weak::upgrade);
-        body.parent.set(weak);
-        strong
-    };
-    let read = |attrs: &RefCell<Vec<html5ever::Attribute>>, name: &str| -> Option<String> {
-        attrs
-            .borrow()
-            .iter()
-            .find(|a| a.name.local.eq_str_ignore_ascii_case(name))
-            .map(|a| a.value.to_string())
-    };
-    let from_root = |name: &str| -> Option<String> {
-        let parent = parent.as_ref()?;
-        match &parent.data {
-            NodeData::Element {
-                name: tag, attrs, ..
-            } if tag.local.eq_str_ignore_ascii_case("html") => read(attrs, name),
-            _ => None,
-        }
-    };
-
-    let carried: Vec<html5ever::Attribute> = ["dir", "lang"]
-        .into_iter()
-        .filter_map(|name| {
-            let value = read(body_attrs, name).or_else(|| from_root(name))?;
-            Some(html5ever::Attribute {
-                name: html5ever::QualName::new(
-                    None,
-                    html5ever::ns!(),
-                    html5ever::LocalName::from(name),
-                ),
-                value: value.into(),
-            })
-        })
-        .collect();
-    if carried.is_empty() {
-        return None;
-    }
-    Some(Node::new(NodeData::Element {
-        name: html5ever::QualName::new(
-            None,
-            html5ever::ns!(html),
-            html5ever::LocalName::from("div"),
-        ),
-        attrs: RefCell::new(carried),
-        template_contents: RefCell::new(None),
-        mathml_annotation_xml_integration_point: false,
-    }))
 }
 
 /// Elements removed with their contents, because their contents are not text a reader wants.
@@ -607,7 +639,10 @@ fn filter_attributes(
             continue;
         }
 
-        if !allowlist::attribute_allowed(tag, &name) {
+        // D-157: a row's ground is newer than the rest, and goes with the page's.
+        let is_partial = state.borrow().mode != Mode::Whole;
+        let is_withheld = is_partial && name == "bgcolor" && allowlist::is_table_row(tag);
+        if is_withheld || !allowlist::attribute_allowed(tag, &name) {
             state.borrow_mut().removals.push(Removal {
                 rule: "not on the attribute allowlist",
                 what: format!("{tag}@{name}"),
@@ -648,14 +683,15 @@ fn filter_attributes(
                 }
             }
         } else if name == "style" {
-            let (filtered, dropped) = filter_style(&value);
-            for d in dropped {
-                state.borrow_mut().removals.push(d);
-            }
-            if filtered.is_empty() {
+            let mut state = state.borrow_mut();
+            let filtered = filter_style(&value, state.mode);
+            state.evidence.note_inline(&filtered);
+            let css = filtered.css();
+            state.removals.extend(filtered.dropped);
+            if css.is_empty() {
                 continue;
             }
-            filtered
+            css
         } else {
             value.clone()
         };

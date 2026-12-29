@@ -175,6 +175,16 @@ pub const ELEMENT_ATTRIBUTES: &[(&str, &[&str])] = &[
             "summary",
         ],
     ),
+    // D-157. No colour is a fetching position. A column's is on no element that holds text, and
+    // so is refused.
+    ("tr", &["bgcolor"]),
+    ("thead", &["bgcolor"]),
+    ("tbody", &["bgcolor"]),
+    ("tfoot", &["bgcolor"]),
+    // The page's own colours, where the sanitizer keeps a `body` at all. The body view loads a
+    // message inside a `body` of its own, which takes these on. A visited link and an active one
+    // tell a sender something, or flash, and are refused.
+    ("body", &["bgcolor", "text", "link"]),
     ("col", &["span", "width"]),
     ("colgroup", &["span", "width"]),
     ("ol", &["start", "reversed", "type"]),
@@ -325,6 +335,12 @@ pub fn attribute_allowed(element: &str, attribute: &str) -> bool {
         .iter()
         .find(|(e, _)| *e == element)
         .is_some_and(|(_, attrs)| attrs.contains(&attribute))
+}
+
+/// Whether this is a table's row, or a group of them.
+#[must_use]
+pub fn is_table_row(element: &str) -> bool {
+    matches!(element, "tr" | "thead" | "tbody" | "tfoot")
 }
 
 #[must_use]

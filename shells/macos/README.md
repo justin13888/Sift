@@ -184,7 +184,7 @@ is not checked, and a new view needs no line in it.
 
 | Kind | Files |
 |---|---|
-| Views, menus and windows | `AccountStatusPopover`, `AddAccountWindow` and `+Password`, `AttachmentBar`, `BlockedContentBar`, `BodyView`, `CommandPalette`, `ImageProxyForm`, `InvitationCard`, `MainWindowController` and `+SavedSearches`, `MenuBar`, `MessageRowView`, `ReaderViewController` and its extensions, `ReconciliationBar`, `RuntimePanel`, `SearchStatusBar`, `SettingsPane`, `SettingsWindow` and its extensions, `SidebarCell`, `StandaloneReader`, `UndoBar` |
+| Views, menus and windows | `AccountStatusPopover`, `AddAccountWindow` and `+Password`, `AttachmentBar`, `BlockedContentBar`, `BodyPage`, `BodyView`, `CommandPalette`, `ImageProxyForm`, `InvitationCard`, `MainWindowController` and `+SavedSearches`, `MenuBar`, `MessageRowView`, `ReaderViewController` and its extensions, `ReconciliationBar`, `RuntimePanel`, `SearchStatusBar`, `SettingsPane`, `SettingsWindow` and its extensions, `SidebarCell`, `StandaloneReader`, `UndoBar` |
 | Words | `Announce`, `DiscardWords`, `ImageWords`, `InvitationWords`, `QueueWords`, `RemovalWords`, `UnreachableWords`, `UnsubscribeWords`; and beside a view or a platform service, `ActionRegister`, `Annunciator`, `NewMailNotifier` |
 | The platform, the boundary and the process | `ApplicationShell` and its extensions, `HostCallbacks`, `LoginItem`, `MessageRow`, `NetworkReport`, `Provenance`, `SavedSearch`, `WindowHolders`, `WindowTeardown`, `main` |
 | Checks and measurement | `AccessibilityProbe`, `AccountStatusProbe`, `BodyViewProbe`, `Diagnostics`, `KeychainProbe` |

@@ -20,7 +20,7 @@
 //! 6. Classify images — never invert a photograph.
 //! 7. Provide an escape hatch.
 
-use crate::cascade::Computed;
+use crate::cascade::{Computed, CssError};
 use crate::colour::{NEAR_NEUTRAL_CHROMA, Oklab, Rgb, contrast_ratio, contrast_threshold};
 use crate::work::{Budget, Work};
 
@@ -156,6 +156,39 @@ pub fn repair_contrast(
     // Ran out of room. Reported rather than silently shipped — NFR-47's gate depends on
     // knowing this happened.
     None
+}
+
+/// A colour of the message's as its sender has it, and as the dark page has it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Repainted {
+    pub sent: Rgb,
+    pub dark: Rgb,
+}
+
+/// Whether every one of `inks` that could be read on one of `grounds` as sent still can.
+///
+/// It asks this of every ink on every ground, wherever in the message each is. Boxes do not follow
+/// the tree, so text may be shown on any of them (D-157). The `grounds` are opaque.
+///
+/// # Errors
+/// The pairs took the message past L-58.
+pub fn reads_where_it_did(
+    inks: &[Repainted],
+    grounds: &[Repainted],
+    budget: &mut Budget,
+) -> Result<bool, CssError> {
+    let reads = |ink: Rgb, ground: Rgb| {
+        contrast_ratio(ink.over(ground), ground) >= contrast_threshold(false)
+    };
+    for ground in grounds {
+        // Each costs what a lightness tried does, as sent and as darkened.
+        budget.took(Work::Repair, 2 * inks.len());
+        budget.check()?;
+        if (inks.iter()).any(|ink| reads(ink.sent, ground.sent) && !reads(ink.dark, ground.dark)) {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 /// Whether a gradient may be transformed.

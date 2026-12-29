@@ -1,11 +1,12 @@
 //! The canvas a body is painted on, and the contrast rule that decides whether it may be dark.
 //!
-//! `docs/rendering/dark-mode.md`, "The canvas": a body that declares no background of its own
-//! is shown on a **light page** by default. Most mail is written for one — text set dark and
-//! a background left to the client — and painting it on a dark window is how a sender's
-//! `#333` becomes unreadable. So stage 7 states the canvas rather than leaving it to whatever
-//! the view happens to sit on, and it states it **before** the sender's own styles, so a
-//! sender who did declare a page background keeps it.
+//! `docs/rendering/dark-mode.md`, "The canvas": a message is shown on a **light page** by
+//! default, which is what an ordinary browser would show it on: the sender's own background, over
+//! white. Most mail is written for one — text set dark and a background left to the client — and
+//! painting it on a dark window is how a sender's `#333` becomes unreadable. So stage 7 states the
+//! canvas rather than leaving it to whatever the view happens to sit on, and it states it
+//! **before** the sender's own styles, so a sender who did declare a page background keeps it.
+//! The white is the view's, beneath the document (D-157).
 //!
 //! The page goes dark only where the reader asked for dark (FR-31) and the transform's output
 //! stays legible on it: every foreground the transform wrote is checked against the ground it
@@ -16,11 +17,13 @@
 
 use sift_css::cascade::{Computed, CssError, Stylesheet};
 use sift_css::colour::{Rgb, parse};
-use sift_css::transform::{Override, repair_contrast, transform_colour};
+use sift_css::transform::{
+    Override, Repainted, reads_where_it_did, repair_contrast, transform_colour,
+};
 use sift_css::work::Budget;
-use sift_sanitize::demote;
 use sift_sanitize::document::Element;
-use sift_sanitize::sanitize::{ELEMENT_HANDLE, is_handle};
+use sift_sanitize::sanitize::{ELEMENT_HANDLE, Page, is_handle};
+use sift_sanitize::{PAGE, demote};
 use std::collections::HashSet;
 
 const WHITE: Rgb = Rgb {
@@ -49,9 +52,12 @@ fn layered(rules: &str) -> String {
 /// The page under the body.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Canvas {
-    /// White ground, black ink, light scheme — the page most mail was written for. The
-    /// default whenever the transform did not run.
+    /// The sender's own page over the view's white, black ink where they gave none, light scheme:
+    /// what an ordinary browser shows. The default whenever the transform did not run.
     Light,
+    /// The same with a white ground stated under the message, whatever `html` has. For a message
+    /// that lost one of its colours, whose page may then not be the one its text was chosen for.
+    White,
     /// The sender declared their own dark mode (FR-32), so the page follows the system's
     /// scheme: the sender's dark rules expect a dark page under them, and their light rules a
     /// light one.
@@ -66,17 +72,33 @@ pub enum Canvas {
 }
 
 impl Canvas {
+    /// The page of a message whose colours are left as the sender wrote them.
+    ///
+    /// A sender with rules for a dark system gets that system's page, for those rules expect it.
+    /// Not where they always give the page a ground: text they left to the browser is black there,
+    /// because it is the message, and not the page, that they say is dark.
+    pub(crate) fn as_sent(page: Page, stylesheet: &str) -> Self {
+        let declares_dark = sift_sanitize::transform_input_declares_dark_mode_in(stylesheet);
+        match page {
+            Page::Whole { has_ground: true } => Self::Light,
+            _ if declares_dark => Self::System,
+            Page::Whole { has_ground: false } => Self::Light,
+            Page::Partial => Self::White,
+        }
+    }
+
     /// The stylesheet stage 7 puts **first** in the document.
     ///
-    /// First, and at ordinary importance for the light and system pages, so a sender's own
+    /// First, and at ordinary importance for all but the dark page, so a sender's own
     /// `body` rule comes later and wins: the canvas is for bodies with no background of their
-    /// own. The dark page is `!important` and [`layered`] instead, because a sender's light page
-    /// left in place under transformed text is exactly the illegible pairing the contrast rule
-    /// refuses.
+    /// own. No selector of it outranks `html`, or that would lose. The dark page is `!important`
+    /// and [`layered`] instead, because a sender's light page left in place under transformed text
+    /// is exactly the illegible pairing the contrast rule refuses.
     #[must_use]
     pub fn stylesheet(&self) -> String {
         match self {
-            Self::Light => "<style>:root{color-scheme:light}\
+            Self::Light => "<style>:root{color-scheme:light}html{color:#000000}</style>".to_owned(),
+            Self::White => "<style>:root{color-scheme:light}\
                  html,body{background-color:#ffffff;color:#000000}</style>"
                 .to_owned(),
             Self::System => "<style>:root{color-scheme:light dark}\
@@ -104,33 +126,41 @@ pub(crate) struct Adapted {
     /// a colour Sift cannot name.
     pub unrepaired: usize,
     pub canvas: Canvas,
+    /// Whether text that could be read on any ground of the message as sent still can. Not asked
+    /// of a message without all its colours, which has no other to be darkened as.
+    pub reads_where_it_did: bool,
 }
 
 /// Apply the contrast rule to the transform's overrides.
 ///
 /// `elements` and `computed` are in step, in document order. The canvas is derived from the
-/// sender's own page: `body`'s text colour, and what `body`'s background makes over white. Both
-/// are transformed like any other colour, so a sender who painted their page a tint keeps a tint.
-/// A background of `html`'s is no part of it (D-155).
+/// sender's own page: `body`'s text colour, and what `body`'s background makes over `html`'s, and
+/// that over white (D-157). Both are transformed like any other colour, so a sender who painted
+/// their page a tint keeps a tint. A background of `html`'s is no part of it where a colour of the
+/// message is lost, because the text over it may have been chosen for another (D-155).
 ///
 /// # Errors
 /// The repairs took the message past L-58.
 pub(crate) fn adapt(
+    page: Page,
     elements: &[Element],
     computed: &[Computed],
     mut overrides: Vec<Override>,
     threshold: f64,
     budget: &mut Budget,
 ) -> Result<Adapted, CssError> {
-    let body = elements.iter().position(|e| e.tag == "body");
-    let of_body = |property| {
-        let style = computed.get(body?)?;
-        style.colour(property).filter(|c| c.a > 0.0)
+    let of = |tag: &str, property| {
+        let at = elements.iter().position(|e| e.tag == tag)?;
+        computed.get(at)?.colour(property).filter(|c| c.a > 0.0)
     };
-    let ground = of_body("background-color").map_or(WHITE, |own| own.over(WHITE));
+    let beneath = match page {
+        Page::Whole { .. } => of("html", "background-color").map_or(WHITE, |own| own.over(WHITE)),
+        Page::Partial => WHITE,
+    };
+    let ground = of("body", "background-color").map_or(beneath, |own| own.over(beneath));
     // Opaque, so all this does is take it to the whole bytes it is written in.
     let background = transform_colour(ground).over(WHITE);
-    let mut foreground = transform_colour(of_body("color").unwrap_or(BLACK));
+    let mut foreground = transform_colour(of("body", "color").unwrap_or(BLACK));
 
     let mut unrepaired = 0;
     match repair_contrast(foreground, background, threshold, budget) {
@@ -251,14 +281,75 @@ pub(crate) fn adapt(
     }
     budget.check()?;
 
+    let is_partial = page == Page::Partial;
+    let page = Repainted {
+        sent: ground,
+        dark: background,
+    };
+    let reads_where_it_did = is_partial || {
+        let (inks, grounds) = repainted(page, elements, computed, &painted);
+        reads_where_it_did(&inks, &grounds, budget)?
+    };
+
     Ok(Adapted {
         overrides,
         unrepaired,
+        reads_where_it_did,
         canvas: Canvas::Dark {
             background: background.to_css(),
             foreground: foreground.to_css(),
         },
     })
+}
+
+/// Every ink that `elements` have text in, and every ground they or the `page` paint, once each.
+/// `painted` is what each has on the dark page.
+fn repainted(
+    page: Repainted,
+    elements: &[Element],
+    computed: &[Computed],
+    painted: &[(Rgb, Rgb)],
+) -> (Vec<Repainted>, Vec<Repainted>) {
+    let mut inks = Distinct::default();
+    let mut grounds = Distinct::default();
+    grounds.add(page);
+    // The ground of each as sent. The page's own elements paint the page, which is one already.
+    let mut sent_grounds: Vec<Rgb> = Vec::with_capacity(elements.len());
+    for ((element, style), &(ink, ground)) in elements.iter().zip(computed).zip(painted) {
+        let above = element.parent.and_then(|p| sent_grounds.get(p)).copied();
+        let behind = above.unwrap_or(page.sent);
+        let own = style.colour("background-color");
+        let own = own.filter(|own| own.a > 0.0 && handle(element).is_some());
+        let sent = own.map_or(behind, |own| own.over(behind));
+        sent_grounds.push(sent);
+        if own.is_some() {
+            grounds.add(Repainted { sent, dark: ground });
+        }
+        let sent = style.colour("color").unwrap_or(BLACK);
+        if element.has_text && sent.a > 0.0 {
+            inks.add(Repainted { sent, dark: ink });
+        }
+    }
+    (inks.all, grounds.all)
+}
+
+/// Colours in the order they came, with no two the same.
+#[derive(Default)]
+struct Distinct {
+    all: Vec<Repainted>,
+    seen: HashSet<[u64; 8]>,
+}
+
+impl Distinct {
+    fn add(&mut self, colour: Repainted) {
+        let Repainted { sent, dark } = colour;
+        let parts = [
+            sent.r, sent.g, sent.b, sent.a, dark.r, dark.g, dark.b, dark.a,
+        ];
+        if self.seen.insert(parts.map(f64::to_bits)) {
+            self.all.push(colour);
+        }
+    }
 }
 
 /// What stage 7 does to a document to show the transform's overrides. Nothing, by default.
@@ -278,7 +369,9 @@ impl<'a> Applied<'a> {
     ) -> Self {
         Self {
             stylesheet: as_stylesheet(overrides, elements, senders),
-            outranking: outranking(overrides, elements),
+            outranking: outranking(overrides, elements)
+                .chain(outranking_the_page(elements))
+                .collect(),
         }
     }
 
@@ -373,15 +466,30 @@ fn plain_part(part: &str) -> String {
 fn outranking<'a>(
     overrides: &[Override],
     elements: &'a [Element],
-) -> HashSet<(&'a str, &'static str)> {
+) -> impl Iterator<Item = (&'a str, &'static str)> {
     overrides
         .iter()
         .filter(|over| matches!(over.property, "color" | "background-color"))
         .filter_map(|over| {
             let element = elements.get(over.element)?;
-            // No escape can stand for the `!`.
-            element.inline_style.as_ref().filter(|s| s.contains('!'))?;
-            Some((handle(element)?, over.property))
+            has_important(element).then_some((handle(element)?, over.property))
         })
-        .collect()
+}
+
+/// The same of the page's own declarations, which would outrank the dark page.
+fn outranking_the_page(elements: &[Element]) -> impl Iterator<Item = (&str, &'static str)> {
+    let has_one = elements
+        .iter()
+        .find(|e| e.tag == PAGE)
+        .is_some_and(has_important);
+    let both = ["color", "background-color"].map(|property| (PAGE, property));
+    both.into_iter().filter(move |_| has_one)
+}
+
+/// Whether an element's own style may have an `!important` in it. No escape can stand for the `!`.
+fn has_important(element: &Element) -> bool {
+    element
+        .inline_style
+        .as_ref()
+        .is_some_and(|s| s.contains('!'))
 }

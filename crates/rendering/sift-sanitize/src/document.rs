@@ -30,6 +30,9 @@ pub struct Element {
     pub parent: Option<usize>,
     /// The `style` attribute, which the cascade treats as its own origin.
     pub inline_style: Option<String>,
+    /// Whether anything is written in this element's own colour: text directly in it, and not in
+    /// an element inside it, or a list's marker, or what stands for an image that is not shown.
+    pub has_text: bool,
 }
 
 impl Element {
@@ -153,6 +156,7 @@ fn walk(handle: &Handle, parent: Option<usize>, out: &mut Document, visible: boo
                     .map(|(_, v)| v.clone()),
                 attributes,
                 parent,
+                has_text: matches!(tag.as_str(), "li" | "img"),
                 tag: tag.clone(),
             };
             out.elements.push(element);
@@ -178,8 +182,12 @@ fn walk(handle: &Handle, parent: Option<usize>, out: &mut Document, visible: boo
     if let NodeData::Text { contents } = &handle.data
         && visible
     {
-        out.visible_text.push_str(&contents.borrow());
-        out.searchable_text.push_str(&contents.borrow());
+        let text = contents.borrow();
+        out.visible_text.push_str(&text);
+        out.searchable_text.push_str(&text);
+        if let Some(element) = here.and_then(|at| out.elements.get_mut(at)) {
+            element.has_text |= !text.trim().is_empty();
+        }
     }
 
     for child in handle.children.borrow().iter() {

@@ -34,7 +34,7 @@ fn plainly(sheet: &Stylesheet, inline: &[Option<String>], nodes: &[Node]) -> Vec
         // What an attribute gives, and what the engine does, where nothing above did.
         let has = |name: &str| node.attribute(name).is_some();
         let unset = match &*node.tag {
-            "td" if has("bgcolor") => [None, Some("#00ff00")],
+            "td" | "tr" if has("bgcolor") => [None, Some("#00ff00")],
             "font" if has("color") => [Some("#00ff00"), None],
             "a" if has("href") => [Some("#0000ee"), None],
             "mark" => [Some("#000000"), Some("#ffff00")],
@@ -150,7 +150,7 @@ fn the_cascade_agrees_with_a_plain_one() {
         for at in 0..15_usize {
             let classes = from(&["", "a", "A", "b", "a b", "a A", "b b a"]);
             nodes.push(Node {
-                tag: from(&["p", "p", "td", "P", "div", "font", "a", "mark"]).into(),
+                tag: from(&["p", "p", "td", "tr", "P", "div", "font", "a", "mark"]).into(),
                 id: Some(from(&["", "x", "X", "y"]).to_owned()).filter(|id| !id.is_empty()),
                 classes: classes.split_whitespace().map(str::to_owned).collect(),
                 attrs: [

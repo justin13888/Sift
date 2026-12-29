@@ -16,12 +16,22 @@ use std::rc::Rc;
 ///
 /// Every one that the sanitizer lets through has to be here, or the body view shows a colour the
 /// dark transform never saw. A test beside the pipeline holds the two lists to each other.
-pub const COLOUR_ATTRIBUTES: [(&str, &str, &str); 4] = [
+pub const COLOUR_ATTRIBUTES: [(&str, &str, &str); 10] = [
+    ("body", "bgcolor", PROPERTIES[GROUND]),
+    ("body", "text", PROPERTIES[INK]),
     ("table", "bgcolor", PROPERTIES[GROUND]),
+    ("thead", "bgcolor", PROPERTIES[GROUND]),
+    ("tbody", "bgcolor", PROPERTIES[GROUND]),
+    ("tfoot", "bgcolor", PROPERTIES[GROUND]),
+    ("tr", "bgcolor", PROPERTIES[GROUND]),
     ("td", "bgcolor", PROPERTIES[GROUND]),
     ("th", "bgcolor", PROPERTIES[GROUND]),
     ("font", "color", PROPERTIES[INK]),
 ];
+
+/// The attribute, and what it is on, that gives a colour to every link of the message which has
+/// none of its own, in place of the engine's (D-157).
+pub const LINK_ATTRIBUTE: (&str, &str) = ("body", "link");
 
 /// The colours the body view's engine gives an element on a light page by itself, where nothing
 /// else does: a link's text, and both of a `mark`'s.
@@ -44,13 +54,23 @@ impl Defaults {
         }
     }
 
-    /// The text and the ground an element has where no rule gives it one.
+    /// The text and the ground an element has where no rule gives it one. Asked of each element in
+    /// document order, because the page's own says what a link after it is.
     pub(super) fn of<E: Element>(
-        &self,
+        &mut self,
         element: &E,
         budget: &mut Budget,
     ) -> [(usize, Option<Rc<Value>>); 2] {
         let is = |tag: &str| element.tag().eq_ignore_ascii_case(tag);
+        let (page, link) = LINK_ATTRIBUTE;
+        if is(page)
+            && let Some(written) = element.attribute(link)
+        {
+            budget.took(Work::Name, written.len());
+            if let Some(colour) = legacy_colour(written) {
+                self.link = Rc::new(Value::of(Meaning::Colour(colour)));
+            }
+        }
         let mut attribute = |place: usize| {
             let (_, name, _) = COLOUR_ATTRIBUTES
                 .iter()

@@ -7,10 +7,10 @@
 //! - **It is accepted, and the output is clean.** [`audit`] of the output finds nothing an
 //!   invariant forbids in the tree **as the engine will build it**.
 //!
-//! I8 needs no assertion of its own here: under D-121, [`sanitize`] returns only a fixed
-//! point of its policy pass, so an accepted output is parse-stable by the function's own
-//! return condition, and sanitizing it again could only repeat that comparison. What I8
-//! failure looks like now is [`SanitizeError::Unstable`] — an input whose output did not
+//! I8 holds under D-121 because [`sanitize`] returns only a fixed point of its policy pass. But
+//! there are two sets of colours a pass may keep (D-157), and the output of the narrower one is
+//! judged by the wider when it is sanitized again. So I6 is asserted: it comes out the same.
+//! What I8 failure looks like is [`SanitizeError::Unstable`] — an input whose output did not
 //! settle within L-35's passes. The pipeline sends that message to the raw view, which is
 //! safe, but here it is a **finding**: the pass count is a hypothesis D-121 says one re-pass
 //! has so far justified, and an input that exhausts the margin is the evidence against it.
@@ -48,6 +48,11 @@ fuzz_target!(|data: &[u8]| {
             return;
         }
     };
+
+    // A bound may refuse the output, which has a handle on every element that its input had not.
+    if let Ok(twice) = sanitize(&once.html) {
+        assert_eq!(twice.html, once.html, "I6: sanitizing it again changed it");
+    }
 
     let violations = audit(&once.html);
     assert!(

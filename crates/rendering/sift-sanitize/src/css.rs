@@ -164,16 +164,21 @@ pub(crate) fn read_prelude<'a>(
     }
 }
 
-/// Read past the block whose `{` was just read.
-pub(crate) fn skip_block(lexer: &mut Lexer<'_>) {
+/// Read past the block whose `{` was just read, and return what was in it.
+pub(crate) fn skip_block<'a>(css: &'a str, lexer: &mut Lexer<'a>) -> &'a str {
     let mut open = Brackets::default();
     open.track(&Token::CurlyBracketBlock);
+    let mut start = None;
+    let mut end = css.len();
     for lexeme in lexer {
+        start.get_or_insert(lexeme.start);
         open.track(&lexeme.token);
         if open.is_empty() {
-            return;
+            end = lexeme.start;
+            break;
         }
     }
+    start.map_or("", |start| &css[start..end])
 }
 
 /// Whether `token`, the text of the last token of a source, ended only because the source did:
