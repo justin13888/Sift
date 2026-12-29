@@ -40,12 +40,15 @@
 //! [`Viewport::width`] is therefore a constant of the render rather than a live value, and
 //! `nothing recomputes` stays true.
 
+mod beside;
 mod hint;
 mod media;
+mod painted;
 mod sheet;
 mod value;
 
-pub use hint::{COLOUR_ATTRIBUTES, LINK_ATTRIBUTE};
+pub use hint::{COLOUR_ATTRIBUTES, LINK_ATTRIBUTE, legacy_colour};
+pub use painted::{Painted, painted};
 pub use sheet::Stylesheet;
 pub use value::Value;
 
@@ -108,6 +111,15 @@ const INK: usize = 0;
 /// Where `background-color` is in [`PROPERTIES`].
 const GROUND: usize = 1;
 
+/// The places past [`PROPERTIES`] of what else paints an element, which only a message as its
+/// sender wrote it has (D-157): an image behind it; what takes the place of its colours; that it
+/// asks for the engine's own dark ones; and that it is drawn elsewhere than the tree has it.
+const PICTURE: usize = PROPERTIES.len();
+const PAINT: usize = PICTURE + 1;
+const SCHEME: usize = PICTURE + 2;
+const MOVED: usize = PICTURE + 3;
+const PLACES: usize = PICTURE + 4;
+
 /// The computed style of one element: a value for each of [`PROPERTIES`] that has one, and
 /// whether something of its own gave it its `color`, rather than its parent.
 ///
@@ -116,9 +128,22 @@ const GROUND: usize = 1;
 /// an engine shows can be something else until it is overridden (D-154).
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Computed {
-    values: [Option<Rc<Value>>; PROPERTIES.len()],
+    values: [Option<Rc<Value>>; PLACES],
     own_ink: bool,
     contested: [bool; 2],
+    doubt: Doubt,
+}
+
+/// The rules that contest an element's colours.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+struct Doubt {
+    /// One of them is in doubt over more than a state such as `:hover`.
+    lasts: bool,
+    /// What those for the text and for the background come to, as a number: the same for the same
+    /// rules in the same places of the cascade. Only where the messages are to be compared.
+    signs: [u64; 2],
+    /// One of them says what it does in a way that this number does not hold.
+    is_unread: bool,
 }
 
 impl Computed {
@@ -172,6 +197,13 @@ impl Computed {
         self.contested[GROUND]
     }
 
+    /// Whether such a rule may give it either from when it is opened, and not only while a pointer
+    /// is on it or it is otherwise in a state that comes and goes.
+    #[must_use]
+    pub const fn is_in_lasting_doubt(&self) -> bool {
+        self.doubt.lasts
+    }
+
     /// Every property whose value is a colour, with that colour, in the order of
     /// [`PROPERTIES`].
     pub fn colours(&self) -> impl Iterator<Item = (&'static str, Rgb)> {
@@ -182,7 +214,7 @@ impl Computed {
     /// How many properties have a value.
     #[must_use]
     pub fn len(&self) -> usize {
-        self.values.iter().flatten().count()
+        self.values[..PROPERTIES.len()].iter().flatten().count()
     }
 
     #[must_use]
@@ -227,16 +259,18 @@ const LAST: (bool, Specificity, usize) = (
 );
 
 /// The declaration winning each property of one element, with what it won by.
-type Winners<'a> = [Option<((bool, Specificity, usize), &'a Rc<Value>)>; PROPERTIES.len()];
+type Winners<'a> = [Option<(Place, &'a Rc<Value>)>; PLACES];
+
+/// What one declaration beats another by: its importance, its specificity and its rule's order.
+type Place = (bool, Specificity, usize);
 
 /// Whether a rule's declaration of `rank` beats the one that is winning.
-fn wins(
-    winners: &Winners<'_>,
-    d: &Declaration,
-    (specificity, order): (Specificity, usize),
-) -> bool {
-    winners[d.property]
-        .is_none_or(|(best, _)| cascade_order((d.important, specificity, order), best).is_gt())
+fn wins(winners: &Winners<'_>, d: &Declaration, rank: (Specificity, usize)) -> bool {
+    winners[d.property].is_none_or(|(best, _)| beats(d, rank, best))
+}
+
+fn beats(d: &Declaration, (specificity, order): (Specificity, usize), best: Place) -> bool {
+    cascade_order((d.important, specificity, order), best).is_gt()
 }
 
 /// Hold each of a rule's declarations against the one that is winning.
@@ -261,6 +295,7 @@ fn compute(winners: Winners<'_>, parent: Option<&Computed>) -> Computed {
         values: winners.map(|w| w.map(|(_, value)| Rc::clone(value))),
         own_ink: true,
         contested: [false; 2],
+        doubt: Doubt::default(),
     };
     let values = &mut style.values;
     let meaning = |value: &Option<Rc<Value>>| value.as_ref().map(|v| v.meaning);
@@ -283,31 +318,55 @@ fn compute(winners: Winners<'_>, parent: Option<&Computed>) -> Computed {
 }
 
 /// Whether a rule that Sift cannot evaluate may set the text and the background of an element,
-/// which has the names `above` over it.
+/// which has the names `above` over it, and what those rules are. `won` is what the element's own
+/// two were won by.
 fn contested<E: Element>(
     sheet: &Stylesheet,
     elements: &[E],
     index: usize,
     above: &Names,
+    won: [Option<Place>; 2],
     budget: &mut Budget,
-) -> Result<[bool; 2], CssError> {
+) -> Result<([bool; 2], Doubt), CssError> {
     let mut contested = [false; 2];
-    for selector in sheet.contested.may_match(&elements[index]) {
-        let declarations = &sheet.rules[selector.rule];
-        budget.took(Work::Candidate, declarations.len());
-        let sets = |place: usize| declarations.iter().any(|d| d.property == place);
-        let adds = [INK, GROUND].map(|place| sets(place) && !contested[place]);
-        if adds.contains(&true) && selector.matches(elements, index, above, budget) {
-            for place in [INK, GROUND] {
-                contested[place] |= adds[place];
+    let mut doubt = Doubt::default();
+    // Those of a state are last, so that one that stops the search has said whether it lasts.
+    for (rules, lasts) in [(&sheet.contested, true), (&sheet.states, false)] {
+        for selector in rules.may_match(&elements[index]) {
+            if contested == [true; 2] && !sheet.is_compared {
+                return Ok((contested, doubt));
             }
-        }
-        budget.check()?;
-        if contested == [true; 2] {
-            break;
+            let declarations = &sheet.rules[selector.rule];
+            budget.took(Work::Candidate, declarations.len());
+            // An image is of the background, and what takes the place of a colour is of both.
+            let of = |place: usize| {
+                let beside = if place == INK { PAINT } else { PICTURE };
+                let is_of = |d: &&Declaration| [place, beside, PAINT].contains(&d.property);
+                declarations.iter().find(is_of)
+            };
+            let sets = [INK, GROUND].map(of);
+            let adds =
+                |place: usize| sets[place].is_some() && (sheet.is_compared || !contested[place]);
+            if (adds(INK) || adds(GROUND)) && selector.matches(elements, index, above, budget) {
+                doubt.lasts |= lasts;
+                budget.took(Work::Sign, usize::from(sheet.is_compared));
+                let sign = Option::zip(sheet.signs[selector.rule], selector.written);
+                doubt.is_unread |= sign.is_none();
+                for place in [INK, GROUND] {
+                    if let Some(d) = sets[place] {
+                        contested[place] = true;
+                        let rank = (selector.specificity, selector.rule);
+                        let wins = won[place].is_none_or(|best| beats(d, rank, best));
+                        // One a rule has twice is counted twice, whatever order they come in.
+                        doubt.signs[place] =
+                            doubt.signs[place].wrapping_add(sheet::sign((sign, wins)));
+                    }
+                }
+            }
+            budget.check()?;
         }
     }
-    Ok(contested)
+    Ok((contested, doubt))
 }
 
 /// Resolve the cascade over a tree.
@@ -364,8 +423,9 @@ pub fn resolve<E: Element, S: AsRef<str>>(
         }
         // Document order guarantees the parent is resolved first, which is why inheritance is
         // one pass.
+        let won = [INK, GROUND].map(|place| winners[place].map(|(rank, _)| rank));
         let mut style = compute(winners, parent.map(|parent| &computed[parent]));
-        style.contested = contested(sheet, elements, index, &above, budget)?;
+        (style.contested, style.doubt) = contested(sheet, elements, index, &above, won, budget)?;
 
         // An override is written for each colour, and for one that is contested.
         let written = style.contested.iter().filter(|contested| **contested);

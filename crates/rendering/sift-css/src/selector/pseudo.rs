@@ -1,16 +1,19 @@
 //! What follows a `:` in a selector (D-154).
 //!
-//! Three pseudo-classes are modelled, because which elements are links is known from the message
-//! alone. No other is, and a selector that has one may match whatever the rest of it does. A
-//! pseudo-element is not an element: a rule for one colours a part of what an element holds.
+//! Four pseudo-classes are modelled, because which elements are links and which is the root is
+//! known from the message alone. No other is, and a selector that has one may match whatever the
+//! rest of it does. A pseudo-element is not an element: a rule for one colours a part of what an
+//! element holds.
 
 use super::{Compound, Element, Invalid, invalid};
 use crate::work::{Budget, Work};
 use cssparser::{Parser, Token};
 
-/// The pseudo-classes of links.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// The pseudo-classes that the message alone settles: those of links, and the root's.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Link {
+    /// `:root`, which is what has nothing above it.
+    Root,
     /// `:link` and `:any-link`: an `a` that has an `href`.
     Any,
     /// `:visited`, which is no element. The body view keeps no history (NFR-25).
@@ -19,11 +22,26 @@ pub enum Link {
 
 impl Link {
     pub(super) fn matches<E: Element>(self, element: &E) -> bool {
-        self == Self::Any
-            && element.tag().eq_ignore_ascii_case("a")
-            && element.attribute("href").is_some()
+        match self {
+            Self::Root => element.parent().is_none(),
+            Self::Any => {
+                element.tag().eq_ignore_ascii_case("a") && element.attribute("href").is_some()
+            }
+            Self::Visited => false,
+        }
     }
 }
+
+/// The pseudo-classes that a pointer, the keyboard or a followed link gives an element and takes
+/// from it. Which elements may have one does not depend on what is around them.
+const STATES: [&str; 6] = [
+    "hover",
+    "active",
+    "focus",
+    "focus-visible",
+    "focus-within",
+    "target",
+];
 
 /// The pseudo-elements that may be written with one colon.
 const OLD_ELEMENTS: [&str; 4] = ["before", "after", "first-line", "first-letter"];
@@ -66,13 +84,17 @@ pub(super) fn parse<'i>(
     match name.as_str() {
         "link" | "any-link" => compound.links.push(Link::Any),
         "visited" => compound.links.push(Link::Visited),
-        _ => compound.unsupported = true,
+        "root" => compound.links.push(Link::Root),
+        name => match STATES.iter().find(|state| **state == name) {
+            Some(state) => compound.states.push(state),
+            None => compound.unsupported = true,
+        },
     }
     Ok(())
 }
 
 /// The part of an element that a rule is for.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum PseudoElement {
     /// As a selector names it, `::before::marker` included. Its colons, and ASCII letters, digits
     /// and hyphens, so that it can be written into a stylesheet of Sift's own.

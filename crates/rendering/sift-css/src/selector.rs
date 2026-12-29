@@ -28,11 +28,13 @@ use std::cmp::Ordering;
 use std::collections::HashMap;
 
 mod pseudo;
+mod reach;
 
 pub use pseudo::{Link, PseudoElement};
+pub use reach::{Rank, Reach};
 
 /// One compound selector: a tag, and any number of qualifiers on it.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Default)]
 pub struct Compound {
     /// `None` is the universal selector.
     pub tag: Option<String>,
@@ -41,6 +43,8 @@ pub struct Compound {
     pub classes: Vec<String>,
     pub attributes: Vec<Attribute>,
     pub links: Vec<Link>,
+    /// The states it asks for, such as `hover`, which come and go while a message is read.
+    pub states: Vec<&'static str>,
     /// The part of the element it is for, where that is not the element itself.
     pub pseudo_element: Option<PseudoElement>,
     /// Something this implementation does not model, such as most pseudo-classes.
@@ -51,7 +55,7 @@ pub struct Compound {
 }
 
 /// An attribute selector: `[name]`, or `[name="value"]` with any of CSS's comparisons.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Attribute {
     /// In lower case, as HTML compares it.
     pub name: String,
@@ -62,7 +66,7 @@ pub struct Attribute {
 }
 
 /// How an attribute selector compares its value with the element's.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Comparison {
     /// `=`
     Equals,
@@ -131,7 +135,7 @@ const VALUE_IGNORES_CASE: &[&str] = &[
 ];
 
 /// How a compound joins to the one before it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Combinator {
     /// The first compound in a selector.
     Root,
@@ -142,7 +146,7 @@ pub enum Combinator {
 }
 
 /// A full selector: compounds, right to left is how they are matched.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Selector {
     pub parts: Vec<(Combinator, Compound)>,
 }
@@ -164,8 +168,8 @@ impl Selector {
         let mut s = Specificity::default();
         for (_, c) in &self.parts {
             s.ids += u32::try_from(c.ids.len()).unwrap_or(0);
-            s.classes +=
-                u32::try_from(c.classes.len() + c.attributes.len() + c.links.len()).unwrap_or(0);
+            let classes = c.classes.len() + c.attributes.len() + c.links.len() + c.states.len();
+            s.classes += u32::try_from(classes).unwrap_or(0);
             if c.tag.is_some() {
                 s.types += 1;
             }
@@ -179,45 +183,8 @@ impl Selector {
         !self
             .parts
             .iter()
-            .any(|(_, c)| c.unsupported || c.pseudo_element.is_some())
+            .any(|(_, c)| c.unsupported || c.pseudo_element.is_some() || !c.states.is_empty())
     }
-
-    /// What a rule with this selector may colour.
-    ///
-    /// Of one this does not model, all that is kept is what its last compound asks for and this
-    /// does model. Every element the selector matches in an engine has that much.
-    #[must_use]
-    pub fn reach(mut self) -> Reach {
-        let visited = |(_, c): &(_, Compound)| c.links.contains(&Link::Visited);
-        if self.parts.iter().any(visited) {
-            return Reach::Nothing;
-        }
-        if self.is_understood() {
-            return Reach::Matches(self);
-        }
-        let Some((_, mut last)) = self.parts.pop() else {
-            return Reach::Nothing;
-        };
-        if let Some(part) = last.pseudo_element {
-            return Reach::Part(part);
-        }
-        last.unsupported = false;
-        Reach::AtMost(Self {
-            parts: vec![(Combinator::Root, last)],
-        })
-    }
-}
-
-/// What a rule may colour, as far as its selector tells.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Reach {
-    /// The elements this selector matches.
-    Matches(Selector),
-    /// None but the elements this selector matches, and perhaps not all of those.
-    AtMost(Selector),
-    /// A part of an element.
-    Part(PseudoElement),
-    Nothing,
 }
 
 /// Why a rule is dropped. An engine gives no reason either.
@@ -497,7 +464,7 @@ impl Compound {
     #[must_use]
     pub fn matches<E: Element>(&self, element: &E, budget: &mut Budget) -> bool {
         budget.took(Work::Look, 1);
-        if self.unsupported || self.pseudo_element.is_some() {
+        if self.unsupported || self.pseudo_element.is_some() || !self.states.is_empty() {
             // An honest non-match. Matching approximately would apply declarations the
             // engine beside us will not, and the two documents would then differ.
             return false;
@@ -625,6 +592,8 @@ pub(crate) struct Filed {
     pub(crate) rule: usize,
     /// What it asks of the elements above the one it matches.
     above: Names,
+    /// See [`Rank::written`].
+    pub(crate) written: Option<u64>,
 }
 
 impl Filed {
@@ -647,6 +616,15 @@ impl Filed {
 impl Index {
     /// File one of the selectors of `rule`. One that can never match is dropped.
     pub(crate) fn file(&mut self, selector: Selector, rule: usize) {
+        let rank = Rank {
+            specificity: selector.specificity(),
+            written: None,
+        };
+        self.file_as(selector, rule, rank);
+    }
+
+    /// File `selector`, which stands for one of `rank` as it was written.
+    pub(crate) fn file_as(&mut self, selector: Selector, rule: usize, rank: Rank) {
         let Some(((_, last), before)) = selector.parts.split_last() else {
             return;
         };
@@ -676,10 +654,11 @@ impl Index {
             }
         }
         self.filed.push(Filed {
-            specificity: selector.specificity(),
+            specificity: rank.specificity,
             selector,
             rule,
             above,
+            written: rank.written,
         });
     }
 

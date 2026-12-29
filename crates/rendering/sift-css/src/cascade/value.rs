@@ -6,6 +6,7 @@
 //! accept and Sift cannot name, such as a `var()`, is kept as [`Meaning::Unknown`], and the
 //! contrast rule then refuses to darken the message rather than guess (D-150).
 
+use super::sheet::sign;
 use super::{GROUND, INK, PROPERTIES};
 use crate::colour::{self, Rgb};
 use cssparser::{ParseError, Parser, ParserInput, Token};
@@ -35,8 +36,11 @@ pub(super) enum Meaning {
     Inherit,
     /// The element's own `color`.
     Current,
-    /// An engine may accept it, and Sift cannot say what it shows.
+    /// An engine may accept it, and Sift cannot say what it shows. The same text on the same element
+    /// shows the same.
     Unknown,
+    /// As that, and what it shows is not in its text: a custom property's value, or an image.
+    Elsewhere,
 }
 
 impl Value {
@@ -46,6 +50,29 @@ impl Value {
             Meaning::Colour(colour) => Some(colour),
             Meaning::Link => Some(LINK),
             _ => None,
+        }
+    }
+
+    /// One whose colour is not in its text.
+    pub(super) fn elsewhere() -> Self {
+        Self {
+            text: Box::default(),
+            meaning: Meaning::Elsewhere,
+        }
+    }
+
+    pub(super) fn is_opaque(&self) -> bool {
+        self.colour().is_some_and(|colour| colour.a >= 1.0)
+    }
+
+    /// The same number for two values that show the same. `None` where the value does not tell.
+    pub(super) fn sign(&self) -> Option<u64> {
+        match self.meaning {
+            Meaning::Elsewhere => None,
+            _ => Some(match self.colour() {
+                Some(Rgb { r, g, b, a }) => sign([r, g, b, a].map(f64::to_bits)),
+                None => sign(self.text.to_ascii_lowercase()),
+            }),
         }
     }
 }
@@ -82,9 +109,10 @@ const BACKGROUND: &[&str] = &[
     "border-box",
     "padding-box",
     "content-box",
-    "border-area",
-    "text",
 ];
+
+/// The words of a `background` that make its colour only as large as the letters or the border.
+const CLIPS: &[&str] = &["border-area", "text"];
 
 const BORDER: &[&str] = &[
     "none", "hidden", "dotted", "dashed", "solid", "double", "groove", "ridge", "inset", "outset",
@@ -214,7 +242,7 @@ impl Syntax {
             }
         }
         if substituted {
-            return Some((value, Meaning::Unknown));
+            return Some((value, Meaning::Elsewhere));
         }
         if invalid || colours > self.colours || (wide && parts > 1) {
             return None;
@@ -226,7 +254,9 @@ impl Syntax {
             // A colour for each side, and nothing reads them apart.
             return Some((value, Meaning::Unknown));
         }
-        found
+        // A background that names no colour is transparent, and takes away what an earlier rule gave.
+        let clear = (self.images && parts > 0).then_some(("transparent", Meaning::Colour(CLEAR)));
+        found.or(clear)
     }
 
     /// `None` is a token that no value may hold, whatever is beside it.
@@ -239,6 +269,8 @@ impl Syntax {
             }
             Token::Ident(name) => self.word(&name.to_ascii_lowercase()),
             Token::Function(name) => self.function(&name.to_ascii_lowercase(), text),
+            // A background's are lengths, and of those only zero needs no unit.
+            Token::Number { value, .. } if self.images && *value != 0.0 => Part::Invalid,
             Token::Number { .. } | Token::Percentage { .. } => where_allowed(shorthand),
             // `1px\9` is no length either.
             Token::Dimension { unit, .. } => {
@@ -270,6 +302,7 @@ impl Syntax {
             "windowtext" | "canvastext" => colour_part(BLACK),
             "window" | "canvas" => colour_part(WHITE),
             _ if self.words.contains(&name) => Part::Other,
+            _ if self.images && CLIPS.contains(&name) => Part::Substituted,
             _ if name.starts_with('-') || SYSTEM.contains(&name) => Part::Is(Meaning::Unknown),
             _ => Part::Invalid,
         }
@@ -360,6 +393,7 @@ const fn grey(level: f64) -> Rgb {
 
 const BLACK: Rgb = grey(0.0);
 const WHITE: Rgb = grey(1.0);
+pub(super) const CLEAR: Rgb = Rgb { a: 0.0, ..BLACK };
 
 const fn colour_part(colour: Rgb) -> Part {
     Part::Is(Meaning::Colour(colour))
@@ -367,11 +401,10 @@ const fn colour_part(colour: Rgb) -> Part {
 
 /// What a keyword that every property has means for the property at `place`.
 fn everywhere(place: usize, keyword: &str) -> Meaning {
-    let nothing = Rgb { a: 0.0, ..BLACK };
     match (place, keyword.to_ascii_lowercase().as_str()) {
         (INK | GROUND, "inherit") | (INK, "unset") => Meaning::Inherit,
         (INK, "initial") => Meaning::Colour(BLACK),
-        (GROUND, "initial" | "unset") => Meaning::Colour(nothing),
+        (GROUND, "initial" | "unset") => Meaning::Colour(CLEAR),
         // `revert` is the view's own style, and the rest are of borders, which hold no text.
         _ => Meaning::Unknown,
     }

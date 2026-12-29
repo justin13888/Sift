@@ -6,7 +6,7 @@
 //! attribute sets the property, which is the whole of its place in the cascade.
 
 use super::value::{Meaning, Value};
-use super::{GROUND, INK, PROPERTIES};
+use super::{GROUND, INK, PICTURE, PROPERTIES};
 use crate::colour::{self, Rgb};
 use crate::selector::Element;
 use crate::work::{Budget, Work};
@@ -28,6 +28,17 @@ pub const COLOUR_ATTRIBUTES: [(&str, &str, &str); 10] = [
     ("th", "bgcolor", PROPERTIES[GROUND]),
     ("font", "color", PROPERTIES[INK]),
 ];
+
+/// The same for those that the sanitizer does not let through, so that only a message as its
+/// sender wrote it has them.
+const UNKEPT_ATTRIBUTES: [(&str, &str, &str); 3] = [
+    ("col", "bgcolor", PROPERTIES[GROUND]),
+    ("colgroup", "bgcolor", PROPERTIES[GROUND]),
+    ("marquee", "bgcolor", PROPERTIES[GROUND]),
+];
+
+/// The elements that show the image of a `background` attribute.
+const PICTURED: [&str; 8] = ["body", "table", "thead", "tbody", "tfoot", "tr", "td", "th"];
 
 /// The attribute, and what it is on, that gives a colour to every link of the message which has
 /// none of its own, in place of the engine's (D-157).
@@ -60,7 +71,7 @@ impl Defaults {
         &mut self,
         element: &E,
         budget: &mut Budget,
-    ) -> [(usize, Option<Rc<Value>>); 2] {
+    ) -> [(usize, Option<Rc<Value>>); 3] {
         let is = |tag: &str| element.tag().eq_ignore_ascii_case(tag);
         let (page, link) = LINK_ATTRIBUTE;
         if is(page)
@@ -74,6 +85,7 @@ impl Defaults {
         let mut attribute = |place: usize| {
             let (_, name, _) = COLOUR_ATTRIBUTES
                 .iter()
+                .chain(&UNKEPT_ATTRIBUTES)
                 .find(|(tag, _, property)| is(tag) && *property == PROPERTIES[place])?;
             let written = element.attribute(name)?;
             budget.took(Work::Name, written.len());
@@ -88,7 +100,12 @@ impl Defaults {
             }
         });
         let ground = attribute(GROUND).or_else(|| is("mark").then(|| Rc::clone(&self.mark_ground)));
-        [(INK, ink), (GROUND, ground)]
+        let has_image = element
+            .attribute("background")
+            .is_some_and(|a| !a.is_empty())
+            && PICTURED.iter().any(|tag| is(tag));
+        let picture = has_image.then(|| Rc::new(Value::elsewhere()));
+        [(INK, ink), (GROUND, ground), (PICTURE, picture)]
     }
 }
 
@@ -108,7 +125,8 @@ impl Value {
 ///
 /// They are not CSS's: `fff` is `#0f0f0f` and `chucknorris` is `#c00000`. `None` where the
 /// attribute gives no colour at all.
-fn legacy_colour(written: &str) -> Option<Rgb> {
+#[must_use]
+pub fn legacy_colour(written: &str) -> Option<Rgb> {
     // Empty gives none, and nothing but whitespace gives black.
     if written.is_empty() {
         return None;

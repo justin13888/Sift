@@ -40,7 +40,7 @@ fn the_page_is_bodys_ground_over_htmls_over_white() {
         ("<style>html{background:#000;color:#fff}</style>", "#000"),
         (
             "<style>:root{background:#000}body{color:#fff}</style>",
-            "#fff",
+            "#000",
         ),
         ("<body bgcolor='#000000' text='#ffffff'>", "#000"),
         ("<body style='background:#000;color:#fff'>", "#000"),

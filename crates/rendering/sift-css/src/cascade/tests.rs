@@ -7,6 +7,7 @@ mod bounds;
 mod contested;
 mod hints;
 mod inline;
+mod painted;
 mod reference;
 mod values;
 
@@ -657,7 +658,7 @@ fn a_shorthand_is_split_between_its_components_and_not_inside_them() {
         &[node("p", None)],
         &[Some("background: linear-gradient(red, #fff)".into())],
     );
-    assert!(c[0].is_empty(), "{c:?}");
+    assert_eq!(c[0].get("background-color"), Some("transparent"));
 }
 
 #[test]

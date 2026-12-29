@@ -52,7 +52,7 @@ fn plainly(sheet: &Stylesheet, inline: &[Option<String>], nodes: &[Node]) -> Vec
                 .take()
                 .or_else(|| colour.map(|colour| Rc::new(read(colour))));
         }
-        for filed in sheet.contested.all() {
+        for filed in sheet.contested.all().iter().chain(sheet.states.all()) {
             if matches_by_trying_everything(&filed.selector().parts, nodes, at) {
                 for d in &sheet.rules[filed.rule] {
                     if let Some(contested) = style.contested.get_mut(d.property) {
@@ -174,7 +174,11 @@ fn the_cascade_agrees_with_a_plain_one() {
 
         let mut budget = Budget::default();
         let sheet = Stylesheet::parse(&css, Viewport::default(), &mut budget).expect("small");
-        let resolved = resolve(&sheet, &inline, &nodes, &mut budget).expect("small");
+        let mut resolved = resolve(&sheet, &inline, &nodes, &mut budget).expect("small");
+        for style in &mut resolved {
+            // What the rules in doubt are is not modelled here.
+            style.doubt = Doubt::default();
+        }
         let expected = plainly(&sheet, &inline, &nodes);
         assert_eq!(resolved, expected, "{inline:?} under {css}");
         coloured += resolved.iter().filter(|s| !s.is_empty()).count();

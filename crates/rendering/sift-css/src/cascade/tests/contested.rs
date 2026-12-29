@@ -48,11 +48,13 @@ fn what_a_selector_could_match_is_contested() {
         ("a:link:hover", link),
         ("p + a", anchors),
         ("p ~ a[href]", link),
-        ("i:hover > a", anchors),
+        ("i:first-child > a", anchors),
         ("td:first-child a.b", none),
+        // Of one that is only in doubt over a state, all of it does.
+        ("i:hover > a", none),
+        ("p:hover > a:focus", anchors),
         // Nothing else does, whatever is before it.
         (":first-child", all),
-        (":root", all),
         ("*:not(p)", all),
         ("&", all),
         ("*|a", all),
@@ -61,6 +63,7 @@ fn what_a_selector_could_match_is_contested() {
         ("p", none),
         ("a:link", none),
         ("p > a", none),
+        (":root", none),
         ("p:", none),
         // No link is visited, so these are no element whatever else they say.
         ("a:visited", none),

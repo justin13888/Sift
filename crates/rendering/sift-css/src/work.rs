@@ -44,6 +44,8 @@ pub(crate) enum Work {
     PartRule,
     /// One of those rules for one element, because the engine tries each on every element.
     PartTried,
+    /// A rule in doubt added to what the colours of an element are known by.
+    Sign,
 }
 
 impl Work {
@@ -52,7 +54,7 @@ impl Work {
             Self::Name | Self::Look | Self::Candidate => 1,
             Self::PartTried => 5,
             Self::Token => 10,
-            Self::Element | Self::Repair => 20,
+            Self::Element | Self::Repair | Self::Sign => 20,
             Self::Colour => 100,
             Self::Part => 250,
             Self::PartRule => 20_000,
@@ -67,7 +69,7 @@ pub struct Budget {
     declarations: u64,
     /// How often each unit was counted, for a test to hold against its input.
     #[cfg(test)]
-    counted: [usize; 10],
+    counted: [usize; 11],
 }
 
 impl Budget {

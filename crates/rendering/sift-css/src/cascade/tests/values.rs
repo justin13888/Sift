@@ -64,7 +64,15 @@ fn an_invalid_value_leaves_the_one_before_it() {
             ("outline-color", "outline-color"),
             ("border", "border-color"),
         ] {
-            // A shorthand can hold numbers and images, and then sets no colour.
+            // A border can hold a number, and then sets no colour. A background can hold an image as
+            // well, and is then transparent.
+            let holds = ["0", "10px", "url(red)", "url(\"red\")"].contains(&invalid);
+            if holds && property == "background" {
+                for style in both(&format!("background:#222222;background:{invalid}")) {
+                    assert_eq!(style.get(longhand), Some("transparent"), "{invalid}");
+                }
+                continue;
+            }
             for important in ["", "!important"] {
                 let css = format!("{property}:#222222;{property}:{invalid}{important}");
                 for style in both(&css) {
@@ -172,12 +180,8 @@ fn a_keyword_is_the_colour_it_stands_for() {
 }
 
 #[test]
-fn a_shorthand_that_sets_no_colour_sets_nothing() {
+fn a_shorthand_with_no_colour_leaves_a_border_be_and_a_background_transparent() {
     for css in [
-        "background:none",
-        "background:url(x) no-repeat center / cover, url(https://a.test/x--y.png)",
-        "background:linear-gradient(red, #fff)",
-        "background:-webkit-gradient(linear, 0 0, 0 100%, from(red), to(blue))",
         "border:1px solid",
         "border:calc(1px + 1px) none",
         "border:0",
@@ -185,6 +189,21 @@ fn a_shorthand_that_sets_no_colour_sets_nothing() {
         for style in both(css) {
             assert!(style.is_empty(), "{css}: {style:?}");
         }
+    }
+    for css in [
+        "background:none",
+        "background:url(x) no-repeat center / cover, url(https://a.test/x--y.png)",
+        "background:linear-gradient(red, #fff)",
+        "background:-webkit-gradient(linear, 0 0, 0 100%, from(red), to(blue))",
+    ] {
+        for style in both(&format!("background-color:#222;{css}")) {
+            assert_eq!(style.get("background-color"), Some("transparent"), "{css}");
+            assert_eq!(style.len(), 1, "{css}");
+        }
+    }
+    // Its colour is then no larger than the letters.
+    for style in both("background:#fff text") {
+        assert!(style.is_unknown("background-color"));
     }
     for style in both("background:#fff url(https://a.test/x--y.png) repeat-x 0 50%") {
         assert_eq!(style.get("background-color"), Some("#fff"));
