@@ -12,6 +12,9 @@ final class SearchWordsTests: XCTestCase {
             let said = SearchWords.emptyList(query: "invoice", searching: false, server: server)
             XCTAssertEqual(said.contains("match"), !asking, said)
             XCTAssertEqual(said.contains("asking"), asking, said)
+            // Where a server was not heard, only what is held here is known not to match (#485).
+            let unheard = server == .failed(1) || server == .couldNotAsk
+            XCTAssertEqual(said.contains("Sift holds"), unheard, said)
         }
         XCTAssertFalse(SearchWords.searchingHeadline("invoice").contains("match"))
         XCTAssertTrue(SearchWords.searchingHeadline("invoice").contains("invoice"))

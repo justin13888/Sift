@@ -33,13 +33,15 @@ enum SearchWords {
 
     /// The line where the rows would be, for a list of results that is empty. **Only a search that
     /// has been answered says that nothing matched.** One still being made, or still being asked of
-    /// a server, does not know, and one whose server was never heard knows only what is held here.
+    /// a server, does not know, and one that a server never answered knows only what is held here,
+    /// whether the server failed or could not be asked.
     static func emptyList(query: String, searching: Bool, server: ServerHalf) -> String {
         if searching { return Self.searching }
         switch server {
         case .asking: return "No messages here yet \u{2014} asking the server\u{2026}"
-        case .couldNotAsk: return "No messages Sift holds match \u{201C}\(query)\u{201D}"
-        case .notAsked, .answered, .failed: return "No messages match \u{201C}\(query)\u{201D}"
+        case .failed, .couldNotAsk:
+            return "No messages Sift holds match \u{201C}\(query)\u{201D}"
+        case .notAsked, .answered: return "No messages match \u{201C}\(query)\u{201D}"
         }
     }
 
