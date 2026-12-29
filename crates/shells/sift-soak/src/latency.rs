@@ -4,9 +4,10 @@
 //!
 //! **[`App::search`] itself**, once per keystroke, as a person types: every query in
 //! [`CLASSES`] is replayed one character at a time, and each prefix is one search of the whole
-//! scope, timed from the call to the report it returns. A shell does nothing between the two
-//! that this leaves out — the layer's `sift_search` is a lock and this call. The limit is the
-//! macOS shell's page, [`LIMIT`], so a keystroke here asks for what a keystroke there does.
+//! scope, timed from the call to the report it returns. It is the same steps a shell's search is
+//! made in (D-158), run one after another. What a shell adds and this leaves out is the wait for
+//! the step in progress and for its loop to come round. The limit is the macOS shell's page,
+//! [`LIMIT`], so a keystroke here asks for what a keystroke there does.
 //!
 //! The scope is FR-19's: every account at once, D-79's merge across all five per-account
 //! indexes on every keystroke. One class narrows to the primary account's inbox (FR-20), the

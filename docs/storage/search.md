@@ -37,6 +37,11 @@ per-folder default would let NFR-5 be met by a build that never does the hard th
 the product: a user searching for a message rarely knows which account it arrived in, which is the same
 observation [D-4](../architecture/presentation-layer.md) makes about the unified inbox.
 
+**No keystroke's search is made on the shell's loop** (#464). It is asked for, made in steps on a lane of
+its own, and given up when the next key asks for another
+([D-158](../architecture/view-protocol.md#d-158--a-search-is-asked-and-the-latest-one-wins)). A slow search
+then delays its own results and not the typing.
+
 ## D-80 — The index stores its own copy of the text it indexes
 
 **Chosen:** the full-text index is **content-storing**: it holds its own copy of the text it indexes and
@@ -390,6 +395,10 @@ verdict wherever it runs but the reference rig. A figure from any other machine 
 says so; it neither confirms NFR-5 nor moves its number. A breach also names the keystrokes behind it, by
 their median over the launches. Relevance is not measured here — that is the
 [relevance corpus](../product/relevance-corpus.md)'s.
+
+**What is timed is the search a shell gets, less the wait for its turn.** The harness runs the same steps
+one after another, without letting anyone in between them. A shell's search also waits for the step in
+progress when it is asked and for the turn of the loop that draws it, which the figure leaves out.
 
 **On the reference rig NFR-5 is not met, by about four times** (#380). The full size ran twice, five
 launches each, on 24 December 2026. The bound stands: it is a target the product misses, not one to move.

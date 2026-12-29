@@ -1,3 +1,4 @@
+use super::searching::{Assembling, Gathered, Gathering};
 use super::*;
 
 struct Mail<'a> {
@@ -581,11 +582,23 @@ fn a_keystroke_reads_no_more_rows_than_it_can_show() {
             },
         );
     }
-    let account = app.account("work").unwrap();
     for query in ["is:unread", "r", "report", "\"report\"", "from:someone"] {
-        let rows = matching(account, &Query::parse(query), 20, None, None, None).unwrap();
+        let rows = gathered(&app, &Query::parse(query), 20).candidates;
         assert_eq!(rows.len(), 20, "{query} read {} rows", rows.len());
     }
+}
+
+/// Every account's leading `limit` local matches, as one pass of a search gathers them.
+fn gathered(app: &App, query: &Query, limit: u32) -> Gathered {
+    let ids: Vec<AccountId> = app
+        .scope(None)
+        .unwrap()
+        .into_iter()
+        .map(|(id, _)| id)
+        .collect();
+    let mut gathering = Gathering::new(&ids, None, None, limit, None);
+    while !gathering.step(app, query, 7).unwrap() {}
+    gathering.gathered
 }
 
 #[test]
@@ -704,4 +717,5 @@ mod memory;
 mod paging;
 mod reconcile;
 mod server;
+mod stepping;
 mod walk;

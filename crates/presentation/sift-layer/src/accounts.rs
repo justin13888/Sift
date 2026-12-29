@@ -365,7 +365,10 @@ fn forget_through<L: sift_app::Locked>(
     let forgetting = {
         let mut session = layer.locked()?;
         let name = label_of(session.app(), account).ok_or(Failed)?;
-        session.app_mut().begin_forget(&name)?
+        let forgetting = session.app_mut().begin_forget(&name)?;
+        // Its messages have left the selection, and one still being gathered may hold some.
+        layer.selection_changed();
+        forgetting
     };
     // Forgotten rather than left to go stale. A condition remembered for an identity that
     // no longer exists is harmless until a comparison reads it; new mail held for one is an
@@ -492,6 +495,7 @@ pub(crate) fn open_now(layer: &Layer) -> Result<(), Failed> {
         let _ = app.open_diagnostic_log(launch.core_dumps_disabled);
         let mut session = layer.locked()?;
         *session.app_mut() = app;
+        layer.selection_changed();
         layer.unpublish_all();
     }
     // The wheel learns the accounts the container held. Through the shell, so only while it is

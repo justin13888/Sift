@@ -1,44 +1,121 @@
 use super::*;
 
+/// A local search's answer, copied out of the callback the way a shell copies it.
+#[derive(Debug, Clone)]
+pub(super) struct Found {
+    pub(super) ticket: u64,
+    pub(super) status: SiftStatus,
+    ids: Vec<SiftId>,
+    interpretation: String,
+    pub(super) caveats: String,
+    pub(super) delegable: u32,
+    more: u8,
+    next: SiftSearchCursor,
+}
+
+pub(super) type Founds = std::sync::Mutex<Vec<Found>>;
+
+extern "C" fn record_found(
+    context: *mut c_void,
+    ticket: u64,
+    status: SiftStatus,
+    result: SiftSearch<'_>,
+) {
+    // SAFETY: every test hands a leaked `Founds` as the context.
+    let founds = unsafe { &*(context as *const Founds) };
+    // SAFETY: valid for the callback, which is where it is read.
+    let rows = unsafe { result.rows.as_slice() };
+    founds.lock().expect("founds").push(Found {
+        ticket,
+        status,
+        ids: rows.iter().map(|r| r.id).collect(),
+        interpretation: text(result.interpretation),
+        caveats: text(result.caveats),
+        delegable: result.delegable_accounts,
+        more: result.more,
+        next: result.next,
+    });
+}
+
+/// Ask for a local search, or for the page after a cursor, and answer the call's own status and
+/// the ticket it wrote.
+pub(super) fn ask_local(
+    app: *mut SiftApp,
+    query: &str,
+    (account, folder): (SiftId, i64),
+    after: Option<SiftSearchCursor>,
+    limit: u32,
+    founds: &'static Founds,
+) -> (SiftStatus, u64) {
+    let context: *mut c_void = core::ptr::from_ref(founds).cast_mut().cast();
+    let (text, len) = (query.as_ptr(), query.len());
+    let mut ticket = 0;
+    let out = &raw mut ticket;
+    let status = unsafe {
+        match after {
+            None => sift_search(
+                app,
+                text,
+                len,
+                account,
+                folder,
+                limit,
+                record_found,
+                context,
+                out,
+            ),
+            Some(after) => sift_search_more(
+                app,
+                text,
+                len,
+                account,
+                folder,
+                after,
+                limit,
+                record_found,
+                context,
+                out,
+            ),
+        }
+    };
+    (status, ticket)
+}
+
+/// Every account, and every folder of each.
+pub(super) const EVERYWHERE: (SiftId, i64) = (SiftId::from_u128(0), 0);
+
+/// Search what is held and wait for the answer, where the hop runs as soon as it is posted.
+pub(super) fn found(
+    app: *mut SiftApp,
+    query: &str,
+    after: Option<SiftSearchCursor>,
+    limit: u32,
+) -> Found {
+    let founds: &'static Founds = Box::leak(Box::default());
+    let (status, ticket) = ask_local(app, query, EVERYWHERE, after, limit, founds);
+    assert_eq!(status, SiftStatus::Ok);
+    settle(app);
+    let found = std::mem::take(&mut *founds.lock().expect("founds"));
+    assert_eq!(found.len(), 1, "a search is answered once: {found:?}");
+    assert_eq!(found[0].ticket, ticket);
+    assert_eq!(found[0].status, SiftStatus::Ok);
+    found[0].clone()
+}
+
 /// FR-20's operators, executed, with the two things a shell must show beside the results.
 #[test]
 fn a_search_carries_how_it_was_read_and_what_it_could_not_answer() {
     let app = start(run_inline, ignored_root());
     let _ = hostile_message(app);
 
-    let query = "from:someone has:attachment";
-    let mut found = SiftSearch {
-        rows: SiftRows::empty(),
-        interpretation: SiftStr::null(),
-        caveats: SiftStr::null(),
-        delegable_accounts: 0,
-        sources: SiftRows::empty(),
-        failed_accounts: 0,
-        more: 0,
-        next: SiftSearchCursor::of(None),
-    };
-    assert_eq!(
-        unsafe {
-            sift_search(
-                app,
-                query.as_ptr(),
-                query.len(),
-                SiftId::from_u128(0),
-                0,
-                50,
-                &raw mut found,
-            )
-        },
-        SiftStatus::Ok
-    );
-
-    let read = text(found.interpretation);
+    let found = found(app, "from:someone has:attachment", None, 50);
+    let read = found.interpretation;
     assert!(read.contains("from: someone"), "{read}");
     assert!(read.contains("with an attachment"), "{read}");
 
     // The caveat is the point. Without it, "no results" and "that filter was never
     // evaluated" are the same sentence to a user.
-    let caveats = text(found.caveats);
+    let caveats = found.caveats;
     assert!(
         caveats.contains("has:attachment"),
         "an unevaluated filter said nothing about itself: {caveats:?}"
@@ -52,29 +129,7 @@ fn a_search_carries_how_it_was_read_and_what_it_could_not_answer() {
 fn an_operator_this_build_does_not_know_is_read_as_text_and_reported_as_such() {
     let app = start(run_inline, ignored_root());
     let _ = hostile_message(app);
-    let query = "form:alice";
-    let mut found = SiftSearch {
-        rows: SiftRows::empty(),
-        interpretation: SiftStr::null(),
-        caveats: SiftStr::null(),
-        delegable_accounts: 0,
-        sources: SiftRows::empty(),
-        failed_accounts: 0,
-        more: 0,
-        next: SiftSearchCursor::of(None),
-    };
-    let _ = unsafe {
-        sift_search(
-            app,
-            query.as_ptr(),
-            query.len(),
-            SiftId::from_u128(0),
-            0,
-            50,
-            &raw mut found,
-        )
-    };
-    let read = text(found.interpretation);
+    let read = found(app, "form:alice", None, 50).interpretation;
     assert!(read.contains("read as text, not as an operator"), "{read}");
     let _ = unsafe { sift_shutdown(app) };
 }
@@ -86,33 +141,12 @@ fn an_operator_this_build_does_not_know_is_read_as_text_and_reported_as_such() {
 fn a_search_says_how_many_providers_its_server_half_would_ask() {
     let app = start(run_inline, ignored_root());
     let _ = hostile_message(app);
-    let query = "receipt";
-    let mut found = SiftSearch {
-        rows: SiftRows::empty(),
-        interpretation: SiftStr::null(),
-        caveats: SiftStr::null(),
-        delegable_accounts: 0,
-        sources: SiftRows::empty(),
-        failed_accounts: 0,
-        more: 0,
-        next: SiftSearchCursor::of(None),
-    };
-    let _ = unsafe {
-        sift_search(
-            app,
-            query.as_ptr(),
-            query.len(),
-            SiftId::from_u128(0),
-            0,
-            50,
-            &raw mut found,
-        )
-    };
+    let found = found(app, "receipt", None, 50);
     assert_eq!(
-        found.delegable_accounts, 1,
+        found.delegable, 1,
         "the replayed account's provider searches text, and was not counted"
     );
-    assert!(!found.rows.is_empty(), "the local search found nothing");
+    assert!(!found.ids.is_empty(), "the local search found nothing");
     let _ = unsafe { sift_shutdown(app) };
 }
 
@@ -425,39 +459,29 @@ fn a_local_search_after_the_server_half_drops_its_answer() {
     answers.lock().expect("answers").clear();
 
     // The worker has answered and the hop is waiting on the loop when the local search
-    // is made; the loop turns only after it.
+    // is asked for; the loop turns only after it.
     let _ = ask_server(app, "quokka", answers);
     settle(app);
-    let query = "quokka";
-    let mut found = SiftSearch {
-        rows: SiftRows::empty(),
-        interpretation: SiftStr::null(),
-        caveats: SiftStr::null(),
-        delegable_accounts: 0,
-        sources: SiftRows::empty(),
-        failed_accounts: 0,
-        more: 0,
-        next: SiftSearchCursor::of(None),
-    };
-    assert_eq!(
-        unsafe {
-            sift_search(
-                app,
-                query.as_ptr(),
-                query.len(),
-                SiftId::from_u128(0),
-                0,
-                20,
-                &raw mut found,
-            )
-        },
-        SiftStatus::Ok
+    let founds: &'static Founds = Box::leak(Box::default());
+    let (status, ticket) = ask_local(app, "quokka", EVERYWHERE, None, 20, founds);
+    assert_eq!(status, SiftStatus::Ok);
+    settle(app);
+    assert!(
+        founds.lock().expect("founds").is_empty(),
+        "a search was answered somewhere other than the shell's loop"
     );
     run_posted(posted);
     assert!(
         answers.lock().expect("answers").is_empty(),
         "a server answer replaced a fresher local search"
     );
+    let found: Vec<u64> = founds
+        .lock()
+        .expect("founds")
+        .iter()
+        .map(|f| f.ticket)
+        .collect();
+    assert_eq!(found, vec![ticket]);
     let _ = unsafe { sift_shutdown(app) };
 }
 
@@ -489,89 +513,31 @@ fn a_cut_search_says_more_exist_and_the_next_pages_finish_it() {
     let app = start(run_inline, ignored_root());
     let _ = hostile_message(app);
     let query = "before:2999-01-01";
-    let search = |limit: u32| {
-        let mut found = SiftSearch {
-            rows: SiftRows::empty(),
-            interpretation: SiftStr::null(),
-            caveats: SiftStr::null(),
-            delegable_accounts: 0,
-            sources: SiftRows::empty(),
-            failed_accounts: 0,
-            more: 0,
-            next: SiftSearchCursor::of(None),
-        };
-        let status = unsafe {
-            sift_search(
-                app,
-                query.as_ptr(),
-                query.len(),
-                SiftId::from_u128(0),
-                0,
-                limit,
-                &raw mut found,
-            )
-        };
-        assert_eq!(status, SiftStatus::Ok);
-        found
-    };
-    let ids = |found: &SiftSearch<'_>| -> Vec<SiftId> {
-        // SAFETY: the rows are the layer's until the next search.
-        unsafe { found.rows.as_slice() }
-            .iter()
-            .map(|r| r.id)
-            .collect()
-    };
-
-    let whole = search(50);
+    let whole = found(app, query, None, 50);
     assert_eq!(whole.more, 0, "every match fits, and the answer said more");
-    let whole = ids(&whole);
+    let whole = whole.ids;
     assert!(
         whole.len() > 1,
         "the corpus has too few messages to page: {whole:?}"
     );
 
-    let first = search(1);
+    let first = found(app, query, None, 1);
     assert_eq!(
         first.more,
         1,
         "one of {} said it was all of them",
         whole.len()
     );
-    let mut paged = ids(&first);
+    let mut paged = first.ids;
     let mut next = first.next;
     loop {
-        let mut found = SiftSearch {
-            rows: SiftRows::empty(),
-            interpretation: SiftStr::null(),
-            caveats: SiftStr::null(),
-            delegable_accounts: 0,
-            sources: SiftRows::empty(),
-            failed_accounts: 0,
-            more: 0,
-            next: SiftSearchCursor::of(None),
-        };
-        let status = unsafe {
-            sift_search_more(
-                app,
-                query.as_ptr(),
-                query.len(),
-                SiftId::from_u128(0),
-                0,
-                next,
-                1,
-                &raw mut found,
-            )
-        };
-        assert_eq!(status, SiftStatus::Ok);
-        assert_eq!(
-            found.delegable_accounts, 0,
-            "a next page offered the server half"
-        );
-        paged.extend(ids(&found));
-        if found.more == 0 {
+        let page = found(app, query, Some(next), 1);
+        assert_eq!(page.delegable, 0, "a next page offered the server half");
+        paged.extend(page.ids);
+        if page.more == 0 {
             break;
         }
-        next = found.next;
+        next = page.next;
         assert!(paged.len() <= whole.len(), "paging did not end");
     }
     assert_eq!(paged, whole);
@@ -587,8 +553,32 @@ fn available(app: *mut SiftApp, id: &str) -> u8 {
     available
 }
 
-fn select_every_hit(app: *mut SiftApp, query: &str, account: SiftId) -> Result<u32, SiftStatus> {
-    let mut count = u32::MAX;
+/// What a selection of every hit was answered with: its ticket, and how many are selected.
+pub(super) type Selected = std::sync::Mutex<Vec<(u64, Result<u32, SiftStatus>)>>;
+
+extern "C" fn record_selected(
+    context: *mut c_void,
+    ticket: u64,
+    status: SiftStatus,
+    selected: SiftRows<'_, SiftId>,
+) {
+    // SAFETY: every test hands a leaked `Selected` as the context.
+    let answers = unsafe { &*(context as *const Selected) };
+    let answer = match status {
+        SiftStatus::Ok => Ok(u32::try_from(selected.len()).expect("few")),
+        failed => Err(failed),
+    };
+    answers.lock().expect("selected").push((ticket, answer));
+}
+
+/// Ask for every hit, and answer the ticket.
+pub(super) fn ask_every_hit(
+    app: *mut SiftApp,
+    query: &str,
+    account: SiftId,
+    answers: &'static Selected,
+) -> Result<u64, SiftStatus> {
+    let mut ticket = 0;
     match unsafe {
         sift_select_every_hit(
             app,
@@ -598,12 +588,28 @@ fn select_every_hit(app: *mut SiftApp, query: &str, account: SiftId) -> Result<u
             0,
             core::ptr::null(),
             0,
-            &raw mut count,
+            record_selected,
+            core::ptr::from_ref(answers).cast_mut().cast(),
+            &raw mut ticket,
         )
     } {
-        SiftStatus::Ok => Ok(count),
+        SiftStatus::Ok => Ok(ticket),
         failed => Err(failed),
     }
+}
+
+fn select_every_hit(app: *mut SiftApp, query: &str, account: SiftId) -> Result<u32, SiftStatus> {
+    let answers: &'static Selected = Box::leak(Box::default());
+    let ticket = ask_every_hit(app, query, account, answers)?;
+    settle(app);
+    let answers = answers.lock().expect("selected");
+    assert_eq!(
+        answers.len(),
+        1,
+        "a selection is answered once: {answers:?}"
+    );
+    assert_eq!(answers[0].0, ticket);
+    answers[0].1
 }
 
 /// FR-17 over search results (#294): Select All is every hit, permanent delete is absent over
@@ -613,35 +619,10 @@ fn every_hit_is_selected_acted_on_and_undone_as_one_gesture() {
     let app = start(run_inline, ignored_root());
     let _ = hostile_message(app);
     let query = "before:2999-01-01";
-    let mut found = SiftSearch {
-        rows: SiftRows::empty(),
-        interpretation: SiftStr::null(),
-        caveats: SiftStr::null(),
-        delegable_accounts: 0,
-        sources: SiftRows::empty(),
-        failed_accounts: 0,
-        more: 0,
-        next: SiftSearchCursor::of(None),
-    };
     // A page of one, so every hit is more than the shell has drawn.
-    let status = unsafe {
-        sift_search(
-            app,
-            query.as_ptr(),
-            query.len(),
-            SiftId::from_u128(0),
-            0,
-            1,
-            &raw mut found,
-        )
-    };
-    assert_eq!(status, SiftStatus::Ok);
-    assert_eq!(found.more, 1, "the corpus has too few messages to page");
-    // SAFETY: the rows are the layer's until the next search.
-    let first: Vec<SiftId> = unsafe { found.rows.as_slice() }
-        .iter()
-        .map(|r| r.id)
-        .collect();
+    let first = found(app, query, None, 1);
+    assert_eq!(first.more, 1, "the corpus has too few messages to page");
+    let first = first.ids;
 
     // Whether the selection was made over search results crosses with it: that is what the
     // presentation layer withholds permanent delete from several hits on.

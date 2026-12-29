@@ -46,7 +46,6 @@ pub(crate) struct Handle {
     pub(crate) query_check: Table<TokenCheck, SiftQueryToken<'static>>,
     pub(crate) looked_up: Mutex<Option<MessageRow>>,
     pub(crate) thread: Table<MessageRow, SiftMessageRow<'static>>,
-    pub(crate) search: Mutex<SearchResult>,
     /// What each open document's disclosures were lent as, by token, from the first call that
     /// asked until [`sift_close_document`](crate::entry::sift_close_document).
     pub(crate) documents: Mutex<BTreeMap<String, LentDocument>>,
@@ -77,7 +76,6 @@ impl Handle {
             query_check: Table::default(),
             looked_up: Mutex::default(),
             thread: Table::default(),
-            search: Mutex::default(),
             documents: Mutex::default(),
             plan_paths: Mutex::default(),
         }

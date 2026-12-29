@@ -247,7 +247,8 @@ final class MainWindowController: NSObject, NSWindowDelegate {
             guard let self else { return }
             self.reader.show(nil, app: self.app, chosen: false)
             self.wireKeyViewLoop()
-            announce(everyHitSentence(count), from: self.list.focusTarget)
+            let said = count.map(everyHitSentence) ?? SearchWords.everyHitFailed
+            announce(said, from: self.list.focusTarget)
         }
 
         // D-4's unified inbox is the zero anchor: every account, merged on one comparator.
@@ -389,14 +390,6 @@ final class MainWindowController: NSObject, NSWindowDelegate {
         return words
     }
 
-    /// The layer's `name` markup as typographic quotes.
-    private static func unquote(_ text: String) -> String {
-        let parts = text.split(separator: "`", omittingEmptySubsequences: false)
-        return parts.enumerated().map { index, part in
-            index == 0 ? String(part) : (index % 2 == 1 ? "\u{201C}" : "\u{201D}") + part
-        }.joined()
-    }
-
     /// Put the search's state into words beside the search field.
     ///
     /// The item says the scope and the count; its popover opens with the whole of it — the
@@ -418,6 +411,13 @@ final class MainWindowController: NSObject, NSWindowDelegate {
             return
         }
         placeSearchStatus(true)
+        if outcome.pending {
+            searchStatus.show(
+                compact: SearchWords.searching, count: nil,
+                headline: SearchWords.searchingHeadline(outcome.query), lines: notes,
+                retry: false, closable: true, announce: false)
+            return
+        }
         if outcome.localFailed {
             searchStatus.show(
                 compact: "Search didn\u{2019}t run", count: nil,
@@ -497,7 +497,7 @@ final class MainWindowController: NSObject, NSWindowDelegate {
         // The caveats are the layer's sentences; the backticks around account names are its
         // markup, not something to show.
         for caveat in outcome.caveats.split(separator: "\n") where !caveat.isEmpty {
-            lines.append((Self.unquote(String(caveat)), .note))
+            lines.append((SearchWords.unquote(String(caveat)), .note))
         }
         searchStatus.show(
             compact: scope.prefix(1).uppercased() + scope.dropFirst(),

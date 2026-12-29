@@ -1,5 +1,6 @@
 //! The third lane: every list's rows and every count a sidebar draws, read off the shell's loop
-//! (D-152).
+//! (D-152). It also makes the searches ([`crate::searching`], D-158) and carries out the long
+//! gestures ([`crate::carrying`], D-156), by the rules below.
 //!
 //! # Off the loop is not enough
 //!
@@ -224,14 +225,14 @@ impl Layer {
 }
 
 /// How many rows one step examines — L-59.
-fn step_rows() -> u32 {
+pub(crate) fn step_rows() -> u32 {
     u32::try_from(L59_READ_STEP_ROWS).unwrap_or(u32::MAX)
 }
 
 /// Everything the lane has been asked for, on its thread.
 ///
-/// The lists and a long gesture come first, and again between any two steps of a count: a person
-/// is waiting for those, and nobody is waiting for a count.
+/// The lists, a search and a long gesture come first, and again between any two steps of a count:
+/// a person is waiting for those, and nobody is waiting for a count.
 pub(crate) fn read_now(layer: &Layer) {
     loop {
         do_what_is_waited_for(layer);
@@ -250,12 +251,14 @@ pub(crate) fn read_now(layer: &Layer) {
     }
 }
 
-/// Read the lists that were asked for, and carry out the gesture in progress if there is one
-/// (D-156), reading any list asked for meanwhile between two of its steps.
+/// Read the lists that were asked for, make the search that was (D-158), and carry out the gesture
+/// in progress if there is one (D-156), reading any list asked for meanwhile between two steps of
+/// either. A search goes ahead of the gesture: somebody is looking for its answer, and the gesture
+/// has already said it is on its way.
 fn do_what_is_waited_for(layer: &Layer) {
     loop {
         read_windows_if_asked(layer);
-        if !layer.carry_on() {
+        if !layer.search_on() && !layer.carry_on() {
             return;
         }
     }

@@ -13,6 +13,8 @@ use std::collections::{BTreeSet, HashSet};
 use rusqlite::Connection;
 use sift_foundation::identity::LocalId;
 
+use crate::budget::Passing;
+
 /// A source naming more messages than this is too common to be worth listing: the plain walk
 /// meets its rows early. Listing costs sealed blocks in proportion to the source, about one per
 /// hundred messages; asking costs about two per member the walk passes, which a common source
@@ -29,16 +31,16 @@ use sift_foundation::identity::LocalId;
 ///
 /// What a keystroke holds while it narrows grows with this figure: a listing of up to
 /// `SELECTIVE + 1` identities is a table of 131,072 buckets of 17 bytes, about 2.2 MB, and
-/// [`narrowed`] holds the set so far beside the listing being read, which while it grows
+/// [`Listing`] holds the set so far beside the listing being read, which while it grows
 /// past 57,344 entries also holds its previous table of 1.1 MB — about 5.6 MB at the peak,
-/// freed when the keystroke returns. It is not a cache, so no budget of L- or NFR- rows
-/// counts it.
+/// freed when the keystroke is answered or a newer one takes its place. It is not a cache, so no
+/// budget of L- or NFR- rows counts it.
 const SELECTIVE: usize = 60_000;
 
 /// Messages, by their identity's bytes.
 pub(super) type Ids = HashSet<[u8; 16]>;
 
-/// What [`narrowed`] found: the messages every selective source names, or `None` where none
+/// What a [`Listing`] found: the messages every selective source names, or `None` where none
 /// is selective — and, per source, whether it was one of them.
 pub(super) struct Narrowed {
     pub set: Option<Ids>,
@@ -55,68 +57,153 @@ pub(super) enum Source {
     Folders(Vec<i64>),
 }
 
-/// The messages every selective source names — [`Narrowed`].
-///
-/// # Errors
-/// The store refused.
-pub(super) fn narrowed(
-    store: &Connection,
-    sources: &[Source],
-    pending: &BTreeSet<LocalId>,
-) -> Result<Narrowed, String> {
-    let mut set: Option<Ids> = None;
-    let mut applied = vec![false; sources.len()];
-    for (source, applied) in sources.iter().zip(&mut applied) {
-        let Some(mut listed) = list(store, source)? else {
-            continue;
-        };
-        *applied = true;
-        if *source == Source::Unread {
-            listed.extend(pending.iter().map(|id| id.to_bytes()));
-        }
-        // Narrowed in place, so a keystroke holds two listings at most and never a third set
-        // for their intersection — see [`SELECTIVE`].
-        set = Some(match set {
-            None => listed,
-            Some(mut so_far) => {
-                so_far.retain(|id| listed.contains(id));
-                so_far
-            }
-        });
-    }
-    Ok(Narrowed { set, applied })
+/// The sources, being listed a step at a time (D-158). What they name is [`Narrowed`].
+pub(super) struct Listing {
+    sources: Vec<Source>,
+    /// The messages the overlay names, which the unread listing takes in.
+    pending: BTreeSet<LocalId>,
+    /// The source being listed.
+    at: usize,
+    /// How far into it, and what it has named so far.
+    from: Reached,
+    listed: Ids,
+    found: Narrowed,
 }
 
-/// What `source` names, or `None` where it names more than [`SELECTIVE`].
-fn list(store: &Connection, source: &Source) -> Result<Option<Ids>, String> {
-    // The unread condition is spelled exactly as the partial index states it, which is what
-    // lets the planner use it.
-    let sql = match source {
-        Source::Unread => "SELECT id FROM message WHERE (flags & 1) = 0 LIMIT ?1".to_owned(),
-        // D-83's identities, integers of ours, so literals rather than parameters.
-        Source::Folders(folders) => format!(
-            "SELECT message_id FROM message_location WHERE folder_id IN ({}) LIMIT ?1",
-            folders
-                .iter()
-                .map(i64::to_string)
-                .collect::<Vec<_>>()
-                .join(", ")
-        ),
-    };
-    let mut stmt = store.prepare_cached(&sql).map_err(|e| e.to_string())?;
-    let mut rows = stmt
-        .query([i64::try_from(SELECTIVE + 1).unwrap_or(i64::MAX)])
-        .map_err(|e| e.to_string())?;
-    let mut ids = HashSet::new();
-    while let Some(row) = rows.next().map_err(|e| e.to_string())? {
-        let key: Vec<u8> = row.get(0).map_err(|e| e.to_string())?;
-        let id: [u8; 16] = key
-            .try_into()
-            .map_err(|_| "identity is not 16 bytes".to_owned())?;
-        ids.insert(id);
-        if ids.len() > SELECTIVE {
-            return Ok(None);
+/// The last entry taken from the source being listed: the next step starts after it.
+#[derive(Default)]
+struct Reached {
+    /// Which of its folders, and the row of that folder's last location.
+    folder: usize,
+    location: i64,
+    /// The last unread message.
+    unread: Vec<u8>,
+}
+
+impl Listing {
+    pub(super) fn new(sources: Vec<Source>, pending: BTreeSet<LocalId>) -> Self {
+        let applied = vec![false; sources.len()];
+        Self {
+            sources,
+            pending,
+            at: 0,
+            from: Reached::default(),
+            listed: Ids::new(),
+            found: Narrowed { set: None, applied },
         }
     }
-    Ok(Some(ids))
+
+    /// List some more, and answer whether every source is done with.
+    ///
+    /// # Errors
+    /// The store refused.
+    pub(super) fn step(
+        &mut self,
+        store: &Connection,
+        passing: &mut Passing,
+    ) -> Result<bool, String> {
+        while let Some(source) = self.sources.get(self.at) {
+            match list(store, source, &mut self.from, &mut self.listed, passing)? {
+                Listed::Paused => return Ok(false),
+                Listed::TooMany => {}
+                Listed::Whole => {
+                    let mut listed = core::mem::take(&mut self.listed);
+                    self.found.applied[self.at] = true;
+                    if *source == Source::Unread {
+                        listed.extend(self.pending.iter().map(|id| id.to_bytes()));
+                    }
+                    // Narrowed in place, so a keystroke holds two listings at most and never a
+                    // third set for their intersection — see [`SELECTIVE`].
+                    self.found.set = Some(match self.found.set.take() {
+                        None => listed,
+                        Some(mut so_far) => {
+                            so_far.retain(|id| listed.contains(id));
+                            so_far
+                        }
+                    });
+                }
+            }
+            self.at += 1;
+            self.from = Reached::default();
+            self.listed = Ids::new();
+        }
+        Ok(true)
+    }
+
+    pub(super) fn into_narrowed(self) -> Narrowed {
+        self.found
+    }
+}
+
+/// How one step of listing a source ended.
+enum Listed {
+    /// The step is over and the source is not.
+    Paused,
+    /// It names more than [`SELECTIVE`].
+    TooMany,
+    /// It is listed whole.
+    Whole,
+}
+
+/// List `source` on from `from`, into `ids`.
+fn list(
+    store: &Connection,
+    source: &Source,
+    from: &mut Reached,
+    ids: &mut Ids,
+    passing: &mut Passing,
+) -> Result<Listed, String> {
+    let mut take = |key: Vec<u8>| -> Result<Option<Listed>, String> {
+        ids.insert(
+            key.try_into()
+                .map_err(|_| "identity is not 16 bytes".to_owned())?,
+        );
+        Ok(if ids.len() > SELECTIVE {
+            Some(Listed::TooMany)
+        } else {
+            passing.entry().then_some(Listed::Paused)
+        })
+    };
+    match source {
+        Source::Unread => {
+            // The unread condition is spelled exactly as the partial index states it, which is
+            // what lets the planner use it.
+            let mut stmt = store
+                .prepare_cached(
+                    "SELECT id FROM message WHERE (flags & 1) = 0 AND id > ?1 ORDER BY id",
+                )
+                .map_err(|e| e.to_string())?;
+            let mut rows = stmt.query([&from.unread]).map_err(|e| e.to_string())?;
+            while let Some(row) = rows.next().map_err(|e| e.to_string())? {
+                let key: Vec<u8> = row.get(0).map_err(|e| e.to_string())?;
+                from.unread.clone_from(&key);
+                if let Some(ended) = take(key)? {
+                    return Ok(ended);
+                }
+            }
+        }
+        Source::Folders(folders) => {
+            let mut stmt = store
+                .prepare_cached(
+                    "SELECT rowid, message_id FROM message_location
+                     WHERE folder_id = ?1 AND rowid > ?2 ORDER BY rowid",
+                )
+                .map_err(|e| e.to_string())?;
+            while let Some(folder) = folders.get(from.folder) {
+                let mut rows = stmt
+                    .query([*folder, from.location])
+                    .map_err(|e| e.to_string())?;
+                while let Some(row) = rows.next().map_err(|e| e.to_string())? {
+                    from.location = row.get(0).map_err(|e| e.to_string())?;
+                    let key: Vec<u8> = row.get(1).map_err(|e| e.to_string())?;
+                    if let Some(ended) = take(key)? {
+                        return Ok(ended);
+                    }
+                }
+                from.folder += 1;
+                from.location = 0;
+            }
+        }
+    }
+    Ok(Listed::Whole)
 }

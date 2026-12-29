@@ -185,7 +185,7 @@ is not checked, and a new view needs no line in it.
 | Kind | Files |
 |---|---|
 | Views, menus and windows | `AccountStatusPopover`, `AddAccountWindow` and `+Password`, `AttachmentBar`, `BlockedContentBar`, `BodyView`, `CommandPalette`, `ImageProxyForm`, `InvitationCard`, `MainWindowController` and `+SavedSearches`, `MenuBar`, `MessageRowView`, `ReaderViewController` and its extensions, `ReconciliationBar`, `RuntimePanel`, `SearchStatusBar`, `SettingsPane`, `SettingsWindow` and its extensions, `SidebarCell`, `StandaloneReader`, `UndoBar` |
-| Words | `Announce`, `DiscardWords`, `ImageWords`, `InvitationWords`, `QueueWords`, `RemovalWords`, `UnreachableWords`, `UnsubscribeWords`; and beside a view or a platform service, `ActionRegister`, `Annunciator`, `NewMailNotifier` |
+| Words | `Announce`, `DiscardWords`, `ImageWords`, `InvitationWords`, `QueueWords`, `RemovalWords`, `SearchWords`, `UnreachableWords`, `UnsubscribeWords`; and beside a view or a platform service, `ActionRegister`, `Annunciator`, `NewMailNotifier` |
 | The platform, the boundary and the process | `ApplicationShell` and its extensions, `HostCallbacks`, `LoginItem`, `MessageRow`, `NetworkReport`, `Provenance`, `SavedSearch`, `WindowHolders`, `WindowTeardown`, `main` |
 | Checks and measurement | `AccessibilityProbe`, `AccountStatusProbe`, `BodyViewProbe`, `Diagnostics`, `KeychainProbe` |
 
@@ -210,7 +210,8 @@ does not. The other lines are kept by hand.
 | `ApplicationShell+Accounts.swift` | Which account's sign-in prompt is shown when several need one | Waits. It works, and it is mostly about which window can hold a sheet |
 | `ApplicationShell+Invoke.swift` | The recipients and subject handed to the mail app for a reply | Moves: #451 |
 | `ApplicationShell+Windows.swift` | Whether everything is paused, and pausing every account | Moves: #453 |
-| `MessageListViewController.swift` | When to ask for the next page of a search and how the server's half joins it; which row is selected first | Waits. The core ranks and merges the hits; what is left is when this list asks |
+| `MessageListViewController.swift` | Which row is selected first | Waits. It is about this list |
+| `MessageListViewController+Search.swift` | When to ask for the next page of a search and how the server's half joins it; what stays drawn while a search is made | Waits. The core ranks and merges the hits; what is left is when this list asks |
 | `QueueList.swift` | Which of the selected changes each action takes, and what is asked first | Waits. It is tested here, and the layer already says which can be retried |
 | `ReaderViewController+Document.swift` | When to ask again for a message the provider throttled | Moves: #454 |
 | `SearchAssistant.swift` | What completes the word being typed in a search | Moves: #452. The words for each operator stay |

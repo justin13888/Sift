@@ -23,6 +23,14 @@ fn two_accounts() -> App {
     app
 }
 
+/// Every hit, asking each account for `pass` matches at a time.
+fn every_hit_by(app: &App, query: &str, shown: &[LocalId], pass: u32) -> Vec<LocalId> {
+    app.begin_every_hit_by(query, None, None, shown.to_vec(), app.arrived(), pass)
+        .unwrap()
+        .finish(app)
+        .unwrap()
+}
+
 #[test]
 fn every_hit_reaches_past_the_page_and_across_accounts() {
     let mut app = two_accounts();
@@ -31,7 +39,7 @@ fn every_hit_reaches_past_the_page_and_across_accounts() {
         assert!(whole.len() > 4, "{query}: {whole:?}");
         for page in [1, 4, 7] {
             assert_eq!(
-                app.every_hit_by(query, None, None, &[], page).unwrap(),
+                every_hit_by(&app, query, &[], page),
                 whole,
                 "{query} by {page}"
             );
@@ -58,9 +66,7 @@ fn a_hit_the_overlay_hides_is_not_selected_again() {
         .unwrap();
 
     // Neither the walk nor a shown row the user drew before archiving it brings it back.
-    let every = app
-        .every_hit_by("from:someone", None, None, &[gone], 4)
-        .unwrap();
+    let every = every_hit_by(&app, "from:someone", &[gone], 4);
     assert_eq!(every.len(), whole.len() - 1);
     assert!(!every.contains(&gone));
 }

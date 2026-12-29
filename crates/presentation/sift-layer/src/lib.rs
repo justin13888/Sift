@@ -41,6 +41,7 @@ mod reads;
 mod resources;
 mod saved;
 mod search;
+mod searching;
 mod settings;
 mod sign_in;
 mod tags;
@@ -62,6 +63,7 @@ pub use reads::CountAnswer;
 pub use resources::{ResourceAnswer, ResourceLoad, resource_concurrency};
 pub use saved::CountedSearch;
 pub use search::{ServerAnswer, check_query, query_operators};
+pub use searching::{EveryAnswer, LocalAnswer, Unanswered};
 pub use settings::{Annunciator, NetworkOverride, Queued, memory};
 pub use sign_in::{Provider, SignedIn};
 
