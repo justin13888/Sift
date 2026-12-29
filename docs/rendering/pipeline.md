@@ -287,6 +287,22 @@ Hypotheses, validated against the [reference environment](../product/reference-e
 | **NFR-4** | Uncached message open to body painted under 600 ms at p95 on a 50 Mbps link |
 | **NFR-41** | Stages 3 through 6 complete in under 30 ms at p95 for a 200 KB body |
 
+**Measured for #492, and no verdict on NFR-3.** On the [reference rig](../product/reference-environment.md),
+in a release build, 40 opens of a cached body at a time, from the shell's request to its answer on the
+loop. The rig was building other work throughout, and what the engine then takes to paint is not in the
+figures, so they are not taken under [the protocol](../product/reference-environment.md#the-protocol) and
+neither pass nor fail the target. The ranges are over three runs, each with the dark transform and without.
+
+| Body | Request to answer, median | Request to answer, p95 | The call that asks, p95 | Longest another call waits during one open, median |
+|---|---|---|---|---|
+| 190 KB newsletter | 33 to 82 ms | 52 to 148 ms | under 0.2 ms | 5 to 20 ms |
+| 3 MB newsletter | 403 to 625 ms | 484 to 1146 ms | under 0.2 ms | 11 to 54 ms |
+
+**What they do show** is that the loop no longer waits for a render: the call that asks returns at once
+whatever the body's size. What another call can still wait for is the held step, which writes to the
+store. The longest single wait was 148 ms for the smaller body and 1.4 seconds for the larger. How much of
+that is the store and how much the other work on the machine was not separated.
+
 NFR-41 constrains the sanitizer, blocker, and transform together, because they are one user-visible delay.
 It is also why the transform is a static pass over parsed CSS rather than anything iterative — see
 [dark mode](dark-mode.md).

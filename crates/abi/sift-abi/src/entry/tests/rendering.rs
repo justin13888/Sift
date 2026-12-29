@@ -275,8 +275,12 @@ fn what_opening_a_cached_message_costs() {
     let message = cached_message(app);
     let layer = unsafe { layer(app) }.expect("a live layer");
     let heard: &'static Heard = Box::leak(Box::default());
-    println!("body | transform | call, p95 | answer, median | answer, p95 | longest wait");
-    for (name, bytes) in [("190 KB", 190_000), ("6 MB", 6_000_000)] {
+    println!(
+        "body | transform | call, p95 | answer, median | answer, p95 | \
+         longest wait of an open, median | longest wait of all"
+    );
+    // The larger is most of L-7's nodes.
+    for (name, bytes) in [("190 KB", 190_000), ("3 MB", 3_000_000)] {
         let html = newsletter(bytes).into_bytes();
         let body = sift_app::body_cache::Body {
             structure: vec![PartDescriptor {
@@ -296,38 +300,43 @@ fn what_opening_a_cached_message_costs() {
         }
         for dark in [0, 1] {
             let (mut calls, mut answers) = (Vec::new(), Vec::new());
-            let over = AtomicBool::new(false);
-            let longest = std::thread::scope(|scope| {
-                let waiting = scope.spawn(|| {
-                    let mut longest = 0.0_f64;
-                    while !over.load(Ordering::Relaxed) {
-                        let asked = Instant::now();
-                        drop(layer.session.lock().expect("session"));
-                        longest = longest.max(millis(asked));
-                        std::thread::yield_now();
-                    }
-                    longest
-                });
-                for _ in 0..ROUNDS {
+            let mut waits = Vec::new();
+            for _ in 0..ROUNDS {
+                let over = AtomicBool::new(false);
+                let status = std::thread::scope(|scope| {
+                    let waiting = scope.spawn(|| {
+                        let mut longest = 0.0_f64;
+                        while !over.load(Ordering::Relaxed) {
+                            let asked = Instant::now();
+                            drop(layer.session.lock().expect("session"));
+                            longest = longest.max(millis(asked));
+                            std::thread::yield_now();
+                        }
+                        longest
+                    });
                     let asked = Instant::now();
                     let ticket = ask_document(app, message, dark, 0, heard);
                     calls.push(millis(asked));
-                    let answer = heard.answer(app, ticket);
+                    let status = heard.answer(app, ticket).status;
                     answers.push(millis(asked));
-                    assert_eq!(answer.status, SiftStatus::Ok);
-                }
-                over.store(true, Ordering::Relaxed);
-                waiting.join().expect("the waiting thread")
-            });
-            calls.sort_by(f64::total_cmp);
-            answers.sort_by(f64::total_cmp);
+                    over.store(true, Ordering::Relaxed);
+                    waits.push(waiting.join().expect("the waiting thread"));
+                    status
+                });
+                assert_eq!(status, SiftStatus::Ok);
+            }
+            for figures in [&mut calls, &mut answers, &mut waits] {
+                figures.sort_by(f64::total_cmp);
+            }
             let p95 = ROUNDS * 95 / 100 - 1;
             println!(
-                "{name} | {} | {:.2} ms | {:.1} ms | {:.1} ms | {longest:.1} ms",
+                "{name} | {} | {:.2} ms | {:.1} ms | {:.1} ms | {:.1} ms | {:.1} ms",
                 if dark == 1 { "dark" } else { "none" },
                 calls[p95],
                 answers[ROUNDS / 2],
                 answers[p95],
+                waits[ROUNDS / 2],
+                waits[ROUNDS - 1],
             );
         }
     }
