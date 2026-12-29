@@ -303,6 +303,24 @@ whatever the body's size. What another call can still wait for is the held step,
 store. The longest single wait was 148 ms for the smaller body and 1.4 seconds for the larger. How much of
 that is the store and how much the other work on the machine was not separated.
 
+**Preparing a neighbour's rendering ahead was considered and not built (#496).** The bodies either side of
+the message being read are [fetched ahead](../storage/cache-and-blobs.md) and rendered only when opened.
+Rendering them ahead too could save at most the render itself, which on ordinary mail is too little to
+notice for the memory it would hold. The times below are the figures of the reviews of #490 and #492 and
+not runs under the protocol; the memory is estimated from what a rendering holds, not measured.
+
+| Body | Most it could save on one open | What two prepared neighbours would hold |
+|---|---|---|
+| About an eighth of a 190 KB newsletter | 6 to 8 ms | under 0.2 MB |
+| 190 KB newsletter, in the page's own colours, light and dark | 22 to 27 ms | about 1 MB |
+| One near [L-57 or L-58](../limits.md) | 0.5 to 1 second | up to tens of MB near L-1, which a sensible budget would refuse |
+
+The mail it would help most is the mail whose rendering it could not afford to keep. It would also render
+up to two more messages for each one chosen, most of them never opened, and what a render allocates and
+frees is not all given back: the runs of [NFR-56](../runtime/memory-pressure.md) with a message shown
+already range from 148.6 to 205.2 MB against 197 (#461). **What reopens it** is a run under the protocol
+that fails NFR-3, and then #490 is tried first, because it speeds every open and holds nothing.
+
 NFR-41 constrains the sanitizer, blocker, and transform together, because they are one user-visible delay.
 It is also why the transform is a static pass over parsed CSS rather than anything iterative — see
 [dark mode](dark-mode.md).
