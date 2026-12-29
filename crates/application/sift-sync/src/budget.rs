@@ -14,9 +14,9 @@
 //! every backfill page.
 //!
 //! **Not acted on while D-81's rebuild is under way.** The rebuild fills a second index beside
-//! the live one, so for its duration the pages count the index twice; the second copy goes the
-//! moment it is swapped in. Evicting held history, or latching a backfill, to make room for it
-//! would trade mail that is never walked again for space that is about to come back, so
+//! the live one, so for its duration the pages count the index twice; the second copy is gone
+//! when the index it replaced has been discarded, some steps after the swap (#495). Evicting
+//! held history, or latching a backfill, to make room for it would trade mail that is never walked again for space that is about to come back, so
 //! neither the pass nor the latch acts until the rebuild is done. Its pages cannot be told
 //! apart from the live index's without walking every page of the file.
 //!

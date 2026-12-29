@@ -60,6 +60,11 @@
 //! **Resumable across restarts**, because the second index, its triggers and the rowid the
 //! rebuild has reached are all in the store: the next step carries on from there. A rebuild
 //! begun for a reading that is no longer the running one is discarded and begun again.
+//!
+//! **What is replaced is discarded in steps too (#495)**, the old index after the swap and an
+//! abandoned second one before the rebuild begins again: dropping an index reads all of it, which
+//! was by far the longest step. A rebuild is [`owed`] until nothing of either is left, and no
+//! third index is ever begun beside two.
 
 use rusqlite::{Connection, ffi};
 pub use sift_index::ingest::TOKENIZER_VERSION;
@@ -68,6 +73,7 @@ use std::ffi::{c_char, c_int, c_void};
 use std::ops::Range;
 
 mod credited;
+mod discard;
 
 pub use credited::{COLUMNS, credited};
 
@@ -137,13 +143,13 @@ fn declares(conn: &Connection, table: &str) -> rusqlite::Result<bool> {
     )
 }
 
-/// Whether the account's index owes a [`rebuild_step`]: built by another reading, or declared
-/// another way.
+/// Whether the account's index owes a [`rebuild_step`]: built by another reading, declared
+/// another way, or rebuilt with the one it replaced not yet wholly discarded.
 ///
 /// # Errors
 /// As [`built_with`].
 pub fn owed(conn: &Connection) -> rusqlite::Result<bool> {
-    Ok(stale(conn)? || !declared(conn)?)
+    Ok(stale(conn)? || !declared(conn)? || discard::left(conn)?)
 }
 
 /// Record that the index was built by the running reading — for an index this build created,
@@ -159,19 +165,19 @@ pub fn stamp(conn: &Connection) -> rusqlite::Result<()> {
     .map(drop)
 }
 
-/// L-44: the most index entries one [`rebuild_step`] re-reads in its one hold of the
-/// application's lock. It does not bound the engine's own work on them (#495).
+/// L-44: the most index entries one [`rebuild_step`] re-reads, or rows of a replaced index it
+/// discards, in its one hold of the application's lock.
 pub const REBUILD_STEP: usize = sift_foundation::limits::L44_REBUILD_STEP_ENTRIES as usize;
 
 /// What one [`rebuild_step`] did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Rebuild {
-    /// The index was already built by the running reading, so nothing was owed.
+    /// Nothing was owed.
     Current,
-    /// `copied` entries were re-read into the second index, and more remain.
+    /// `copied` entries were re-read into the second index, or part of a replaced index was
+    /// discarded, and more remains to do. [`stale`] says which reading answers meanwhile.
     Stepped { copied: usize },
-    /// The last `copied` entries were re-read and the second index swapped in: the record now
-    /// names the running reading.
+    /// Nothing more is owed: the index is the running build's, and the one it replaced is gone.
     Finished { copied: usize },
 }
 
@@ -221,11 +227,17 @@ DROP TRIGGER IF EXISTS message_text_next_delete;
 DROP TABLE IF EXISTS text_rebuild;
 ";
 
-/// Whether a rebuild is under way: begun and not yet swapped in.
+/// Whether a rebuild is under way: begun, and the store still holding part of a second index
+/// beside the live one, whichever of the two is to go. The room that takes is transient.
 ///
 /// # Errors
 /// The store refused.
 pub fn rebuilding(conn: &Connection) -> rusqlite::Result<bool> {
+    Ok(filling(conn)? || discard::left(conn)?)
+}
+
+/// Whether a second index is being filled: begun and not yet swapped in.
+fn filling(conn: &Connection) -> rusqlite::Result<bool> {
     conn.query_row(
         "SELECT EXISTS (SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'text_rebuild')",
         [],
@@ -238,9 +250,10 @@ pub fn rebuilding(conn: &Connection) -> rusqlite::Result<bool> {
 ///
 /// The step that copies the last entry swaps the second index in for the live one and records
 /// the running reading, in the same transaction, so a query reads either the old index whole or
-/// the new one whole. An interruption anywhere leaves the record behind and the rebuild where
-/// its last committed step left it, and the next step resumes there. Envelope fields, body text
-/// and attachment names all survive, because they are the stored text being re-read.
+/// the new one whole. The steps after it discard the one it replaced, at most as many rows at a
+/// time ([`discard`]). An interruption anywhere leaves the rebuild where its last committed step
+/// left it, still [`owed`], and the next step resumes there. Envelope fields, body text and
+/// attachment names all survive, because they are the stored text being re-read.
 ///
 /// # Errors
 /// The store refused; the step changed nothing.
@@ -249,18 +262,43 @@ pub fn rebuild_step(conn: &Connection) -> rusqlite::Result<Rebuild> {
     if !owed(&tx)? {
         return Ok(Rebuild::Current);
     }
-    if rebuilding(&tx)? {
-        let building: u32 = tx.query_row(
-            "SELECT tokenizer_version FROM text_rebuild WHERE id = 0",
-            [],
-            |r| r.get(0),
-        )?;
-        if building != TOKENIZER_VERSION || !declares(&tx, "message_text_next")? {
-            // Begun by a build that read text another way, or declared the index another way.
-            tx.execute_batch(END)?;
-            tx.execute_batch("DROP TABLE IF EXISTS message_text_next;")?;
-        }
+    let copied = if discard::left(&tx)? {
+        // Before anything else is begun, so the store never holds three.
+        discard::step(&tx)?;
+        0
+    } else if abandoned(&tx)? {
+        tx.execute_batch(END)?;
+        discard::begin(&tx, "message_text_next")?;
+        0
+    } else {
+        copy(&tx)?
+    };
+    let outcome = if owed(&tx)? {
+        Rebuild::Stepped { copied }
+    } else {
+        Rebuild::Finished { copied }
+    };
+    tx.commit()?;
+    Ok(outcome)
+}
+
+/// Whether the second index under way was begun by a build that read text another way, or
+/// declared the index another way.
+fn abandoned(tx: &Connection) -> rusqlite::Result<bool> {
+    if !filling(tx)? {
+        return Ok(false);
     }
+    let building: u32 = tx.query_row(
+        "SELECT tokenizer_version FROM text_rebuild WHERE id = 0",
+        [],
+        |r| r.get(0),
+    )?;
+    Ok(building != TOKENIZER_VERSION || !declares(tx, "message_text_next")?)
+}
+
+/// Copy the next entries into the second index, begun here where none is under way, and swap it
+/// in with the last of them. Answers how many were copied.
+fn copy(tx: &Connection) -> rusqlite::Result<usize> {
     tx.execute_batch(&format!(
         "CREATE VIRTUAL TABLE IF NOT EXISTS message_text_next USING fts5(
              subject, sender, recipients, snippet, body, attachments,
@@ -293,7 +331,7 @@ pub fn rebuild_step(conn: &Connection) -> rusqlite::Result<Rebuild> {
          FROM message_text WHERE rowid > ?1 AND rowid <= ?2",
         [reached, last.unwrap_or(i64::MAX)],
     )?;
-    if !declared(&tx)? {
+    if !declared(tx)? {
         // What the account held before the order did (#380). Once the index is declared as this
         // build does, every entry is in it and the triggers keep it.
         tx.execute(
@@ -304,17 +342,14 @@ pub fn rebuild_step(conn: &Connection) -> rusqlite::Result<Rebuild> {
             [reached, last.unwrap_or(i64::MAX)],
         )?;
     }
-    let outcome = if let Some(last) = last {
+    if let Some(last) = last {
         tx.execute("UPDATE text_rebuild SET reached = ?1 WHERE id = 0", [last])?;
-        Rebuild::Stepped { copied }
     } else {
         tx.execute_batch(END)?;
-        swap(&tx)?;
-        stamp(&tx)?;
-        Rebuild::Finished { copied }
-    };
-    tx.commit()?;
-    Ok(outcome)
+        swap(tx)?;
+        stamp(tx)?;
+    }
+    Ok(copied)
 }
 
 /// The triggers that keep the live index ([`crate::schema::STORE_MIGRATION_V3`]).
@@ -324,7 +359,8 @@ const LIVE_TRIGGERS: [&str; 3] = [
     "message_text_delete",
 ];
 
-/// Put the second index in the live one's place, inside the caller's transaction.
+/// Put the second index in the live one's place and begin discarding that one, inside the
+/// caller's transaction.
 ///
 /// The engine refuses to rename a table while a trigger names one that does not exist, and the
 /// live index's triggers name the table being replaced. So they are set aside, exactly as the
@@ -340,10 +376,8 @@ fn swap(tx: &Connection) -> rusqlite::Result<()> {
         tx.execute_batch(&format!("DROP TRIGGER {name};"))?;
         kept.push(sql);
     }
-    tx.execute_batch(
-        "DROP TABLE message_text;
-         ALTER TABLE message_text_next RENAME TO message_text;",
-    )?;
+    discard::begin(tx, "message_text")?;
+    tx.execute_batch("ALTER TABLE message_text_next RENAME TO message_text;")?;
     for sql in kept {
         tx.execute_batch(&sql)?;
     }
@@ -381,7 +415,7 @@ pub fn write_body(
                AND (body IS NOT ?2 OR attachments IS NOT ?3)",
             rusqlite::params![message, body, attachments],
         )?;
-        if written > 0 && rebuilding(conn)? {
+        if written > 0 && filling(conn)? {
             conn.execute(
                 "UPDATE message_text_next SET body = ?2, attachments = ?3
                  WHERE rowid = (SELECT docid FROM message_text_key WHERE message_id = ?1)",
@@ -548,6 +582,8 @@ unsafe extern "C" fn x_tokenize(
     ffi::SQLITE_OK
 }
 
+#[cfg(test)]
+mod rebuild_cost;
 #[cfg(test)]
 mod rebuild_tests;
 

@@ -652,7 +652,8 @@ fn a_fresh_account_records_the_running_reading() {
         crate::text::built_with(&a.store).expect("version"),
         crate::text::TOKENIZER_VERSION
     );
-    assert!(!crate::text::stale(&a.store).expect("stale"));
+    // Declared again in the one step the open takes, with nothing left to discard (#495).
+    assert!(!crate::text::owed(&a.store).expect("owed"));
 }
 
 #[test]
@@ -717,82 +718,4 @@ fn an_index_written_by_another_reading_is_rebuilt_from_its_own_text() {
         [],
     );
     assert!(integrity.is_ok(), "{integrity:?}");
-}
-
-/// `words` pseudo-random words from a fixed syllable set, some with diacritics, from `seed`.
-fn prose(seed: &mut u64, words: usize) -> String {
-    const SYLLABLES: [&str; 16] = [
-        "ka", "ré", "mon", "tal", "si", "fo", "lün", "dra", "pe", "quo", "ves", "ña", "bri", "tor",
-        "el", "gu",
-    ];
-    let mut out = String::new();
-    for _ in 0..words {
-        *seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
-        let mut bits = *seed >> 33;
-        for _ in 0..=(bits % 3) {
-            bits >>= 4;
-            out.push_str(SYLLABLES[(bits % 16) as usize]);
-        }
-        out.push(' ');
-    }
-    out
-}
-
-/// D-80's rebuild at the scale corpus's size of one account, timed: the cost a
-/// `TOKENIZER_VERSION` bump puts on every account's next fire, in total and in its longest
-/// L-44 step — which is the longest the application's lock is held for it. A measurement
-/// rather than a check — run it in release and say which machine produced the figure.
-/// `SIFT_REBUILD_MESSAGES` sets the count.
-#[test]
-#[ignore = "a measurement: cargo test --release -p sift-store -- --ignored rebuild_cost --nocapture"]
-fn rebuild_cost() {
-    let count: u128 = std::env::var("SIFT_REBUILD_MESSAGES")
-        .ok()
-        .and_then(|n| n.parse().ok())
-        .unwrap_or(100_000);
-    let s = Scratch::new("rebuild-cost");
-    let a = Account::open(&s.paths(), AccountId::from_u128(1)).expect("open");
-    let mut seed = 1;
-    let tx = a.store.unchecked_transaction().expect("begin");
-    {
-        let mut message = tx
-            .prepare(
-                "INSERT INTO message (id, fallback_digest, digest_rule_version, received_at_millis,
-                                      sender, recipients, subject, snippet, provenance)
-                 VALUES (?1, X'00', 1, 0, 'alice@example.test', 'bob@example.test', ?2, ?3,
-                         'Delivered')",
-            )
-            .expect("prepare");
-        let mut body = tx
-            .prepare(
-                "UPDATE message_text SET body = ?2
-                 WHERE rowid = (SELECT docid FROM message_text_key WHERE message_id = ?1)",
-            )
-            .expect("prepare");
-        for n in 0..count {
-            let id = n.to_be_bytes().to_vec();
-            let (subject, snippet) = (prose(&mut seed, 6), prose(&mut seed, 25));
-            message
-                .execute(rusqlite::params![id, subject, snippet])
-                .expect("message");
-            body.execute(rusqlite::params![id, prose(&mut seed, 300)])
-                .expect("body");
-        }
-    }
-    tx.commit().expect("commit");
-    a.store
-        .execute("UPDATE text_index SET tokenizer_version = 0", [])
-        .expect("older");
-
-    let (started, mut longest) = (std::time::Instant::now(), core::time::Duration::ZERO);
-    loop {
-        let step = std::time::Instant::now();
-        let done = crate::text::rebuild_step(&a.store).expect("step");
-        longest = longest.max(step.elapsed());
-        if !matches!(done, crate::text::Rebuild::Stepped { .. }) {
-            break;
-        }
-    }
-    let took = started.elapsed();
-    println!("rebuild of {count} messages, every body indexed: {took:?}, longest step {longest:?}");
 }

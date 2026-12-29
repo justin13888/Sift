@@ -147,6 +147,43 @@ are read when it reaches them. The second index and how far it has reached are i
 rebuild resumes across a quit, and one begun for a reading that is no longer the running one is begun
 again. The live index answers every query until the swap, with the rebuilding caveat above.
 
+**Amended (#495): the index a rebuild replaces is discarded in steps as well.** The engine drops an index
+by reading all of it, so the step that swapped the new one in and dropped the old was the longest of the
+rebuild, and grew with the account. The swap now only renames the old index out of the way. The steps after
+it, each its own hold and transaction as before, delete at most L-44 of its rows at a time, and the last
+removes it. A second index begun for another reading is discarded the same way, before the rebuild begins
+again. What that has to keep:
+
+- **Searches read the new index from the swap on.** Nothing asks the old one a question again, so the
+  caveat ends at the swap and not at the last step.
+- **The rebuild is owed until nothing is left.** What remains is in the store, so a discard that a quit, a
+  crash or a full disk stopped goes on at the scheduler's next fire for the account. An index small enough
+  for one step goes with the swap, so an empty account is finished by the step that creates its index.
+- **A deleted message's text goes with the rest.** A message deleted while the old index is being
+  discarded leaves the new one at once, and its text in the old one until the discard reaches it.
+- **There are never more than two indexes.** A discard is finished before another rebuild begins, so the
+  most room a rebuild takes is what it was: the index held twice. The account's envelope budget is not
+  acted on until the discard is done, for the same reason as before.
+
+**Which step was the long one, measured.** Each part of a step was timed on the reference rig over a sealed
+account of 100,000 messages with every body indexed, declared as builds before #380 declared it. The old
+and new builds ran in turn, with the machine doing other work at a load average of 7 to 34. Dropping the old
+index took 1.8 seconds at the median of eight runs, from 1.7 to 3.6. With the discard in steps, over nine
+runs, the whole step that swaps took 12 to 25 ms, the median discarding step about 3 ms and the longest 41,
+and the rebuild as a whole took as long as before, about three quarters of a minute to a little over a
+minute. An earlier run, not among the nine and made at a load average above 100, had a discarding step of
+56 ms, most of it a wait for the disk, and a swapping step of 28.
+
+What is left is the copying. The longest step of a run was 0.26 seconds at the median of five runs. It is
+the entries themselves, the engine's merges of the index being filled, the commit and the checkpoint, in
+like amounts. The most any step wrote was 1,401 pages against a mean of about 740, part-way through the
+rebuild and not at its end, so the merges come and go rather than growing, and their settings were left
+alone. The checkpoint waits for the disk, and once kept a step for over a second. No step size bounds that,
+and any write of the store can meet it. **Rejected:** discarding in larger steps, which saved about two
+seconds of the whole and held the application for longer at a time; and halving L-44, for the reason
+[its row](../limits.md) gives. Every figure is a hypothesis under the
+[reference environment](../product/reference-environment.md).
+
 **Amended (#380): the index keeps prefix lists of one and two characters, and received order is kept
 with each message's index entry in it.** #350 rejected the prefix lists: counted in sealed blocks, they
 halved the one- and two-character keystrokes and left the 95th percentile almost where it was. It named
@@ -187,8 +224,8 @@ Declaring all five accounts of the scale corpus again took 68 seconds on the ref
 median was about 7 ms and whose longest was 244 ms. With every body of 100,000 messages indexed, timed in
 turn under both declarations, a rebuild takes about a quarter longer than it did, and its longest step is
 usually longer too: 1.8 seconds at the median of seven runs, against 1.0 of six under the earlier one,
-each ranging from 0.2 to about 2. L-44 bounds what a step re-reads and not what the engine does with it.
-That was so before this change, and this change makes it worse (#495).
+each ranging from 0.2 to about 2. Those runs dropped the old index whole in the last step, which #495 found
+to be the long one and divided, as above.
 
 **Why an operator with a word read twice the word (#353).** A keystroke combining `is:unread` or `in:` with
 text keeps only the matches the operator also names. Which of a match's weight tiers are looked up row by

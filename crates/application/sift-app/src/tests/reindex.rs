@@ -74,7 +74,7 @@ impl Locked for Between {
 }
 
 #[test]
-fn a_rebuild_lets_go_of_the_application_between_its_steps_and_says_so_until_the_last() {
+fn a_rebuild_lets_go_of_the_application_between_its_steps_and_says_so_until_the_swap() {
     // #339: a shell action waits for one L-44 step, not the whole rebuild. Two whole steps and
     // a short last one, so the rebuild takes three holds of its own.
     let hand = Hand::default();
@@ -91,10 +91,17 @@ fn a_rebuild_lets_go_of_the_application_between_its_steps_and_says_so_until_the_
 
     // Let go of between steps, and every search made then said the index was rebuilding —
     // until the step that swapped the rebuilt one in, after which none does.
-    let between = lock.seen.iter().filter(|&&n| n == 1).count();
+    let between = lock.seen.iter().take_while(|&&n| n == 1).count();
     assert!(between >= 3, "{:?}", lock.seen);
-    assert_eq!(lock.seen.last(), Some(&0), "{:?}", lock.seen);
-    assert_eq!(lock.seen.iter().filter(|&&n| n == 0).count(), 1);
+    assert!(
+        lock.seen[between..].iter().all(|&n| n == 0),
+        "{:?}",
+        lock.seen
+    );
+    // #495: the index it replaced is discarded in holds of its own, in the same run. Its text
+    // alone is more than two steps of it.
+    assert!(lock.seen.len() - between >= 4, "{:?}", lock.seen);
+    assert!(!lock.app.index_owed(id), "part of the old index was left");
 
     let limit = u32::try_from(messages).unwrap();
     let after = lock.app.search("cafe", None, limit).unwrap();
