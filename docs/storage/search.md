@@ -151,10 +151,9 @@ again. The live index answers every query until the swap, with the rebuilding ca
 with each message's index entry in it.** #350 rejected the prefix lists: counted in sealed blocks, they
 halved the one- and two-character keystrokes and left the 95th percentile almost where it was. It named
 what would reopen that, a reading on the reference environment in which short prefixes breach NFR-5 on
-their own, and [NFR-5 below](#nfr-5--latency) was that reading. The time was not in the blocks. It was in
-the engine merging every word a prefix could begin, once for each field D-79 credits, and then in naming
-every match so that the walk of D-55's order could recognise it. Four things were changed, and none of
-them moves a result:
+their own, and #380 was that reading. The time was not in the blocks. It was in the engine merging every
+word a prefix could begin, once for each field D-79 credits, and then in naming every match so that the
+walk of D-55's order could recognise it. Four things were changed, and none of them moves a result:
 
 - **One reading of the index answers for every term and every field.** An entry says which fields the
   term is in, so D-79's credit is read with the match and not asked for again. A message that lacks any
@@ -177,11 +176,19 @@ rebuilt: that caveat is about matches that may be missing, and none is.
 **What it costs.** The account files grow by about a fifth, inside the envelope and index budget
 ([L-20](../limits.md)), so an account at its budget keeps fewer envelopes. The index stops keeping each
 field's length, which only the engine's own scoring reads, and that pays back a little of it. Each write
-of a message keeps two more structures current. **Rejected:** remembering one keystroke's matches for the
-next, a cache with its own budget and its own way of being wrong when mail arrives between the two;
-searching the accounts side by side, which holds several processors at once for the same work, on every
-key; a larger page cache (L-42), because reading and decrypting pages
-was about a tenth of the time.
+of a message keeps two more structures current. An account that is declared again also keeps the space of
+its old index inside its file, unused, until new mail fills it; L-20 counts what is used. **Rejected:**
+remembering one keystroke's matches for the next, a cache with its own budget and its own way of being
+wrong when mail arrives between the two; searching the accounts side by side, which holds several
+processors at once for the same work, on every key; a larger page cache (L-42), because reading and
+decrypting pages was about a tenth of the time.
+
+Declaring all five accounts of the scale corpus again took 68 seconds on the reference rig, in steps whose
+median was about 7 ms and whose longest was 244 ms. With every body of 100,000 messages indexed, timed in
+turn under both declarations, a rebuild takes about a quarter longer than it did, and its longest step is
+usually longer too: 1.8 seconds at the median of seven runs, against 1.0 of six under the earlier one,
+each ranging from 0.2 to about 2. L-44 bounds what a step re-reads and not what the engine does with it.
+That was so before this change, and this change makes it worse (#495).
 
 **Why an operator with a word read twice the word (#353).** A keystroke combining `is:unread` or `in:` with
 text keeps only the matches the operator also names. Which of a match's weight tiers are looked up row by
@@ -425,36 +432,54 @@ their median over the launches. Relevance is not measured here — that is the
 one after another, without letting anyone in between them. A shell's search also waits for the step in
 progress when it is asked and for the turn of the loop that draws it, which the figure leaves out.
 
-**On the reference rig NFR-5 is not met, by about four times** (#380). The full size ran twice, five
-launches each, on 24 December 2026. The bound stands: it is a target the product misses, not one to move.
-The harness's machine line reads *macos aarch64, 12 logical CPUs, Apple M3 Pro, 36 GiB, release build*,
-and its corpus line *5 accounts, 500000 messages, a 50000-message inbox, 10% of bodies opened, seed 22*.
-The first run, in milliseconds:
+**On the reference rig a keystroke is inside the bound, and the first one of a cold launch is not, so NFR-5
+is not yet met** (#380, #494). The full size ran three times, five launches each, on 29 December 2026.
+The bound stands: it is a target the product misses, not one to move. The harness's machine line reads
+*macos aarch64, 12 logical CPUs, Apple M3 Pro, 36 GiB, release build*, and its corpus line *5 accounts,
+500000 messages, a 50000-message inbox, 10% of bodies opened, seed 22*. The first run, the slowest of the
+three, in milliseconds:
 
 | Class | Keystrokes | p50 | p95 | p99 | Max |
 |---|---:|---:|---:|---:|---:|
-| word | 160 | 94 | 294 | 402 | 599 |
-| multi-word | 265 | 131 | 443 | 490 | 504 |
-| phrase | 130 | 105 | 423 | 481 | 502 |
-| operator | 245 | 49 | 348 | 629 | 806 |
-| mixed | 300 | 105 | 402 | 531 | 682 |
-| folder | 170 | 48 | 119 | 145 | 161 |
-| cjk | 50 | 65 | 135 | 164 | 164 |
-| body | 135 | 53 | 352 | 543 | 782 |
-| **overall** | 1455 | 92 | **387** | 502 | 806 |
-| **cold launch** | 5 | 239 | **268** | 268 | 268 |
-| **after L2** | 5 | 117 | **293** | 293 | 293 |
+| word | 160 | 25 | 62 | 101 | 124 |
+| multi-word | 265 | 42 | 90 | 159 | 183 |
+| phrase | 130 | 38 | 79 | 87 | 120 |
+| operator | 245 | 9 | 104 | 140 | 144 |
+| mixed | 300 | 36 | 149 | 238 | 278 |
+| folder | 170 | 24 | 55 | 77 | 81 |
+| cjk | 50 | 15 | 34 | 41 | 41 |
+| body | 135 | 7 | 61 | 68 | 75 |
+| **overall** | 1455 | 26 | **90** | 167 | 278 |
+| **cold launch** | 5 | 55 | **317** | 317 | 317 |
+| **after L2** | 5 | 42 | **47** | 47 | 47 |
 
-- **Every class breaches, and so do both cold paths.** The keystrokes with the highest medians, taken in the
-  second run, are mostly one- and two-character prefixes, alone or as the last word typed: `dinner party p`,
-  `r`, `"re`, `in:inbox quarterly re`, `s`, `budget re`. That is the reading #350 said would reopen its
-  rejection of prefix indexes.
-- **The time is not the disk's.** The files were on the internal disk and stayed in the system's file cache:
-  of 842 MB, about 180 MB was read from the disk during the first launch and almost none in the other four.
-  The repository was on a USB volume, where the system does not keep them.
-- **The machine was in use and the benchmark ran at a lowered priority.** The load average was 7 to 9 in this
-  run. In the second it was 12 to 22, and the overall p95 was 618 ms, the cold launch 715 ms and the first
-  keystroke after L2 552 ms. A quiet machine would read lower than either, by an amount not measured.
+And each run's 95th percentiles, with the load average before and after its corpus was built and replayed:
+
+| Run | Load | Overall | Cold launch | After L2 |
+|---|---|---:|---:|---:|
+| first | 13 to 9 | 90 | 317 | 47 |
+| second | 9 to 7 | 76 | 109 | 38 |
+| third | 13 to 7 | 81 | 163 | 41 |
+
+- **Before #380 the overall figure was 387, the cold launch 268 and after L2 293**, in the better of two runs
+  on 24 December. Those ran at a lowered priority and these did not, so the two are not a fair pair. The
+  fair one is the two builds run in turn over the same messages, a launch each. The overall figure was 362
+  before and 61 after at a load average of about 6, and 406 and 121 beside another build. In a third pair
+  the load average rose to 184 and there was nothing between them, 721 and 714: on a machine with no
+  processor to spare, both wait for one. Counted in processor time, which leaves that waiting out, it was
+  333 and 58. Every keystroke was answered with the same messages in the same order by both, before the index was
+  declared again and after.
+- **The time was the engine's merging and the naming of matches**, not the disk and not the encryption. In a
+  sampled profile of the old build, 70 to 87% of a keystroke was the index's statements and 10 to 21% was
+  looking up which message each match was. Reading and decrypting pages was about a tenth.
+- **The cold launch is what is left, and it is most likely the disk's.** Its median launch is inside the bound
+  in every run, and with five launches the 95th percentile is the slowest of them. The first keystroke
+  begins with no pages in memory and reads about 3,100, half of what it did. That takes about 50
+  milliseconds while the system still has the files cached, and several hundred when it does not.
+- **The slowest keystrokes now combine an operator with a very common prefix.** `is:unread b` is over the
+  bound at its median in all three runs, and `is:unread i` and `is:read in:archive` in two.
+- **The account files are 1,034 MB, where they were 842.** That is the prefix lists and the second received
+  order.
 
 The index's memory use is a declared, budgeted cache like any other — see
 [memory pressure](../runtime/memory-pressure.md). Its pages share each account's database page cache,
