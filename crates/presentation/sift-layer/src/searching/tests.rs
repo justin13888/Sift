@@ -375,3 +375,153 @@ fn an_account_removed_before_the_selection_is_made_fails_it_and_leaves_it_empty(
     assert_eq!(selection(&layer), (kept, true));
     layer.shut_down();
 }
+
+#[test]
+fn whichever_kind_of_request_was_replaced_is_never_answered() {
+    let (layer, shell, _) = started();
+    let (told, next) = (Arc::new(Mutex::new(None)), Pages::default());
+    let place = told.clone();
+    layer
+        .search(ALL, None, None, 2, move |_, answer| {
+            *place.lock().expect("place") = answer.expect("found").next;
+        })
+        .expect("asked");
+    shell.settle(&layer);
+    let place = told.lock().expect("place").expect("more");
+
+    type Ask<'a> = &'a dyn Fn(&Pages) -> u64;
+    let search: Ask<'_> = &|pages| {
+        layer
+            .search(ALL, None, None, 50, paging(pages))
+            .expect("asked")
+    };
+    let more: Ask<'_> = &|pages| {
+        layer
+            .search_more(ALL, None, None, place, 50, paging(pages))
+            .expect("asked")
+    };
+    let every: Ask<'_> = &|pages| {
+        layer
+            .select_every_hit(ALL, None, None, Vec::new(), selecting(pages))
+            .expect("asked")
+    };
+    let kinds = [("search", search), ("more", more), ("every", every)];
+    for (older, ask_older) in kinds {
+        for (newer, ask_newer) in kinds {
+            // Not begun, begun, and with its answer waiting for the loop.
+            for got_to in 0..3 {
+                let what = format!("{newer} over {older}, {got_to}");
+                let replaced = Pages::default();
+                let gate = Gate::on(&layer);
+                ask_older(&replaced);
+                gate.wait();
+                if got_to == 1 {
+                    gate.step(1);
+                }
+                let gate = if got_to < 2 {
+                    gate
+                } else {
+                    drop(gate);
+                    assert!(layer.reads_worker.get().expect("lane").wait_idle(BOUND));
+                    assert!(layer.local_search.lock().expect("slot").made.is_some());
+                    Gate::on(&layer)
+                };
+                let ticket = ask_newer(&next);
+                if got_to == 2 {
+                    gate.wait();
+                }
+                // The loop turns with the newer one not made: an older answer must not reach it
+                // under the newer one's name either.
+                shell.turn();
+                assert!(heard(&replaced).is_empty(), "{what}");
+                assert!(heard(&next).is_empty(), "{what}");
+                drop(gate);
+                shell.settle(&layer);
+                assert!(heard(&replaced).is_empty(), "{what}");
+                let answers = heard(&next);
+                assert_eq!(answers.len(), 1, "{what}");
+                assert_eq!(answers[0].0, ticket, "{what}");
+                // A replaced selection is not made either.
+                let selected = if newer == "every" {
+                    answers[0].1.clone().expect("selected")
+                } else {
+                    Vec::new()
+                };
+                if older == "every" || newer == "every" {
+                    assert_eq!(selection(&layer).0, selected, "{what}");
+                }
+                layer.select(Vec::new(), true).expect("selected");
+            }
+        }
+    }
+    layer.shut_down();
+}
+
+#[test]
+fn a_new_search_starts_every_hit_from_what_has_arrived_by_then() {
+    let (layer, shell, _) = started();
+    let pages = Pages::default();
+    let every = |pages: &Pages| {
+        layer
+            .select_every_hit(ALL, None, None, Vec::new(), selecting(pages))
+            .expect("asked");
+        shell.settle(&layer);
+        heard(pages).remove(0).1.expect("selected")
+    };
+    let before = every(&pages);
+    let late = arriving(&layer, 1)[0];
+    assert_eq!(every(&pages), before, "asked again for the same results");
+    // The same query, and its results are drawn afresh.
+    layer
+        .search(ALL, None, None, 50, paging(&pages))
+        .expect("asked");
+    shell.settle(&layer);
+    heard(&pages);
+    assert!(every(&pages).contains(&late));
+    layer.shut_down();
+}
+
+#[test]
+fn a_selection_made_during_a_search_leaves_the_search_alone() {
+    let (layer, shell, _) = started();
+    let ids = arriving(&layer, 1);
+    let pages = Pages::default();
+    let gate = Gate::on(&layer);
+    let ticket = layer
+        .search(ALL, None, None, 50, paging(&pages))
+        .expect("asked");
+    gate.wait();
+    gate.step(1);
+    layer.select(ids.clone(), true).expect("selected");
+    drop(gate);
+    shell.settle(&layer);
+    let answers = heard(&pages);
+    assert_eq!(answers.len(), 1);
+    assert_eq!(answers[0].0, ticket);
+    assert_eq!(selection(&layer).0, ids);
+    layer.shut_down();
+}
+
+#[test]
+fn a_selection_that_changed_under_every_hit_is_not_replaced_by_it() {
+    let (layer, shell, _) = started();
+    let kept = arriving(&layer, 1);
+    let pages = Pages::default();
+    // Made, and its hop not turned to: the epoch is all that says the selection is another.
+    layer
+        .select_every_hit(ALL, None, None, Vec::new(), selecting(&pages))
+        .expect("asked");
+    assert!(layer.reads_worker.get().expect("lane").wait_idle(BOUND));
+    layer
+        .session
+        .lock()
+        .expect("session")
+        .app_mut()
+        .selection
+        .clone_from(&kept);
+    layer.selection_changed();
+    shell.settle(&layer);
+    assert_eq!(heard(&pages), [(1, Err(Unanswered::Failed))]);
+    assert_eq!(selection(&layer).0, kept);
+    layer.shut_down();
+}

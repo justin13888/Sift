@@ -4,6 +4,8 @@
 //! Each change is made after the first step, then after the second, and so on to the last, so
 //! that every place a search can be let go of is one a change was made at.
 
+use std::collections::HashSet;
+
 use super::*;
 use sift_mutations::intent::Intent;
 
@@ -307,4 +309,243 @@ fn an_account_removed_during_a_search_of_it_fails_it_and_of_all_leaves_the_rest(
     app.forget_account("work").unwrap();
     assert!(one.step(&app, 3).is_err());
     assert_eq!(ids(&both.finish(&app).unwrap()), ids(&home));
+}
+
+/// A search of either kind, taken as the lane takes one: a page, or every hit in passes of six.
+/// Answers what it found after `change` was made once `before` steps had been taken, or `None`
+/// where it ends sooner than that.
+fn identities_after(
+    app: &mut App,
+    (query, account, folder): (&str, Option<&str>, Option<i64>),
+    every: bool,
+    before: usize,
+    change: impl FnOnce(&mut App),
+) -> Option<Vec<LocalId>> {
+    type Step = Box<dyn FnMut(&App) -> Option<Vec<LocalId>>>;
+    let mut step: Step = if every {
+        let mut every = app
+            .begin_every_hit_by(query, account, folder, Vec::new(), app.arrived(), 6)
+            .unwrap();
+        Box::new(move |app| every.step(app, 5).unwrap())
+    } else {
+        let mut page = app.begin_search(query, account, folder, None, 200).unwrap();
+        Box::new(move |app| page.step(app, 5).unwrap().map(|report| ids(&report)))
+    };
+    for _ in 0..before {
+        if step(app).is_some() {
+            return None;
+        }
+    }
+    change(app);
+    loop {
+        if let Some(found) = step(app) {
+            return Some(found);
+        }
+    }
+}
+
+/// Another folder of the account, for a message to leave the first one for.
+fn filed_folder(app: &mut App, account: &str) {
+    app.account(account)
+        .unwrap()
+        .store
+        .store
+        .execute(
+            "INSERT INTO folder (id, remote_id, special_use, display_name, watched)
+                 VALUES (2, 'filed', NULL, 'Filed', 1)",
+            [],
+        )
+        .unwrap();
+}
+
+const MOVED: &str = "UPDATE message_location SET folder_id = 2 WHERE message_id = ?1";
+const REWORDED: &str =
+    "UPDATE message SET subject = 'Hello', sender = 'x@example.test' WHERE id = ?1";
+const DELETED: &str = "DELETE FROM message WHERE id = ?1";
+const REDATED: &str = "UPDATE message SET received_at_millis = 86400000 WHERE id = ?1";
+
+#[test]
+fn what_left_a_search_during_it_is_in_neither_a_page_nor_every_hit() {
+    // Each way of leaving is through what only one of the two askings sees: the text, or the
+    // operators and the folder scope beside it. Every way of reading the operators is here, by a
+    // walk and by a narrowed listing, with text and without.
+    let inbox = Some(1);
+    let (mut app, _) = mailbox();
+    filed_folder(&mut app, "work");
+    for (scope, change) in [
+        (("in:inbox", None, None), MOVED),
+        (("invoice in:inbox", None, None), MOVED),
+        (("", Some("work"), inbox), MOVED),
+        (("invoice", Some("work"), inbox), MOVED),
+        (("before:1970-01-02", None, None), REDATED),
+        (("invoice", None, None), REWORDED),
+        (("invoice", None, None), DELETED),
+        (("in:inbox", None, None), DELETED),
+    ] {
+        for every in [false, true] {
+            for before in 0.. {
+                // The last row read, so every step leaves it to be met.
+                let last = put(
+                    &mut app,
+                    "work",
+                    &Mail {
+                        subject: "Hello",
+                        sender: "invoices@example.test",
+                        received: 0,
+                        ..Mail::default()
+                    },
+                );
+                let (query, account, folder) = scope;
+                let whole = ids(&app.search_in(query, account, folder, 200).unwrap());
+                assert_eq!(whole.last(), Some(&last), "{scope:?}");
+                let Some(found) = identities_after(&mut app, scope, every, before, |app| {
+                    on(app, last, change);
+                }) else {
+                    assert!(before > 4, "{scope:?}: {before} steps");
+                    on(&mut app, last, DELETED);
+                    break;
+                };
+                assert_eq!(
+                    found,
+                    whole[..whole.len() - 1],
+                    "{scope:?}, {change}, every hit: {every}, after {before} steps"
+                );
+                // Each round starts from the same mailbox.
+                if change != DELETED {
+                    on(&mut app, last, DELETED);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn what_arrives_during_a_search_is_not_in_its_page() {
+    let (mut app, _) = mailbox();
+    for query in QUERIES {
+        // The first step is the one that finds where the account ends.
+        for before in 1.. {
+            let scope = (query, Some("work"), None);
+            let whole = ids(&app.search_in(query, Some("work"), None, 200).unwrap());
+            let mut late = None;
+            let Some(found) = identities_after(&mut app, scope, false, before, |app| {
+                late = Some(put(
+                    app,
+                    "work",
+                    &Mail {
+                        subject: "Your invoice",
+                        sender: "invoices@example.test",
+                        received: 0,
+                        ..Mail::default()
+                    },
+                ));
+            }) else {
+                break;
+            };
+            assert_eq!(found, whole, "{query:?} after {before} steps");
+            // Not because it does not match.
+            let late = late.unwrap();
+            assert!(self::found(&mut app, query, 200).contains(&late));
+            on(&mut app, late, DELETED);
+        }
+    }
+}
+
+#[test]
+fn a_page_starts_strictly_after_the_place_it_is_given() {
+    // From every place there is, however the query is read. Messages share their times, so
+    // identity alone decides which side of the place some of them are. Few match by subject, and
+    // are looked up one by one; more match by sender alone, and are walked for.
+    let mut app = one_account();
+    for n in 0..28_u64 {
+        put(
+            &mut app,
+            "work",
+            &Mail {
+                subject: if n % 8 < 2 { "Your invoice" } else { "Hello" },
+                sender: if n % 2 == 0 {
+                    "invoices@example.test"
+                } else {
+                    "someone@example.test"
+                },
+                received: n / 4 + 1,
+                ..Mail::default()
+            },
+        );
+    }
+    for query in QUERIES {
+        let whole = found(&mut app, query, 200);
+        assert!(whole.len() > 8, "{query:?}");
+        for shown in 1..whole.len() {
+            let first = app
+                .search(query, None, u32::try_from(shown).unwrap())
+                .unwrap();
+            assert_eq!(ids(&first), whole[..shown], "{query:?}");
+            let next = first.next.expect("more exist");
+            let rest = app.search_after(query, None, None, next, 200).unwrap();
+            assert_eq!(ids(&rest), whole[shown..], "{query:?} after {shown}");
+        }
+    }
+}
+
+#[test]
+fn a_message_whose_place_changes_between_two_passes_is_one_hit() {
+    let mut met_twice = false;
+    let (mut app, _) = mailbox();
+    for before in 0.. {
+        let first = put(
+            &mut app,
+            "work",
+            &Mail {
+                sender: "invoices@example.test",
+                received: 500,
+                ..Mail::default()
+            },
+        );
+        // To the end, where a later pass meets it again.
+        let Some(every) = identities_after(
+            &mut app,
+            ("from:invoices", None, None),
+            true,
+            before,
+            |app| {
+                on(
+                    app,
+                    first,
+                    "UPDATE message SET received_at_millis = 0 WHERE id = ?1",
+                );
+            },
+        ) else {
+            break;
+        };
+        met_twice |= every.first() == Some(&first);
+        let once: HashSet<LocalId> = every.iter().copied().collect();
+        assert_eq!(once.len(), every.len(), "after {before} steps: {every:?}");
+        assert!(once.contains(&first), "after {before} steps");
+        on(&mut app, first, DELETED);
+    }
+    assert!(met_twice, "it was never read before it moved");
+}
+
+#[test]
+fn an_account_added_since_every_hit_was_asked_for_has_none_of_them() {
+    let (mut app, _) = mailbox();
+    let whole = found(&mut app, "invoice", 200);
+    let arrived = app.arrived();
+    app.add_account("later", "rich").unwrap();
+    let late = put(
+        &mut app,
+        "later",
+        &Mail {
+            subject: "Your invoice",
+            ..Mail::default()
+        },
+    );
+    let every = app
+        .begin_every_hit("invoice", None, None, Vec::new(), arrived)
+        .unwrap()
+        .finish(&app)
+        .unwrap();
+    assert_eq!(every, whole);
+    assert!(found(&mut app, "invoice", 200).contains(&late));
 }

@@ -657,6 +657,11 @@ fn paged(app: &mut App, query: &str, limit: u32) -> Vec<LocalId> {
     while let Some(next) = report.next {
         report = app.search_after(query, None, None, next, limit).unwrap();
         assert!(!report.hits.is_empty(), "a page said more and found none");
+        // Which would otherwise be followed for ever.
+        assert!(
+            report.hits.iter().all(|h| !all.contains(&h.row.id)),
+            "a page repeated what an earlier one showed"
+        );
         all.extend(report.hits.iter().map(|h| h.row.id));
     }
     all

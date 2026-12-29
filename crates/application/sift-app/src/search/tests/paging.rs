@@ -94,6 +94,13 @@ fn a_page_the_server_answered_pages_on_to_every_local_match_once() {
                 page.hits.iter().all(|h| h.source == Source::Local),
                 "by {limit}: a continuation is local only"
             );
+            // Which would otherwise be followed for ever.
+            assert!(
+                page.hits
+                    .iter()
+                    .all(|h| !shown.contains(&(h.row.id, h.source))),
+                "by {limit}: a page repeated what an earlier one showed"
+            );
             shown.extend(page.hits.iter().map(|h| (h.row.id, h.source)));
             next = page.next;
         }
